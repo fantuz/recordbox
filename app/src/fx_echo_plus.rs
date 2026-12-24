@@ -382,6 +382,14 @@ impl Rmx4 {
     }
 
     #[inline]
+    fn live_mix(step: i32) -> f32 {
+        // The rounded scale used in parity mode gives 1.000008 at step
+        // 255. That sends a small inverted signal to the 3/4-beat lane
+        // and keeps both its delay cores awake at full MIX.
+        (step as f32 * 0.0039216).clamp(0.0, 1.0)
+    }
+
+    #[inline]
     fn weights(m: f32) -> [f32; 4] {
         let x = m * 4.0;
         if m < 0.25 {
@@ -434,7 +442,7 @@ impl Rmx4 {
             }
             // Parity applies the final step to the entire call. Live MIX
             // starts from the last sample, even across a direction change.
-            let start = steps.map_or(self.mix, |s| s.cur as f32 * 0.0039216);
+            let start = steps.map_or(self.mix, |s| Self::live_mix(s.cur));
             if steps.is_none() || self.mix_ramp.target != start {
                 self.mix_ramp.reset(start);
             }
@@ -482,7 +490,7 @@ impl Rmx4 {
             let old = s.cur;
             s.advance(1);
             if old != s.cur {
-                self.mix_ramp.set_target(s.cur as f32 * 0.0039216);
+                self.mix_ramp.set_target(Self::live_mix(s.cur));
             }
             if self.mix_ramp.on {
                 self.mix_ramp.take();
@@ -849,7 +857,7 @@ impl FxPlusEcho {
             // the range we may have to keep awake during a live sweep.
             let mut s = self.sh[1];
             s.advance(len as i32);
-            self.rmx.mix = s.cur as f32 * 0.0039216;
+            self.rmx.mix = if p.live { Rmx4::live_mix(s.cur) } else { s.cur as f32 * 0.0039216 };
         }
         let steps = (self.single && p.live).then_some(self.sh[1]);
         self.rmx.call_with_mix(len, p.live, steps);
@@ -978,6 +986,29 @@ mod tests {
     }
 
     #[test]
+    fn live_echo_mix_at_full_keeps_only_the_one_beat_lane_awake() {
+        for k in [PlusKind::Bpf, PlusKind::Hpf, PlusKind::Lpf, PlusKind::Crush] {
+            let mut f = FxPlusEcho::new(true);
+            f.setup(k, R);
+            let mut p = par(0.5, 1.0, 0.0);
+            p.live = true;
+            f.make_selected(&p);
+            f.turn_on();
+            f.call(512, &p);
+            assert_eq!(f.rmx.idle, [true, true, true, false], "{k:?}");
+            for _ in 0..512 {
+                f.next(0.25, -0.125);
+                assert_eq!(f.rmx.w, [0.0, 0.0, 0.0, 1.0]);
+            }
+            // Preserve the original conversion in the opt-in parity path.
+            p.live = false;
+            f.call(64, &p);
+            assert_eq!(f.rmx.w, Rmx4::weights(255.0 * 0.0039216));
+            assert!(!f.rmx.idle[2]);
+        }
+    }
+
+    #[test]
     fn live_echo_mix_sweep_tracks_samples_across_buffers_and_reversals() {
         for (kind, rate) in [(PlusKind::Bpf, 44_100), (PlusKind::Hpf, 48_000),
                              (PlusKind::Lpf, 96_000), (PlusKind::Crush, 192_000)] {
@@ -1002,6 +1033,7 @@ mod tests {
                                 f.next(0.0, 0.0);
                                 let w = f.rmx.w;
                                 for i in 0..4 {
+                                    assert!((0.0..=1.0).contains(&w[i]), "{kind:?} weight {w:?}");
                                     assert!((w[i] - prev[i]).abs() <= 0.0012, "{kind:?} step {prev:?} -> {w:?}");
                                     assert!(w[i] == 0.0 || !f.rmx.idle[i], "{kind:?} sleeping lane {i}");
                                     seen[i] |= w[i] > 0.95;
