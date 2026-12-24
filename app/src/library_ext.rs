@@ -275,7 +275,7 @@ pub struct CellEdit {
 /// One outside library shown in the tree (iTunes, rekordbox xml).
 #[derive(Default)]
 pub struct SourceState {
-    pub lib: Option<Arc<SourceLib>>,
+    lib: Option<Arc<SourceLib>>,
     // Keep only the current node's display order for this immutable library.
     rows: Option<(String, Arc<Vec<usize>>)>,
     pub rx: Option<Receiver<std::result::Result<SourceLib, String>>>,
@@ -290,7 +290,11 @@ pub struct SourceState {
 }
 
 impl SourceState {
-    fn replace_library(&mut self, lib: Option<SourceLib>) {
+    pub(crate) fn library(&self) -> Option<Arc<SourceLib>> {
+        self.lib.clone()
+    }
+
+    pub(crate) fn replace_library(&mut self, lib: Option<SourceLib>) {
         self.lib = lib.map(Arc::new);
         self.rows = None;
         self.sel.clear();
@@ -1545,12 +1549,40 @@ impl App {
         self.finish_pending_playlists();
     }
 
+    /// A double-click can load an existing track even with Library Protection on.
+    /// Only a newly started file import should arrange a later deck load.
+    pub(crate) fn source_track_for_load(&mut self, kind: u8, index: usize) -> Option<i64> {
+        let lib = self.ext.sources[kind as usize % 2].library()?;
+        let track = lib.tracks.get(index)?;
+        if track.path.is_empty() {
+            self.toast_err("This track has no local file.");
+            return None;
+        }
+        match self.db.track_by_path_checked(&track.path) {
+            Ok(Some(id)) => Some(id),
+            Err(error) => {
+                self.toast_err(format!("Could not look up this track. {error}"));
+                None
+            }
+            Ok(None) if lib.xml.is_some() => self.source_import_tracks(kind, &[index]).into_iter().next(),
+            Ok(None) => {
+                if self.try_import_paths(vec![PathBuf::from(&track.path)], None) {
+                    self.load_after_import = Some(track.path.clone());
+                }
+                None
+            }
+        }
+    }
+
     /// "Import To Collection": tracks of an outside library by index. rekordbox xml tracks come
     /// with their cues and beat grids. Returns the collection ids already known (files are read
     /// in the background for iTunes).
     pub fn source_import_tracks(&mut self, kind: u8, idx: &[usize]) -> Vec<i64> {
-        let Some(lib) = self.ext.sources[kind as usize % 2].lib.clone() else { return vec![] };
+        let Some(lib) = self.ext.sources[kind as usize % 2].library() else { return vec![] };
         if let Some(xml) = &lib.xml {
+            if crate::prefs_bridge::import_protected(self) {
+                return vec![];
+            }
             let picked: Vec<&crate::importer::XmlTrack> = idx.iter().filter_map(|i| xml.tracks.get(*i)).collect();
             return match self.import_xml_tracks(&picked) {
                 Ok((ids, added)) => {
@@ -1587,7 +1619,7 @@ impl App {
     /// Import a playlist or folder of an outside library ("Import To Collection" on a tree row)
     /// into the Playlists root, with its tracks.
     pub fn source_import_node(&mut self, kind: u8, key: &str) -> Option<i64> {
-        let lib = self.ext.sources[kind as usize % 2].lib.clone()?;
+        let lib = self.ext.sources[kind as usize % 2].library()?;
         if crate::prefs_bridge::import_protected(self) {
             return None;
         }
@@ -1671,7 +1703,7 @@ impl App {
     /// grouping, comments, year and rating to collection tracks with the same file.
     pub fn get_info_from_itunes(&mut self, ids: &[i64]) -> usize {
         if self.track_edit_blocked() { return 0; }
-        let Some(lib) = self.ext.sources[SRC_ITUNES as usize].lib.clone() else {
+        let Some(lib) = self.ext.sources[SRC_ITUNES as usize].library() else {
             self.source_reload(SRC_ITUNES);
             self.toast("Loading iTunes Library. Try again when it has loaded.");
             return 0;
