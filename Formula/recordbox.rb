@@ -2,8 +2,8 @@ class Recordbox < Formula
   desc "Local DJ library, track analysis, set preparation and classic USB export"
   homepage "https://github.com/fantuz/recordbox"
   url "https://github.com/fantuz/recordbox.git",
-      tag:      "v0.11.7",
-      revision: "920dda1327d34a08cdcef34286ed91a890e7073a"
+      tag:      "v0.11.8",
+      revision: "79756f3e627a9757ee7a2515d318b1f6dc69d36b"
   # Do not describe this mixed-licence build as MIT-only.
   # See docs/LICENSING-AND-CREDITS.md and distribution issue #111.
 
