@@ -1491,7 +1491,7 @@ pub fn source_tree(app: &mut App, ui: &mut Ui, kind: u8) {
         }
     });
     let loading = app.ext.sources[k].rx.is_some();
-    let lib = app.ext.sources[k].lib.clone();
+    let lib = app.ext.sources[k].library();
     let error = app.ext.sources[k].error.clone();
     if loading {
         ui.add_space(8.0);
@@ -1680,16 +1680,8 @@ pub fn source_list(app: &mut App, ui: &mut Ui, kind: u8, node: &str) {
                 }
             }
             if resp.double_clicked() && !app.deck_options.disable_load {
-                match app.db.track_by_path_checked(&t.path) {
-                    Err(error) => app.toast_err(format!("Could not look up this track. {error}")),
-                    Ok(Some(id)) => app.load_track(id),
-                    Ok(None) => {
-                        let ids = app.source_import_tracks(kind, &[ti]);
-                        match ids.first() {
-                            Some(id) => app.load_track(*id),
-                            None => app.load_after_import = Some(t.path.clone()),
-                        }
-                    }
+                if let Some(id) = app.source_track_for_load(kind, ti) {
+                    app.load_track(id);
                 }
             }
             resp.context_menu(|ui| {
