@@ -28,6 +28,34 @@ class Comparison(unittest.TestCase):
         pair["baseline"], pair["current"] = pair["current"], pair["baseline"]
         self.assertTrue(phase.compare(pair, labels, 1, 2, False)[1])
 
+    def test_section_timing_distinguishes_clock_offset_from_drift_and_missing_endpoints(self):
+        labels = [(i * 500_000, i % 4 + 1) for i in range(9)]
+        offsets = [2000, 2000, 2000, -4000, 0, 4000, 0, -300, 6000]
+        old = [(at, bar, 12000) for at, bar in labels]
+        new = [(at + offset, bar, bpm) for (at, bar, bpm), offset in zip(old, offsets)]
+        new[4] = (new[4][0], 4, 12000)
+        pair = {"baseline": {"beats": old}, "current": {"beats": new}}
+        report, problems = phase.compare(pair, labels, 3, 6, False)
+        self.assertTrue(problems)
+        narrow = report["within_5ms"]["current"]["sections"]
+        self.assertEqual(narrow["prefix"], dict(programmed=3, matches=3, misses=0, bar_errors=0,
+                                                median_signed_us=2000, max_abs_us=2000, drift_us=0))
+        self.assertEqual(narrow["displaced"], dict(programmed=3, matches=3, misses=0, bar_errors=1,
+                                                   median_signed_us=0, max_abs_us=4000, drift_us=8000))
+        self.assertEqual(narrow["restored"]["misses"], 1)
+        self.assertIsNone(narrow["restored"]["drift_us"])
+        self.assertEqual(report["within_50ms"]["current"]["sections"]["restored"]["drift_us"], 6000)
+
+    def test_section_without_matches_never_implies_zero_timing_error(self):
+        labels = [(0, 1), (500_000, 2)]
+        rows = [(125_000, 1, 12000)]
+        report, problems = phase.compare({"baseline": {"beats": rows}, "current": {"beats": rows}},
+                                         labels, 0, 2, False)
+        self.assertFalse(problems)
+        self.assertEqual(report["within_50ms"]["current"]["sections"], {
+            "displaced": dict(programmed=2, matches=0, misses=2, bar_errors=0,
+                              median_signed_us=None, max_abs_us=None, drift_us=None)})
+
     def test_middle_gains_cannot_hide_lost_prefix_or_return_labels(self):
         labels = [(i * 500_000, i % 4 + 1) for i in range(5)]
         old = [(at, n, 12000) for at, n in (labels[0], labels[4])]
