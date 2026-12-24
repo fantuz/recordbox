@@ -523,8 +523,10 @@ impl MtCore {
                 self.retime = None;
             }
         }
-        self.ring[0][self.w] = l;
-        self.ring[1][self.w] = r;
+        // A bad input must not poison any of the eight later reads, even
+        // where a zero tap gain would multiply NaN by zero.
+        self.ring[0][self.w] = finite_feedback(l);
+        self.ring[1][self.w] = finite_feedback(r);
         self.valid = (self.valid + 1).min(self.size);
         self.w += 1;
         if self.w == self.size { self.w = 0; }
@@ -1163,6 +1165,42 @@ mod tests {
         assert!((4801..12000).contains(&first), "the repeat after 100 ms: {first}");
         assert_eq!(a, b, "3.9 % plays as 3 %");
         assert!(a.iter().zip(&c).any(|(x, y)| (x - y).abs() > 1e-4), "4 % differs");
+    }
+
+    #[test]
+    fn multi_tap_contains_invalid_samples_without_losing_the_next_impulse() {
+        for rate in [48_000, 96_000] {
+            for bad_side in 0..2 {
+                let mut clean = MtCore::try_new_at(rate).unwrap();
+                let mut mixed = MtCore::try_new_at(rate).unwrap();
+                let taps = crate::fx::mt_taps(0.5, true, 0.0);
+                for m in [&mut clean, &mut mixed] {
+                    m.setup(rate as f32);
+                    m.reset(40, [0.0; 2], taps, 1.0);
+                    m.call_mode(rate / 10, 40, [0.0; 2], taps, 1.0, true);
+                }
+                let next = rate / 20;
+                let repeats = [1, 2, 3].map(|n| next + n * (rate / 100));
+                for i in 0..rate / 10 {
+                    let mut input = [0.0; 2];
+                    if i == next {
+                        input = [0.5, -0.25];
+                    } else if i < 3 {
+                        input[1 - bad_side] = 0.125;
+                    }
+                    let reference = clean.next(input[0], input[1]);
+                    if i < 3 {
+                        input[bad_side] = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY][i];
+                    }
+                    let actual = mixed.next(input[0], input[1]);
+                    assert_eq!(actual, reference, "{rate} Hz, side {bad_side}, frame {i}");
+                    // The active taps at 2/8, 4/8 and 6/8 all replay the clean impulse.
+                    if repeats.contains(&i) {
+                        assert_eq!(actual, (0.5, -0.25));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
