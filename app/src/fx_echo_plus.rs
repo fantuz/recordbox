@@ -772,7 +772,6 @@ impl FxPlusEcho {
     /// `updateFilterCoef` / `updateCrushCoef` after a piece of `n` frames.
     fn update(&mut self, n: usize) {
         let v3 = self.sh[0].cur;
-        let v4 = self.sh[1].cur;
         let v5 = self.sh[2].cur;
         (self.dry, self.wet) = plus_gains(self.kind, v3);
         let mut first = 0.0f32;
@@ -840,9 +839,6 @@ impl FxPlusEcho {
                     }
                 }
             }
-        }
-        if self.single {
-            self.rmx.mix = v4 as f32 * 0.0039216;
         }
     }
 
@@ -1061,6 +1057,7 @@ mod tests {
             assert_eq!(f.rmx.idle, [true, true, true, false], "{k:?}");
             for _ in 0..512 {
                 f.next(0.25, -0.125);
+                assert_eq!(f.rmx.mix, 1.0);
                 assert_eq!(f.rmx.w, [0.0, 0.0, 0.0, 1.0]);
             }
             // Preserve the original conversion in the opt-in parity path.
@@ -1167,6 +1164,7 @@ mod tests {
         assert!(f.rmx.mix_steps.is_none() && !f.rmx.mix_ramp.on);
         for _ in 0..511 {
             f.next(0.0, 0.0);
+            assert_eq!(f.rmx.mix, expected.cur as f32 * 0.0039216);
             assert_eq!(f.rmx.w, weights);
         }
     }
