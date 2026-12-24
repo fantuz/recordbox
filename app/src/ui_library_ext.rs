@@ -1598,23 +1598,25 @@ pub fn source_list(app: &mut App, ui: &mut Ui, kind: u8, node: &str) {
     let r = ui.max_rect();
     let bar = Rect::from_min_max(pos2(r.min.x, r.min.y + 5.0), pos2(r.max.x, r.min.y + 27.0));
     ui.painter().rect_filled(bar, 0.0, BG2);
-    let Some(lib) = app.ext.sources[k].lib.clone() else {
+    let Some((lib, rows)) = app.ext.sources[k].browser_rows(node) else {
         ui.painter().text(pos2(bar.min.x + 10.5, bar.center().y), Align2::LEFT_CENTER, source_name(kind), FontId::proportional(11.5), WHITE.c());
         return;
     };
-    let rows = lib.tracks_of(node);
     let title = lib.node(node).map(|n| n.name.clone()).unwrap_or_else(|| "All Tracks".into());
     ui.painter().text(pos2(bar.min.x + 10.5, bar.center().y), Align2::LEFT_CENTER, format!("{} › {title} ({} Tracks)", source_name(kind), rows.len()), FontId::proportional(11.5), WHITE.c());
     // Import button on the right.
     let n_sel = app.ext.sources[k].sel.len();
     let ib = Rect::from_min_max(pos2(bar.max.x - 190.0, bar.min.y + 2.0), pos2(bar.max.x - 8.0, bar.max.y - 2.0));
     if !rows.is_empty() && ui.put(ib, egui::Button::new(RichText::new(if n_sel > 0 { format!("Import To Collection ({n_sel})") } else { "Import To Collection".to_string() }).size(11.0))).clicked() {
-        let idx: Vec<usize> = if n_sel > 0 { rows.iter().copied().filter(|i| app.ext.sources[k].sel.contains(i)).collect() } else { rows.clone() };
-        app.source_import_tracks(kind, &idx);
+        if n_sel > 0 {
+            let idx: Vec<_> = rows.iter().copied().filter(|i| app.ext.sources[k].sel.contains(i)).collect();
+            app.source_import_tracks(kind, &idx);
+        } else {
+            app.source_import_tracks(kind, &rows);
+        }
     }
-    let in_col: HashSet<&str> = app.tracks.iter().map(|t| t.path.as_str()).collect();
-    let present: Vec<bool> = rows.iter().map(|i| in_col.contains(lib.tracks[*i].path.as_str())).collect();
-    drop(in_col);
+    // Share the Explorer's revision-aware index. Only query visible rows.
+    let paths = crate::ui_browser::explorer_collection_paths(ui.ctx(), app.track_metadata_revision, &app.tracks);
     let body = Rect::from_min_max(pos2(r.min.x, bar.max.y + 4.0), r.max);
     let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(body));
     bui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -1642,7 +1644,7 @@ pub fn source_list(app: &mut App, ui: &mut Ui, kind: u8, node: &str) {
             // (A selected row keeps rekordbox's fixed blue and white text in Light: `ListViewer::findTextColour`.)
             let _sel_dark = crate::theme::dark_scope(sel);
             ui.painter().rect_filled(rr, 0.0, if sel { ROW_SEL } else if ri % 2 == 0 { BG1 } else { BG2 });
-            let have = present[ri];
+            let have = paths.contains_key(&t.path);
             if have {
                 // "Track imported to the Collection": a tick.
                 let c = pos2(rr.min.x + 15.0, rr.center().y);

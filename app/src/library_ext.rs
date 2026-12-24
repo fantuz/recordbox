@@ -276,6 +276,8 @@ pub struct CellEdit {
 #[derive(Default)]
 pub struct SourceState {
     pub lib: Option<Arc<SourceLib>>,
+    // Keep only the current node's display order for this immutable library.
+    rows: Option<(String, Arc<Vec<usize>>)>,
     pub rx: Option<Receiver<std::result::Result<SourceLib, String>>>,
     pub error: Option<String>,
     /// Expanded folders (node keys).
@@ -285,6 +287,27 @@ pub struct SourceState {
     pub anchor: Option<usize>,
     /// Playlist to fill once the running import has added its files: (playlist, paths in order).
     pub pending_playlist: Vec<(i64, Vec<String>)>,
+}
+
+impl SourceState {
+    fn replace_library(&mut self, lib: Option<SourceLib>) {
+        self.lib = lib.map(Arc::new);
+        self.rows = None;
+        self.sel.clear();
+        self.anchor = None;
+    }
+
+    pub(crate) fn browser_rows(&mut self, node: &str) -> Option<(Arc<SourceLib>, Arc<Vec<usize>>)> {
+        let lib = self.lib.as_ref()?;
+        if let Some((cached, rows)) = &self.rows {
+            if cached == node {
+                return Some((Arc::clone(lib), Arc::clone(rows)));
+            }
+        }
+        let rows = Arc::new(lib.tracks_of(node));
+        self.rows = Some((node.to_owned(), Arc::clone(&rows)));
+        Some((Arc::clone(lib), rows))
+    }
 }
 
 pub const SRC_ITUNES: u8 = 0;
@@ -1477,7 +1500,7 @@ impl App {
         } else {
             let Some(path) = self.prefs.rekordbox_xml_path.clone().filter(|p| !p.trim().is_empty()) else {
                 self.ext.sources[k].error = Some("Choose a rekordbox xml file first.".into());
-                self.ext.sources[k].lib = None;
+                self.ext.sources[k].replace_library(None);
                 return;
             };
             std::thread::spawn(move || {
@@ -1509,11 +1532,11 @@ impl App {
                 s.rx = None;
                 match r {
                     Ok(lib) => {
-                        s.lib = Some(Arc::new(lib));
+                        s.replace_library(Some(lib));
                         s.error = None;
                     }
                     Err(e) => {
-                        s.lib = None;
+                        s.replace_library(None);
                         s.error = Some(e);
                     }
                 }
@@ -2306,6 +2329,33 @@ mod tests {
         assert_eq!(db.history_tracks(second)?, [b]);
         assert_eq!(db.histories()?.len(), 3);
         Ok(())
+    }
+
+    #[test]
+    fn source_rows_are_reused_only_for_the_same_node_and_library() {
+        let library = |order| SourceLib {
+            tracks: vec![crate::itunes::SrcTrack::default(); 3],
+            nodes: vec![SrcNode {
+                tracks: order,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut source = SourceState::default();
+        source.replace_library(Some(library(vec![2, 0, 2])));
+        let (_, all) = source.browser_rows("").unwrap();
+        assert_eq!(all.as_slice(), &[0, 1, 2]);
+        let (_, list) = source.browser_rows("0").unwrap();
+        assert_eq!(list.as_slice(), &[2, 0, 2]);
+        assert!(Arc::ptr_eq(&list, &source.browser_rows("0").unwrap().1));
+
+        source.sel.insert(2);
+        source.anchor = Some(1);
+        source.replace_library(Some(library(vec![1])));
+        assert_eq!(source.browser_rows("0").unwrap().1.as_slice(), &[1]);
+        assert!(source.sel.is_empty() && source.anchor.is_none());
+        source.replace_library(None);
+        assert!(source.browser_rows("0").is_none());
     }
 
     #[test]
