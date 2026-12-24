@@ -1,10 +1,18 @@
 # Built-in controller library
 
-The source manifest lists 108 entries (96 device profiles and 12 templates), separate from the hand-made profiles below.
+The source manifest lists 109 entries (96 device profiles and 13 templates), separate from the hand-made profiles below.
 
 recordbox loads one of these profiles when a controller with a matching MIDI port name connects
 and no AlphaTheta factory mapping or user mapping is available (**MIDI → Controller setup →
 Use a built-in test profile**). MIDI Learn changes are saved on top, as for any mapping.
+
+For a CDJ or DJM, Recordbox checks the connected name first, then known aliases
+for that model. Numbered units keep separate mappings. On Linux, select the primary
+MIDI port. Recordbox recognizes a truncated ALSA suffix on port zero when the full
+model name remains intact. Save a separate mapping for a secondary port.
+
+On OPUS-QUAD, the deck number for Tempo Reset and Reverse lamps must match
+the MIDI channel. A mismatched entry is ignored, including when clearing lamps.
 
 Profiles converted from Mixxx cover buttons, faders, knobs, browsing and the lamps Mixxx drives
 directly. Five profiles also include source-checked jog bindings. Other script-only controls
@@ -43,10 +51,23 @@ See [Pioneer DJM mixers](DJM-MIDI.md) for model-specific software mixer profiles
 
 See [Korg SQ-1](SQ-1-MIDI.md) for the opt-in USB sampler template and setup.
 
-**Templates** are profiles for general-purpose controllers (pad grids, knob boxes,
-keyboards, phone apps). They are never chosen automatically, because their port names
-would also claim devices used for other things: select the controller in the MIDI window
-and choose **Template**. Stop the template to restore the previous map; it is never saved.
+**Templates** require explicit selection. In the MIDI window, select the connection
+and choose **Template**. Stop the template to restore the previous map. The choice
+lasts for this connection and leaves saved MIDI Learn assignments intact.
+
+### Hercules DJControl Inpulse 300 MK2
+
+The MK2 can advertise the same MIDI port as the original Inpulse 300. Recordbox
+keeps the original profile for that name. If the unit says **MK2**, choose
+**DJControl Inpulse 300 MK2 · Mixxx** before playing. On both decks, test
+Auto Loop, 4-Beat Loop and Reloop/Exit. The original map uses the latter two
+buttons for Loop In and Loop Out. Jogs, Vinyl and other script-only controls
+still need MIDI Learn. Physical operation and LED feedback need a hardware test.
+
+This optional template uses the XML from [Mixxx #17757](https://github.com/mixxxdj/mixxx/pull/17757).
+To regenerate it, pass the [pinned XML](https://github.com/mixxxdj/mixxx/blob/d7e9600d97f1e5ee61b5d5ab198662716be63564/res/controllers/Hercules_DJControl_Inpulse_300mk2.midi.xml)
+to the import command below with <code>--inpulse-300-mk2 PATH</code>. Keep the original
+filename and bytes. A normal refresh retains the separate template.
 
 ### Korg nanoKONTROL2 template
 
@@ -199,3 +220,4 @@ hand-made profiles with Mixxx's mappings for the same models
 | DJM-900NXS2 | DJM-900NXS2, Pioneer DJM-900NXS2, Pioneer DJ DJM-900NXS2, DJM-900NXS2 MIDI, DJM-900 NXS2, DJM-900nexus2, Pioneer DJM-900nexus2 | Recordbox, from Pioneer DJM-900NXS2 List of MIDI Messages v1.00 | MIT |
 | DJM-250MK2 | DJM-250MK2, Pioneer DJM-250MK2, Pioneer DJ DJM-250MK2, DJM-250MK2 MIDI, DJM-250 MK2 | Recordbox, from Pioneer DJM-250MK2 List of MIDI Messages v1.00 | MIT |
 | DJM-450 | DJM-450, Pioneer DJM-450, Pioneer DJ DJM-450, DJM-450 MIDI | Recordbox, from Pioneer DJM-450 List of MIDI Messages v1.00 | MIT |
+| DJControl Inpulse 300 MK2 | template (applied by hand) | Mixxx Hercules_DJControl_Inpulse_300mk2.midi.xml by DJ Phatso for Hercules Technical Support | GPL-2.0-or-later |

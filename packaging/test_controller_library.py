@@ -96,10 +96,57 @@ class ControllerLibraryTests(unittest.TestCase):
         converted = [p for p in self.manifest if p.get("origin") == "mixxx"]
         pin = "9021282efb1b125dc7a34a4abea3dd0a08b1bdcc"
         self.assertEqual(notice, render_notice(pin, converted))
-        self.assertEqual(notice.count(f"https://github.com/mixxxdj/mixxx/blob/{pin}/res/controllers/"), len(converted))
+        from mixxx_import import MK2_MODEL, MK2_REVISION
+        for profile in converted:
+            expected = MK2_REVISION if profile["model"] == MK2_MODEL else pin
+            self.assertEqual(profile.get("source_revision", pin), expected)
+            row = next(line for line in notice.splitlines() if line.startswith(f"| {profile['model']} |"))
+            self.assertIn(f"https://github.com/mixxxdj/mixxx/blob/{expected}/res/controllers/", row)
         listed = {p["file"] for p in self.manifest}
         for csv in mixxx.glob("*.csv"):
             self.assertIn(f"mixxx/{csv.name}", listed, f"{csv.name} is not in library.json")
+
+    def test_inpulse_300_mk2_is_separate_and_rejects_an_unverified_source(self):
+        import tempfile
+        sys.path.insert(0, str(ROOT / "tools/controllers"))
+        from mixxx_import import MK2_MODEL, MK2_XML, MK2_REVISION, mk2_template
+        profiles = {p["model"]: p for p in self.manifest}
+        original = profiles["DJControl Inpulse 300"]
+        self.assertIn("DJControl Inpulse 300", original["labels"])
+        self.assertIn("MK2", original["tip"])
+        mk2 = profiles[MK2_MODEL]
+        self.assertEqual(mk2["labels"], [])
+        self.assertTrue(mk2["template"])
+        self.assertIn(MK2_REVISION, (PROFILES / mk2["file"]).read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / MK2_XML
+            source.write_bytes(b"<MixxxMIDIPreset/>")
+            with self.assertRaisesRegex(ValueError, "Expected the original"):
+                mk2_template(source)
+
+    def test_base_refresh_keeps_the_separately_pinned_template(self):
+        import tempfile
+        from unittest.mock import patch
+        sys.path.insert(0, str(ROOT / "tools/controllers"))
+        import mixxx_import as importer
+
+        entry = next(p for p in self.manifest if p["model"] == importer.MK2_MODEL)
+        data = (PROFILES / entry["file"]).read_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "mixxx"
+            out.mkdir()
+            path = root / entry["file"]
+            path.write_bytes(data)
+            manifest = root / "library.json"
+            manifest.write_text(json.dumps({"profiles": [entry]}), encoding="utf-8")
+            with patch.multiple(importer, MANIFEST=manifest, OUT=out), \
+                    patch.object(importer, "write_notices") as notices, \
+                    patch.object(sys, "argv", ["mixxx_import.py", tmp, "--commit", "new-base"]):
+                importer.main()
+            self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(json.loads(manifest.read_text(encoding="utf-8"))["profiles"], [entry])
+            notices.assert_called_once_with(root, "new-base", [entry])
 
     def test_generated_table_is_current(self):
         before = (PROFILES / "library.rs").read_text(encoding="utf-8")

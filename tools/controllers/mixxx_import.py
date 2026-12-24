@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -27,6 +28,15 @@ ROOT = Path(__file__).resolve().parents[2]
 PROFILES = ROOT / "app/src/midi/profiles"
 OUT = PROFILES / "mixxx"
 MANIFEST = PROFILES / "library.json"
+
+# See mixxxdj/mixxx#17757. The original and MK2 can advertise the same
+# primary input. Only the user can tell us which loop layout to use.
+MK2_XML = "Hercules_DJControl_Inpulse_300mk2.midi.xml"
+MK2_MODEL = "DJControl Inpulse 300 MK2"
+MK2_REVISION = "d7e9600d97f1e5ee61b5d5ab198662716be63564"
+MK2_SHA256 = "ac62b5388bfb85a1b4f0bee55f54dbd52dbb2e0b813f2c776d22f39a488e5643"
+INPULSE_TIP = ("This map uses the original Inpulse 300 loop buttons. The MK2 can show the same port name. "
+               "For that layout, select the DJControl Inpulse 300 MK2 template. Use MIDI Learn for jogs.")
 
 # Deck controls: Mixxx key -> (recordbox function, label, kind). Kinds: B = button, P = pad,
 # K = continuous knob or fader.
@@ -253,7 +263,7 @@ def convert(path: Path, commit: str, handmade: bool = False) -> dict | None:
     authors = text(info, "author") if info is not None else ""
     if not name or HANDMADE.search(name) and not handmade:
         return None
-    template = GENERIC.search(name) is not None
+    template = path.name == MK2_XML or GENERIC.search(name) is not None
     rows: dict[str, Row] = {}
     skipped: dict[str, int] = {}
     inferred_count = [0]
@@ -344,6 +354,8 @@ def convert(path: Path, commit: str, handmade: bool = False) -> dict | None:
             model = model[len(vendor) + 1:].strip()
             break
     model = re.sub(r"\s*\((?:Linux|OS X|Windows|macOS)\)", "", model.replace("_", " ")).strip()
+    if path.name == MK2_XML:
+        model = MK2_MODEL
     kinds = {"B": "Button", "P": "Pad", "K": "KnobSlider", "H": "KnobSliderHiRes", "R": "Rotary",
              "J": "JogRotate", "T": "JogTouch"}
     lines = [f"@file,1,{model}",
@@ -370,6 +382,22 @@ def convert(path: Path, commit: str, handmade: bool = False) -> dict | None:
             "template": template, "jog": "JogScratch" in rows}
 
 
+def mk2_template(path: Path) -> tuple[dict, bytes]:
+    """Convert only the pinned XML. No scripts or device connections are needed."""
+    if path.name != MK2_XML or hashlib.sha256(path.read_bytes()).hexdigest() != MK2_SHA256:
+        raise ValueError(f"Expected the original {MK2_XML} from Mixxx {MK2_REVISION}")
+    result = convert(path, MK2_REVISION)
+    if not result or not result["template"]:
+        raise ValueError("Expected the manually selected Inpulse 300 MK2 template")
+    return {
+        "model": MK2_MODEL, "labels": [], "template": True, "file": f"mixxx/{MK2_MODEL}.csv",
+        "origin": "mixxx", "licence": "GPL-2.0-or-later", "source_revision": MK2_REVISION,
+        "source": f"Mixxx {MK2_XML} by {result['authors']}",
+        "tip": ("Select the MK2 layout for this connection. Test Auto Loop, 4-Beat Loop and "
+                "Reloop/Exit on both decks. Use MIDI Learn for jogs and script-only controls."),
+    }, result["csv"].encode("utf-8")
+
+
 def write_notices(mixxx: Path, commit: str, converted: list[dict]) -> None:
     """The GPL text (version 2, from Mixxx's own LICENSE file) and one attribution line per
     converted profile. build_archive.py ships both in every package."""
@@ -392,17 +420,18 @@ def render_notice(commit: str, converted: list[dict]) -> str:
              f"See the pinned upstream [LICENSE]({base}/LICENSE) and [COPYING]({base}/COPYING).",
              "Mixxx's LICENSE offers GNU GPL version 2 or (at your option) any later version.",
              "The converted profiles retain that licence. See the accompanying GPL-2.0.txt.",
-             "Recordbox embeds the converted profiles in the executable. The MIT notice for",
+             "Recordbox distributes the converted profiles as separate CSV files. The MIT notice for",
              "Recordbox application source does not replace the licence of these mappings.",
              "[Distribution notes and open review](https://github.com/fantuz/recordbox/blob/main/docs/LICENSING-AND-CREDITS.md).", "",
-             f"Source revision: `{commit}`. Conversion: [mixxx_import.py](https://github.com/fantuz/recordbox/blob/main/tools/controllers/mixxx_import.py).",
+             f"Default source revision: `{commit}`. Conversion: [mixxx_import.py](https://github.com/fantuz/recordbox/blob/main/tools/controllers/mixxx_import.py).",
              "Author credits below come from the upstream mapping metadata; collective credit is used when it names no author.", "",
              "| Profile | Mixxx mapping (pinned source) | Authors |", "| --- | --- | --- |"]
     for p in converted:
         source = p["source"].removeprefix("Mixxx ")
         file, _, authors = source.partition(" by ")
         shown = authors.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("|", r"\|")
-        lines.append(f"| {p['model']} | [{file}]({base}/res/controllers/{quote(file, safe='')}) | {shown} |")
+        revision = p.get("source_revision", commit)
+        lines.append(f"| {p['model']} | [{file}](https://github.com/mixxxdj/mixxx/blob/{revision}/res/controllers/{quote(file, safe='')}) | {shown} |")
     return "\n".join(lines) + "\n"
 
 
@@ -425,15 +454,26 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("mixxx", type=Path, help="A Mixxx source checkout")
     parser.add_argument("--commit", required=True, help="The Mixxx commit the files come from")
+    parser.add_argument("--inpulse-300-mk2", type=Path, help="Regenerate the separately pinned Mixxx #17757 template from this XML")
     args = parser.parse_args()
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8")) if MANIFEST.is_file() else {"profiles": []}
+    # Refreshing the base checkout must preserve the independently sourced template.
+    extras = [p for p in manifest["profiles"] if p.get("source_revision") == MK2_REVISION]
+    if args.inpulse_300_mk2:
+        entry, data = mk2_template(args.inpulse_300_mk2)
+        extras = [entry]
     OUT.mkdir(parents=True, exist_ok=True)
     for old in OUT.glob("*.csv"):
-        old.unlink()
-    manifest = json.loads(MANIFEST.read_text(encoding="utf-8")) if MANIFEST.is_file() else {"profiles": []}
+        if old.name != f"{MK2_MODEL}.csv":
+            old.unlink()
+    if args.inpulse_300_mk2:
+        (OUT / f"{MK2_MODEL}.csv").write_bytes(data)
     kept = [p for p in manifest["profiles"] if p.get("origin") != "mixxx"]
-    taken = {p["model"].lower() for p in kept}
+    taken = {p["model"].lower() for p in kept + extras}
     converted = []
     for path in sorted((args.mixxx / "res/controllers").glob("*.midi.xml")):
+        if path.name == MK2_XML:
+            continue
         result = convert(path, args.commit)
         if not result or result["model"].lower() in taken:
             continue
@@ -446,6 +486,8 @@ def main() -> int:
                  "tip": f"Connect the {result['name']} by USB. Converted from Mixxx: buttons, faders and lamps are mapped; "
                         + ("jog and platter touch are mapped; not all Shift/mode layers are included."
                            if result["jog"] else "jog wheels and controls Mixxx drives by script need MIDI Learn.")}
+        if result["model"] == "DJControl Inpulse 300":
+            entry["tip"] = INPULSE_TIP
         if result["model"] in NUMARK_TIPS:
             entry["tip"] = NUMARK_TIPS[result["model"]]
         if result["model"].startswith("DDJ-"):
@@ -459,6 +501,7 @@ def main() -> int:
                              "by script need MIDI Learn.")
         converted.append(entry)
         print(f"{result['model']}: {result['rows']} functions, {result['script']} script bindings not converted")
+    converted.extend(extras)
     write_notices(args.mixxx, args.commit, converted)
     manifest["profiles"] = kept + converted
     MANIFEST.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
