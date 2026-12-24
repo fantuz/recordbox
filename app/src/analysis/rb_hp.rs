@@ -920,6 +920,57 @@ mod reference_benchmark {
         }
     }
 
+    // Compare on the stored clock as well as by index. A missing beat and
+    // a spurious one can cancel in the list length and misalign every row
+    // between them. This diagnostic must never relax the exact acceptance test.
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct ClockCounts {
+        matched: usize,
+        missing: usize,
+        extra: usize,
+        bars: usize,
+        tempos: usize,
+    }
+
+    fn stored_tick(seconds: f64, tick_us: i64) -> Option<i64> {
+        // NaN casts to zero, as does a negative sub-millisecond value after
+        // integer division. Neither can match a reference at zero.
+        let us = (seconds * 1e6).round();
+        if !seconds.is_finite() || seconds < 0.0 || us >= i64::MAX as f64 {
+            return None;
+        }
+        Some(us as i64 / tick_us)
+    }
+
+    fn ordered_counts(expected: &[Row], beats: &[Beat], tick_us: i64, tolerance_us: i64) -> Option<ClockCounts> {
+        let mut counts = ClockCounts::default();
+        let tolerance = tolerance_us / tick_us;
+        let mut cursor = 0;
+        let mut last = None;
+        for beat in beats {
+            let actual = stored_tick(beat.time, tick_us)?;
+            if last.is_some_and(|prev| actual < prev) {
+                return None;
+            }
+            last = Some(actual);
+            while cursor < expected.len() && expected[cursor].2 < actual - tolerance {
+                cursor += 1;
+            }
+            let Some(&(bar, bpm, time)) = expected.get(cursor) else {
+                continue;
+            };
+            if actual.abs_diff(time) <= tolerance as u64 {
+                counts.matched += 1;
+                counts.bars += usize::from(beat.beat != bar);
+                counts.tempos += usize::from((beat.bpm * 100.).round() as i32 != bpm);
+                cursor += 1;
+            }
+        }
+        counts.extra = beats.len() - counts.matched;
+        counts.missing = expected.len() - counts.matched;
+        Some(counts)
+    }
+
     /// Compare the playable output, after the model's sample positions
     /// have been converted using the analysis rate in grid_from_list.
     /// The same index must agree even when an adjacent beat would be closer.
@@ -933,14 +984,11 @@ mod reference_benchmark {
             errors.indices += usize::from(b.index != i);
             errors.bars += usize::from(b.beat != bar);
             errors.tempos += usize::from((b.bpm * 100.0).round() as i32 != bpm);
-            // NaN casts to zero, as does a sub-millisecond negative offset
-            // after integer division. Neither can match a reference at zero.
-            let us = (b.time * 1e6).round();
-            if !b.time.is_finite() || b.time < 0.0 || us >= i64::MAX as f64 {
+            let Some(actual) = stored_tick(b.time, tick_us) else {
                 errors.invalid_times += 1;
                 continue;
-            }
-            let error = (us as i64 / tick_us - time).saturating_mul(tick_us);
+            };
+            let error = (actual - time).saturating_mul(tick_us);
             errors.times += usize::from(error != 0);
             if i == 0 {
                 errors.first_us = error;
@@ -973,6 +1021,31 @@ mod reference_benchmark {
         });
         assert_eq!(compare(&rows, &beats[..3], 1000).missing, 1);
         assert_eq!(compare(&rows[..3], &beats, 1000).extra, 1);
+    }
+
+    #[test]
+    fn issue_222_an_extra_marker_does_not_cancel_a_miss_or_realign_the_exact_comparison() {
+        // Skip the 500 ms marker and insert a subdivision after 1 s. The
+        // marker 5,020 us late is within 5 ms only on the millisecond clock.
+        let input = [(0, 1, 12000), (48_241, 3, 12000), (60_000, 3, 12000), (72_000, 4, 12000)];
+        let mut beats = super::grid_from_list(&input, 48_000, 76_800).beats(1.6);
+        for tick in [1, 1000] {
+            let rows: Vec<Row> = (0..4).map(|i| (i as u8 + 1, 12000, i * 500_000 / tick)).collect();
+            let exact = compare(&rows, &beats, tick);
+            assert_eq!((exact.missing, exact.extra, exact.times), (0, 0, 2));
+            assert!(!summarize(1, &[(exact, 0., 0.)]).complete_match());
+            let result = ordered_counts(&rows, &beats, tick, 50_000).unwrap();
+            assert_eq!(result, ClockCounts { matched: 3, missing: 1, extra: 1, bars: 0, tempos: 0 });
+            let narrow = ordered_counts(&rows, &beats, tick, 5000).unwrap();
+            assert_eq!(narrow.matched, if tick == 1 { 2 } else { 3 });
+        }
+        let rows = [(1, 12000, 0), (2, 12000, 500), (3, 12000, 1000), (4, 12000, 1500)];
+        beats[1].beat = 2;
+        beats[1].bpm += 0.01;
+        let result = ordered_counts(&rows, &beats, 1000, 50_000).unwrap();
+        assert_eq!((result.bars, result.tempos), (1, 1));
+        beats[1].time = f64::NAN;
+        assert!(ordered_counts(&rows, &beats, 1000, 50_000).is_none());
     }
 
     #[test]
@@ -1191,10 +1264,14 @@ mod reference_benchmark {
                         let high = start.elapsed().as_secs_f64();
                         let beats = out.grid.beats(dec.duration());
                         let errors = compare(&expected, &beats, tick_us);
+                        let within_5ms = ordered_counts(&expected, &beats, tick_us, 5000);
+                        let within_50ms = ordered_counts(&expected, &beats, tick_us, 50_000);
                         let analysis_rate = super::super::rb_beat1::analysis_rate(dec.sr);
                         let drift = errors.drift_us().map_or_else(|| "n/a".to_owned(), |v| v.to_string());
                         eprintln!("row {} source={} analysis={analysis_rate} skip_frames={skip} lead_frames={lead} \
-                            expected={} actual={} {errors:?} drift_us={drift}", i + 1, dec.sr, expected.len(), beats.len());
+                            expected={} actual={} {errors:?} drift_us={drift} \
+                            within_5ms={within_5ms:?} within_50ms={within_50ms:?}",
+                            i + 1, dec.sr, expected.len(), beats.len());
                         results.lock().unwrap().push((errors, standard, high));
                     }
                 });

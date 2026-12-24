@@ -295,22 +295,30 @@ pub struct ListBeat {
 
 /// `madmom::get_beat_list(beats, n_samples, sr, 4)`.
 pub fn get_beat_list(beats: &[(f32, i32)], n_samples: i64, sr: i32, beats_per_bar: i32) -> Vec<ListBeat> {
-    if sr <= 0 || beats_per_bar <= 0 {
+    use super::focus2::MAX_BEATS;
+
+    if sr <= 0 || beats_per_bar <= 0 || !(1..=i64::from(i32::MAX)).contains(&n_samples) {
         return Vec::new();
     }
-    let mut v: Vec<(f32, i32)> = beats.to_vec();
+    // A positive step alone is insufficient. Neighbouring detections at a
+    // window seam can imply many more beats than focus can accept. Enforce
+    // its existing budget while building the list, never return a partial grid.
+    let mut v = Vec::with_capacity(beats.len().min(MAX_BEATS));
     // Overlapping windows can detect an onset twice, including at either
     // end of the track. Keep the first hit on the millisecond clock used
     // below, within the signed sample positions accepted by analyzeFocus.
     let mut last_ms = -1;
-    v.retain(|&(time, _)| {
+    for &(time, bar) in beats {
         let ms = (time * 1000.0).round() as i64;
         if !time.is_finite() || time < 0.0 || ms <= last_ms || ms > i64::from(i32::MAX) * 1000 / i64::from(sr) {
-            return false;
+            continue;
+        }
+        if v.len() == MAX_BEATS {
+            return Vec::new();
         }
         last_ms = ms;
-        true
-    });
+        v.push((time, bar));
+    }
     if v.len() >= 2 {
         let d = v[0].0 - v[1].0;
         let mut t = v[0].0 + d;
@@ -323,6 +331,9 @@ pub fn get_beat_list(beats: &[(f32, i32)], n_samples: i64, sr: i32, beats_per_ba
             let ms = (t * 1000.0).round() as i64;
             if ms >= previous_ms {
                 break;
+            }
+            if prefix.len() == MAX_BEATS - v.len() {
+                return Vec::new();
             }
             num = if num >= 2 { num - 1 } else { beats_per_bar };
             prefix.push((t, num));
@@ -357,16 +368,19 @@ pub fn get_beat_list(beats: &[(f32, i32)], n_samples: i64, sr: i32, beats_per_ba
         let mut index = lastb.index + 1;
         let mut num = lastb.num_bar;
         while step > 0 && p < n_samples {
+            if out.len() == MAX_BEATS {
+                return Vec::new();
+            }
+            num = num % beats_per_bar + 1;
             out.push(ListBeat {
                 index,
                 bpm: lastb.bpm,
                 pos: p,
                 // Extrapolated beats use the same millisecond clock as detections.
                 msec: (p * 1000 + i64::from(sr) / 2) / i64::from(sr),
-                num_bar: num % beats_per_bar + 1,
+                num_bar: num,
             });
             index += 1;
-            num += 1;
             p += step;
         }
     }
@@ -442,6 +456,28 @@ mod tests {
         }
         // Distinct milliseconds can still map to the same sample at a low rate.
         assert_eq!(get_beat_list(&[(0.0, 1), (0.001, 2)], 10, 100, 4).len(), 2);
+    }
+
+    #[test]
+    fn issue_234_dense_windows_respect_the_focus_budget_at_both_ends() {
+        use super::super::focus2::MAX_BEATS;
+
+        // One 10 ms interval mistaken for a whole beat at either seam.
+        let end = MAX_BEATS as i64 * 10;
+        let tail = [(0.0, 1), (0.010, 2)];
+        let exact = get_beat_list(&tail, end, 1000, 4);
+        assert_eq!(exact.len(), MAX_BEATS);
+        assert_eq!(exact.last().unwrap().pos, end - 10);
+        assert!(get_beat_list(&tail, end + 1, 1000, 4).is_empty());
+        assert!(get_beat_list(&[(160.0, 1), (160.01, 2)], 160_020, 1000, 4).is_empty());
+
+        // Count unique detections before enforcing the limit. Do not return
+        // the first MAX_BEATS when the next hit exceeds the budget.
+        let mut dense: Vec<_> = (0..MAX_BEATS).map(|i| (i as f32 / 100., 1)).collect();
+        dense.push(*dense.last().unwrap());
+        assert_eq!(get_beat_list(&dense, end, 1000, 4).len(), MAX_BEATS);
+        dense.push((MAX_BEATS as f32 / 100., 2));
+        assert!(get_beat_list(&dense, end + 1, 1000, 4).is_empty());
     }
 
     #[test]

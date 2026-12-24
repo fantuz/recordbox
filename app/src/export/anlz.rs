@@ -156,15 +156,32 @@ fn pqtz(beats: &[Beat]) -> Vec<u8> {
     section(b"PQTZ", &h, &body)
 }
 
-/// The (beat number, tempo × 100, milliseconds) entries of a PQTZ section.
-pub fn pqtz_entries(sec: &[u8]) -> Vec<(u16, u16, u32)> {
-    if sec.len() < 24 || &sec[..4] != b"PQTZ" {
-        return vec![];
+/// Keep the stored records separate from the signed playback offset. The
+/// declared row count must describe the entire payload, including its last row.
+fn pqtz_records(sec: &[u8]) -> Option<&[u8]> {
+    let records = sec.get(24..)?;
+    let size = u32::from_be_bytes(sec[8..12].try_into().ok()?) as usize;
+    let count = u32::from_be_bytes(sec[20..24].try_into().ok()?) as usize;
+    if &sec[..4] != b"PQTZ" || sec[4..8] != 24u32.to_be_bytes()
+        || size != sec.len() || count.checked_mul(8)? != records.len()
+    {
+        return None;
     }
-    let n = u32::from_be_bytes(sec[20..24].try_into().unwrap()) as usize;
-    (0..n)
-        .filter_map(|i| sec.get(24 + 8 * i..32 + 8 * i))
-        .map(|e| (u16::from_be_bytes([e[0], e[1]]), u16::from_be_bytes([e[2], e[3]]), u32::from_be_bytes([e[4], e[5], e[6], e[7]])))
+    Some(records)
+}
+
+/// The (beat number, tempo × 100, raw milliseconds) entries of a PQTZ section.
+pub fn pqtz_entries(sec: &[u8]) -> Vec<(u16, u16, u32)> {
+    pqtz_records(sec)
+        .unwrap_or_default()
+        .chunks_exact(8)
+        .map(|e| {
+            (
+                u16::from_be_bytes([e[0], e[1]]),
+                u16::from_be_bytes([e[2], e[3]]),
+                u32::from_be_bytes([e[4], e[5], e[6], e[7]]),
+            )
+        })
         .collect()
 }
 
@@ -218,11 +235,13 @@ pub fn pqt2(entries: &[(u16, u16, u32)], fractions: &[u16]) -> Vec<u8> {
 /// Check the mirror against a validated PQTZ, before applying its signed header
 /// shift. The origin is independent of the checksum, even in an empty mirror.
 pub(crate) fn pqt2_matches(raw: &[u8], mirror: &[u8]) -> bool {
-    if raw.len() < 24 || mirror.len() < 56 || &mirror[..4] != b"PQT2" {
+    let Some(records) = pqtz_records(raw) else {
+        return false;
+    };
+    if mirror.len() < 56 || &mirror[..4] != b"PQT2" {
         return false;
     }
     let field = |at: usize| u32::from_be_bytes(mirror[at..at + 4].try_into().unwrap());
-    let records = &raw[24..];
     let count = records.len() / 8;
     if field(4) != 56 || field(8) as usize != mirror.len()
         || field(12) != 0 || !matches!(field(16), FRACTIONAL_PQT2 | DESKTOP_PQT2)
@@ -879,7 +898,12 @@ pub fn build_with(usb_path: &str, beats: &[Beat], wave: &Waveform, cues: &[Cue],
     let mut ext = vec![ppth(usb_path), or("PWV3", &|| pwv3(&frames)), pcob(true, &[]), pcob(false, &[]), pco2(true, &hot, beats), pco2(false, &mem, beats)];
     // Extended grid: rekordbox's own while its grid still applies, else derived from the beat
     // grid section this file set carries (always written for a track with beats).
-    match take_grid("PQT2").filter(|s| pqt2_matches(&dat[2], s)) {
+    let mirror = take_grid("PQT2");
+    // The mirror and native phrases share the same EXT source. If its timing
+    // disagrees with the DAT, regenerating the mirror cannot repair the phrase
+    // indices. A legacy EXT without a mirror may still supply native phrases.
+    let ext_matches = mirror.as_deref().is_none_or(|s| pqt2_matches(&dat[2], s));
+    match mirror.filter(|_| ext_matches) {
         Some(s) => ext.push(s),
         None => {
             let entries = pqtz_entries(&dat[2]);
@@ -897,7 +921,8 @@ pub fn build_with(usb_path: &str, beats: &[Beat], wave: &Waveform, cues: &[Cue],
     // Phrases: rekordbox's own when its grid still applies, else Recordbox's. Written with the
     // XOR mask rekordbox 6+ applies to exported files.
     let valid_pssi = |bytes: &Vec<u8>| crate::phrase::supported_section(bytes);
-    if let Some(mut s) = take_grid("PSSI").filter(valid_pssi).or_else(|| ov.and_then(|o| o.pssi.clone()).filter(valid_pssi)) {
+    let native_pssi = if ext_matches { take_grid("PSSI").filter(valid_pssi) } else { None };
+    if let Some(mut s) = native_pssi.or_else(|| ov.and_then(|o| o.pssi.clone()).filter(valid_pssi)) {
         if !crate::phrase::is_masked(&s) {
             crate::phrase::mask_section(&mut s);
         }
@@ -1051,6 +1076,39 @@ mod tests {
     }
 
     #[test]
+    fn raw_timing_requires_a_complete_dat_section_before_mirror_validation() {
+        let mut raw = pqtz(&crate::model::BeatGrid::constant(0.1, 120., 1).beats(1.2));
+        let entries = pqtz_entries(&raw);
+        assert_eq!(entries.len(), 3);
+        let fractions = pqt2(&entries, &[1, 42, 999]);
+        let mut cleared = pqt2(&[], &[]);
+        cleared[48..52].copy_from_slice(&3u32.to_be_bytes());
+        // Raw validation must not apply a shift or discard a preroll record.
+        for shift in [-166_i16, 0, 414] {
+            raw[18..20].copy_from_slice(&shift.to_be_bytes());
+            assert_eq!(pqtz_entries(&raw), entries);
+            assert!(pqt2_matches(&raw, &fractions));
+            assert!(pqt2_matches(&raw, &cleared));
+        }
+
+        let invalid = |bytes: &[u8]| {
+            assert!(pqtz_entries(bytes).is_empty());
+            assert!(!pqt2_matches(bytes, &fractions));
+            assert!(!pqt2_matches(bytes, &cleared));
+        };
+        for at in [0, 7, 11, 23] {
+            let mut wrong = raw.clone();
+            wrong[at] ^= 1;
+            invalid(&wrong);
+        }
+        invalid(&raw[..raw.len() - 1]);
+        raw.push(0);
+        let len = raw.len() as u32;
+        raw[8..12].copy_from_slice(&len.to_be_bytes());
+        invalid(&raw);
+    }
+
+    #[test]
     fn export_preserves_valid_origins_and_rejects_stale_or_malformed_mirrors() {
         let beats = crate::model::BeatGrid::constant(0.1, 120., 1).beats(2.2);
         let raw = pqtz(&beats);
@@ -1087,6 +1145,52 @@ mod tests {
             assert_eq!(export(&cleared), cleared);
             cleared[48..52].copy_from_slice(&6u32.to_be_bytes());
             assert_eq!(export(&cleared), replacement);
+        }
+    }
+
+    #[test]
+    fn stale_or_out_of_range_mirrors_cannot_license_native_phrases() {
+        let beats = crate::model::BeatGrid::constant(0.1, 120., 1).beats(2.2);
+        let raw = pqtz(&beats);
+        let mut mirror = pqt2(&pqtz_entries(&raw), &[917; 5]);
+        mirror[48..52].copy_from_slice(&5u32.to_be_bytes());
+        let phrase = |beat| {
+            let mut bytes = crate::phrase::pssi(&crate::phrase::Structure {
+                mood: 2,
+                phrases: vec![crate::phrase::Phrase { beat, kind: 2 }],
+                end_beat: 5,
+                rb: None,
+            });
+            crate::phrase::mask_section(&mut bytes);
+            bytes
+        };
+        let native = phrase(1);
+        let local = phrase(2);
+        let mut ov = Overrides {
+            grid_same: true,
+            pssi: None,
+            sections: [("PQTZ".into(), raw), ("PSSI".into(), native.clone())].into(),
+            device: Default::default(),
+            pvdi: None,
+        };
+        let exported = |ov: &Overrides| {
+            let files = build_with("/a.wav", &beats, &Waveform::default(), &[], 0, 44100, Some(ov));
+            section_list(&files.ext)
+                .into_iter()
+                .find(|(tag, _)| tag == "PSSI")
+                .map(|(_, bytes)| bytes)
+        };
+        assert_eq!(exported(&ov).as_ref(), Some(&native), "legacy EXT");
+        ov.sections.insert("PQT2".into(), mirror.clone());
+        assert_eq!(exported(&ov).as_ref(), Some(&native), "valid explicit origin");
+        for field in [47, 51] {
+            let mut invalid = mirror.clone();
+            invalid[field] ^= 2; // stale checksum or origin beyond the five rows
+            ov.sections.insert("PQT2".into(), invalid);
+            assert!(exported(&ov).is_none());
+            ov.pssi = Some(local.clone());
+            assert_eq!(exported(&ov).as_ref(), Some(&local));
+            ov.pssi = None;
         }
     }
 
