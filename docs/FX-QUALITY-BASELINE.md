@@ -72,3 +72,41 @@ rest of the rack and the audio driver.
 | ROLL | 16.06 (15.03–17.91) | 10.27 (8.85–16.01) |
 | REV ROLL | 14.74 (14.51–20.37) | 8.52 (8.13–12.02) |
 | SLIP ROLL | 12.24 (11.95–16.24) | 5.39 (4.71–9.13) |
+
+### HELIX at higher speeds
+
+The default live read widens the linear interpolation triangle with speed.
+It averages up to 32 frames within the playing loop, including across its
+seam. The width stops growing at 16× to bound work in the audio callback.
+Faster changes can still alias. Recorded timing, gain and the transition
+into the next loop follow the original core.
+
+Run `cargo test --locked --manifest-path app/Cargo.toml --bin recordbox helix_ -- --test-threads=1 --nocapture`.
+The tone test measures 256 frames of steady recapture, away from the seam.
+The left input would play at three quarters of the sample rate, folding
+back to one quarter. The right plays at one sixteenth. The test requires
+at least 15 dB less foldback and under 0.15 dB of change on the lower tone.
+These limits describe those tones only. Frequencies nearer the cutoff
+can lose more treble. A separate test checks the live and reference routes.
+
+Local Windows x64 results with Rust 1.100.0 MSVC at optimization level 3
+matched across 44.1, 48, 96 and 192 kHz to the precision shown.
+
+| Speed | Foldback change vs parity | Lower tone change |
+|---|---:|---:|
+| 2× | −16.69 dB | −0.08 dB |
+| 2.5× | −18.26 dB | −0.09 dB |
+| 4× | −19.89 dB | −0.10 dB |
+| 8× | −20.66 dB | −0.11 dB |
+| 16× | −20.85 dB | −0.11 dB |
+
+An isolated comparison with the core at `95b3cd2a` covered 196,608 stereo
+frames per case. All 160 parity renders matched bit for bit, using the four
+rates and five block sizes above, with 0.5×, 1×, 1.125× and the five faster
+ratios in the table. The improved reads also matched at 0.5× and 1×.
+
+The extra reads cost CPU. At 48 kHz with 256-frame blocks, recording a
+160 ms loop and holding it at 16× cost a median 112 ns per frame in the
+live core (102–163) and 41 ns in parity (34–51). At 2× the figures were
+58 ns (48–72) and 50 ns (38–56). These are nine alternating pairs after
+one warm-up pair. No audio device or external recording was involved.

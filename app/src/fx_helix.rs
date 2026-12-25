@@ -19,6 +19,8 @@
 //!   is recorded again.
 //!
 //! The two loops are the two halves of the caller's delay line.
+//! Live reads above normal speed use a wider, weighted sample window unless
+//! rekordbox parity is enabled. Loop lengths and speed steps stay the same.
 
 use crate::fx::lazy_stereo::StereoLine;
 use crate::fx_lfo::Sf;
@@ -53,6 +55,7 @@ pub struct HelixCore {
     keep: Sf,
     inp: Sf,
     gate: Sf,
+    anti_alias: Sf,
     keep_v: f32,
     v: f32,
 }
@@ -67,7 +70,7 @@ fn next_index(index: usize, len: usize) -> usize {
 
 impl HelixCore {
     pub fn new(rate: f32) -> HelixCore {
-        let mut h = HelixCore { rate, state: 0, last_ms: 10.0, a_ms: 10.0, a_len: 1, a_written: 0, b_ms: 10.0, b_len: 1, b_written: 0, a_half: 0, a_r: 0.0, splice: Default::default(), splice_next: false, a_w: 0, b_w: 0, speed: 1.0, mult: 1.0, mult_set: false, step: 16, step_left: 0, keep: Sf::new(rate), inp: Sf::new(rate), gate: crate::fx_rev::new_gate(rate), keep_v: 0.0, v: 0.5 };
+        let mut h = HelixCore { rate, state: 0, last_ms: 10.0, a_ms: 10.0, a_len: 1, a_written: 0, b_ms: 10.0, b_len: 1, b_written: 0, a_half: 0, a_r: 0.0, splice: Default::default(), splice_next: false, a_w: 0, b_w: 0, speed: 1.0, mult: 1.0, mult_set: false, step: 16, step_left: 0, keep: Sf::new(rate), inp: Sf::new(rate), gate: crate::fx_rev::new_gate(rate), anti_alias: Sf::new(rate), keep_v: 0.0, v: 0.5 };
         h.set_rate(rate);
         h
     }
@@ -82,11 +85,22 @@ impl HelixCore {
         self.keep.reset(0.0);
         self.inp.reset(1.0);
         self.gate = crate::fx_rev::new_gate(rate);
+        self.anti_alias.set_rate(rate);
         self.state = 0;
     }
 
     pub fn rate(&self) -> f32 {
         self.rate
+    }
+
+    /// Fade a preference change only while the two reads can differ.
+    pub(crate) fn set_anti_alias(&mut self, enabled: bool) {
+        let target = if enabled { 1.0 } else { 0.0 };
+        if matches!(self.state, 3 | 4) && self.speed > 1.0 {
+            self.anti_alias.set_target(target);
+        } else {
+            self.anti_alias.reset(target);
+        }
     }
 
     /// Frames for a TIME (`(ms x 0.001) x trunc(fs)`, rounded), within a half of the line.
@@ -171,6 +185,43 @@ impl HelixCore {
         [a[0] - t * a[0] + b[0] * t, a[1] - t * a[1] + b[1] * t]
     }
 
+    /// Widen the linear interpolation triangle in proportion to the number
+    /// of input frames traversed per output frame. Wrap both sides inside A,
+    /// including while B is being written. One TIME sweep covers up to 16x.
+    #[inline]
+    fn read_loop(&mut self, line: &StereoLine<'_>, half: usize) -> [f32; 2] {
+        let mix = self.anti_alias.take();
+        if mix == 0.0 || self.speed <= 1.0 {
+            return self.read_lerp(line, half);
+        }
+        let width = self.speed.min(16.0);
+        let base = self.a_half * half;
+        let mut left = (self.a_r as usize).min(self.a_len - 1);
+        let mut right = next_index(left, self.a_len);
+        let frac = (self.a_r - left as f64) as f32;
+        let mut sum = [0.0; 2];
+        let mut weight = 0.0;
+        for n in 0..width.ceil() as usize {
+            let remaining = width - n as f32;
+            let a = (remaining - frac).max(0.0);
+            let b = (remaining - (1.0 - frac)).max(0.0);
+            let x = line.at(base + left);
+            let y = line.at(base + right);
+            for c in 0..2 {
+                sum[c] += a * x[c] + b * y[c];
+            }
+            weight += a + b;
+            left = if left == 0 { self.a_len - 1 } else { left - 1 };
+            right = next_index(right, self.a_len);
+        }
+        let filtered = sum.map(|x| x / weight);
+        if mix == 1.0 {
+            return filtered;
+        }
+        let direct = self.read_lerp(line, half);
+        std::array::from_fn(|c| direct[c] + (filtered[c] - direct[c]) * mix)
+    }
+
     #[inline]
     fn speed_gain(&self) -> f32 {
         if self.speed > 2.0 { (1.0 / (self.speed - 1.0)).max(0.25) } else { 1.0 }
@@ -239,7 +290,7 @@ impl HelixCore {
                 self.step_left -= 1;
                 let g = self.speed_gain();
                 let (kg, ig) = (self.keep.take(), self.inp.take());
-                let s = self.read_lerp(line, half);
+                let s = self.read_loop(line, half);
                 self.advance_read();
                 let y = [x[0] * ig + s[0] * g * kg, x[1] * ig + s[1] * g * kg];
                 if self.step_left == 0 || last {
@@ -254,7 +305,7 @@ impl HelixCore {
             4 => {
                 let g = self.speed_gain();
                 let (kg, ig) = (self.keep.take(), self.inp.take());
-                let s = self.read_lerp(line, half);
+                let s = self.read_loop(line, half);
                 self.advance_read();
                 let y = [x[0] * ig + s[0] * g * kg, x[1] * ig + s[1] * g * kg];
                 line.put((1 - self.a_half) * half + self.b_w, y);
@@ -312,6 +363,100 @@ mod tests {
     use super::*;
 
     #[test]
+    fn helix_fast_reads_reduce_foldback_and_pass_the_low_tone() {
+        // Two independent tones. At the output rate the left would land at
+        // 3/4 cycle per frame (folds to 1/4), the right at 1/16 (in band).
+        use std::f64::consts::TAU;
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            let half = rate / 5;
+            for speed in [2.0, 2.5, 4.0, 8.0, 16.0] {
+                let mut parity = HelixCore::new(rate as f32);
+                parity.turn_on(160.0, 1.0, 0.0, half);
+                let mut live = parity;
+                live.set_anti_alias(true);
+                let mut data = vec![f32::NAN; half * 4];
+                for i in 0..parity.a_len {
+                    let phase = TAU * i as f64 / f64::from(speed);
+                    data[2 * i] = (phase * 0.75).sin() as f32;
+                    data[2 * i + 1] = (phase / 16.0).sin() as f32;
+                }
+                // Measure the steady recapture stage, away from the join.
+                for core in [&mut live, &mut parity] {
+                    core.state = 4;
+                    core.speed = speed;
+                    core.a_r = 128.25;
+                    core.begin(160.0 / speed, 1.0, 0.0, 0.0, half);
+                    core.keep.reset(1.0);
+                    core.inp.reset(0.0);
+                }
+                let mut filtered = data.clone();
+                let mut energy = [[0.0_f64; 2]; 2];
+                let ((), allocs) = crate::rt_guard::forbid_alloc(|| {
+                    for n in 0..256 {
+                        let a = parity.frame_eager(&mut data, half, [0.0; 2], n == 255);
+                        let b = live.frame_eager(&mut filtered, half, [0.0; 2], n == 255);
+                        assert_eq!(live.a_r, parity.a_r);
+                        for c in 0..2 {
+                            energy[0][c] += f64::from(a[c]).powi(2);
+                            energy[1][c] += f64::from(b[c]).powi(2);
+                        }
+                    }
+                });
+                assert_eq!(allocs, 0);
+                assert_eq!(live.state, 4);
+                assert!(energy[0].iter().all(|&e| e > 1.0));
+                let db = |c: usize| 10.0 * (energy[1][c] / energy[0][c]).log10();
+                println!("{rate} Hz {speed}x foldback {:.2} dB, in band {:.2} dB", db(0), db(1));
+                assert!(db(0) < -15.0, "{rate} Hz {speed}x");
+                assert!(db(1).abs() < 0.15, "{rate} Hz {speed}x");
+            }
+        }
+    }
+
+    #[test]
+    fn helix_filter_wraps_within_the_playing_half_and_fades_to_parity() {
+        let half = 64;
+        let mut samples = vec![f32::NAN; 4 * half];
+        let mut backing = crate::fx::lazy_stereo::History::eager_reference();
+        let mut line = StereoLine::eager_reference(&mut samples, &mut backing);
+        let mut h = HelixCore::new(48_000.0);
+        h.a_len = 47;
+        h.set_anti_alias(true);
+        for side in [0, 1] {
+            h.a_half = side;
+            let dc = if side == 0 { [0.5, -0.25] } else { [-0.25, 0.5] };
+            for i in 0..h.a_len {
+                line.put(side * half + i, dc);
+            }
+            for speed in [0.25, 1.0, 1.125, 2.5, 16.0, 400.0] {
+                h.speed = speed;
+                for pos in [0.0, 0.25, 46.875] {
+                    h.a_r = pos;
+                    assert_eq!(h.read_loop(&line, half), dc);
+                }
+            }
+        }
+        h.state = 4;
+        h.a_r = 1.0;
+        line.put(half + 1, [0.75, -0.5]);
+        for speed in [0.25, 1.0] {
+            h.speed = speed;
+            assert_eq!(h.read_loop(&line, half), h.read_lerp(&line, half));
+        }
+        h.speed = 2.0;
+        let original = h.read_lerp(&line, half);
+        let filtered = h.read_loop(&line, half);
+        assert_ne!(filtered, original);
+        h.set_anti_alias(false);
+        assert_eq!(h.read_loop(&line, half), filtered);
+        for _ in 1..h.anti_alias.n {
+            let sample = h.read_loop(&line, half);
+            assert!(sample[0] > filtered[0] && sample[0] < original[0]);
+        }
+        assert_eq!(h.read_loop(&line, half), original);
+    }
+
+    #[test]
     fn integer_heads_match_modulo_for_all_short_loops_and_long_boundaries() {
         for len in 1..=257 {
             for i in 0..len {
@@ -362,6 +507,8 @@ mod tests {
                 expected.turn_off();
                 actual.turn_on(17.0, 0.74, 0.25, half);
                 expected.turn_on(17.0, 0.74, 0.25, half);
+                actual.set_anti_alias(step == 1);
+                expected.set_anti_alias(step == 1);
                 let mut visited = 0u8;
                 for (ms, blocks) in [(17.0, 42), (11.0, 115), (21.0, 115)] {
                     for k in 0..blocks {

@@ -643,7 +643,7 @@ mod tests {
                         let ((), allocs) =
                             crate::rt_guard::forbid_alloc(|| h.copy_into(start, &mut out));
                         assert_eq!(allocs, 0);
-                        for (i, frame) in out.chunks_exact(2).enumerate() {
+                        for (i, frame) in out.as_chunks::<2>().0.iter().enumerate() {
                             let (l, r) = h.at(start + i as i64);
                             assert_eq!(
                                 [frame[0].to_bits(), frame[1].to_bits()],
