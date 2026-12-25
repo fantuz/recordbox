@@ -33,6 +33,24 @@ pub(super) fn initialize(db: &Connection, version: i64) -> Result<()> {
         "SELECT o.track_id,o.trash_id,p.preview,p.data FROM wave_owners o
                 JOIN wave_payloads p ON p.id=o.id LIMIT 0",
     )?;
+    // foreign_key_check cannot report a missing constraint. A purged
+    // owner's row could follow a reused trash ID onto a different track.
+    for (table, column, parent) in [
+        ("wave_owners", "track_id", "tracks"),
+        ("wave_owners", "trash_id", "trash"),
+        ("wave_payloads", "id", "wave_owners"),
+    ] {
+        let cascade: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_list(?1)
+             WHERE [from]=?2 AND [table]=?3 AND [to]='id' AND on_delete='CASCADE')",
+            params![table, column, parent],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            cascade,
+            "Missing waveform cleanup constraint for {table}.{column}"
+        );
+    }
     Ok(())
 }
 
@@ -257,6 +275,39 @@ mod tests {
         assert!(old
             .prepare("SELECT 1 FROM waves WHERE data=x'02' AND preview=x'04'")?
             .exists([])?);
+        Ok(())
+    }
+
+    #[test]
+    fn matching_column_names_cannot_hide_missing_waveform_cascades() -> Result<()> {
+        for version in [5, 6] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("library.db");
+            let db = Db::open(&path)?;
+            db.conn.execute_batch(
+                "DROP TABLE wave_payloads; DROP TABLE wave_owners;
+                 CREATE TABLE wave_owners(id INTEGER PRIMARY KEY, track_id INTEGER UNIQUE, trash_id INTEGER UNIQUE);
+                 CREATE TABLE wave_payloads(id INTEGER PRIMARY KEY REFERENCES wave_owners(id) ON DELETE CASCADE,
+                     preview BLOB NOT NULL, data BLOB NOT NULL);",
+            )?;
+            if version == 5 {
+                db.conn.execute_batch(
+                    "ALTER TABLE waves RENAME COLUMN legacy_data TO data; PRAGMA user_version=5;",
+                )?;
+            }
+            assert!(!db.conn.prepare("PRAGMA foreign_key_check")?.exists([])?);
+            drop(db);
+            assert!(Db::open(&path).is_err());
+            let old =
+                Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            assert_eq!(
+                old.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+                version
+            );
+            if version == 5 {
+                old.prepare("SELECT data FROM waves")?;
+            }
+        }
         Ok(())
     }
 
