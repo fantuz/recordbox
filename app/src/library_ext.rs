@@ -275,7 +275,9 @@ pub struct CellEdit {
 /// One outside library shown in the tree (iTunes, rekordbox xml).
 #[derive(Default)]
 pub struct SourceState {
-    pub lib: Option<Arc<SourceLib>>,
+    lib: Option<Arc<SourceLib>>,
+    // Keep only the current node's display order for this immutable library.
+    rows: Option<(String, Arc<Vec<usize>>)>,
     pub rx: Option<Receiver<std::result::Result<SourceLib, String>>>,
     pub error: Option<String>,
     /// Expanded folders (node keys).
@@ -285,6 +287,31 @@ pub struct SourceState {
     pub anchor: Option<usize>,
     /// Playlist to fill once the running import has added its files: (playlist, paths in order).
     pub pending_playlist: Vec<(i64, Vec<String>)>,
+}
+
+impl SourceState {
+    pub(crate) fn library(&self) -> Option<Arc<SourceLib>> {
+        self.lib.clone()
+    }
+
+    pub(crate) fn replace_library(&mut self, lib: Option<SourceLib>) {
+        self.lib = lib.map(Arc::new);
+        self.rows = None;
+        self.sel.clear();
+        self.anchor = None;
+    }
+
+    pub(crate) fn browser_rows(&mut self, node: &str) -> Option<(Arc<SourceLib>, Arc<Vec<usize>>)> {
+        let lib = self.lib.as_ref()?;
+        if let Some((cached, rows)) = &self.rows {
+            if cached == node {
+                return Some((Arc::clone(lib), Arc::clone(rows)));
+            }
+        }
+        let rows = Arc::new(lib.tracks_of(node));
+        self.rows = Some((node.to_owned(), Arc::clone(&rows)));
+        Some((Arc::clone(lib), rows))
+    }
 }
 
 pub const SRC_ITUNES: u8 = 0;
@@ -1477,7 +1504,7 @@ impl App {
         } else {
             let Some(path) = self.prefs.rekordbox_xml_path.clone().filter(|p| !p.trim().is_empty()) else {
                 self.ext.sources[k].error = Some("Choose a rekordbox xml file first.".into());
-                self.ext.sources[k].lib = None;
+                self.ext.sources[k].replace_library(None);
                 return;
             };
             std::thread::spawn(move || {
@@ -1509,11 +1536,11 @@ impl App {
                 s.rx = None;
                 match r {
                     Ok(lib) => {
-                        s.lib = Some(Arc::new(lib));
+                        s.replace_library(Some(lib));
                         s.error = None;
                     }
                     Err(e) => {
-                        s.lib = None;
+                        s.replace_library(None);
                         s.error = Some(e);
                     }
                 }
@@ -1522,12 +1549,40 @@ impl App {
         self.finish_pending_playlists();
     }
 
+    /// A double-click can load an existing track even with Library Protection on.
+    /// Only a newly started file import should arrange a later deck load.
+    pub(crate) fn source_track_for_load(&mut self, kind: u8, index: usize) -> Option<i64> {
+        let lib = self.ext.sources[kind as usize % 2].library()?;
+        let track = lib.tracks.get(index)?;
+        if track.path.is_empty() {
+            self.toast_err("This track has no local file.");
+            return None;
+        }
+        match self.db.track_by_path_checked(&track.path) {
+            Ok(Some(id)) => Some(id),
+            Err(error) => {
+                self.toast_err(format!("Could not look up this track. {error}"));
+                None
+            }
+            Ok(None) if lib.xml.is_some() => self.source_import_tracks(kind, &[index]).into_iter().next(),
+            Ok(None) => {
+                if self.try_import_paths(vec![PathBuf::from(&track.path)], None) {
+                    self.load_after_import = Some(track.path.clone());
+                }
+                None
+            }
+        }
+    }
+
     /// "Import To Collection": tracks of an outside library by index. rekordbox xml tracks come
     /// with their cues and beat grids. Returns the collection ids already known (files are read
     /// in the background for iTunes).
     pub fn source_import_tracks(&mut self, kind: u8, idx: &[usize]) -> Vec<i64> {
-        let Some(lib) = self.ext.sources[kind as usize % 2].lib.clone() else { return vec![] };
+        let Some(lib) = self.ext.sources[kind as usize % 2].library() else { return vec![] };
         if let Some(xml) = &lib.xml {
+            if crate::prefs_bridge::import_protected(self) {
+                return vec![];
+            }
             let picked: Vec<&crate::importer::XmlTrack> = idx.iter().filter_map(|i| xml.tracks.get(*i)).collect();
             return match self.import_xml_tracks(&picked) {
                 Ok((ids, added)) => {
@@ -1544,9 +1599,13 @@ impl App {
         let mut paths = vec![];
         for i in idx {
             let Some(t) = lib.tracks.get(*i) else { continue };
-            match self.db.track_by_path(&t.path) {
-                Some(id) => have.push(id),
-                None => paths.push(PathBuf::from(&t.path)),
+            match self.db.track_by_path_checked(&t.path) {
+                Ok(Some(id)) => have.push(id),
+                Ok(None) => paths.push(PathBuf::from(&t.path)),
+                Err(error) => {
+                    self.toast_err(format!("Could not look up the selected tracks. {error}"));
+                    return vec![];
+                }
             }
         }
         if paths.is_empty() {
@@ -1560,7 +1619,7 @@ impl App {
     /// Import a playlist or folder of an outside library ("Import To Collection" on a tree row)
     /// into the Playlists root, with its tracks.
     pub fn source_import_node(&mut self, kind: u8, key: &str) -> Option<i64> {
-        let lib = self.ext.sources[kind as usize % 2].lib.clone()?;
+        let lib = self.ext.sources[kind as usize % 2].library()?;
         if crate::prefs_bridge::import_protected(self) {
             return None;
         }
@@ -1644,7 +1703,7 @@ impl App {
     /// grouping, comments, year and rating to collection tracks with the same file.
     pub fn get_info_from_itunes(&mut self, ids: &[i64]) -> usize {
         if self.track_edit_blocked() { return 0; }
-        let Some(lib) = self.ext.sources[SRC_ITUNES as usize].lib.clone() else {
+        let Some(lib) = self.ext.sources[SRC_ITUNES as usize].library() else {
             self.source_reload(SRC_ITUNES);
             self.toast("Loading iTunes Library. Try again when it has loaded.");
             return 0;
@@ -2302,6 +2361,33 @@ mod tests {
         assert_eq!(db.history_tracks(second)?, [b]);
         assert_eq!(db.histories()?.len(), 3);
         Ok(())
+    }
+
+    #[test]
+    fn source_rows_are_reused_only_for_the_same_node_and_library() {
+        let library = |order| SourceLib {
+            tracks: vec![crate::itunes::SrcTrack::default(); 3],
+            nodes: vec![SrcNode {
+                tracks: order,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut source = SourceState::default();
+        source.replace_library(Some(library(vec![2, 0, 2])));
+        let (_, all) = source.browser_rows("").unwrap();
+        assert_eq!(all.as_slice(), &[0, 1, 2]);
+        let (_, list) = source.browser_rows("0").unwrap();
+        assert_eq!(list.as_slice(), &[2, 0, 2]);
+        assert!(Arc::ptr_eq(&list, &source.browser_rows("0").unwrap().1));
+
+        source.sel.insert(2);
+        source.anchor = Some(1);
+        source.replace_library(Some(library(vec![1])));
+        assert_eq!(source.browser_rows("0").unwrap().1.as_slice(), &[1]);
+        assert!(source.sel.is_empty() && source.anchor.is_none());
+        source.replace_library(None);
+        assert!(source.browser_rows("0").is_none());
     }
 
     #[test]

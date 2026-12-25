@@ -288,9 +288,12 @@ fn statistics(c: &Connection) -> Result<Statistics> {
     let mut described_flags = 0;
     let mut index_rows = Vec::with_capacity(indexes.len());
     let mut covered = 0;
+    let mut targeted = 0;
     for key @ (table, index) in &indexes {
         let present = described.contains(key);
         covered += usize::from(present);
+        // Orphaned rows and names attached to a different table are not coverage.
+        targeted += usize::from(present && TARGETED_INDEXES.contains(&index.as_str()));
         let status = if present {
             text::INDEX_PRESENT
         } else {
@@ -343,10 +346,6 @@ fn statistics(c: &Connection) -> Result<Statistics> {
             }
         }
     }
-    let targeted = TARGETED_INDEXES
-        .iter()
-        .filter(|name| described.iter().any(|(_, index)| index == *name))
-        .count();
     Ok(Statistics {
         tables,
         index_rows,

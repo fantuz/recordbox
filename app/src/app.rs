@@ -3908,16 +3908,19 @@ impl App {
 
     // ------------------------------------------------------------------ import
     pub fn import_paths(&mut self, paths: Vec<std::path::PathBuf>, to_playlist: Option<i64>) {
-        if crate::prefs_bridge::import_protected(self) {
-            return;
-        }
-        if paths.is_empty() {
-            return;
+        self.try_import_paths(paths, to_playlist);
+    }
+
+    /// Report whether this request started a worker, even if another import was already active.
+    pub(crate) fn try_import_paths(&mut self, paths: Vec<std::path::PathBuf>, to_playlist: Option<i64>) -> bool {
+        if crate::prefs_bridge::import_protected(self) || paths.is_empty() {
+            return false;
         }
         self.import_to_playlist = to_playlist;
         self.import_count = 0;
         self.import_incomplete = false;
         self.importing = Some(spawn_import(paths, self.ctx.clone()));
+        true
     }
 
     pub fn poll_import(&mut self) {

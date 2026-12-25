@@ -1406,6 +1406,27 @@ pub(crate) fn classify(entries: Vec<Entry>, cx: &Context, probe: &dyn Probe) -> 
     classify_with(entries, cx, probe, &Progress::default()).unwrap_or_default()
 }
 
+// Prefer a known instant when choosing a representative twin, then a
+// calendar date, then the original row order. Only compare ages at the
+// same precision. An unzoned clock time cannot establish an instant.
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+enum Created {
+    Instant(chrono::DateTime<chrono::FixedOffset>),
+    Day(chrono::NaiveDate),
+    Unknown,
+}
+
+fn created_time(stamp: &str) -> Created {
+    let stamp = stamp.trim();
+    if stamp.len() == 10 && stamp.as_bytes()[4] == b'-' && stamp.as_bytes()[7] == b'-' {
+        return chrono::NaiveDate::parse_from_str(stamp, "%Y-%m-%d")
+            .map_or(Created::Unknown, Created::Day);
+    }
+    chrono::DateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M:%S%.f %:z")
+        .or_else(|_| chrono::DateTime::parse_from_rfc3339(stamp))
+        .map_or(Created::Unknown, Created::Instant)
+}
+
 /// Classify every entry, reporting progress and returning `None` once cancelled.
 pub(crate) fn classify_with(
     entries: Vec<Entry>,
@@ -1441,8 +1462,9 @@ pub(crate) fn classify_with(
             locals.entry(path.key()).or_default().push(i);
         }
     }
-    for list in locals.values_mut() {
-        list.sort_by_key(|&i| (entries[i].created.is_empty(), entries[i].created.clone(), i));
+    let oldest_first = |i: usize| (created_time(&entries[i].created), i);
+    for list in locals.values_mut().filter(|list| list.len() > 1) {
+        list.sort_by_cached_key(|&i| oldest_first(i));
     }
 
     // Paths an XML import or removal by path could reach: a local entry's
@@ -1489,17 +1511,19 @@ pub(crate) fn classify_with(
             continue;
         };
         twin[i] = Some(partner);
-        if twin[partner].is_none() {
+        if twin[partner].is_none_or(|previous| oldest_first(i) < oldest_first(previous)) {
             twin[partner] = Some(i);
         }
         twins.pairs += 1;
-        let (cloud_time, local_time) = (&entries[i].created, &entries[partner].created);
-        if !cloud_time.is_empty() && !local_time.is_empty() {
-            match cloud_time.cmp(local_time) {
-                std::cmp::Ordering::Less => twins.cloud_older += 1,
-                std::cmp::Ordering::Greater => twins.local_older += 1,
-                std::cmp::Ordering::Equal => {}
-            }
+        let order = match (created_time(&entries[i].created), created_time(&entries[partner].created)) {
+            (Created::Instant(a), Created::Instant(b)) => a.cmp(&b),
+            (Created::Day(a), Created::Day(b)) => a.cmp(&b),
+            _ => continue,
+        };
+        match order {
+            std::cmp::Ordering::Less => twins.cloud_older += 1,
+            std::cmp::Ordering::Greater => twins.local_older += 1,
+            std::cmp::Ordering::Equal => {}
         }
     }
 

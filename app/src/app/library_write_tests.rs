@@ -138,7 +138,7 @@ fn browser_import_rolls_back_the_whole_tree_and_new_xml_tracks() -> anyhow::Resu
                 xml: Some(XmlLibrary { tracks: vec![track], playlists: vec![], warnings: vec![] }),
                 ..Default::default()
             };
-            app.ext.sources[usize::from(SRC_RBXML)].lib = Some(std::sync::Arc::new(source));
+            app.ext.sources[usize::from(SRC_RBXML)].replace_library(Some(source));
             let before = app.db.playlists()?.len();
             app.db.conn.execute_batch(
                 "CREATE TEMP TRIGGER reject_second BEFORE INSERT ON playlist_tracks
@@ -158,6 +158,104 @@ fn browser_import_rolls_back_the_whole_tree_and_new_xml_tracks() -> anyhow::Resu
             assert_eq!(sets[1].name, "Set (2)");
             assert_eq!(app.db.playlist_tracks(sets[0].id)?, [song]);
             assert_eq!(app.db.playlist_tracks(sets[1].id)?, [song, song]);
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn browser_xml_load_respects_protection_and_never_schedules_a_file_import() -> anyhow::Result<()> {
+    use crate::library_ext::SRC_RBXML;
+
+    isolated(
+        concat!(module_path!(), "::browser_xml_load_respects_protection_and_never_schedules_a_file_import"),
+        |dir| {
+            let mut app = App::open_library(
+                &Default::default(),
+                None,
+                crate::DeckOptions { disable_play: true, disable_load: true },
+            );
+            app.prefs.auto_analysis = false;
+            let path = dir.join("from-xml.wav").to_string_lossy().into_owned();
+            let mut xml = crate::importer::parse_rekordbox_xml(
+                r#"<DJ_PLAYLISTS><COLLECTION Entries="1"><TRACK TrackID="1" Location="from-xml.wav"/></COLLECTION></DJ_PLAYLISTS>"#,
+            )?;
+            xml.tracks[0].track.path = path.clone();
+            let source = crate::itunes::from_rekordbox_xml(xml, "");
+            app.ext.sources[usize::from(SRC_RBXML)].replace_library(Some(source));
+            app.prefs.rb.library_protection = true;
+            assert!(app.source_import_tracks(SRC_RBXML, &[0]).is_empty());
+            assert_eq!(app.source_track_for_load(SRC_RBXML, 0), None);
+            assert!(app.toasts.last().is_some_and(|t| t.error && t.text.contains("Library Protection")));
+            assert_eq!(app.db.track_by_path_checked(&path)?, None);
+            assert!(app.load_after_import.is_none() && app.importing.is_none());
+
+            app.prefs.rb.library_protection = false;
+            app.db.conn.execute_batch(
+                "CREATE TEMP TRIGGER reject_source BEFORE INSERT ON tracks
+                 BEGIN SELECT RAISE(ABORT, 'source refused'); END;",
+            )?;
+            app.load_after_import = Some("previous.wav".into());
+            assert_eq!(app.source_track_for_load(SRC_RBXML, 0), None);
+            assert!(app.toasts.last().is_some_and(|t| t.error && t.text.contains("source refused")));
+            assert_eq!(app.db.track_by_path_checked(&path)?, None);
+            assert!(app.db.conn.is_autocommit());
+            assert_eq!(app.load_after_import.as_deref(), Some("previous.wav"));
+
+            app.db.conn.execute_batch("DROP TRIGGER reject_source")?;
+            let id = app.source_track_for_load(SRC_RBXML, 0).expect("retry imports the XML track");
+            assert_eq!(app.db.track_by_path_checked(&path)?, Some(id));
+            app.prefs.rb.library_protection = true;
+            assert_eq!(app.source_track_for_load(SRC_RBXML, 0), Some(id));
+            assert_eq!(app.load_after_import.as_deref(), Some("previous.wav"));
+            assert!(app.importing.is_none());
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn browser_file_load_only_follows_an_accepted_import() -> anyhow::Result<()> {
+    use crate::itunes::{SourceLib, SrcTrack};
+    use crate::library_ext::SRC_ITUNES;
+
+    isolated(
+        concat!(module_path!(), "::browser_file_load_only_follows_an_accepted_import"),
+        |dir| {
+            let mut app = App::open_library(
+                &Default::default(),
+                None,
+                crate::DeckOptions { disable_play: true, disable_load: true },
+            );
+            let path = dir.join("from-itunes.wav").to_string_lossy().into_owned();
+            app.ext.sources[usize::from(SRC_ITUNES)].replace_library(Some(SourceLib {
+                tracks: vec![SrcTrack { path: path.clone(), ..Default::default() }, SrcTrack::default()],
+                ..Default::default()
+            }));
+            let (_tx, current) = crossbeam_channel::unbounded();
+            app.importing = Some(current.clone());
+            app.load_after_import = Some("previous.wav".into());
+            app.prefs.rb.library_protection = true;
+            assert_eq!(app.source_track_for_load(SRC_ITUNES, 0), None);
+            assert!(app.toasts.last().is_some_and(|t| t.error && t.text.contains("Library Protection")));
+            app.prefs.rb.library_protection = false;
+            assert_eq!(app.source_track_for_load(SRC_ITUNES, 1), None);
+            // Shadow the collection on this connection to simulate a failed lookup.
+            app.db.conn.execute_batch("CREATE TEMP TABLE tracks (unreadable)")?;
+            assert_eq!(app.source_track_for_load(SRC_ITUNES, 0), None);
+            assert!(app.toasts.last().is_some_and(|t| t.error && t.text.contains("Could not look up")));
+            app.db.conn.execute_batch("DROP TABLE temp.tracks")?;
+            assert!(app.importing.as_ref().is_some_and(|rx| rx.same_channel(&current)));
+            assert_eq!(app.load_after_import.as_deref(), Some("previous.wav"));
+
+            app.importing = None;
+            app.load_after_import = None;
+            assert_eq!(app.source_track_for_load(SRC_ITUNES, 0), None);
+            assert_eq!(app.load_after_import.as_deref(), Some(path.as_str()));
+            let worker = app.importing.as_ref().expect("file import started");
+            let timeout = std::time::Duration::from_secs(5);
+            assert_eq!(worker.recv_timeout(timeout)?.expect("file import").path, path);
+            assert!(worker.recv_timeout(timeout)?.is_none());
             Ok(())
         },
     )

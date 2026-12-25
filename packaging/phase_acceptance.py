@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -23,9 +24,37 @@ RATE = 48000
 SECONDS = 64
 
 
+def section_timing(labels, start, end, credited, residuals):
+    """Separate a constant offset from accumulating error on each side of an edit.
+
+    Use the original single-use matches. A missed endpoint makes drift unknown,
+    even if two or more interior beats matched.
+    """
+    sections = {}
+    for name, first, stop in (("prefix", 0, start), ("displaced", start, end),
+                              ("restored", end, len(labels))):
+        if first == stop:
+            continue
+        indices = [i for i in range(first, stop) if i in residuals]
+        errors = [residuals[i] for i in indices]
+        span = stop - first
+        drift = None
+        if span >= 2 and first in residuals and stop - 1 in residuals:
+            drift = residuals[stop - 1] - residuals[first]
+        sections[name] = dict(programmed=span, matches=len(indices), misses=span - len(indices),
+                              bar_errors=sum(not credited[i] for i in indices),
+                              median_signed_us=median(errors) if errors else None,
+                              max_abs_us=max(map(abs, errors), default=None), drift_us=drift)
+    return sections
+
+
 def score(labels, beats, tolerance, start, end, credited=None):
-    """Ordered, single-use matches in integer microseconds. Bars score separately."""
+    """Ordered, single-use matches in integer microseconds. Bars score separately.
+
+    When tracking credited labels, include timing diagnostics on the same pairs.
+    """
     cursor = matched = wrong = displaced = restored = 0
+    residuals = {}
     for i, (at, number) in enumerate(labels):
         while cursor < len(beats) and beats[cursor][0] < at - tolerance:
             cursor += 1
@@ -35,11 +64,15 @@ def score(labels, beats, tolerance, start, end, credited=None):
         wrong += beats[cursor][1] != number
         if credited is not None:
             credited[i] = beats[cursor][1] == number
+            residuals[i] = beats[cursor][0] - at
         displaced += start <= i < end
         restored += i >= end
         cursor += 1
-    return dict(matches=matched, extras=len(beats) - matched, misses=len(labels) - matched,
-                bar_errors=wrong, displaced_matches=displaced, restored_matches=restored)
+    result = dict(matches=matched, extras=len(beats) - matched, misses=len(labels) - matched,
+                  bar_errors=wrong, displaced_matches=displaced, restored_matches=restored)
+    if credited is not None:
+        result["sections"] = section_timing(labels, start, end, credited, residuals)
+    return result
 
 
 def programs():

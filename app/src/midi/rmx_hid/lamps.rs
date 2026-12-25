@@ -126,13 +126,15 @@ pub(super) struct Shared {
 
 impl Shared {
     fn apply(&self, packet: [u8; 3]) {
-        self.state.lock().lamps.apply(packet);
-        self.wake.notify_one();
+        let mut state = self.state.lock();
+        if !state.stop {
+            state.lamps.apply(packet);
+            self.wake.notify_one();
+        }
     }
 
-    /// Ask the writer for its final all-off report and wait up to `timeout` for the attempt.
-    fn finish(&self, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
+    /// Ask the writer for its final all-off report and wait until the caller's deadline.
+    fn finish_until(&self, deadline: Instant) -> bool {
         let mut state = self.state.lock();
         state.stop = true;
         self.wake.notify_all();
@@ -143,7 +145,7 @@ impl Shared {
 
 impl OutputShutdown for Shared {
     fn shutdown(&self, timeout: Duration) -> bool {
-        self.finish(timeout)
+        self.finish_until(Instant::now() + timeout)
     }
 }
 
@@ -264,20 +266,16 @@ impl Feedback {
     /// Close the hub's link, ask the writer for its all-off report and wait up to `timeout`.
     /// Safe to call more than once. A writer still blocked in a write finishes on its own.
     pub(super) fn stop(&mut self, timeout: Duration) -> bool {
-        if let Some(translator) = self.translator.take() {
+        let deadline = Instant::now() + timeout;
+        if self.translator.take().is_some() {
             // The link changes under the output lock, so the worker cannot miss this wake-up.
             self.device.output_closed();
             self.device.out_cv.notify_all();
-            let _ = translator.join();
         }
-        let Some(writer) = self.writer.take() else {
-            return true;
-        };
-        let finished = self.shared.finish(timeout);
-        if finished {
-            let _ = writer.join();
-        }
-        finished
+        // Joining either thread here could outlive the deadline. Each connection
+        // owns its Device and Shared. The translator can only update that cache,
+        // and finish_until rejects late packets before the final all-off write.
+        self.writer.take().is_none() || self.shared.finish_until(deadline)
     }
 
     /// The frame the hub has set so far.
@@ -639,6 +637,35 @@ mod tests {
         assert!(feedback.stop(DARK_WAIT));
         assert_eq!(port.writes().len(), 3, "no write after the all-off attempt");
         assert!(device.alive.load(Relaxed), "input keeps running");
+    }
+
+    #[test]
+    fn closing_does_not_join_a_stalled_translator_before_darkening() {
+        let device = super::super::mapped_device().unwrap();
+        let port = FakePort::new();
+        let mut feedback = Feedback::start(&device, Box::new(port.clone())).unwrap();
+        wait_until("the initial frame is written", || port.writes().len() == 1);
+
+        // Delay the translator's exit, not the all-off write. A blocking join
+        // would consume the channel timeout and lose the receiver before send.
+        let worker = feedback.translator.take().unwrap();
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let (done, finished) = std::sync::mpsc::channel();
+        let shared = Arc::clone(&feedback.shared);
+        feedback.translator = Some(std::thread::spawn(move || {
+            worker.join().unwrap();
+            if gate.recv_timeout(Duration::from_secs(5)).is_ok() {
+                shared.apply([0xb1, 0x07, 127]);
+                let _ = done.send(());
+            }
+        }));
+        assert!(feedback.stop(DARK_WAIT));
+        assert_eq!(port.reports().last(), Some(&DARK_LAMPS.to_vec()));
+        let closed = feedback.frame();
+        release.send(()).unwrap();
+        finished.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(feedback.frame(), closed, "a late packet changed a stopped frame");
+        assert_eq!(port.writes().len(), 2);
     }
 
     #[test]

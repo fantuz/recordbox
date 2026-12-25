@@ -500,24 +500,55 @@ pub fn load_rekordbox_xml(path: &std::path::Path) -> Result<SourceLib, String> {
 }
 
 pub fn from_rekordbox_xml(xml: crate::importer::XmlLibrary, origin: &str) -> SourceLib {
+    xml_source(xml, origin, cfg!(windows))
+}
+
+fn xml_source(xml: crate::importer::XmlLibrary, origin: &str, windows: bool) -> SourceLib {
+    use crate::collection_cleanup::windows_spelling_key;
+
     let mut lib = SourceLib { origin: origin.to_string(), ..Default::default() };
     let mut by_id: HashMap<String, usize> = HashMap::new();
-    let mut by_path: HashMap<String, usize> = HashMap::new();
+    let mut by_path: HashMap<&str, usize> = HashMap::new();
     for (i, xt) in xml.tracks.iter().enumerate() {
         let t = &xt.track;
         by_id.insert(xt.xml_id.clone(), i);
-        by_path.insert(t.path.clone(), i);
+        by_path.insert(&t.path, i);
         lib.tracks.push(SrcTrack { title: t.display_title(), artist: t.artist.clone(), album: t.album.clone(), genre: t.genre.clone(), composer: t.composer.clone(), grouping: t.grouping.clone(), comment: t.comment.clone(), bpm: t.bpm, duration: t.duration, year: t.year, rating: t.rating, path: t.path.clone() });
     }
-    fn conv(n: &crate::importer::XmlNode, by_id: &HashMap<String, usize>, by_path: &HashMap<String, usize>) -> SrcNode {
+    // Match the collection importer's exact-first lookup for KeyType=1.
+    // Build the fallback index only on a Windows spelling miss. A second
+    // matching row makes that spelling ambiguous, even for repeated keys.
+    let aliases = std::cell::OnceCell::new();
+    let locate = |key: &str| {
+        if let Some(&index) = by_path.get(key) {
+            return Some(index);
+        }
+        if !windows {
+            return None;
+        }
+        let key = windows_spelling_key(key)?;
+        let index = aliases.get_or_init(|| {
+            let mut map = HashMap::new();
+            for (i, track) in xml.tracks.iter().enumerate() {
+                if let Some(key) = windows_spelling_key(&track.track.path) {
+                    map.entry(key).and_modify(|row| *row = None).or_insert(Some(i));
+                }
+            }
+            map
+        });
+        index.get(&key).copied().flatten()
+    };
+    fn conv(n: &crate::importer::XmlNode, by_id: &HashMap<String, usize>, locate: &impl Fn(&str) -> Option<usize>) -> SrcNode {
         SrcNode {
             name: n.name.clone(),
             folder: n.folder,
-            children: n.children.iter().map(|c| conv(c, by_id, by_path)).collect(),
-            tracks: n.track_keys.iter().filter_map(|k| if n.by_location { by_path.get(k) } else { by_id.get(k) }.copied()).collect(),
+            children: n.children.iter().map(|c| conv(c, by_id, locate)).collect(),
+            tracks: n.track_keys.iter().filter_map(|k| {
+                if n.by_location { locate(k) } else { by_id.get(k).copied() }
+            }).collect(),
         }
     }
-    lib.nodes = xml.playlists.iter().map(|n| conv(n, &by_id, &by_path)).collect();
+    lib.nodes = xml.playlists.iter().map(|n| conv(n, &by_id, &locate)).collect();
     lib.xml = Some(xml);
     lib
 }
@@ -525,6 +556,32 @@ pub fn from_rekordbox_xml(xml: crate::importer::XmlLibrary, origin: &str) -> Sou
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn location_playlists_keep_exact_paths_and_only_unique_windows_aliases() {
+        let input = r#"<DJ_PLAYLISTS Version="1.0.0"><COLLECTION Entries="4">
+            <TRACK TrackID="1" Location="C:\Sets/One.wav"/>
+            <TRACK TrackID="2" Location="\\NAS\Music\Straße\two.wav"/>
+            <TRACK TrackID="3" Location="D:\Mix\Three.wav"/>
+            <TRACK TrackID="4" Location="D:/Mix/Three.wav"/>
+            </COLLECTION><PLAYLISTS><NODE Type="0" Name="ROOT">
+            <NODE Type="1" Name="By location" KeyType="1" Entries="7">
+                <TRACK Key="file://localhost/c:/Sets/One.wav"/>
+                <TRACK Key="//NAS/Music/Straße/two.wav"/>
+                <TRACK Key="//NAS/Music/STRASSE/two.wav"/>
+                <TRACK Key="d:/Mix/Three.wav"/>
+                <TRACK Key="D:/Mix/Three.wav"/>
+                <TRACK Key="D:\Mix\Three.wav"/>
+                <TRACK Key="file://localhost/c:/Sets/One.wav"/>
+            </NODE><NODE Type="1" Name="By ID" KeyType="0" Entries="2">
+                <TRACK Key="3"/><TRACK Key="1"/>
+            </NODE></NODE></PLAYLISTS></DJ_PLAYLISTS>"#;
+        let read = |windows| xml_source(crate::importer::parse_rekordbox_xml(input).unwrap(), "", windows);
+        let win = read(true);
+        assert_eq!(win.tracks_of("0"), [0, 1, 3, 2, 0]);
+        assert_eq!(win.tracks_of("1"), [2, 0]);
+        assert_eq!(read(false).tracks_of("0"), [3, 2]);
+    }
 
     const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

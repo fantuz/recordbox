@@ -423,6 +423,51 @@ fn cloud_candidates_preserve_service_identity_and_prefer_the_exact_original() {
 }
 
 #[test]
+fn date_only_twins_compare_valid_days_without_assuming_midnight() {
+    let sampler = HashSet::new();
+    let cx = own(&sampler);
+    let probe = Fake::new(Host::Unix);
+    let path = "/Music/mix.wav";
+    let remote = |id, time| created(cloud(id, "/contents_100/mix.wav", path), time);
+    let items = vec![
+        created(entry("local", path), "2024-03-01"),
+        remote("later", "2024-03-02"),
+        remote("earlier", "2024-02-29"),
+        remote("same", "2024-03-01"),
+        remote("invalid", "2023-02-29"),
+        remote("mixed", "2023-01-01T00:00:00Z"),
+    ];
+    let audit = classify(items, &cx, &probe);
+    assert_eq!(audit.twins.pairs, 5);
+    assert_eq!((audit.twins.cloud_older, audit.twins.local_older), (1, 1));
+    assert_eq!(row(&audit, "local").twin.as_deref(), Some("mixed"));
+}
+
+#[test]
+fn twin_ages_use_instants_across_offsets_and_leave_unknown_ages_uncounted() {
+    let sampler = HashSet::new();
+    let cx = own(&sampler);
+    let probe = Fake::new(Host::Unix);
+    let path = "/Music/mix.wav";
+    let remote = |id, time| created(cloud(id, "/contents_100/mix.wav", path), time);
+    let items = vec![
+        created(entry("later", path), "2024-01-01 00:15:00.000 +00:00"),
+        created(entry("first", path), "2024-01-01 01:00:00.000 +02:00"),
+        remote("newer", "2023-12-31T23:30:00Z"),
+        remote("older", "2024-01-01 02:00:00.000 +04:00"),
+        remote("tie", "2023-12-31T23:00:00Z"),
+        remote("unknown", "invalid"),
+        remote("unzoned", "2023-12-31 21:00:00"),
+    ];
+    let audit = classify(items, &cx, &probe);
+    assert_eq!(audit.twins.pairs, 5);
+    assert_eq!((audit.twins.cloud_older, audit.twins.local_older), (1, 1));
+    assert_eq!(row(&audit, "older").twin.as_deref(), Some("first"));
+    assert_eq!(row(&audit, "first").twin.as_deref(), Some("older"));
+    assert_eq!(row(&audit, "unknown").class, Class::CloudTwin);
+}
+
+#[test]
 fn a_windows_library_gets_every_class_and_flag() {
     let (entries, probe, sampler, remaps) = windows_library();
     let cx = Context {
