@@ -44,14 +44,24 @@ impl LampPort for hidapi::HidDevice {
 }
 
 /// Write one Output report and check that the system took all of it.
-pub(super) fn write_report(port: &dyn LampPort, report: &Frame) -> Result<()> {
+pub(super) fn write_report(port: &dyn LampPort, report: &Frame) -> Result<usize> {
     let written = port.write(report)?;
     ensure!(
         complete_write(written, report.len(), cfg!(windows)),
         "Short Rmx lamp write: expected {} bytes, wrote {written}",
         report.len()
     );
-    Ok(())
+    Ok(written)
+}
+
+/// The explicit probe and the normal writer must qualify the same report before any write.
+pub(super) fn qualify(port: &dyn LampPort) -> Result<(), String> {
+    let mut descriptor = [0u8; 4096];
+    match port.descriptor(&mut descriptor) {
+        Ok(size) if descriptor.get(..size).is_some_and(has_lamp_output) => Ok(()),
+        Ok(_) => Err("the interface does not declare report ID 1 with four Output bytes".into()),
+        Err(error) => Err(format!("could not read the HID descriptor: {error:#}")),
+    }
 }
 
 /// The two lamp banks of the Output report: payload byte 0 is the left deck, byte 1 the right.
@@ -195,16 +205,7 @@ impl Feedback {
     /// Start lamp feedback when the interface declares the qualified Output report. `port` is
     /// the writer's own handle. On refusal the port is closed and the reason returned.
     pub(super) fn start(device: &Arc<Device>, port: Box<dyn LampPort>) -> Result<Self, String> {
-        let mut descriptor = [0u8; 4096];
-        match port.descriptor(&mut descriptor) {
-            Ok(size) if has_lamp_output(&descriptor[..size]) => {}
-            Ok(_) => {
-                return Err(
-                    "the interface does not declare report ID 1 with four Output bytes".into(),
-                )
-            }
-            Err(error) => return Err(format!("could not read the HID descriptor: {error:#}")),
-        }
+        qualify(port.as_ref())?;
         let shared = Arc::new(Shared::default());
         device.seed_output(ports::Endpoint {
             name: device.name.clone(),
