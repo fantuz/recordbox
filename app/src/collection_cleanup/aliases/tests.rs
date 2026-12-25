@@ -90,7 +90,7 @@ fn prepared_keeper_retains_grid_cues_tags_and_ordered_occurrences_after_reopen_a
     assert_eq!(k.date_added, "2025-01-01");
     assert_eq!(k.comment, "Notes");
     assert_eq!(db.grid_checked(2)?.unwrap().anchors[0].time, 0.123456);
-    assert!(db.conn.query_row("SELECT EXISTS(SELECT 1 FROM waves WHERE track_id=2 AND data=X'1234')
+    assert!(db.conn.query_row("SELECT EXISTS(SELECT 1 FROM waves WHERE track_id=2 AND legacy_data=X'1234')
         AND EXISTS(SELECT 1 FROM wave_previews WHERE track_id=2 AND preview=X'56')
         AND EXISTS(SELECT 1 FROM retired_track_ids WHERE id=1)
         AND (SELECT group_concat(played_at) FROM (SELECT played_at FROM history_entries WHERE track_id=2 ORDER BY id))='114,280'
@@ -115,6 +115,18 @@ fn prepared_keeper_retains_grid_cues_tags_and_ordered_occurrences_after_reopen_a
     assert_eq!(original.cues(2)?.len(), 1);
     assert!(original.track(2).unwrap().grid_locked);
     assert_eq!(original.track(2).unwrap().path, "/c:/Music/Song.wav");
+    Ok(())
+}
+
+#[test]
+fn retained_waveform_prevents_a_second_analysis_from_being_merged() -> Result<()> {
+    let (_root, path, db) = sample()?;
+    db.save_wave(1, &crate::model::Waveform::default(), &[9])?;
+    db.conn.execute("DELETE FROM wave_previews WHERE track_id=1", [])?;
+    let r = review(db, &path)?;
+    assert!(r.groups.is_empty());
+    assert_eq!(r.blocked.len(), 1);
+    assert!(r.db.has_wave(1)? && r.db.has_wave(2)?);
     Ok(())
 }
 

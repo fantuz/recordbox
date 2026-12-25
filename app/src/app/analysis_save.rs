@@ -261,7 +261,7 @@ pub(super) mod tests {
             let (mut app, id, _) = fixture(dir)?;
             app.db.conn.busy_timeout(Duration::from_secs(5))?;
             let peer = Db { conn: Connection::open(dir.join("library.db"))? };
-            peer.conn.execute_batch("CREATE TABLE analysis_saves (id INTEGER); CREATE TRIGGER count_analysis_saves AFTER INSERT ON waves BEGIN INSERT INTO analysis_saves VALUES(new.track_id); END; BEGIN IMMEDIATE")?;
+            peer.conn.execute_batch("CREATE TABLE analysis_saves (id INTEGER); CREATE TRIGGER count_analysis_saves AFTER INSERT ON wave_owners BEGIN INSERT INTO analysis_saves VALUES(new.track_id); END; BEGIN IMMEDIATE")?;
             let edited = BeatGrid::constant(0.75, 119.0, 3);
             peer.save_grid(id, &edited)?;
             peer.save_cue(&Cue { id: 0, track_id: id, kind: CueKind::Hot, slot: 2, start: 1.3,
@@ -525,7 +525,7 @@ pub(super) mod tests {
                     SELECT 1 UNION ALL SELECT i+1 FROM rows WHERE i<30000
                  ) INSERT INTO tracks(path) SELECT 'fixture-' || i FROM rows;
                  CREATE TABLE saved (id INTEGER);
-                 CREATE TRIGGER count_waves AFTER INSERT ON waves
+                 CREATE TRIGGER count_waves AFTER INSERT ON wave_owners
                      BEGIN INSERT INTO saved VALUES(new.track_id); END;
                  BEGIN IMMEDIATE; UPDATE tracks SET rating=3 WHERE path LIKE 'fixture-%';",
             )?;
