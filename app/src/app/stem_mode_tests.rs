@@ -183,6 +183,7 @@ fn a_window_failure_keeps_the_same_player_and_midi_hub_rendering() -> Result<()>
             ui_panics: Default::default(),
         };
         let (id, _) = track(&gui.app, dir, "display-recovery.wav")?;
+        gui.app.reload_tracks();
         gui.app.prefs.stems_auto_download = false;
         gui.app.load_track(id);
         finish_loading(&mut gui.app);
