@@ -2118,8 +2118,13 @@ impl Slot {
             if !g.is_finite() || g >= 0.9999 { f32::INFINITY } else if g < 1e-3 { 1.0 } else { (-6.9078 / g.ln()).ceil() + 1.0 }
         };
         let echo_t = rv_ms[0].max(rv_ms[1]) * 0.001;
+        let pitch_latency = if self.pe.is_some() { 0.033 } else { 0.0 };
         let (secs, short) = match kind {
-            Echo | PitchEcho | LowCutEcho | PingPong => (repeats(fb) * echo_t, false),
+            Echo | LowCutEcho | PingPong => (repeats(fb) * echo_t, false),
+            // Each pass through the prepared pitch line includes the shifter's
+            // 30 ms initial delay and up to one 3 ms head crossfade. Even with
+            // zero feedback the last input can still be inside the shifter.
+            PitchEcho => (repeats(fb) * (echo_t + pitch_latency) + SMOOTH_SECS, false),
             // (DELAY's one repeat, the reverse core's one pass, MT DELAY's last tap at 7/8 of the
             // time: what the line holds, then the 50 ms its send takes to close.)
             Delay | RevDelay | MtDelay => ((repeats(if kind == Delay { fb } else { 0.0 }) + 1.0) * echo_t + 0.06, false),
@@ -2130,7 +2135,8 @@ impl Slot {
                 // (UP ECHO's repeats rise each time: its ring-out ends once they are four octaves
                 // up, before they fold past Nyquist. DOWN ECHO's only fall.)
                 let up = if ratio > 1.0001 { 16f32.ln() / ratio.ln() } else { f32::INFINITY };
-                if up < n { (up.ceil() * t_ms * 0.001, true) } else { (n * t_ms * 0.001, false) }
+                let period = t_ms.clamp(1.0, 4000.0) * 0.001 + pitch_latency;
+                if up < n { (up.ceil() * period, true) } else { (n * period + SMOOTH_SECS, false) }
             }
             BpfEcho | HpfEcho | LpfEcho | CrushEcho if use_fxp => (repeats(0.75) * beat_secs, false),
             Helix => (repeats(helix_keep.min(0.7)) * echo_secs, false),
@@ -5159,6 +5165,52 @@ mod tests {
             }
         }
         assert_ne!(c.slots[3].hxc.state, 0, "HELIX stopped at the rate change");
+    }
+
+    #[test]
+    fn pitch_echo_keeps_the_last_shifted_repeat_with_zero_feedback() {
+        use super::*;
+        for rate in [44_100usize, 48_000, 96_000, 192_000] {
+            let render = |exit| {
+                let mut rack = Rack::new_at(rate.max(BASE_RATE));
+                let mut p = UnitParams::new();
+                p.single = true;
+                p.assign[0] = true;
+                p.live_depth = Some(LiveDepthLimit::Full);
+                p.one = SlotParams {
+                    on: true, level: 0.5, knob: [0.0, 0.5], time_ms: Some(25.0),
+                    ..SlotParams::new(Kind::PitchEcho)
+                };
+                rack.units[0].params = p;
+                rack.units[0].channels[0] = Some(Box::new(Channel::try_new_at(rate.max(BASE_RATE)).unwrap()));
+                rack.prepare_rev();
+                rack.enabled = true;
+                let mut warm = vec![0.0; 2 * (rate / 8)];
+                let mut tail = vec![0.0; 2 * (rate / 10)];
+                let ((), heap) = crate::rt_guard::forbid_alloc(|| {
+                    for block in warm.chunks_mut(256) { rack.process(0, block, rate as u32); }
+                    rack.process(0, &mut [0.5, -0.25], rate as u32);
+                    match exit {
+                        1 => rack.units[0].params.one.on = false,
+                        2 => rack.units[0].params.assign[0] = false,
+                        3 => rack.enabled = false,
+                        _ => {}
+                    }
+                    for block in tail.chunks_mut(254) { rack.process(0, block, rate as u32); }
+                });
+                assert_eq!(heap, 0);
+                tail
+            };
+            let held = render(0);
+            let repeat = 2 * (rate / 20)..2 * (rate * 6 / 100);
+            assert!(held[repeat.clone()].iter().any(|s| s.abs() > 0.01), "no repeat at {rate}");
+            for exit in 1..=3 {
+                let tail = render(exit);
+                let error = tail.iter().zip(&held).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                assert!(error < 1e-5, "missing shifted return at {rate}, exit {exit}, error {error}");
+                assert!(tail[2 * (rate * 8 / 100)..].iter().all(|s| *s == 0.0));
+            }
+        }
     }
 
     #[test]
