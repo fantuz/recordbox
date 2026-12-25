@@ -37,12 +37,13 @@ enum LogRequest {
 
 struct PendingLog {
     sender: Sender<LogRequest>,
+    info: std::sync::atomic::AtomicUsize,
     lost: AtomicU64,
 }
 
 impl PendingLog {
     fn new(sender: Sender<LogRequest>) -> Self {
-        Self { sender, lost: AtomicU64::new(0) }
+        Self { sender, info: Default::default(), lost: AtomicU64::new(0) }
     }
 
     fn count_loss(&self, count: u64) {
@@ -52,7 +53,11 @@ impl PendingLog {
     }
 
     fn send(&self, level: &'static str, message: String) {
-        if level == "INFO" && self.sender.len() >= INFO_LIMIT {
+        // Reserve before sending. A length check alone lets concurrent
+        // producers all race for the last ordinary slot.
+        if level == "INFO" && self.info.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            (n < INFO_LIMIT).then_some(n + 1)
+        }).is_err() {
             self.count_loss(1);
             return;
         }
@@ -69,6 +74,7 @@ impl PendingLog {
             message
         };
         if self.sender.try_send(LogRequest::Line(level, message)).is_err() {
+            if level == "INFO" { self.info.fetch_sub(1, Ordering::Relaxed); }
             self.count_loss(1);
         }
     }
@@ -85,7 +91,10 @@ impl PendingLog {
 
     fn handle(&self, log: &mut Log, request: LogRequest) {
         match request {
-            LogRequest::Line(level, text) => { log.write(level, &text); }
+            LogRequest::Line(level, text) => {
+                if level == "INFO" { self.info.fetch_sub(1, Ordering::Relaxed); }
+                log.write(level, &text);
+            }
             LogRequest::Close(done) => {
                 self.report(log);
                 close_session(log);
@@ -1039,6 +1048,29 @@ mod tests {
         assert_eq!(pending.lost.load(Ordering::Relaxed), 0);
         let contents = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
         assert!(contents.contains("queue was full; dropped 1 diagnostic entry"));
+    }
+
+    #[test]
+    fn concurrent_diagnostics_cannot_take_warning_slots_and_drain_restores_capacity() {
+        let (tx, rx) = bounded(INFO_LIMIT + 16);
+        let pending = PendingLog::new(tx);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..INFO_LIMIT { pending.send("INFO", "meter".into()); }
+                });
+            }
+        });
+        assert_eq!(rx.len(), INFO_LIMIT);
+        assert_eq!(pending.lost.load(Ordering::Relaxed), (7 * INFO_LIMIT) as u64);
+        for _ in 0..16 { pending.send("WARN", "device".into()); }
+        assert!(rx.is_full());
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Log::open(dir.path()).unwrap();
+        for line in rx.try_iter() { pending.handle(&mut log, line); }
+        assert_eq!(pending.info.load(Ordering::Relaxed), 0);
+        pending.send("INFO", "recovered".into());
+        assert_eq!(rx.len(), 1);
     }
 
     #[test]
