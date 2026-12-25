@@ -23,7 +23,8 @@ pub(crate) struct Control {
     revision: AtomicU64,
     worker: Mutex<Option<std::thread::Thread>>,
     error: Mutex<Option<String>>,
-    /// The connected controller's quit hook, while it has lamps to darken.
+    /// The active writer owns this slot through its final all-off attempt, even
+    /// if the reader has already detached. Also serializes revision changes.
     pub(super) output_shutdown: Mutex<Option<Arc<dyn OutputShutdown>>>,
 }
 
@@ -46,23 +47,68 @@ impl Control {
     }
 
     fn set(&self, on: bool) -> bool {
-        if self.enabled() == on {
-            return false;
-        }
-        self.revision.fetch_add(1, Relaxed);
+        self.set_with_hook(on).0
+    }
+
+    fn set_with_hook(&self, on: bool) -> (bool, Option<Arc<dyn OutputShutdown>>) {
+        // Either a writer has published its hook or its session will see the
+        // new revision. Release the lock before waking workers or waiting.
+        let hook = {
+            let hook = self.output_shutdown.lock();
+            if self.enabled() == on {
+                return (false, hook.clone());
+            }
+            self.revision.fetch_add(1, Relaxed);
+            hook.clone()
+        };
         *self.error.lock() = None;
         if let Some(thread) = self.worker.lock().as_ref() {
             thread.unpark();
         }
-        true
+        (true, hook)
+    }
+
+    #[cfg(all(test, feature = "rmx-hid"))]
+    pub(super) fn test_session(self: &Arc<Self>) -> Session<'_> {
+        self.set(true);
+        Session(self, self.revision.load(Relaxed))
     }
 }
 
-pub(super) struct Session<'a>(&'a Control, u64);
+pub(super) struct Session<'a>(&'a Arc<Control>, u64);
 
 impl Session<'_> {
     pub(super) fn active(&self) -> bool {
         self.0.revision.load(Relaxed) == self.1
+    }
+
+    #[cfg(feature = "rmx-hid")]
+    pub(super) fn output_busy(&self) -> bool {
+        self.0.output_shutdown.lock().is_some()
+    }
+
+    #[cfg(feature = "rmx-hid")]
+    pub(super) fn claim_output(&self, hook: Arc<dyn OutputShutdown>) -> Result<OutputLease, String> {
+        let mut slot = self.0.output_shutdown.lock();
+        if !self.active() {
+            return Err("the reader session ended".into());
+        }
+        if slot.is_some() {
+            return Err("the previous lamp writer is still stopping".into());
+        }
+        *slot = Some(hook);
+        Ok(OutputLease(self.0.clone()))
+    }
+}
+
+/// Owned by the writer thread. Dropping a timed-out reader cannot free its slot.
+#[cfg(feature = "rmx-hid")]
+pub(super) struct OutputLease(Arc<Control>);
+
+#[cfg(feature = "rmx-hid")]
+impl Drop for OutputLease {
+    fn drop(&mut self) {
+        *self.0.output_shutdown.lock() = None;
     }
 }
 
@@ -92,10 +138,7 @@ impl Hub {
     pub(crate) fn shutdown_direct(&self, timeout: std::time::Duration) -> bool {
         #[cfg(feature = "rmx-hid")]
         {
-            // The reader can drop its connection and clear the hook as soon as
-            // set(false) publishes the new revision. Keep our own reference first.
-            let hook = self.rmx.output_shutdown.lock().clone();
-            self.rmx.set(false);
+            let (_, hook) = self.rmx.set_with_hook(false);
             if let Some(hook) = hook {
                 return hook.shutdown(timeout);
             }
@@ -287,7 +330,7 @@ mod tests {
                 );
                 std::thread::yield_now();
             }
-            // Simulate Connection::drop clearing its hook before set(false) returns.
+            // Simulate the writer releasing its hook before set_with_hook returns.
             *hub.rmx
                 .output_shutdown
                 .try_lock_for(Duration::from_secs(5))

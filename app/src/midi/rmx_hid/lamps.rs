@@ -16,7 +16,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{complete_write, has_lamp_output, DARK_LAMPS, INPUT_ID, LAMP_PROBE, LAMP_REPORT_SIZE};
-use crate::midi::{direct_reader::OutputShutdown, ports, Device};
+use crate::midi::{
+    direct_reader::{OutputLease, OutputShutdown, Session},
+    ports, Device,
+};
 
 /// The shortest gap between two lamp writes (40 Hz, inside the 30–60 Hz feedback budget).
 pub(super) const LAMP_INTERVAL: Duration = Duration::from_millis(25);
@@ -44,14 +47,28 @@ impl LampPort for hidapi::HidDevice {
 }
 
 /// Write one Output report and check that the system took all of it.
-pub(super) fn write_report(port: &dyn LampPort, report: &Frame) -> Result<()> {
+pub(super) fn write_report(port: &dyn LampPort, report: &Frame) -> Result<usize> {
     let written = port.write(report)?;
     ensure!(
         complete_write(written, report.len(), cfg!(windows)),
         "Short Rmx lamp write: expected {} bytes, wrote {written}",
         report.len()
     );
-    Ok(())
+    Ok(written)
+}
+
+/// The explicit probe and the normal writer must qualify the same report before any write.
+pub(super) fn qualify(port: &dyn LampPort) -> Result<(), String> {
+    // hidapi may truncate to the supplied capacity. A matching prefix cannot
+    // rule out more Output items for the same ID beyond the end of the buffer.
+    const LIMIT: usize = 4096;
+    let mut descriptor = [0u8; LIMIT + 1];
+    match port.descriptor(&mut descriptor) {
+        Ok(size) if size > LIMIT => Err("the HID descriptor exceeds 4096 bytes".into()),
+        Ok(size) if has_lamp_output(&descriptor[..size]) => Ok(()),
+        Ok(_) => Err("the interface does not declare report ID 1 with four Output bytes".into()),
+        Err(error) => Err(format!("could not read the HID descriptor: {error:#}")),
+    }
 }
 
 /// The two lamp banks of the Output report: payload byte 0 is the left deck, byte 1 the right.
@@ -168,7 +185,7 @@ fn write_until_stopped(shared: &Shared, port: &dyn LampPort) -> Option<anyhow::E
 }
 
 /// The lamp writer thread: the only user of its handle.
-fn run_writer(shared: &Shared, device: &Device, port: &dyn LampPort) {
+fn run_writer(shared: &Shared, device: &Device, port: &dyn LampPort, lease: OutputLease) {
     if let Some(error) = write_until_stopped(shared, port) {
         eprintln!("Rmx HID: lamp feedback stopped · {error:#}");
         crate::applog::try_info(format!("Rmx HID: lamp feedback stopped: {error:#}"));
@@ -178,6 +195,7 @@ fn run_writer(shared: &Shared, device: &Device, port: &dyn LampPort) {
     }
     // One all-off report, also after a failed write; its result no longer matters.
     let _ = port.write(&DARK_LAMPS);
+    drop(lease);
     shared.state.lock().finished = true;
     shared.done.notify_all();
 }
@@ -192,20 +210,24 @@ pub(super) struct Feedback {
 }
 
 impl Feedback {
+    #[cfg(test)]
+    fn start(device: &Arc<Device>, port: Box<dyn LampPort>) -> Result<Self, String> {
+        let control = Arc::new(crate::midi::direct_reader::Control::default());
+        Self::start_for(device, port, &control.test_session())
+    }
+
     /// Start lamp feedback when the interface declares the qualified Output report. `port` is
     /// the writer's own handle. On refusal the port is closed and the reason returned.
-    pub(super) fn start(device: &Arc<Device>, port: Box<dyn LampPort>) -> Result<Self, String> {
-        let mut descriptor = [0u8; 4096];
-        match port.descriptor(&mut descriptor) {
-            Ok(size) if has_lamp_output(&descriptor[..size]) => {}
-            Ok(_) => {
-                return Err(
-                    "the interface does not declare report ID 1 with four Output bytes".into(),
-                )
-            }
-            Err(error) => return Err(format!("could not read the HID descriptor: {error:#}")),
-        }
+    pub(super) fn start_for(
+        device: &Arc<Device>,
+        port: Box<dyn LampPort>,
+        session: &Session<'_>,
+    ) -> Result<Self, String> {
+        qualify(port.as_ref())?;
         let shared = Arc::new(Shared::default());
+        // Qualification may block. Revalidate the session and publish the quit
+        // hook together, without holding a lock across HID I/O or thread startup.
+        let lease = session.claim_output(shared.clone())?;
         device.seed_output(ports::Endpoint {
             name: device.name.clone(),
             id: INPUT_ID.into(),
@@ -245,22 +267,13 @@ impl Feedback {
             let device = device.clone();
             std::thread::Builder::new()
                 .name("rmx-hid lamp writer".into())
-                .spawn(move || run_writer(&shared, &device, &*port))
+                .spawn(move || run_writer(&shared, &device, &*port, lease))
         };
         match writer {
             Ok(writer) => feedback.writer = Some(writer),
             Err(error) => return Err(format!("could not start the Rmx lamp writer: {error}")),
         }
         Ok(feedback)
-    }
-
-    /// The quit hook for this connection's lamps.
-    pub(super) fn shutdown_hook(&self) -> Arc<dyn OutputShutdown> {
-        self.shared.clone()
-    }
-
-    pub(super) fn owns(&self, hook: &Arc<dyn OutputShutdown>) -> bool {
-        std::ptr::addr_eq(Arc::as_ptr(hook), Arc::as_ptr(&self.shared))
     }
 
     /// Close the hub's link, ask the writer for its all-off report and wait up to `timeout`.
@@ -361,8 +374,9 @@ pub(super) mod fake {
                 .descriptor
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("descriptor unavailable"))?;
-            buffer[..descriptor.len()].copy_from_slice(descriptor);
-            Ok(descriptor.len())
+            let size = descriptor.len().min(buffer.len());
+            buffer[..size].copy_from_slice(&descriptor[..size]);
+            Ok(size)
         }
 
         fn write(&self, report: &[u8]) -> Result<usize> {
