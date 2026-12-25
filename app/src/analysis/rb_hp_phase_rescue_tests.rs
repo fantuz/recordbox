@@ -592,3 +592,138 @@ fn issue_251_an_extra_attack_cannot_override_a_competing_clock() {
     assert!(!recover(&env, 48000, &mut rotated, frames, true, &|| false));
     assert_eq!(rotated, original);
 }
+
+// Smoothing a jump can leave a short run of late markers on an advance
+// and early markers on a delay. Keep even a contradictory bar phase and
+// all close markers. The hit strength alone cannot establish beat one.
+#[test]
+fn issue_251_varying_auto_repairs_only_unsupported_markers_at_the_cut() {
+    use super::super::onset::refine;
+    use crate::analysis::rb_hp::{grid_from_list, grid_replays};
+
+    for sr in [44_100, 48_000] {
+        for sign in [-1, 1] {
+            let frames = 60 * sr as usize;
+            let want: Vec<Beat> = (0..120)
+                .map(|i| {
+                    let jump = if (40..80).contains(&i) {
+                        sign * 3 * sr / 20
+                    } else {
+                        0
+                    };
+                    (sr / 5 + i * sr / 2 + jump, 1 + i % 4, 12000)
+                })
+                .collect();
+            let mut env = rendered_attacks(sr, frames, &want, sign == -1);
+            let model: Vec<Beat> = want
+                .iter()
+                .enumerate()
+                .map(|(i, &(at, bar, bpm))| {
+                    let error_ms = match i {
+                        40 => -100 * sign,
+                        41 => -60 * sign,
+                        80 => 90 * sign,
+                        81 => 40 * sign,
+                        _ => -8,
+                    };
+                    let bpm = if (36..44).contains(&i) {
+                        bpm - sign * 200
+                    } else {
+                        bpm
+                    };
+                    (at + error_ms * sr / 1000, bar % 4 + 1, bpm)
+                })
+                .collect();
+            let mut got = model.clone();
+            assert!(!recover(&env, sr as u32, &mut got, frames, false, &|| {
+                false
+            }));
+            assert_eq!(got, model);
+            assert!(!recover(&env, sr as u32, &mut got, frames, true, &|| false));
+            assert!(!refine(&env, &mut got, &|| true));
+            assert_eq!(got, model);
+            for edge in [0, env.all.len() - 1] {
+                env.all[edge] = 33;
+                assert!(!refine(&env, &mut got, &|| false));
+                assert_eq!(got, model);
+                env.all[edge] = 0;
+            }
+            assert!(refine(&env, &mut got, &|| false), "{sr} sign {sign}");
+            for (i, beat) in got.iter().enumerate() {
+                if matches!(i, 40 | 41 | 80) {
+                    assert!((beat.0 - want[i].0).abs() <= sr / 200);
+                    assert_eq!((beat.1, beat.2), (model[i].1, model[i].2));
+                } else {
+                    assert_eq!(*beat, model[i]);
+                }
+            }
+            let grid = grid_from_list(&got, sr as u32, frames);
+            assert!(grid_replays(&grid, &got, sr as u32, frames));
+        }
+    }
+}
+
+#[test]
+fn issue_251_smoothed_edit_abstains_on_conflicting_clocks_or_marker_evidence() {
+    let hits: Vec<_> = (0..96)
+        .map(|i| {
+            let at = 12_000 + i as i32 * 24_000 - if i >= 48 { 8000 } else { 0 };
+            let mut h = accented(i, at);
+            if i % 4 == 0 {
+                h.level = 1.75;
+            }
+            h
+        })
+        .collect();
+    let model: Vec<Beat> = hits
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            (
+                h.frame + if i == 48 { 4800 } else { 0 },
+                1 + (i % 4) as i32,
+                if i == 48 { 12_200 } else { 12_000 },
+            )
+        })
+        .collect();
+    let fit = |h: &[Attack], b: &[Beat]| smoothed_edit(h, b, 48_000, 96 * 24_000);
+    let got = fit(&hits, &model).unwrap();
+    assert_eq!(got[48].0, hits[48].frame);
+    for case in 0..14 {
+        let mut h = hits.clone();
+        let mut b = model.clone();
+        match case {
+            0 => h[44].level = 1.0, // a single contradictory bar
+            1 => h[70].bass = 0.9,
+            2 => {
+                h.remove(81);
+            }
+            3 => {
+                h.insert(49, accented(49, h[48].frame + 12000));
+            }
+            4 => {
+                for x in &mut h[48..] {
+                    x.frame += 8000;
+                }
+            }
+            5 => {
+                for (i, x) in h[48..].iter_mut().enumerate() {
+                    x.frame += i as i32 * 12;
+                }
+            }
+            6 => b[48].0 = h[48].frame - 4800, // model disagrees on jump direction
+            7 => b[48].0 = h[48].frame + 2400, // still supported within 50 ms
+            8 => b[49].0 = h[49].frame + 5100, // farther from the pulse
+            9 => b[50].0 += 3000,
+            10 => b[3].0 -= 2700,
+            11 => b[48].2 = 12000,
+            12 => b[75].2 = 14000,
+            _ => {
+                for x in &mut h[48..] {
+                    x.frame -= 4000;
+                }
+            } // ambiguous half beat
+        }
+        assert!(fit(&h, &b).is_none(), "control {case}");
+    }
+}

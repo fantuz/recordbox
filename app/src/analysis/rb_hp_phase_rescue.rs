@@ -267,6 +267,102 @@ pub(super) fn offbeat_advance(
     Some(candidate)
 }
 
+/// A varying model can spread a sharp change over several intervals.
+/// Require a direct match everywhere except the first two beats at
+/// each cut. A loud recurring accent is evidence for continuity only:
+/// it could be a backbeat, so never change the bar sequence here.
+pub(super) fn smoothed_edit(
+    hits: &[Attack],
+    beats: &[Beat],
+    sr: i32,
+    frames: i32,
+) -> Option<Vec<Beat>> {
+    if beats.len() < 2 * LONG_SUPPORT
+        || beats.len() != hits.len()
+        || beats.iter().all(|b| b.2 == beats[0].2)
+        || hits
+            .iter()
+            .enumerate()
+            .skip(4)
+            .any(|(i, h)| !h.resembles(hits[i % 4]))
+    {
+        return None;
+    }
+    let rate = f64::from(sr);
+    let period = |b: &Beat| 6000.0 * rate / f64::from(b.2);
+    let step = period(&beats[0]);
+    let tolerance = rate * 0.002; // one detector bin
+    if f64::from(hits[0].frame) >= step - tolerance
+        || f64::from(frames - hits.last()?.frame) >= step - tolerance
+        || beats.iter().any(|b| (period(b) - step).abs() > 0.05 * step)
+    {
+        return None;
+    }
+    let cuts = sections(hits, step, tolerance)?;
+    let mut clocks = Vec::new();
+    for section in cuts.windows(2) {
+        let (a, b) = (section[0], section[1]);
+        if b - a < LONG_SUPPORT {
+            return None;
+        }
+        let clock = Clock::fit(&hits[a..b], a, tolerance)?;
+        if (clock.step - step).abs() > 0.0015 * step {
+            return None;
+        }
+        clocks.push(clock);
+    }
+    accent_phase(hits)?;
+    if !unambiguous_edit(hits, &clocks, step, tolerance) {
+        return None;
+    }
+    common_period(hits, &mut clocks, &cuts[1..], step, tolerance)?;
+    if !unambiguous_edit(hits, &clocks, step, tolerance) {
+        return None;
+    }
+
+    let mut updated = beats.to_vec();
+    let mut changed = false;
+    for (k, (clock, &end)) in clocks.iter().zip(&cuts[1..]).enumerate() {
+        let jump = if k == 0 {
+            0.0
+        } else {
+            clock.origin - clocks[k - 1].at(clock.start)
+        };
+        let margin = 0.012 * rate;
+        if k > 0 && (jump.abs() <= step / 8.0 + margin || jump.abs() >= step / 2.0 - margin) {
+            return None;
+        }
+        let mut previous = jump.abs();
+        for i in clock.start..end {
+            let error = clock.at(i) - f64::from(beats[i].0);
+            let displaced = error.abs() > rate * 0.020;
+            if k > 0 && i == clock.start && !displaced {
+                return None;
+            }
+            if displaced {
+                // Require the model to follow the same jump and converge
+                // back onto the measured pulse within one more beat.
+                if k == 0
+                    || i >= clock.start + 2
+                    || error.signum() != jump.signum()
+                    || error.abs() >= 0.25 * step
+                    || error.abs() + margin >= previous
+                {
+                    return None;
+                }
+                // Preserve every existing 50 ms match, allowing one bin
+                // of uncertainty in the fitted position.
+                if error.abs() > rate * 0.050 + tolerance {
+                    updated[i].0 = clock.at(i).round() as i32;
+                    changed = true;
+                }
+            }
+            previous = error.abs();
+        }
+    }
+    changed.then_some(updated)
+}
+
 pub(super) fn positions(
     hits: &[Attack],
     beats: &[Beat],

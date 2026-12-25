@@ -1,6 +1,10 @@
-//! Refine an Auto grid only when the onsets themselves form a clean clock
-//! and the markers consistently lead that clock. Leave transitions alone.
-use super::{attacks, rescue::Clock, Attack, Beat, Uba, SUPPORT};
+//! Refine clean Auto onsets. Keep a consistent early offset separate from
+//! local errors when a varying model smooths a sharp change in phase.
+use super::{
+    attacks,
+    rescue::{self, Clock},
+    Attack, Beat, Uba, SUPPORT,
+};
 
 fn quiet_before(env: &Uba, frame: i32) -> bool {
     let end = frame as usize / 4;
@@ -99,7 +103,22 @@ pub fn refine(env: &Uba, beats: &mut [Beat], cancelled: &dyn Fn() -> bool) -> bo
     let Some(hits) = attacks(env, cancelled) else {
         return false;
     };
-    let Some(updated) = candidate(beats, &hits, sr) else {
+    let Some(updated) = candidate(beats, &hits, sr).or_else(|| {
+        // Reuse the same scan. A partial attack at either boundary
+        // makes one-to-one matching ambiguous.
+        let width = sr as usize / 100;
+        if cancelled()
+            || env
+                .all
+                .iter()
+                .take(width)
+                .chain(env.all.iter().rev().take(width))
+                .any(|&v| v > 32)
+        {
+            return None;
+        }
+        rescue::smoothed_edit(&hits, beats, sr, env.total)
+    }) else {
         return false;
     };
     if cancelled() {

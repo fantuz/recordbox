@@ -140,6 +140,40 @@ refinement if more than three bars lack uninterrupted support. No beat
 is added, removed or renumbered. Existing unsupported markers in a break
 may still need manual review. The model's tempo values stay unchanged.
 
+## When Auto smooths a sharp edit
+
+The varying model can spread one abrupt change across several intervals.
+After the earlier checks decline, reuse the detected attacks. Require one
+attack per marker, quiet first and last 40 ms, a single shift with an
+optional return, and at least nine bars per section. The independent and
+common clocks must explain every attack within 2 ms. The fitted shift must
+be between an eighth and half a beat with 12 ms clearance at each end.
+The same accent must dominate every sliding group of four by over 50%.
+
+Only the first two markers at a cut may be over 20 ms off. Their error must
+follow the direction of the edit, stay below a quarter beat and shrink by
+over 12 ms at each step. Move only markers over 50 ms from the fitted clock
+plus a 2 ms uncertainty margin. Keep all beat numbers and tempo values.
+A repeating accent alone cannot distinguish beat one from a backbeat.
+
+Replaying the Auto predictions from [PR 292](https://github.com/fantuz/recordbox/pull/292)
+(Actions artifact `17857862640`) against the identical generated inputs
+gave these ordered timing matches before and after this check.
+
+| Edited program | Within 5 ms | Within 50 ms | Wrong beat numbers after, at 50 ms |
+| --- | ---: | ---: | ---: |
+| Brush advance | 59 → 61 | 113 → 115 | 115 of 115 |
+| Brush delay | 56 → 57 | 113 → 114 | 0 of 114 |
+| Holdout advance | 4 → 5 | 135 → 136 | 136 of 136 |
+| Holdout delay | 4 → 5 | 135 → 136 | 136 of 136 |
+
+Five markers moved. The opening sections stayed identical. One moved at
+the start of the restored section of the delayed holdout, from 69.33 ms
+late to 0.48 ms late. No existing match was lost. The brush advance and
+its unedited control both start on beat four instead of one. This remains
+an open bar-label problem. The replay uses saved predictions and synthetic
+inputs only. The independent model comparison below also checks recordings.
+
 ## Evidence and scope
 
 Run `python packaging/native_checks.py test --nocapture analysis::rb_hp::phase::`
