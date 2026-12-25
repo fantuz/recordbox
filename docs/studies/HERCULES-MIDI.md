@@ -50,6 +50,20 @@ Both profiles cover two-deck transport, browsing, loading, jog bends, pitch and 
 
 #### Lamp feedback over HID
 
+The probe and the live lamp writer require the original USB device `06f8:b101` on confirmed interface 5. If the OS does not expose the interface number, compatible input can still work, but Recordbox leaves the lamps off. The probe prints the five report bytes before each write and the count returned by HID afterward. An immediate Windows write can return zero. The final all-off write is a request, so check the panel visually.
+
+For [#195](https://github.com/fantuz/recordbox/issues/195), record the OS, build and device release and keep these checks separate.
+
+1. Run the lamp probe with playback stopped. Record the physical deck and name of each of the ten lamps, the dark gaps and final darkness. Save the output without personal paths.
+2. Enable direct HID in PERFORMANCE. Check Play, Cue, headphone cue, Sync and Beat Lock on each deck, including paused Play blinking and a hidden window. Switch HID off and check both banks go dark.
+3. Reconnect with playback stopped, move a control, and check the fresh connection reflects the current decks. Confirm that the previous connection cannot leave a stale lamp lit. Quit and check darkness again.
+
+The automated reconnect test substitutes HID ports. Only the ten-lamp probe has physical confirmation on Intel macOS. Live feedback and reconnect still need a physical check on each platform.
+
+If an earlier lamp write is still pending after 100 ms, a quick reconnect keeps input available and skips lamp output for that session. Check the app log for “the previous lamp writer is still stopping”. Once the controller responds again, switch direct HID off and on or reconnect it to retry feedback. The earlier writer holds its place until its final all-off attempt returns, so it cannot overwrite the next writer's lamps. Closing the app or disabling HID during device discovery cancels the pending connection.
+
+Both the lamp probe and live feedback reject descriptors longer than 4096 bytes. A truncated descriptor can hide extra bytes in the same report. Input can still work with feedback disabled.
+
 A direct HID session drives the same ten steady lamps as the MIDI profile: **Play**, **Cue**, **headphone cue**, **Sync** and **Beat Lock** on both decks. They follow the deck state as the MIDI lamps do. Play lights while the deck plays and blinks while it is paused with a track loaded. Cue lights at the cue point or while playing, blinks elsewhere and goes dark at the end of the track. Sync, Beat Lock and headphone cue follow their switches. The original Rmx has no loop or hot cue lamps in its published Output report, so keypad buttons 1–6 stay dark.
 
 Recordbox opens a second handle to the same HID interface for the lamps, so a slow lamp write never delays input. It reads the interface's HID descriptor before it writes anything. Lamps are enabled only when it declares report ID 1 with four one-byte Output fields; otherwise, or when the system refuses the second handle, the session stays input-only and the app log gives the reason. A lamp worker translates the lamp rows into one cached report in memory. A lamp writer, the only user of the second handle, sends the latest report only when it changed, at most every 25 ms. Blinks use the shared 50 ms tick. Disconnecting or switching HID off writes a final all-off report when the controller is still present. At quit Recordbox stops the HID reader and waits up to 100 ms for that report. A failed lamp write turns lamp feedback off for that connection, still attempts one all-off report, and leaves input running. Windows reports a lamp write that completes at once as zero bytes; Recordbox accepts that, in the lamp probe too. Nothing runs on the audio callback.

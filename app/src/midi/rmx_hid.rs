@@ -16,6 +16,7 @@ use super::{direct_reader, Device, Hub, MappingSource, MidiMap, Val};
 use crate::midi_csv::{self, TrialProfile};
 
 mod lamps;
+mod qualification;
 
 const INPUT_ID: &str = "recordbox:original-rmx-hid";
 const REPORT_SIZE: usize = 25;
@@ -97,6 +98,8 @@ fn open() -> Result<HidDevice> {
 /// before the qualification command writes anything to a connected unit.
 fn has_lamp_output(descriptor: &[u8]) -> bool {
     let (mut report_id, mut report_size, mut report_count) = (0, 0, 0);
+    let mut found = false;
+    let mut collections = 0usize;
     let mut offset = 0;
     while offset < descriptor.len() {
         let prefix = descriptor[offset];
@@ -117,13 +120,30 @@ fn has_lamp_output(descriptor: &[u8]) -> bool {
             (1, 7) => report_size = value,
             (1, 8) => report_id = value,
             (1, 9) => report_count = value,
-            (0, 9) if report_id == u32::from(LAMP_REPORT_ID)
-                && report_size == 8
-                && report_count == LAMP_PAYLOAD_SIZE as u32 => return true,
+            // This small parser does not implement the global Push/Pop stack.
+            // Do not infer a report size from the wrong global state.
+            (1, 10 | 11) => return false,
+            (0, 10) => collections += 1,
+            (0, 12) if collections == 0 => return false,
+            (0, 12) => collections -= 1,
+            (0, 9) if report_id == u32::from(LAMP_REPORT_ID) => {
+                // All Output items for this ID share one wire report. A matching
+                // prefix alone cannot qualify a longer report or constant padding.
+                if found
+                    || collections == 0
+                    || size == 0
+                    || value & 1 != 0
+                    || report_size != 8
+                    || report_count != LAMP_PAYLOAD_SIZE as u32
+                {
+                    return false;
+                }
+                found = true;
+            }
             _ => {}
         }
     }
-    false
+    found && collections == 0
 }
 
 fn lamp_report(payload_byte: usize, bit: u8) -> [u8; LAMP_REPORT_SIZE] {
@@ -138,74 +158,87 @@ fn complete_write(written: usize, expected: usize, windows: bool) -> bool {
     written == expected || (windows && written == 0)
 }
 
-fn write_lamps(hid: &HidDevice, report: &[u8; LAMP_REPORT_SIZE]) -> Result<()> {
-    lamps::write_report(hid, report).context("Could not write the Rmx lamp Output report")
+fn lamp_identity(vid: u16, pid: u16, interface: i32) -> bool {
+    (vid, pid, interface) == (0x06f8, 0xb101, 5)
+}
+
+fn lamp_target(hid: &HidDevice) -> Result<DeviceInfo> {
+    let info = hid
+        .get_device_info()
+        .context("Could not identify the Rmx lamp interface")?;
+    ensure!(
+        lamp_identity(info.vendor_id(), info.product_id(), info.interface_number()),
+        "Rmx lamps require the original 06f8:b101 on confirmed HID interface 5"
+    );
+    Ok(info)
 }
 
 /// A second handle for the lamp writer, so a slow Output report never delays input.
 fn open_output(input: &HidDevice) -> Result<HidDevice> {
-    let info = input
-        .get_device_info()
-        .context("Could not identify the Rmx HID interface")?;
+    let info = lamp_target(input)?;
     let api = HidApi::new().context("Could not enumerate USB HID devices")?;
-    api.open_path(info.path())
-        .context("Could not open a second Rmx HID handle for the lamps")
+    let output = api
+        .open_path(info.path())
+        .context("Could not open a second Rmx HID handle for the lamps")?;
+    ensure!(
+        lamp_target(&output)?.path() == info.path(),
+        "Rmx HID output path changed"
+    );
+    Ok(output)
 }
 
 /// One registered Rmx. Fields drop in order: the device leaves the hub first, then the lamps
 /// stop with a final all-off report.
 struct Connection<'a> {
-    registration: direct_reader::Registration<'a>,
-    lamps: Option<lamps::Feedback>,
-    hub: &'a Weak<Hub>,
+    _registration: direct_reader::Registration<'a>,
+    _lamps: Option<lamps::Feedback>,
     status: String,
 }
 
 impl<'a> Connection<'a> {
-    /// Start lamp feedback on `port` when it qualifies, then register the device.
+    #[cfg(test)]
     fn new(
         hub: &'a Weak<Hub>,
         device: &'a Arc<Device>,
         port: Result<Box<dyn lamps::LampPort>>,
     ) -> Self {
-        let lamps = port
-            .map_err(|error| format!("{error:#}"))
-            .and_then(|port| lamps::Feedback::start(device, port));
+        let owner = hub.upgrade().unwrap();
+        Self::connect(hub, device, &owner.rmx.test_session(), || port).unwrap()
+    }
+
+    /// Qualify output before registering the device. A writer still draining
+    /// an older session must never delay input or share the wire with a new one.
+    fn connect(
+        hub: &'a Weak<Hub>,
+        device: &'a Arc<Device>,
+        session: &direct_reader::Session<'_>,
+        open: impl FnOnce() -> Result<Box<dyn lamps::LampPort>>,
+    ) -> Option<Self> {
+        if !session.active() {
+            return None;
+        }
+        let lamps = if session.output_busy() {
+            Err("the previous lamp writer is still stopping".into())
+        } else {
+            let port = open();
+            if !session.active() || hub.strong_count() == 0 {
+                return None;
+            }
+            port.map_err(|error| format!("{error:#}"))
+                .and_then(|port| lamps::Feedback::start_for(device, port, session))
+        };
+        if !session.active() {
+            return None;
+        }
         let status = match &lamps {
             Ok(_) => "lamp feedback on".to_owned(),
             Err(reason) => format!("input only, {reason}"),
         };
-        let lamps = lamps.ok();
-        if let (Some(lamps), Some(owner)) = (&lamps, hub.upgrade()) {
-            *owner.rmx.output_shutdown.lock() = Some(lamps.shutdown_hook());
-        }
-        let registration = direct_reader::Registration::new(hub, device, "Rmx HID");
-        Self {
-            registration,
-            lamps,
-            hub,
+        Some(Self {
+            _registration: direct_reader::Registration::new(hub, device, "Rmx HID"),
+            _lamps: lamps.ok(),
             status,
-        }
-    }
-}
-
-impl Drop for Connection<'_> {
-    /// Runs before the fields drop: forget this connection's quit hook.
-    fn drop(&mut self) {
-        if let (Some(lamps), Some(owner)) = (&self.lamps, self.hub.upgrade()) {
-            let mut hook = owner.rmx.output_shutdown.lock();
-            if hook.as_ref().is_some_and(|hook| lamps.owns(hook)) {
-                *hook = None;
-            }
-        }
-    }
-}
-
-struct DarkOnDrop<'a>(&'a HidDevice);
-
-impl Drop for DarkOnDrop<'_> {
-    fn drop(&mut self) {
-        let _ = self.0.write(&DARK_LAMPS);
+        })
     }
 }
 
@@ -341,38 +374,15 @@ pub(crate) fn probe() -> Result<()> {
 /// restore an all-off report on every ordinary return path.
 pub(crate) fn lights_probe() -> Result<()> {
     let hid = open()?;
-    let mut descriptor = [0u8; 4096];
-    let size = hid.get_report_descriptor(&mut descriptor).context("Could not read the Rmx HID descriptor")?;
-    ensure!(
-        has_lamp_output(&descriptor[..size]),
-        "The Rmx HID interface does not declare report ID 1 with four Output bytes"
-    );
-    if let Ok(info) = hid.get_device_info() {
-        println!(
-            "Original DJ Console Rmx · USB HID 06f8:b101 · interface {} · device release {:04x}",
-            info.interface_number(),
-            info.release_number()
-        );
-    }
-    let _dark = DarkOnDrop(&hid);
-    write_lamps(&hid, &DARK_LAMPS)?;
-    println!("Each documented lamp lights for 3 s, with a 1 s dark gap between lamps.");
-    for (index, (label, _, byte, bit)) in LAMP_PROBE.into_iter().enumerate() {
-        if index == 5 {
-            println!("Deck 1 complete · Deck 2 starts in 3 s");
-            std::io::stdout().flush().context("Could not flush the Rmx deck transition")?;
-            std::thread::sleep(LAMP_DECK_GAP);
-        }
-        println!("{label}");
-        std::io::stdout().flush().context("Could not flush the Rmx lamp label")?;
-        write_lamps(&hid, &lamp_report(byte, bit))?;
-        std::thread::sleep(LAMP_HOLD);
-        write_lamps(&hid, &DARK_LAMPS)?;
-        std::thread::sleep(LAMP_GAP);
-    }
-    write_lamps(&hid, &DARK_LAMPS)?;
-    println!("Lamp probe complete · all documented lamps off");
-    Ok(())
+    let info = lamp_target(&hid)?;
+    let mut out = std::io::stdout().lock();
+    writeln!(
+        out,
+        "Original DJ Console Rmx · USB HID 06f8:b101 · interface {} · device release {:04x}",
+        info.interface_number(),
+        info.release_number()
+    )?;
+    qualification::cycle(&hid, &mut out, std::thread::sleep)
 }
 
 pub(super) fn start(hub: &Arc<Hub>) {
@@ -424,8 +434,11 @@ fn run(hub: &Weak<Hub>, hid: HidDevice, session: &direct_reader::Session<'_>) ->
         }
     }
     let device = mapped_device()?;
-    let output = open_output(&hid).map(|port| Box::new(port) as Box<dyn lamps::LampPort>);
-    let connection = Connection::new(hub, &device, output);
+    let Some(connection) = Connection::connect(hub, &device, session, || {
+        Ok(Box::new(open_output(&hid)?))
+    }) else {
+        return Ok(());
+    };
     eprintln!("Rmx HID: connected · {}", connection.status);
     crate::applog::try_info(format!("Rmx HID: {}", connection.status));
     let mut jog_until = started;
@@ -469,6 +482,8 @@ fn run(hub: &Weak<Hub>, hid: HidDevice, session: &direct_reader::Session<'_>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lamps::{fake::FakePort, LampPort};
+    use std::sync::mpsc::{channel, Receiver, Sender};
 
     const MACOS_RMX_DESCRIPTOR: &[u8] = &[
         0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x01, 0x06, 0x00, 0x01, 0x09, 0x01,
@@ -498,9 +513,134 @@ mod tests {
         }
     }
 
+    /// Hold either descriptor discovery or the lit and subsequent all-off
+    /// reports until the test has exercised quit or reconnect.
+    struct BlockedPort {
+        wire: FakePort,
+        descriptor: bool,
+        entered: Sender<()>,
+        resume: Receiver<()>,
+    }
+
+    impl BlockedPort {
+        fn new(wire: FakePort, descriptor: bool) -> (Self, Receiver<()>, Sender<()>) {
+            let (entered, waiting) = channel();
+            let (release, resume) = channel();
+            let port = Self {
+                wire,
+                descriptor,
+                entered,
+                resume,
+            };
+            (port, waiting, release)
+        }
+
+        fn block(&self) {
+            self.entered.send(()).unwrap();
+            self.resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+    }
+
+    impl LampPort for BlockedPort {
+        fn descriptor(&self, buffer: &mut [u8]) -> Result<usize> {
+            if self.descriptor {
+                self.block();
+            }
+            self.wire.descriptor(buffer)
+        }
+
+        fn write(&self, report: &[u8]) -> Result<usize> {
+            if !self.descriptor && (report != DARK_LAMPS || self.wire.started() > 0) {
+                self.block();
+            }
+            self.wire.write(report)
+        }
+    }
+
+    #[test]
+    fn quit_during_descriptor_read_cannot_publish_a_retired_writer_on_reenable() {
+        let (hub, _events) = Hub::new(Default::default(), Default::default(), true);
+        let weak = Arc::downgrade(&hub);
+        let wire = FakePort::new();
+        let (port, waiting, release) = BlockedPort::new(wire.clone(), true);
+        let session = hub.rmx.test_session();
+        std::thread::scope(|scope| {
+            let connect = scope.spawn(move || {
+                let device = mapped_device().unwrap();
+                let connection =
+                    Connection::connect(&weak, &device, &session, || Ok(Box::new(port)));
+                assert!(connection.is_none());
+                assert!(!device.has_output());
+            });
+            waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(hub.shutdown_direct(Duration::ZERO));
+            assert!(hub.rmx.test_session().active());
+            release.send(()).unwrap();
+            connect.join().unwrap();
+        });
+        assert_eq!(wire.started(), 0);
+        assert!(hub.devices.lock().is_empty());
+        assert!(hub.rmx.output_shutdown.lock().is_none());
+    }
+
+    #[test]
+    fn a_timed_out_writer_keeps_the_wire_until_its_final_all_off() {
+        use crate::midi::{registry, Led};
+        let (hub, _events) = Hub::new(Default::default(), Default::default(), true);
+        let weak = Arc::downgrade(&hub);
+        let wire = FakePort::new();
+        let (port, waiting, release) = BlockedPort::new(wire.clone(), false);
+        let first = mapped_device().unwrap();
+        let connection = Connection::new(&weak, &first, Ok(Box::new(port)));
+        wait_until("the initial frame", || wire.reports().len() == 1);
+        first.set_led(registry().tag("Sync"), 1, Led::On);
+        let timeout = Duration::from_secs(5);
+        waiting.recv_timeout(timeout).unwrap();
+        drop(connection);
+        assert!(!first.has_output());
+        let hook = hub.rmx.output_shutdown.lock().clone().unwrap();
+        let (other, _other_events) = Hub::new(Default::default(), Default::default(), true);
+        assert!(!other.rmx.test_session().output_busy());
+
+        // Neither an in-flight lamp write nor the final dark report may be
+        // overtaken by a second writer. Input is immediately usable both times.
+        for stage in 0..2 {
+            assert!(!hook.shutdown(Duration::ZERO));
+            let input = mapped_device().unwrap();
+            let session = hub.rmx.test_session();
+            let fallback = Connection::connect(&weak, &input, &session, || {
+                panic!("must not open a second output while the first is draining")
+            })
+            .unwrap();
+            assert!(fallback.status.starts_with("input only"));
+            assert!(!input.has_output());
+            assert!(hub.devices.lock().iter().any(|d| Arc::ptr_eq(d, &input)));
+            drop(fallback);
+            release.send(()).unwrap();
+            if stage == 0 {
+                waiting.recv_timeout(timeout).unwrap();
+            }
+        }
+        assert!(hook.shutdown(timeout));
+        assert_eq!(
+            wire.reports(),
+            [DARK_LAMPS.to_vec(), vec![1, 0x20, 0, 0, 0], DARK_LAMPS.to_vec()]
+        );
+        let fresh = mapped_device().unwrap();
+        let before = wire.started();
+        let _connection = Connection::new(&weak, &fresh, Ok(Box::new(wire.clone())));
+        wait_until("the new writer starts dark", || {
+            wire.reports().len() > before
+        });
+        assert_eq!(wire.reports()[before], DARK_LAMPS);
+        fresh.set_led(registry().tag("Sync"), 2, Led::On);
+        wait_until("only the new deck lights", || {
+            wire.reports().last() == Some(&vec![1, 0, 0x20, 0, 0])
+        });
+    }
+
     #[test]
     fn closing_a_connection_darkens_the_lamps_after_the_device_left_the_hub() {
-        use lamps::fake::FakePort;
         let (hub, _events) = Hub::new(Default::default(), Default::default(), true);
         let weak = Arc::downgrade(&hub);
         let device = mapped_device().unwrap();
@@ -551,9 +691,64 @@ mod tests {
     }
 
     #[test]
+    fn reconnect_requalifies_the_port_and_forgets_the_previous_deck() {
+        use crate::midi::{registry, Led};
+        let (hub, _events) = Hub::new(Default::default(), Default::default(), true);
+        let weak = Arc::downgrade(&hub);
+        let first = mapped_device().unwrap();
+        let old = FakePort::new();
+        let old_hook = {
+            let _connection = Connection::new(&weak, &first, Ok(Box::new(old.clone())));
+            let hook = hub.rmx.output_shutdown.lock().clone().unwrap();
+            first.set_led(registry().tag("Sync"), 1, Led::On);
+            wait_until("first deck Sync", || {
+                old.reports().last() == Some(&vec![1, 0x20, 0, 0, 0])
+            });
+            hook
+        };
+        wait_until("first connection dark", || {
+            old.reports().last() == Some(&DARK_LAMPS.to_vec())
+        });
+        assert!(!first.has_output());
+        let stale = old.reports();
+        let bad = FakePort {
+            descriptor: None,
+            ..FakePort::new()
+        };
+        {
+            let input = mapped_device().unwrap();
+            let connection = Connection::new(&weak, &input, Ok(Box::new(bad.clone())));
+            assert!(connection.status.starts_with("input only"));
+            assert!(!input.has_output());
+            assert!(hub.rmx.output_shutdown.lock().is_none());
+        }
+        assert!(bad.reports().is_empty());
+
+        let next = mapped_device().unwrap();
+        let fresh = FakePort::new();
+        {
+            let _connection = Connection::new(&weak, &next, Ok(Box::new(fresh.clone())));
+            wait_until("new connection starts dark", || {
+                fresh.reports().first() == Some(&DARK_LAMPS.to_vec())
+            });
+            assert!(old_hook.shutdown(lamps::DARK_WAIT));
+            next.set_led(registry().tag("Sync"), 2, Led::On);
+            wait_until("second deck Sync only", || {
+                fresh.reports().last() == Some(&vec![1, 0, 0x20, 0, 0])
+            });
+        }
+        wait_until("new connection dark", || {
+            fresh.reports().last() == Some(&DARK_LAMPS.to_vec())
+        });
+        assert!(fresh.reports().iter().all(|report| report[1] == 0));
+        assert_eq!(old.reports(), stale);
+        assert!(hub.devices.lock().is_empty());
+        assert!(hub.rmx.output_shutdown.lock().is_none());
+    }
+
+    #[test]
     fn quitting_darkens_the_lamps_within_the_shutdown_bound() {
         use crate::midi::{registry, Led};
-        use lamps::fake::FakePort;
         let (hub, _events) = Hub::new(Default::default(), Default::default(), true);
         let weak = Arc::downgrade(&hub);
         let device = mapped_device().unwrap();
