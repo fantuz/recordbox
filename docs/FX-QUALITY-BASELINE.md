@@ -44,3 +44,31 @@ Commit the new file with the change, so the review shows each effect's numbers m
 ## Comparing with another tree
 
 `fx_quality.rs` relies on two hooks in `fx.rs`: `ab_shipped_fp`, the callback's floating-point mode, and `ab_shipped_unit`, which applies what the interface does to every unit. The same file therefore compiles unchanged in another tree of the same rack, given that tree's own hooks. #154 used it this way to compare against adamsardo/recordbox.
+
+### ROLL history and playback (#173)
+
+The ROLL, REV ROLL and SLIP ROLL writer copies consecutive stereo frames up
+to the next wrap or validity boundary. It writes silence for expired history.
+The reader normalizes a late restart once and steps in either direction
+without dividing on every frame. Both modes use the same path.
+
+Run `cargo test --locked --manifest-path app/Cargo.toml --bin recordbox fx_roll:: -- --test-threads=1`.
+The scalar reference covers empty, partial and full history, negative starts,
+multiple wraps and the exact stereo bits. The reader test checks both
+directions through a moving fade at 44.1, 48, 96 and 192 kHz.
+
+A local Windows x64 comparison compiled the original module at `95b3cd2a`
+and the new one together with Rust 1.100.0 MSVC, optimization level 3.
+All 180 renders of 131,072 stereo frames matched bit for bit. The matrix
+used those four rates, 17/64/256/511/2048-frame blocks, all three modes
+and swing of −3.3, 0 and +4.1 ms, with repeated starts and time changes.
+At 48 kHz, 256 frames and −3.3 ms swing, one warm-up pair and nine timed
+pairs in alternating order gave the following core times in ns per stereo
+frame. These timings include copying the output but exclude setup, the
+rest of the rack and the audio driver.
+
+| Effect | Previous median (range) | Updated median (range) |
+|---|---:|---:|
+| ROLL | 16.06 (15.03–17.91) | 10.27 (8.85–16.01) |
+| REV ROLL | 14.74 (14.51–20.37) | 8.52 (8.13–12.02) |
+| SLIP ROLL | 12.24 (11.95–16.24) | 5.39 (4.71–9.13) |

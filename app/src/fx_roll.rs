@@ -27,7 +27,41 @@ pub struct Hist<'a> {
 }
 
 impl Hist<'_> {
-    #[inline]
+    /// Copy interleaved stereo runs up to a wrap or a history boundary. Both
+    /// writers copy in source order, even when filling a roll backwards.
+    fn copy_into(&self, start: i64, mut dst: &mut [f32]) {
+        debug_assert_eq!(dst.len() & 1, 0);
+        if self.len == 0 || self.valid == 0 {
+            dst.fill(0.0);
+            return;
+        }
+        let mut i = start.rem_euclid(self.len as i64) as usize;
+        let oldest = if self.valid < self.len {
+            (self.written - self.valid as i64).rem_euclid(self.len as i64) as usize
+        } else {
+            0
+        };
+        while dst.len() >= 2 {
+            let offset = if i >= oldest { i - oldest } else { self.len - (oldest - i) };
+            let available = offset < self.valid;
+            let boundary = if available { self.valid } else { self.len };
+            let frames = (boundary - offset).min(self.len - i).min(dst.len() / 2);
+            let (run, rest) = dst.split_at_mut(frames * 2);
+            if available {
+                run.copy_from_slice(&self.buf[2 * i..2 * (i + frames)]);
+            } else {
+                run.fill(0.0);
+            }
+            i += frames;
+            if i == self.len {
+                i = 0;
+            }
+            dst = rest;
+        }
+    }
+
+    // Scalar reference for the circular-age and wrap tests.
+    #[cfg(test)]
     fn at(&self, i: i64) -> (f32, f32) {
         if self.len == 0 {
             return (0.0, 0.0);
@@ -49,10 +83,9 @@ impl Hist<'_> {
 fn partial_history_uses_circular_age_and_never_reads_an_expired_frame() {
     let h = Hist { buf: &[0.1, 0.1, 0.8, 0.8, 0.9, 0.9, 0.2, 0.2], len: 4,
         end: 1, block: 1, written: 1, valid: 2 };
-    assert_eq!(h.at(0), (0.1, 0.1));
-    assert_eq!(h.at(-1), (0.2, 0.2));
-    assert_eq!(h.at(3), (0.2, 0.2));
-    assert_eq!(h.at(2), (0.0, 0.0));
+    let mut out = [0.0; 12];
+    h.copy_into(-1, &mut out);
+    assert_eq!(out, [0.2, 0.2, 0.1, 0.1, 0.0, 0.0, 0.0, 0.0, 0.2, 0.2, 0.1, 0.1]);
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -127,10 +160,7 @@ impl Writer {
         if self.f.on {
             let v = v3.min(len - 1 - self.f.dst + 1);
             let written = rb.write_range(self.f.dst as usize, v.max(0) as usize);
-            for (i, lr) in written.chunks_exact_mut(2).enumerate() {
-                let (l, r) = h.at(self.f.src + i as i64);
-                lr.copy_from_slice(&[l, r]);
-            }
+            h.copy_into(self.f.src, written);
             self.f.src += v as i64;
             self.f.dst += v;
             if self.f.dst >= len {
@@ -144,10 +174,7 @@ impl Writer {
             let v = v3.min(self.b.dst + 1);
             let count = v.max(0) as usize;
             let written = rb.write_range((self.b.dst + 1) as usize - count, count);
-            for (i, lr) in written.chunks_exact_mut(2).rev().enumerate() {
-                let (l, r) = h.at(self.b.src - i as i64);
-                lr.copy_from_slice(&[l, r]);
-            }
+            h.copy_into(self.b.src - count.saturating_sub(1) as i64, written);
             self.b.src -= v as i64;
             self.b.dst -= v;
             if self.b.dst < 0 {
@@ -278,14 +305,27 @@ impl Reader {
                 }
             }
             let c = c.max(1).min(n);
+            // A late restart can land outside the ring. Normalize once,
+            // then each forward or reverse step crosses at most one edge.
+            let mut k = if (0..len).contains(&self.pos) {
+                self.pos
+            } else {
+                self.pos.rem_euclid(len)
+            };
             for i in 0..c as usize {
-                let k = (self.pos + if self.fwd { i as i32 } else { -(i as i32) }).rem_euclid(len) as usize;
                 let g = self.gate.take();
-                let [left, right] = rb.at(k);
+                let [left, right] = rb.at(k as usize);
                 l[o + i] = left * g;
                 r[o + i] = right * g;
+                k = if self.fwd {
+                    if k == end { 0 } else { k + 1 }
+                } else if k == 0 {
+                    end
+                } else {
+                    k - 1
+                };
             }
-            self.pos = (self.pos + if self.fwd { c } else { -c }).rem_euclid(len);
+            self.pos = k;
             if self.counted {
                 self.count -= c;
             }
@@ -580,6 +620,74 @@ mod tests {
 
     fn hist(n: usize) -> Vec<f32> {
         (0..n).flat_map(|i| [i as f32, -(i as f32)]).collect()
+    }
+
+    #[test]
+    fn roll_copy_matches_scalar_ages_across_wraps_and_expired_history() {
+        for len in [0, 1, 2, 7, 64, 65, 401] {
+            let buf = hist(len);
+            let mut out = vec![f32::NAN; (len * 2 + 3) * 2];
+            let n = len as i64;
+            for valid in [0, 1.min(len), len / 2, len.saturating_sub(1), len] {
+                for written in [-1, 0, 1, n - 1, 3 * n + 2] {
+                    let h = Hist {
+                        buf: &buf,
+                        len,
+                        end: 0,
+                        block: 0,
+                        written,
+                        valid,
+                    };
+                    for start in [-2 * n - 1, -1, 0, 1, n - 1, n, 3 * n + 1] {
+                        out.fill(f32::NAN);
+                        let ((), allocs) =
+                            crate::rt_guard::forbid_alloc(|| h.copy_into(start, &mut out));
+                        assert_eq!(allocs, 0);
+                        for (i, frame) in out.chunks_exact(2).enumerate() {
+                            let (l, r) = h.at(start + i as i64);
+                            assert_eq!(
+                                [frame[0].to_bits(), frame[1].to_bits()],
+                                [l.to_bits(), r.to_bits()]
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn both_roll_directions_match_modulo_after_late_restarts() {
+        for rate in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            for len in [1, 3, 64, 65, 257] {
+                let mut samples = hist(len as usize);
+                let mut backing = crate::fx::lazy_stereo::History::eager_reference();
+                let line = StereoLine::eager_reference(&mut samples, &mut backing);
+                for direction in [-1, 1] {
+                    for start in [-2 * len - 1, -1, 0, len - 1, len, 3 * len + 2] {
+                        let mut reader = Reader::new(rate);
+                        reader.reset(0, len, direction > 0);
+                        reader.jump(0, start, len, direction > 0);
+                        // Keep the fade moving through all 125 frames, including short wraps.
+                        reader.close();
+                        let mut gate = reader.gate;
+                        let mut l = [0.0; 125];
+                        let mut r = [0.0; 125];
+                        reader.read(&line, len, &mut l, &mut r);
+                        for i in 0..l.len() {
+                            let k = (start + direction * i as i32).rem_euclid(len) as usize;
+                            let [a, b] = line.at(k);
+                            let g = gate.take();
+                            assert_eq!(
+                                [l[i].to_bits(), r[i].to_bits()],
+                                [(a * g).to_bits(), (b * g).to_bits()]
+                            );
+                        }
+                        assert_eq!(reader.pos, (start + direction * l.len() as i32).rem_euclid(len));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
