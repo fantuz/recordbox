@@ -2040,7 +2040,7 @@ impl Slot {
             er = self.tap((self.time * e.mr).max(0.010 * r), 1);
         }
         if (e.ratio - 1.0).abs() > 1e-4 {
-            (el, er) = self.shift(el, er, e.ratio);
+            (el, er) = self.ps.process(el, er);
         }
         let (il, ir) = if e.freeze { (0.0, 0.0) } else { (il, ir) };
         if e.limit {
@@ -2118,7 +2118,8 @@ impl Slot {
             if !g.is_finite() || g >= 0.9999 { f32::INFINITY } else if g < 1e-3 { 1.0 } else { (-6.9078 / g.ln()).ceil() + 1.0 }
         };
         let echo_t = rv_ms[0].max(rv_ms[1]) * 0.001;
-        let pitch_latency = if self.pe.is_some() { 0.033 } else { 0.0 };
+        let shifted = self.pe.is_some() || ((ratio - 1.0).abs() > 1e-4 && !self.ps.is_empty());
+        let pitch_latency = if shifted { 0.033 } else { 0.0 };
         let (secs, short) = match kind {
             Echo | LowCutEcho | PingPong => (repeats(fb) * echo_t, false),
             // Each pass through the prepared pitch line includes the shifter's
@@ -2976,6 +2977,9 @@ impl Slot {
             VinylBrake => self.vb_state == 2,
             _ => false,
         };
+        if ps_on && matches!(kind, UpEcho | DownEcho | PitchEcho) {
+            if retime_live { self.ps.set_live_shift(e.ratio - 1.0); } else { self.ps.set_shift(e.ratio - 1.0); }
+        }
         // fx7b: SPIRAL's core for this block (`SpiralCore::processEffectConcrete`): made for the
         // effect (mode, shifter), `onCalledTurnOn` (the first after the effect was selected
         // runs `init`: line and shifter clean), the output gain and the limit worked out from
