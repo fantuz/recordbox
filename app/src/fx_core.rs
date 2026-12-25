@@ -25,6 +25,7 @@ pub struct PitchShifter {
     /// The shift asked for (`f24`; ratio - 1) and the one in use (`f28`).
     target: f32,
     cur: f32,
+    shift_step: f32,
     /// Read delay in frames (`f652`), the jump being faded to (`f656`) and how far into the
     /// fade it is (`d680`).
     delay: f32,
@@ -56,7 +57,7 @@ const PS_CAP: usize = 8192;
 
 impl PitchShifter {
     pub fn new(rate: f32) -> PitchShifter {
-        let mut p = PitchShifter { buf: vec![0.0; PS_CAP * 2], w: 0, filled: 0, target: 0.0, cur: 0.0, delay: 0.0, jump: 0.0, fade_n: 0, fading: false, starting: true, since: 0, prev_det: 0.0, left: 0, block_n: 1, det: [[0.0; 4]; 2], hp: [0.0; 5], lp: [0.0; 5], xf: 1, inv_xf: 1.0, min_d: 1, max_d: 2, start_d: 3, gain: 1.0, gain_k: 0.0, mute_down_max: false };
+        let mut p = PitchShifter { buf: vec![0.0; PS_CAP * 2], w: 0, filled: 0, target: 0.0, cur: 0.0, shift_step: 0.05, delay: 0.0, jump: 0.0, fade_n: 0, fading: false, starting: true, since: 0, prev_det: 0.0, left: 0, block_n: 1, det: [[0.0; 4]; 2], hp: [0.0; 5], lp: [0.0; 5], xf: 1, inv_xf: 1.0, min_d: 1, max_d: 2, start_d: 3, gain: 1.0, gain_k: 0.0, mute_down_max: false };
         p.prepare(rate);
         p
     }
@@ -67,7 +68,7 @@ impl PitchShifter {
     }
 
     fn new_unprepared() -> PitchShifter {
-        PitchShifter { buf: Vec::new(), w: 0, filled: 0, target: 0.0, cur: 0.0, delay: 0.0, jump: 0.0, fade_n: 0, fading: false, starting: true, since: 0, prev_det: 0.0, left: 0, block_n: 1, det: [[0.0; 4]; 2], hp: [0.0; 5], lp: [0.0; 5], xf: 1, inv_xf: 1.0, min_d: 1, max_d: 2, start_d: 3, gain: 1.0, gain_k: 0.0, mute_down_max: false }
+        PitchShifter { buf: Vec::new(), w: 0, filled: 0, target: 0.0, cur: 0.0, shift_step: 0.05, delay: 0.0, jump: 0.0, fade_n: 0, fading: false, starting: true, since: 0, prev_det: 0.0, left: 0, block_n: 1, det: [[0.0; 4]; 2], hp: [0.0; 5], lp: [0.0; 5], xf: 1, inv_xf: 1.0, min_d: 1, max_d: 2, start_d: 3, gain: 1.0, gain_k: 0.0, mute_down_max: false }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -109,12 +110,23 @@ impl PitchShifter {
     /// `setPitchPercentage` / `setPitchParameter`: -100 % an octave down, +100 % an octave
     /// up, +200 % two octaves up.
     pub fn set_percent(&mut self, pct: f32) {
-        self.target = percent_shift(pct);
+        self.set_shift(percent_shift(pct));
     }
 
     /// `setPitchParameterDirect`: the shift itself (ratio - 1), -2..3.
     pub fn set_shift(&mut self, shift: f32) {
         self.target = shift.clamp(-2.0, 3.0);
+        self.shift_step = 0.05;
+    }
+
+    /// Slew live knob edits over one 3 ms crossfade. Repeated delivery of
+    /// the same 7-bit value must not restart (or lengthen) the glide.
+    pub(crate) fn set_live_shift(&mut self, shift: f32) {
+        let target = if shift.is_finite() { shift.clamp(-2.0, 3.0) } else { 0.0 };
+        if target != self.target || self.shift_step == 0.05 {
+            self.target = target;
+            self.shift_step = ((target - self.cur).abs() * self.inv_xf).clamp(4.0 * f32::EPSILON, 0.05);
+        }
     }
 
     /// `enableMuteWhenPitchDownMax`: fade to silence once the shift passes -0.95.
@@ -154,7 +166,8 @@ impl PitchShifter {
         let t = self.target;
         let mut r = self.cur;
         if r != t {
-            r = if (t - r).abs() > 0.05 { if t > r { r + 0.05 } else { r - 0.05 } } else { t };
+            let step = self.shift_step;
+            r = if (t - r).abs() > step { if t > r { r + step } else { r - step } } else { t };
             self.cur = r;
         }
         let d = self.delay as i32;
@@ -1403,6 +1416,47 @@ mod tests {
             shifter.reset();
             assert_eq!((shifter.w, shifter.filled), (0, 0));
             assert!(shifter.buf.iter().all(|x| x.to_bits() == 0));
+        }
+    }
+
+    #[test]
+    fn live_pitch_rides_take_the_same_time_at_all_rates_and_keep_fine_control() {
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            let mut ps = PitchShifter::new(rate as f32);
+            let frames = ps.xf as usize;
+            let ((), heap) = crate::rt_guard::forbid_alloc(|| {
+                for _ in 0..rate / 16 {
+                    ps.process(0.0, 0.0);
+                }
+                // Alternate small 7-bit and fine 14-bit changes about unity. No
+                // read-head splice should be needed this close to the center.
+                for target in [1.0 / 127.0, -1.0 / 127.0, 1.0 / 16383.0, 0.0] {
+                    let start = ps.cur;
+                    for i in 0..frames + 3 {
+                        let last = ps.cur;
+                        ps.set_live_shift(target);
+                        ps.process(0.0, 0.0);
+                        assert!((ps.cur - last).abs() <= (target - start).abs() / frames as f32 + 1e-7);
+                        if i == frames / 2 {
+                            assert!((ps.cur - (start + target) * 0.5).abs() <= (target - start).abs() * 0.02);
+                        }
+                    }
+                    assert_eq!(ps.cur, target);
+                }
+                ps.set_live_shift(0.5);
+                for _ in 0..frames / 4 { ps.process(0.0, 0.0); }
+                let mid = ps.cur;
+                assert!(mid > 0.0 && mid < 0.5);
+                ps.set_live_shift(-0.25);
+                ps.process(0.0, 0.0);
+                assert!(ps.cur < mid && ps.cur > 0.0);
+                // Switching to parity restores the original per-sample limit.
+                ps.set_shift(-0.25);
+                let before = ps.cur;
+                ps.process(0.0, 0.0);
+                assert_eq!(ps.cur, before - 0.05);
+            });
+            assert_eq!(heap, 0);
         }
     }
 

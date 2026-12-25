@@ -2805,6 +2805,10 @@ impl Slot {
         let pct = if !multi && (k1 - 0.5).abs() > 0.02 { (k1 - 0.5) * 200.0 } else { p.value };
         let robot_ratio = pitch_ratio(pct.clamp(-100.0, 100.0));
         let pitch_r = pitch_ratio(if multi { pct * 2.0 * level } else { pct });
+        if matches!(kind, Pitch | Robot) {
+            let shift = (if kind == Pitch { pitch_r } else { robot_ratio }) - 1.0;
+            if retime_live { self.ps.set_live_shift(shift); } else { self.ps.set_shift(shift); }
+        }
         // Single mode (`SingleFxRobot::updateParameter` 0x102a22e60): MODULATION sets the
         // core's PITCH GAIN by the multi law and its FLANGER GAIN straight; FLANGER RESONANCE
         // keeps its default 0.267 (`RobotCore::createParameter`).
@@ -3567,7 +3571,7 @@ impl Slot {
                     // the line's input is the shifted sound plus MOD x its last output, and
                     // its output is quieter below 0.5 ms (0.3686 + 0.02863 x delay at
                     // 44.1 kHz). Out: plain x A + robot voice x B.
-                    let (pl, pr) = self.shift(dl, dr, robot_ratio);
+                    let (pl, pr) = self.ps.process(dl, dr);
                     let rk = r / 44100.0;
                     let (hi, knee) = (117.6 * rk, 22.05 * rk);
                     self.rob[2] += pl;
@@ -3594,7 +3598,7 @@ impl Slot {
                 }
                 Pitch => {
                     // (fx7b: as ROBOT, `SingleFxPitch::processEffectConcrete` 0x102a233a0.)
-                    let (pl, pr) = self.shift(dl, dr, pitch_r);
+                    let (pl, pr) = self.ps.process(dl, dr);
                     mixed(pl + b3_thru, pr + b3_thru)
                 }
                 EnigmaJet => {

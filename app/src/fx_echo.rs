@@ -241,7 +241,11 @@ impl PitchEchoCore {
         if (fb - self.fb.target).abs() >= EPS {
             self.fb.set_target(fb);
         }
-        self.ps.set_percent(pct.trunc());
+        if live {
+            self.ps.set_live_shift(crate::fx_core::percent_shift(pct.trunc()));
+        } else {
+            self.ps.set_percent(pct.trunc());
+        }
     }
 
     /// `reset` 0x1029b8f08 (`onCalledMakeSelected`): the delay, the lines cleared, the feedback
