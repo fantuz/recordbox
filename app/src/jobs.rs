@@ -69,6 +69,11 @@ struct AnalysisQueue {
     playback_active: bool,
 }
 
+// Two completed results and one admitted/retrying save. Include allocated
+// capacity, not only length. Producers blocked on this channel retain their
+// normal working-memory reservation.
+const MAX_ANALYSIS_RESULT_BYTES: usize = 32 * 1024 * 1024;
+
 pub(crate) type AnalysisOutcome = (i64, Result<PreparedAnalysis, String>);
 
 pub(crate) enum AnalysisData {
@@ -83,7 +88,7 @@ pub(crate) struct PreparedAnalysis {
 
 struct AnalysisSource {
     path: String,
-    media_stamp: Option<(i64, i64)>,
+    identity: Option<(u64, std::time::SystemTime)>,
     generation: Arc<AtomicUsize>,
     submitted: usize,
 }
@@ -96,6 +101,24 @@ impl PreparedAnalysis {
         Self { data: AnalysisData::Track { result, preview }, source: None }
     }
 
+    fn handoff_bytes(&self) -> usize {
+        let mut bytes = std::mem::size_of::<Self>()
+            .saturating_add(self.source.as_ref().map_or(0, |s| s.path.capacity()));
+        if let AnalysisData::Track { result, preview } = &self.data {
+            bytes = bytes.saturating_add(result.wave.frames.capacity().saturating_mul(8))
+                .saturating_add(preview.capacity())
+                .saturating_add(result.vocal.as_ref().map_or(0, Vec::capacity))
+                .saturating_add(result.grid.as_ref().map_or(0, |grid|
+                    grid.anchors.capacity().saturating_mul(std::mem::size_of::<crate::model::GridAnchor>())));
+        }
+        bytes
+    }
+
+    fn bounded_result(self, limit: usize) -> anyhow::Result<Self> {
+        anyhow::ensure!(self.handoff_bytes() <= limit, "Analysis result exceeds the save buffer limit");
+        Ok(self)
+    }
+
     pub(crate) fn was_stopped(&self) -> bool {
         self.source.as_ref().is_some_and(|source| source.generation.load(Ordering::Acquire) != source.submitted)
     }
@@ -104,15 +127,13 @@ impl PreparedAnalysis {
         self.source.as_ref().map(|source| source.path.as_str())
     }
 
-    pub(crate) fn source_stamp(&self) -> Option<(i64, i64)> {
-        self.source.as_ref().and_then(|source| source.media_stamp)
+    pub(crate) fn source_identity(&self) -> Option<(u64, std::time::SystemTime)> {
+        self.source.as_ref().and_then(|source| source.identity)
     }
 
-    pub(crate) fn with_source(mut self, path: String, generation: Arc<AtomicUsize>, submitted: usize) -> Self {
-        // Capture the file stamp alongside the completed analysis; do not
-        // stat a possibly slow/offline mount while reserving SQLite's writer.
-        let media_stamp = std::fs::metadata(&path).ok().map(|m| crate::app::media_stamp(&m));
-        self.source = Some(AnalysisSource { path, media_stamp, generation, submitted });
+    pub(crate) fn with_source(mut self, path: String, identity: Option<(u64, std::time::SystemTime)>,
+            generation: Arc<AtomicUsize>, submitted: usize) -> Self {
+        self.source = Some(AnalysisSource { path, identity, generation, submitted });
         self
     }
 }
@@ -151,6 +172,11 @@ impl Batch {
 
     fn run(self: &Arc<Self>, mut job: AnalysisJob, bytes: u64, cancel: Arc<AtomicBool>, parallel: bool, save_generation: usize) {
         let stopped = || cancel.load(Ordering::Relaxed);
+        // Capture precise identity before decoding. Re-stat on the save worker,
+        // before opening its transaction, including after a busy retry.
+        let identity = if job.key_only.is_none() && !stopped() {
+            crate::analysis::audio_identity(&job.path)
+        } else { None };
         let result = std::panic::catch_unwind(||
             match &job.key_only {
                 Some(timing) => {
@@ -181,7 +207,8 @@ impl Batch {
         let outcome = if stopped() {
             Err("stopped".into())
         } else {
-            result.map(|prepared| prepared.with_source(job.path, self.save_generation.clone(), save_generation))
+            result.map(|prepared| prepared.with_source(job.path, identity, self.save_generation.clone(), save_generation))
+                .and_then(|prepared| prepared.bounded_result(MAX_ANALYSIS_RESULT_BYTES))
                 .map_err(|error| error.to_string())
         };
         // Retain the reservation until the bounded UI channel accepts the result.
@@ -779,6 +806,27 @@ mod analysis_pool_tests {
         }
         completed.sort_unstable();
         assert_eq!(completed, [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn completed_analysis_handoff_limits_both_count_and_allocated_bytes() {
+        let pool = AnalysisPool::new(Default::default(), 1);
+        let result = || PreparedAnalysis::new(AnalysisResult {
+            wave: crate::model::Waveform { frames: Vec::with_capacity(1_000) },
+            vocal: Some(Vec::with_capacity(250)), grid: None, duration: 1.0, raw_samples: 0,
+            sample_rate: 44_100, bpm: 120.0, key: -1, peak: 0.0, gain_db: 0.0,
+        });
+        let bytes = result().handoff_bytes();
+        assert!(bytes >= 8_250);
+        assert!(result().bounded_result(bytes - 1).is_err());
+        assert!(result().bounded_result(bytes).is_ok());
+        for id in [1, 2] {
+            assert!(pool.batch.results.try_send((id, Ok(result()))).is_ok());
+        }
+        assert!(pool.batch.results.try_send((3, Ok(result()))).unwrap_err().is_full());
+        pool.stop();
+        assert_eq!(pool.try_recv().unwrap().0, 1);
+        assert!(pool.batch.results.try_send((3, Ok(result()))).is_ok());
     }
 
     #[test]

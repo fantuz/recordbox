@@ -494,6 +494,7 @@ pub fn footer(app: &mut App, ui: &mut Ui) {
         message(ui, mid, &format!("Exporting {d}/{t} · {txt}"), TEXT.c());
     } else if let Some((done, total)) = app.analysis_progress() {
         let operation = if app.library_retrying() { "Library busy · waiting to save changes" }
+            else if app.analysis_saving() { "Saving analysis" }
             else if app.analysis_save_waiting() { "Waiting to save analysis" } else { "Analyzing…" };
         if footer_operation(ui, mid, &format!("{operation} {done} of {total}"),
                             "Stop Analyzing", "stopan", tooltips) {

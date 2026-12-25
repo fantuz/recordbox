@@ -120,15 +120,23 @@ playing, or compare two builds with the same batch started at the same point.
 python packaging/analyze_frame_stats.py candidate.csv --baseline baseline.csv --analysis-saves
 ```
 
-An analysis save is reported in the update that attempted it. Its potential
-effect on pacing appears in the **following** interval, not the one before it.
-The report groups those following intervals by playback mode, redraw cap and
-pointer activity, then separates updates with and without an attempt. It
-excludes dropped-row gaps and changes in the measured conditions. An attempt
-does not mean a successful commit; the longest reported save and commit times
-are shown separately. Treat small groups as observations, not evidence of a
-regression. Use the lock and audio counters and separate traces to investigate
-why a particular update ran late.
+Queued full-track saves report the worker's save and commit duration in the
+update that receives its reply. Those durations can overlap earlier frames.
+The frame analyzer groups the **following** intervals by playback mode,
+redraw cap and pointer activity and separates updates with and without
+attempts. It excludes dropped rows and changes in the measured conditions.
+Check the UI step, lock and audio timeout counters independently. A long
+worker commit alone does not establish a display delay.
+
+For a repeatable software check, the
+`hundred_track_queued_saves_match_direct_results_and_report_ui_time` test
+compares two sets of 100 synthetic saves. Set
+`RECORDBOX_LIBRARY_REPORT_DIR` to write `analysis-writer.json` with p95
+and longest direct calls and UI polls. Direct calls include preview creation.
+Polls include both submission and acknowledgement samples. These measure
+individual calls. For end-to-end pacing, collect separate traces on each
+storage type with playback, scrolling and the same 100-track batch on both
+builds.
 
 `--analysis-saves --json` adds aggregate statistics under each capture's
 `analysis_saves` key. Older CSVs that lack the analysis columns can still use

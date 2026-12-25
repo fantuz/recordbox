@@ -722,3 +722,44 @@ fn collection_removal_keeps_the_library_and_sync_exclusions_atomic() -> anyhow::
         },
     )
 }
+
+#[test]
+fn rejected_track_updates_restore_the_visible_row_without_an_undo_entry() -> anyhow::Result<()> {
+    isolated(concat!(module_path!(), "::rejected_track_updates_restore_the_visible_row_without_an_undo_entry"), |dir| {
+        let mut app = App::open_library(
+            &Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true },
+        );
+        let id = app.db.insert_track(&Track {
+            path: dir.join("track.wav").to_string_lossy().into_owned(),
+            title: "Persisted".into(),
+            ..Default::default()
+        })?;
+        assert!(app.reload_all());
+        let undo = app.undo.len();
+        app.db.conn.execute_batch(
+            "CREATE TEMP TRIGGER refuse_update BEFORE UPDATE ON tracks BEGIN SELECT RAISE(IGNORE); END;",
+        )?;
+        app.track_mut(id).unwrap().title = "Ignored edit".into();
+        app.save_track(id);
+        assert_eq!(app.track(id).unwrap().title, "Persisted");
+        assert_eq!(app.undo.len(), undo);
+        assert!(crate::db::take_write_error().is_some_and(|e| e.contains("did not save track")));
+        app.db.conn.execute_batch("DROP TRIGGER refuse_update;
+            CREATE TEMP TRIGGER abort_update BEFORE UPDATE ON tracks BEGIN SELECT RAISE(ABORT,'write failed'); END;")?;
+        app.analysis_previous_status.insert(id, 0);
+        let track = app.track_mut(id).unwrap();
+        track.analyzed = 3;
+        track.rating = 5;
+        app.save_track_quiet(id);
+        assert_eq!(app.track(id).unwrap().analyzed, 3);
+        assert_eq!(app.track(id).unwrap().rating, app.db.track_checked(id)?.unwrap().rating);
+        app.db.conn.execute_batch("DROP TRIGGER abort_update")?;
+        app.track_mut(id).unwrap().title = "Saved edit".into();
+        app.save_track(id);
+        assert_eq!(app.undo.len(), undo + 1);
+        let saved = app.db.track_checked(id)?.unwrap();
+        assert_eq!(saved.title, "Saved edit");
+        assert_eq!(saved.analyzed, 0);
+        Ok(())
+    })
+}

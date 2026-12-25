@@ -1,5 +1,4 @@
-//! Admission for completed analysis saves. File IO/commit are still synchronous;
-//! do not wait for an unrelated writer on the display thread.
+//! Admission and retry clocks for completed analysis. Full-track saves go to analysis_writer.
 
 use crate::jobs::{AnalysisOutcome, PreparedAnalysis};
 use std::time::{Duration, Instant};
@@ -14,6 +13,7 @@ impl super::App {
     pub(crate) fn refresh_library_writer(&mut self) {
         let active = crate::collection_cleanup::ui::applying(self)
             || self.rb_job.is_some()
+            || self.dialogs.ext.backup_job.as_ref().is_some_and(|job| job.restore)
             || self.dialogs.library_sync_review.as_ref().is_some_and(crate::ui_sync::Review::writing);
         if active != self.library_write_pause.is_some() {
             if let Err(error) = self.set_library_writer(active, Instant::now()) {
@@ -80,13 +80,20 @@ pub(super) struct Pending {
     pub id: i64,
     pub result: Option<Result<PreparedAnalysis, String>>,
     pub next_attempt: Instant,
+    pub(super) in_flight: Option<super::analysis_writer::InFlight>,
+    #[cfg(test)]
+    pub(super) gate: Option<super::analysis_writer::Gate>,
     deadline: Option<Instant>,
     waiting_since: Option<Instant>,
 }
 
 impl Pending {
     pub(super) fn new((id, result): AnalysisOutcome) -> Self {
-        Self { id, result: Some(result), next_attempt: Instant::now(), deadline: None, waiting_since: None }
+        Self { id, result: Some(result), next_attempt: Instant::now(), deadline: None, waiting_since: None,
+            in_flight: None,
+            #[cfg(test)]
+            gate: None,
+        }
     }
 
     // A manual edit queued before this completion takes precedence over
@@ -168,14 +175,32 @@ pub(super) mod tests {
         let track = app.track_mut(id).unwrap();
         track.analyzed = 3;
         let path = track.path.clone();
+        let identity = crate::analysis::audio_identity(&path);
         app.grid_requested.insert(id, Some(grid.clone()));
-        let new = BeatGrid::constant(0.375, 126.0, 1);
-        app.pending_analysis_save = Some(Pending::new((id, Ok(PreparedAnalysis::new(AnalysisResult {
+        let prepared = PreparedAnalysis::new(measured_analysis())
+            .with_source(path, identity, std::sync::Arc::default(), 0);
+        app.pending_analysis_save = Some(Pending::new((id, Ok(prepared))));
+    }
+
+    fn measured_analysis() -> AnalysisResult {
+        AnalysisResult {
             duration: 8.0, raw_samples: 352_800, sample_rate: 44_100,
-            bpm: 126.0, grid: Some(new), key: -1,
+            bpm: 126.0, grid: Some(BeatGrid::constant(0.375, 126.0, 1)), key: -1,
             wave: Waveform { frames: vec![[173; 8]; 1_200] },
             gain_db: 0.0, peak: 0.5, vocal: None,
-        }).with_source(path, std::sync::Arc::default(), 0)))));
+        }
+    }
+
+    // Advance exactly one attempt, including its reply, without sleeping
+    // through an automatic retry. A busy result must still be visible.
+    fn attempt(app: &mut App) {
+        let limit = Instant::now() + Duration::from_secs(10);
+        app.poll_analysis(None);
+        while app.analysis_saving() {
+            assert!(Instant::now() < limit, "analysis writer did not acknowledge");
+            std::thread::sleep(Duration::from_millis(1));
+            app.poll_analysis(None);
+        }
     }
 
     fn timeout(c: &Connection) -> rusqlite::Result<u32> {
@@ -268,7 +293,7 @@ pub(super) mod tests {
                 end: None, color: 0, comment: "Edited while waiting".into(), active_loop: false })?;
 
             let started = Instant::now();
-            app.poll_analysis(None);
+            attempt(&mut app);
             eprintln!("analysis admission with competing writer held: {:?}", started.elapsed());
             // This only guards against the former five-second wait; not a benchmark.
             assert!(started.elapsed() < Duration::from_secs(2));
@@ -281,8 +306,8 @@ pub(super) mod tests {
 
             peer.conn.execute_batch("COMMIT")?;
             app.pending_analysis_save.as_mut().unwrap().next_attempt = Instant::now();
-            app.poll_analysis(None);
-            app.poll_analysis(None);
+            attempt(&mut app);
+            attempt(&mut app);
 
             assert_eq!(timeout(&app.db.conn)?, 5000);
             assert_eq!(app.analysis_total, 0);
@@ -310,7 +335,7 @@ pub(super) mod tests {
                 // The queued estimate sees the old anchors. Neither the track
                 // path nor the tempo changes when the DJ corrects the bar.
                 peer.save_grid(id, &edited)?;
-                app.poll_analysis(None);
+                attempt(&mut app);
                 assert!(app.pending_analysis_save.is_none());
                 let reopened = Db { conn: Connection::open(&path)? };
                 assert_eq!(reopened.grid(id).as_ref(), Some(&edited));
@@ -331,11 +356,11 @@ pub(super) mod tests {
             let writer = Connection::open(dir.join("library.db"))?;
             writer.execute_batch("BEGIN IMMEDIATE")?;
             writer.execute("UPDATE tracks SET grid_locked=1 WHERE id=?1", [id])?;
-            app.poll_analysis(None);
+            attempt(&mut app);
             assert!(app.analysis_save_waiting());
             writer.execute_batch("COMMIT")?;
             app.pending_analysis_save.as_mut().unwrap().next_attempt = Instant::now();
-            app.poll_analysis(None);
+            attempt(&mut app);
             assert!(!app.analysis_save_waiting());
             assert_eq!(app.db.wave(id).unwrap().frames, old_wave.frames);
             assert_eq!(app.db.grid(id), Some(old_grid));
@@ -353,7 +378,7 @@ pub(super) mod tests {
             let writer = Connection::open(dir.join("library.db"))?;
             writer.execute_batch("BEGIN IMMEDIATE")?;
             app.pending_analysis_save.as_mut().unwrap().deadline = Some(Instant::now());
-            app.poll_analysis(None);
+            attempt(&mut app);
             assert!(!app.db.has_wave(id)?);
             assert_eq!(app.analysis_total, 0);
             assert_eq!(app.track(id).unwrap().analyzed, 0);
@@ -364,7 +389,7 @@ pub(super) mod tests {
             // Fail after earlier writes in the transaction have already executed.
             app.db.conn.execute_batch("CREATE TRIGGER reject_analysis BEFORE UPDATE OF analyzed ON tracks BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END")?;
             queue_fixture(&mut app, id, &old_grid);
-            app.poll_analysis(None);
+            attempt(&mut app);
             assert_eq!(app.analysis_total, 0);
             assert_eq!(app.track(id).unwrap().analyzed, 0);
             assert_eq!(app.db.track(id).unwrap().analyzed, 0);
@@ -385,11 +410,11 @@ pub(super) mod tests {
             writer.execute_batch("BEGIN IMMEDIATE")?;
             let changed = dir.join("relinked.wav").to_string_lossy().into_owned();
             writer.execute("UPDATE tracks SET path=?2 WHERE id=?1", rusqlite::params![id, changed])?;
-            app.poll_analysis(None);
+            attempt(&mut app);
             assert!(app.pending_analysis_save.is_some());
             writer.execute_batch("COMMIT")?;
             app.pending_analysis_save.as_mut().unwrap().next_attempt = Instant::now();
-            app.poll_analysis(None);
+            attempt(&mut app);
             assert_eq!(app.analysis_total, 0);
             assert_eq!(app.track(id).unwrap().analyzed, 0);
             assert_eq!(app.db.track(id).unwrap().path, changed);
@@ -419,13 +444,13 @@ pub(super) mod tests {
             let deadline = Instant::now() + Duration::from_secs(10);
             while app.pending_analysis_save.is_none() {
                 assert!(Instant::now() < deadline, "worker result did not reach save admission");
-                app.poll_analysis(None);
+                attempt(&mut app);
                 std::thread::sleep(Duration::from_millis(2));
             }
             assert!(app.pending_analysis_save.as_ref().unwrap().result.as_ref().unwrap().is_ok());
             app.set_library_writer(true, Instant::now())?;
             app.pool.stop();
-            app.poll_analysis(None);
+            attempt(&mut app);
             assert!(app.pending_analysis_save.is_none());
             assert_eq!(app.analysis_total, 0);
             assert_eq!(app.track(id).unwrap().analyzed, 0);
@@ -433,7 +458,7 @@ pub(super) mod tests {
             assert!(app.toasts.iter().all(|toast| !toast.error || !toast.text.contains("Could not save analysis")));
             writer.execute_batch("ROLLBACK")?;
             app.set_library_writer(false, Instant::now())?;
-            app.poll_analysis(None);
+            attempt(&mut app);
             assert!(!app.db.has_wave(id)?);
             Ok(())
         })
@@ -448,7 +473,7 @@ pub(super) mod tests {
             app.db.conn.execute("UPDATE tracks SET title='Restored row' WHERE id=?1", [id])?;
             app.invalidate_analysis_after_library_restore();
             app.reload_all();
-            app.poll_analysis(None);
+            attempt(&mut app);
             assert_eq!(app.track(id).unwrap().path, original_path);
             assert_eq!(app.track(id).unwrap().title, "Restored row");
             assert_eq!(app.track(id).unwrap().analyzed, 0);
@@ -498,14 +523,14 @@ pub(super) mod tests {
             assert_eq!(timeout(&app.db.conn)?, 0);
             let writer = Connection::open(dir.join("library.db"))?;
             writer.execute_batch("BEGIN IMMEDIATE")?;
-            app.poll_analysis(None);
+            attempt(&mut app);
             assert!(app.analysis_save_waiting());
             assert_eq!(timeout(&app.db.conn)?, 0);
             writer.execute_batch("ROLLBACK")?;
             let pending = app.pending_analysis_save.as_mut().unwrap();
             pending.next_attempt = Instant::now();
             pending.deadline = Some(Instant::now() - RETRY_INTERVAL);
-            app.poll_analysis(None);
+            attempt(&mut app);
             assert_eq!(app.analysis_total, 0);
             assert_eq!(app.track(id).unwrap().analyzed, 0);
             assert!(!app.db.has_wave(id)?);
@@ -573,8 +598,8 @@ pub(super) mod tests {
             assert_eq!(timeout(&app.db.conn)?, before);
             assert_eq!(app.pending_analysis_save.as_ref().unwrap().deadline, Some(resume + budget));
             app.poll_preferences();
-            app.poll_analysis(None);
-            app.poll_analysis(None);
+            attempt(&mut app);
+            attempt(&mut app);
             assert_eq!(app.analysis_total, 0);
             assert!(!app.analysis_save_waiting());
             assert!(app.analysis_failures.is_none());
@@ -596,7 +621,7 @@ pub(super) mod tests {
             app.pending_analysis_save.as_mut().unwrap().deadline = Some(start - RETRY_INTERVAL);
             app.set_library_writer(true, start)?;
             app.set_library_writer(false, Instant::now())?;
-            app.poll_analysis(None);
+            attempt(&mut app);
             assert!(!app.db.has_wave(id)?);
             assert!(app.toasts.last().is_some_and(|t| t.error && t.text.contains("deadline")));
             queue_fixture(&mut app, id, &grid);
@@ -604,10 +629,184 @@ pub(super) mod tests {
             app.save_prefs();
             app.invalidate_analysis_after_library_restore();
             app.set_library_writer(false, Instant::now())?;
-            app.poll_analysis(None);
+            attempt(&mut app);
             assert!(app.prefs_retry.get().is_none());
             assert!(!app.analysis_save_waiting());
             assert!(!app.db.has_wave(id)?);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn held_commit_keeps_frames_live_and_publishes_only_after_acknowledgement() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::held_commit_keeps_frames_live_and_publishes_only_after_acknowledgement"), |dir| {
+            let (mut app, id, _) = fixture(dir)?;
+            let (reached, ready) = crossbeam_channel::bounded(1);
+            let (resume, release) = crossbeam_channel::bounded(1);
+            app.pending_analysis_save.as_mut().unwrap().gate = Some(super::super::analysis_writer::Gate { reached, release });
+            app.deck.track = Some(id);
+            app.poll_analysis(None);
+            ready.recv_timeout(Duration::from_secs(10))?;
+            assert_eq!(crate::shutdown::active_library_write(&app), Some("Saving analysis"));
+            for _ in 0..120 {
+                app.poll_analysis(None);
+                assert!(app.analysis_saving());
+                assert_eq!(app.analysis_done, 0);
+                assert_eq!(app.track(id).unwrap().analyzed, 3);
+                assert!(!app.previews.contains_key(&id));
+                assert!(app.deck.wave.is_none());
+                assert!(!app.db.has_wave(id)?);
+            }
+            assert!(!app.can_review_library_sync());
+            app.edit_hot_cue(3, Some(&Cue {
+                id: 0, track_id: id, kind: CueKind::Hot, slot: 3, start: 1.25,
+                end: None, color: 0, comment: "While saving".into(), active_loop: false,
+            }));
+            app.poll_library_edits();
+            assert!(app.has_pending_library_edits());
+            app.track_mut(id).unwrap().title = "Edited title".into();
+            assert!(app.analyze_with(&[id], true, app.analysis_settings()).is_empty());
+            resume.send(()).unwrap();
+            attempt(&mut app);
+            assert_eq!(app.analysis_total, 0);
+            assert_eq!(app.track(id).unwrap().title, "Edited title");
+            assert_eq!(app.track(id).unwrap().analyzed, 1);
+            assert_eq!(app.deck.wave.as_ref().unwrap().frames, app.db.wave(id).unwrap().frames);
+            assert_eq!(app.previews[&id].len(), 3_200);
+            app.poll_library_edits();
+            assert!(app.db.cues(id)?.iter().any(|cue| cue.comment == "While saving"));
+            assert!(crate::shutdown::active_library_write(&app).is_none());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn stopping_an_admitted_analysis_rolls_back_before_commit_and_allows_a_fresh_job() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::stopping_an_admitted_analysis_rolls_back_before_commit_and_allows_a_fresh_job"), |dir| {
+            let (mut app, id, grid) = fixture(dir)?;
+            let path = app.track(id).unwrap().path.clone();
+            let generation = std::sync::Arc::<std::sync::atomic::AtomicUsize>::default();
+            let (reached, ready) = crossbeam_channel::bounded(1);
+            let (resume, release) = crossbeam_channel::bounded(1);
+            let pending = app.pending_analysis_save.as_mut().unwrap();
+            let prepared = pending.result.take().unwrap().unwrap();
+            let identity = crate::analysis::audio_identity(&path);
+            pending.result = Some(Ok(prepared.with_source(path, identity, generation.clone(), 0)));
+            pending.gate = Some(super::super::analysis_writer::Gate { reached, release });
+            app.poll_analysis(None);
+            ready.recv_timeout(Duration::from_secs(10))?;
+            generation.fetch_add(1, std::sync::atomic::Ordering::Release);
+            resume.send(()).unwrap();
+            attempt(&mut app);
+            assert_eq!(app.analysis_total, 0);
+            assert_eq!(app.track(id).unwrap().analyzed, 0);
+            assert!(!app.db.has_wave(id)?);
+            assert_eq!(app.db.grid(id), Some(grid.clone()));
+            queue_fixture(&mut app, id, &grid);
+            attempt(&mut app);
+            assert!(app.db.has_wave(id)?);
+            assert_eq!(app.analysis_total, 0);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn changing_the_audio_before_admission_keeps_the_previous_grid() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::changing_the_audio_before_admission_keeps_the_previous_grid"), |dir| {
+            let (mut app, id, grid) = fixture(dir)?;
+            std::fs::write(&app.track(id).unwrap().path, [0; 8])?;
+            attempt(&mut app);
+            assert_eq!(app.analysis_total, 0);
+            assert_eq!(app.db.grid(id), Some(grid));
+            assert!(!app.db.has_wave(id)?);
+            assert!(app.toasts.last().is_some_and(|t| t.error && t.text.contains("audio changed")));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn queued_writer_never_bypasses_a_read_only_ui_library() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::queued_writer_never_bypasses_a_read_only_ui_library"), |dir| {
+            let (mut app, id, grid) = fixture(dir)?;
+            app.db.conn.execute_batch("PRAGMA query_only=ON")?;
+            attempt(&mut app);
+            assert!(app.analysis_writer.is_none());
+            assert_eq!(app.analysis_total, 0);
+            assert_eq!(app.db.grid(id), Some(grid));
+            assert!(!app.db.has_wave(id)?);
+            assert!(app.toasts.last().is_some_and(|t| t.error && t.text.contains("read-only")));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn hundred_track_queued_saves_match_direct_results_and_report_ui_time() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::hundred_track_queued_saves_match_direct_results_and_report_ui_time"), |dir| {
+            let (mut app, first, grid) = fixture(dir)?;
+            app.invalidate_analysis_after_library_restore();
+            app.prefs.auto_first_downbeat_cue = true;
+            let mut ids = vec![first];
+            for n in 1..200 {
+                let file = dir.join(format!("fixture-{n}.wav"));
+                std::fs::write(&file, [])?;
+                let id = app.db.insert_track(&Track { path: file.to_string_lossy().into_owned(), ..Default::default() })?;
+                app.db.save_grid(id, &grid)?;
+                ids.push(id);
+            }
+            assert!(app.reload_all());
+            let mut direct = Vec::new();
+            let mut polls = Vec::new();
+            for &id in &ids[..100] {
+                app.grid_requested.insert(id, Some(grid.clone()));
+                let result = measured_analysis();
+                let start = Instant::now();
+                app.apply_analysis(id, Ok(result));
+                direct.push(start.elapsed().as_micros() as u64);
+                assert_eq!(app.track(id).unwrap().analyzed, 1);
+            }
+            let limit = Instant::now() + Duration::from_secs(30);
+            for &id in &ids[100..] {
+                queue_fixture(&mut app, id, &grid);
+                while app.analysis_total != 0 {
+                    assert!(Instant::now() < limit);
+                    let start = Instant::now();
+                    app.poll_analysis(None);
+                    polls.push(start.elapsed().as_micros() as u64);
+                    if app.analysis_saving() {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            }
+            let check = Db { conn: Connection::open(dir.join("library.db"))? };
+            for (&a, &b) in ids[..100].iter().zip(&ids[100..]) {
+                assert_eq!(check.wave(a).unwrap().frames, check.wave(b).unwrap().frames);
+                assert_eq!(check.grid(a), check.grid(b));
+                assert_eq!(app.previews[&a], app.previews[&b]);
+                let cues = |id| -> anyhow::Result<Vec<_>> {
+                    Ok(check.cues(id)?.into_iter().map(|c| (c.kind, c.slot, c.start)).collect())
+                };
+                assert_eq!(cues(a)?, cues(b)?);
+                let measured = |t: Track| (t.duration, t.raw_samples, t.sample_rate, t.bpm, t.analyzed);
+                assert_eq!(measured(check.track(a).unwrap()), measured(check.track(b).unwrap()));
+                assert_eq!(measured(app.track(b).unwrap().clone()), measured(check.track(b).unwrap()));
+            }
+            let summary = |mut timings: Vec<u64>| {
+                timings.sort_unstable();
+                serde_json::json!({
+                    "samples": timings.len(),
+                    "p95_us": timings[(timings.len() * 95).div_ceil(100) - 1],
+                    "max_us": timings.last()
+                })
+            };
+            let report = serde_json::json!({
+                "tracks_per_path": 100, "rendered_frames": false, "playback": false,
+                "direct_apply": summary(direct), "queued_ui_poll": summary(polls)
+            });
+            eprintln!("{report}");
+            if let Some(out) = std::env::var_os("RECORDBOX_LIBRARY_REPORT_DIR") {
+                std::fs::create_dir_all(&out)?;
+                std::fs::write(Path::new(&out).join("analysis-writer.json"), serde_json::to_vec_pretty(&report)?)?;
+            }
             Ok(())
         })
     }

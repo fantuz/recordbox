@@ -405,6 +405,9 @@ pub fn start_restore(ctx: eframe::egui::Context, archive: PathBuf) -> Job {
 /// Called every frame: finish a backup or restore whose worker is done.
 pub fn poll(app: &mut crate::app::App) {
     let Some(job) = &app.dialogs.ext.backup_job else { return };
+    // Finish any transaction already admitted before restore began. New
+    // analysis submissions stay paused until the staged catalog is installed.
+    if job.restore && app.analysis_saving() { return; }
     let Ok(out) = job.rx.try_recv() else { return };
     app.dialogs.ext.backup_job = None;
     let done = match out {

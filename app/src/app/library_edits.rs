@@ -136,7 +136,7 @@ impl App {
         if !self.db.conn.is_autocommit() {
             return write(&self.db).map(Some);
         }
-        if self.library_write_pause.is_none() && !self.has_pending_library_edits() {
+        if self.library_write_pause.is_none() && !self.has_pending_library_edits() && !self.saving_track(id) {
             match db::try_ui_write(&self.db.conn, || write(&self.db)) {
                 Err(error) if analysis_save::is_busy(&error) => {}
                 result => return result.map(Some),
@@ -267,6 +267,12 @@ impl App {
         let Some(item) = self.library_edits.items.front() else {
             return;
         };
+        // Even an edit that arrives before the worker takes SQLite's lock
+        // must not be overwritten by the automatic cue set it has captured.
+        if self.saving_track(item.track) {
+            self.ctx.request_repaint_after(analysis_save::RETRY_INTERVAL);
+            return;
+        }
         let now = Instant::now();
         // Replacing a live drag preview would leave its Undo/Escape snapshot
         // stale. Wait for the gesture to finish on any deck sharing the track.

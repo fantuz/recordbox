@@ -28,6 +28,7 @@ mod phrase_grid_tests;
 #[cfg(test)]
 mod library_write_tests;
 mod analysis_save;
+mod analysis_writer;
 mod collection_import;
 pub use collection_import::DesktopImport;
 mod library_edits;
@@ -2085,6 +2086,7 @@ pub struct App {
     /// First failed track and the number of failures in this batch.
     analysis_failures: Option<(String, usize)>,
     pending_analysis_save: Option<analysis_save::Pending>,
+    analysis_writer: Option<analysis_writer::Writer>,
     library_write_pause: Option<(Instant, std::time::Duration)>,
     library_edits: library_edits::Queue,
     pub analysis_total: usize,
@@ -2446,6 +2448,7 @@ impl App {
             analysis_previous_status: HashMap::new(),
             analysis_failures: None,
             pending_analysis_save: None,
+            analysis_writer: None,
             library_write_pause: None,
             library_edits: Default::default(),
             analysis_total: 0,
@@ -3240,33 +3243,42 @@ impl App {
 
     /// Save a track without recording an undo step (analysis, sync and other system updates).
     pub fn save_track_quiet(&mut self, id: i64) {
-        if self.reject_track_save_during_import(id) { return; }
-        if let Some(t) = self.track(id).cloned() {
-            let mut t = t;
-            if t.analyzed == 3 {
-                t.analyzed = self.analysis_previous_status.get(&id).copied().unwrap_or(0);
-            }
-            crate::db::logged(self.db.update_track(&t), "update_track");
-        }
-        self.list_dirty = true;
+        self.persist_track_edit(id, false);
     }
 
-    pub fn save_track(&mut self, id: i64) {
-        if self.reject_track_save_during_import(id) { return; }
-        // The database still holds the previous values: keep them for Undo.
-        if let Some(before) = self.db.track(id) {
-            if self.track(id).map(|t| format!("{t:?}") != format!("{before:?}")).unwrap_or(false) {
-                self.record(Edit::Track { before });
-            }
+    pub fn save_track(&mut self, id: i64) -> bool {
+        self.persist_track_edit(id, true)
+    }
+
+    fn persist_track_edit(&mut self, id: i64, undoable: bool) -> bool {
+        if self.track_edit_blocked() || self.analysis_edit_blocked(id) {
+            self.restore_unsaved_track(id);
+            return false;
         }
-        if let Some(t) = self.track(id).cloned() {
-            let mut t = t;
-            if t.analyzed == 3 {
-                t.analyzed = self.analysis_previous_status.get(&id).copied().unwrap_or(0);
+        let Some(mut edited) = self.track(id).cloned() else { return false };
+        if edited.analyzed == 3 {
+            edited.analyzed = self.analysis_previous_status.get(&id).copied().unwrap_or(0);
+        }
+        let before = if undoable {
+            match self.db.track_checked(id) {
+                Ok(saved) => saved,
+                Err(error) => {
+                    self.toast_err(format!("Could not read the track before saving. {error}"));
+                    self.restore_unsaved_track(id);
+                    return false;
+                }
             }
-            crate::db::logged(self.db.update_track(&t), "update_track");
+        } else { None };
+        if crate::db::logged(self.db.update_track(&edited), "update_track").is_none() {
+            self.restore_unsaved_track(id);
+            return false;
+        }
+        // An optimistic UI edit is undoable only after the row was saved.
+        if let Some(before) = before.filter(|before| format!("{edited:?}") != format!("{before:?}")) {
+            self.record(Edit::Track { before });
         }
         self.list_dirty = true;
+        true
     }
 
     pub fn node(&self, id: i64) -> Option<&PlaylistNode> {
@@ -4501,7 +4513,7 @@ impl App {
     }
 
     pub fn can_review_library_sync(&self) -> bool {
-        self.rb_job.is_none() && !self.import_refresh_required && self.dialogs.ext.restore_ask.is_none()
+        !self.analysis_saving() && self.rb_job.is_none() && !self.import_refresh_required && self.dialogs.ext.restore_ask.is_none()
             && !self.dialogs.ext.backup_job.as_ref().is_some_and(|job| job.restore)
     }
 
@@ -4530,7 +4542,7 @@ impl App {
         let mut submitted = vec![];
         let mut n = 0;
         for id in ids {
-            if self.key_requested.contains_key(id) { continue; }
+            if self.key_requested.contains_key(id) || self.analysis_previous_status.contains_key(id) { continue; }
             let Some(t) = self.track_mut(*id) else { continue };
             // Analysis Lock: a locked track is never re-analysed (its grid, key, waveform and
             // gain stay as they are), even by "Re-analyze".
@@ -4556,6 +4568,7 @@ impl App {
         self.cancel_library_edits();
         self.prefs_retry.set(None);
         self.pool.reset_for_library_replacement();
+        self.analysis_writer = None;
         // reload_tracks normally preserves queued UI flags across a refresh;
         // do not carry those flags across a successful catalog replacement.
         for track in self.tracks.iter_mut().filter(|track| track.analyzed == 3) {
@@ -4594,7 +4607,8 @@ impl App {
                 pending.result = Some(Err("stopped".into()));
                 pending.next_attempt = now;
             }
-            if self.library_write_pause.is_some() && matches!(pending.result.as_ref(), Some(Ok(_))) {
+            if (self.library_write_pause.is_some() || self.dialogs.ext.backup_job.as_ref().is_some_and(|job| job.restore))
+                && matches!(pending.result.as_ref(), Some(Ok(_))) {
                 // One completion here plus the existing bounded handoff.
                 // Stop and worker errors above must still drain immediately.
                 self.pending_analysis_save = Some(pending);
@@ -4616,8 +4630,29 @@ impl App {
                 .filter(|error| error.as_str() != "stopped").cloned();
             // Repaints can be suspended for longer than the retry window.
             // A late wake-up must not admit an already expired result.
-            let attempt = if matches!(&pending.result, Some(Ok(_))) && pending.expired(now) {
+            let attempt = if pending.in_flight.is_some() {
+                let Some(result) = self.poll_analysis_save(&mut pending, timing.as_deref_mut()) else {
+                    self.pending_analysis_save = Some(pending);
+                    break;
+                };
+                result
+            } else if matches!(&pending.result, Some(Ok(_))) && pending.expired(now) {
                 Err(anyhow::anyhow!("the library stayed busy past the save deadline. Retry analysis."))
+            } else if let Some(Ok(prepared @ PreparedAnalysis { data: AnalysisData::Track { .. }, .. })) = &pending.result {
+                if !self.analysis_previous_status.contains_key(&id)
+                    || !self.track(id).is_some_and(|t| t.analyzed == 3 && prepared.source_path().is_none_or(|p| p == t.path)) {
+                    self.discard_queued_analysis(id);
+                    Ok(())
+                } else {
+                    match self.start_analysis_save(&mut pending) {
+                        Ok(()) => {
+                            self.pending_analysis_save = Some(pending);
+                            self.ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                            break;
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
             } else {
                 self.apply_analysis_checked(id, &mut pending.result, timing.as_deref_mut(), analysis_save::Origin::Queued)
             };
@@ -4631,11 +4666,7 @@ impl App {
                     break;
                 }
                 Err(error) => {
-                    if pending.result.is_some() {
-                        // Admission failed before consuming the result or its
-                        // per-track bookkeeping, so restore the visible status.
-                        self.discard_queued_analysis(id);
-                    }
+                    self.discard_queued_analysis(id);
                     Some(format!("Could not save analysis: {error}"))
                 }
                 Ok(()) => None,
@@ -4731,14 +4762,6 @@ impl App {
         timing: Option<&mut crate::frame_stats::AnalysisSaves>,
         origin: analysis_save::Origin,
     ) -> anyhow::Result<()> {
-        struct DisplayAnalysis {
-            wave: Waveform,
-            vocal: Option<Vec<u8>>,
-            grid: Option<BeatGrid>,
-            preview: Vec<u8>,
-            cues: Option<Vec<Cue>>,
-        }
-
         let queued = matches!(origin, analysis_save::Origin::Queued);
         let usb = matches!(origin, analysis_save::Origin::Usb(_));
         if queued && self.key_requested.get(&id).is_some_and(|request| !request.stems) {
@@ -4807,14 +4830,15 @@ impl App {
             false
         };
 
-        let cleared_hot_slots = self.cleared_analysis_hot_slots.remove(&id).unwrap_or_default();
+        let options = analysis_writer::Options::capture(self, id);
+        self.cleared_analysis_hot_slots.remove(&id);
         let previous = self.analysis_previous_status.remove(&id);
-        let requested_grid = self.grid_requested.remove(&id);
+        self.grid_requested.remove(&id);
         let Some(mut t) = self.track(id).cloned() else { return Ok(()) };
         let was_queued = t.analyzed == 3;
         t.grid_locked |= saved_lock;
         let result = result.take().expect("analysis result present when admitted");
-        let saved = (|| -> anyhow::Result<Option<DisplayAnalysis>> {
+        let saved = (|| -> anyhow::Result<Option<analysis_writer::Display>> {
             let prepared = match result {
                 Ok(res) => res,
                 Err(error) => {
@@ -4834,98 +4858,20 @@ impl App {
                     return Ok(None);
                 }
             };
-            // A stored waveform indicates previous analysis. An import may supply only a grid.
-            let first_analysis = !self.db.has_wave(id)?;
-            let keep_locked_analysis = t.grid_locked && !first_analysis;
             let stamp = match origin {
-                _ if keep_locked_analysis => None,
-                analysis_save::Origin::Queued => prepared.source_stamp(),
+                analysis_save::Origin::Queued => anyhow::bail!("Unexpected key-only result for a full analysis job"),
                 analysis_save::Origin::Usb(stamp) => Some(stamp),
-                analysis_save::Origin::Direct => std::fs::metadata(&t.path).ok().map(|metadata| media_stamp(&metadata)),
-            };
-            let AnalysisData::Track { result: res, preview } = prepared.data else {
-                anyhow::bail!("Unexpected key-only result for a full analysis job");
+                analysis_save::Origin::Direct => std::fs::metadata(&t.path).ok().map(|m| media_stamp(&m)),
             };
             save_started = save_started.or_else(|| measure_save.then(Instant::now));
             let tx = match admitted {
                 Some(tx) => tx,
                 None => self.db.conn.unchecked_transaction()?,
             };
-            t.analyzed = 1;
-            if keep_locked_analysis {
-                // Analysis Lock applies at completion, including a lock set while the job ran.
-                if res.peak > 0.0 {
-                    self.db.set_peak(id, res.peak)?;
-                }
-                self.db.set_analysis_status(id, t.analyzed)?;
-                commit_started = measure_save.then(Instant::now);
-                tx.commit()?;
-                return Ok(None);
-            }
-
-            let saved_grid = match self.db.grid_checked(id) {
-                // Analysis can repair an unreadable serialized grid.
-                Err(error) if error.is::<serde_json::Error>() => None,
-                Err(error) if matches!(error.downcast_ref::<rusqlite::Error>(), Some(rusqlite::Error::InvalidColumnType(..))) => None,
-                grid => grid?,
-            };
-            let existing_grid = saved_grid.as_ref().filter(|g| !g.is_empty());
-            let keep_grid = keep_saved_grid(t.grid_locked, existing_grid, requested_grid.as_ref(), res.grid.is_some());
-            t.duration = res.duration;
-            t.sample_rate = res.sample_rate;
-            t.raw_samples = res.raw_samples;
-            t.gain_db = res.gain_db;
-            // USB preparation only fills an empty key. A tag may have arrived since export began.
-            let replace_key = if usb {
-                t.key < 0 && t.key_text.trim().is_empty()
-            } else {
-                t.key < 0 || (first_analysis && !keep_grid && !self.prefs.keep_tag_key)
-            };
-            if (0..24).contains(&res.key) && !t.grid_locked && !t.key_manual && replace_key {
-                t.set_key(res.key);
-            }
-            let new_grid = if keep_grid {
-                // A manually edited or imported collection BPM may differ from the first beat.
-                if !(t.bpm.is_finite() && t.bpm > 0.0) {
-                    if let Some(bpm) = existing_grid.map(BeatGrid::first_bpm).filter(|b| b.is_finite() && *b > 0.0) {
-                        t.bpm = bpm;
-                    }
-                }
-                None
-            } else {
-                if let Some(g) = &res.grid {
-                    t.bpm = if res.bpm.is_finite() && res.bpm > 0.0 { res.bpm } else { g.first_bpm() };
-                }
-                res.grid
-            };
-
-            if let Some(stamp) = stamp {
-                self.db.set_media_stamp(id, stamp)?;
-            }
-            if res.peak > 0.0 {
-                self.db.set_peak(id, res.peak)?;
-            }
-            self.db.save_wave(id, &res.wave, &preview)?;
-            if let Some(vocal) = &res.vocal {
-                self.db.save_vocal(id, vocal)?;
-            }
-            if let Some(grid) = &new_grid {
-                anyhow::ensure!(
-                    grid.anchors.iter().all(|anchor| anchor.time.is_finite() && anchor.bpm.is_finite()),
-                    "Analysis produced a beat grid with invalid timing",
-                );
-                self.db.save_grid(id, grid)?;
-            }
-            let cues = match new_grid.as_ref().filter(|_| first_analysis) {
-                Some(grid) => self.save_first_analysis_cues(&t, grid, &cleared_hot_slots)?,
-                None => None,
-            };
-            self.db.save_analysis_metadata(&t)?;
+            let changes = options.write(&self.db, &mut t, &prepared, stamp, usb)?;
             commit_started = measure_save.then(Instant::now);
             tx.commit()?;
-            Ok(Some(DisplayAnalysis {
-                wave: res.wave, vocal: res.vocal, grid: new_grid.or(saved_grid), preview, cues,
-            }))
+            Ok(changes.map(|changes| changes.display(prepared)))
         })();
         drop(busy);
         if let (Some(timing), Some(start)) = (timing, save_started) {
@@ -4948,56 +4894,8 @@ impl App {
         // Analysis results stay off the undo stack. Publish only what the database saved.
         *self.track_mut(id).unwrap() = t;
         self.list_dirty = true;
-        if let Some(display) = display {
-            self.previews.insert(id, display.preview);
-            self.match_audio.get_mut().remove(&id);
-            if let Some(cues) = display.cues {
-                self.set_track_cues(id, cues);
-            }
-            self.refresh_analyzed_decks(id, display.wave, duration, display.vocal, display.grid);
-        }
+        if let Some(display) = display { self.publish_analysis(id, duration, display); }
         Ok(())
-    }
-
-    /// Called inside the analysis transaction. Return the saved cue IDs for resident decks.
-    fn save_first_analysis_cues(&self, track: &Track, grid: &BeatGrid, cleared_hot_slots: &HashSet<i32>) -> anyhow::Result<Option<Vec<Cue>>> {
-        let tendency = &self.prefs.bx.cue_tendency;
-        let auto_hot = self.prefs.auto_first_downbeat_cue && !cleared_hot_slots.contains(&0);
-        let auto_memory = self.prefs.memory_cue_first_beat;
-        if tendency.is_empty() && !auto_hot && !auto_memory {
-            return Ok(None);
-        }
-        let existing = self.db.cues(track.id)?;
-        let mut new = if existing.is_empty() && !tendency.is_empty() {
-            crate::browser_ext::tendency_cues(tendency, track.id, grid, track.duration)
-        } else {
-            Vec::new()
-        };
-        new.retain(|cue| cue.kind != CueKind::Hot || !cleared_hot_slots.contains(&cue.slot));
-        let needs_hot = auto_hot && existing.is_empty() && new.is_empty();
-        let needs_memory = auto_memory && existing.iter().chain(&new).all(|cue| cue.kind != CueKind::Memory);
-        if needs_hot || needs_memory {
-            let beats = grid.beats(track.duration.max(1.0));
-            if needs_hot {
-                if let Some(beat) = beats.iter().find(|beat| beat.beat == 1) {
-                    new.push(Cue { id: 0, track_id: track.id, kind: CueKind::Hot, slot: 0, start: beat.time, end: None, color: 0, comment: "1.1Bars".into(), active_loop: false });
-                }
-            }
-            if needs_memory {
-                if let Some(beat) = beats.first() {
-                    new.push(Cue { id: 0, track_id: track.id, kind: CueKind::Memory, slot: -1, start: beat.time.max(0.0), end: None, color: 0, comment: String::new(), active_loop: false });
-                }
-            }
-        }
-        if new.is_empty() {
-            return Ok(None);
-        }
-        for cue in &new {
-            self.db.save_cue(cue)?;
-        }
-        let cues = self.db.cues(track.id)?;
-        anyhow::ensure!(cues.len() == existing.len() + new.len(), "Could not save every automatic cue");
-        Ok(Some(cues))
     }
 
     /// Explicitly request a new grid when the user selects BPM / Grid and Analyze Track.
@@ -5320,7 +5218,7 @@ impl App {
     }
 
     pub fn set_deck_grid(&mut self, g: BeatGrid, save: bool) {
-        if save && self.track_edit_blocked() { return; }
+        if save && (self.track_edit_blocked() || self.deck.track.is_some_and(|id| self.analysis_edit_blocked(id))) { return; }
         let dur = if self.deck.duration > 0.0 { self.deck.duration } else { self.deck.track.and_then(|id| self.track(id)).map(|t| t.duration).unwrap_or(0.0) };
         let bpm = g.first_bpm();
         let tempo_changed = bpm != self.deck.grid.first_bpm();
@@ -5525,6 +5423,12 @@ impl App {
 
     /// Apply a history entry and capture its inverse. A failed cue write leaves the entry retryable.
     fn restore(&mut self, edit: &Edit) -> anyhow::Result<Option<Edit>> {
+        let target = match edit {
+            Edit::Cues { track, .. } | Edit::Grid { track, .. } => Some(*track),
+            Edit::Track { before } => Some(before.id),
+            Edit::Phrases { .. } => None,
+        };
+        anyhow::ensure!(!target.is_some_and(|id| self.saving_track(id)), "Wait for this track to finish saving.");
         Ok(match edit {
             Edit::Phrases { track, before } => {
                 let previous = self.stored_phrases(*track);
@@ -5542,10 +5446,12 @@ impl App {
                 Some(Edit::Cues { track: *track, before: previous })
             }
             Edit::Track { before } => {
-                let previous = self.db.track(before.id);
-                crate::db::logged(self.db.update_track(before), "update_track");
+                let previous = self.db.track_checked(before.id)?;
+                self.db.update_track(before)?;
                 if let Some(t) = self.track_mut(before.id) {
+                    let queued = t.analyzed == 3;
                     t.clone_from(before);
+                    if queued { t.analyzed = 3; }
                 }
                 // Undo/Redo of a tag edit also reaches the file when write-back is on (#84).
                 if let Some(p) = &previous {
@@ -5563,7 +5469,7 @@ impl App {
                     self.toast_err("This track's analysis is locked; unlock it to change its grid.");
                     return Ok(previous);
                 }
-                crate::db::logged(self.db.save_grid(track, before), "save_grid");
+                self.db.save_grid(track, before)?;
                 for n in 0..4u8 {
                     if n != self.px.active && self.px.parked[n as usize].track == Some(track) {
                         let g = before.clone();
@@ -5593,7 +5499,7 @@ impl App {
             Ok(None) => {}
             Err(error) => {
                 self.undo.push(e);
-                self.toast_err(format!("Could not undo cue edit: {error}"));
+                self.toast_err(format!("Could not undo edit: {error}"));
             }
         }
     }
@@ -5609,7 +5515,7 @@ impl App {
             Ok(None) => {}
             Err(error) => {
                 self.redo.push(e);
-                self.toast_err(format!("Could not redo cue edit: {error}"));
+                self.toast_err(format!("Could not redo edit: {error}"));
             }
         }
     }

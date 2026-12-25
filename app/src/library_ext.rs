@@ -700,7 +700,10 @@ impl App {
                     if let Some(slot) = self.track_mut(*id) {
                         *slot = t;
                     }
-                    self.save_track(*id);
+                    if !self.save_track(*id) {
+                        ok = false;
+                        continue;
+                    }
                     written.push(*id);
                     if col == Col::Bpm {
                         // The grid follows the typed tempo from its first beat.
@@ -1727,8 +1730,7 @@ impl App {
             if let Some(slot) = self.track_mut(*id) {
                 *slot = t;
             }
-            self.save_track(*id);
-            n += 1;
+            if self.save_track(*id) { n += 1; }
         }
         if n == 0 {
             self.toast_err("The track is not found in iTunes.");

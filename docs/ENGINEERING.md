@@ -91,13 +91,29 @@ times have millisecond resolution. Total frame time also includes non-SQL
 work and scheduling. The fixture excludes GPU presentation and simulates
 the writer lock without running a native library conversion.
 
-Completed track analysis prepares its waveform preview on a worker. The UI's
-per-track atomic save does not wait on a competing writer: it retains one
-pending result and retries admission for 750 ms. A late repaint after that
-deadline reports failure and the track needs another analysis. Completion
-still requires a successful local commit, and the admitted save is
-synchronous. See [the frame timing guide](FRAME-TIMING.md#check-frame-gaps-after-analysis-saves)
-and [the remaining writer work](https://github.com/fantuz/recordbox/issues/189).
+### Queued analysis saves ([#189](https://github.com/fantuz/recordbox/issues/189))
+
+The analysis pool records source size and modification time before decoding.
+It prepares the preview after decoding. At most two completed results wait in
+the channel, each limited to 32 MiB of allocated payload. Producers blocked
+on send retain their working-memory reservations. One further result can be
+in flight or waiting to retry. The UI only polls the reply.
+
+The [analysis writer](../app/src/app/analysis_writer.rs) reopens the active
+Recordbox `library.db` without creating or upgrading it. Each attempt checks
+the audio file before reserving the writer, then checks the current track,
+path, grid, lock, manual key and cues in a fresh immediate transaction.
+A busy writer waits at most 10 ms per SQLite busy handler on this worker.
+The UI schedules retries 25 ms apart for up to 750 ms. Known maintenance
+pauses the deadline. Permanent errors roll back and are reported.
+
+Only the acknowledgement publishes measured fields, preview, cues and deck
+updates. A new edit of the same track's cues waits for that reply. Full-row
+edits during the save are refused visibly to avoid overwriting a fresh
+measurement. An unsuccessful track edit restores the visible row and leaves
+Undo history unchanged. Quit and restore wait for the admitted transaction
+while frames continue. Key-only, direct and USB saves retain separate
+admission rules. See the [measurement procedure](FRAME-TIMING.md#check-frame-gaps-after-analysis-saves).
 
 ### Live FX handoff ([#171](https://github.com/fantuz/recordbox/issues/171))
 
