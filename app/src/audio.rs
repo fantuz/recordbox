@@ -960,8 +960,8 @@ struct DeckPosition {
 
 /// Controller feedback for one deck as an output callback last rendered it (#60). The MIDI
 /// feedback paths read this instead of taking the deck lock while the transport runs. The
-/// fields are separate atomics; `at_us`, written last, brackets a read so a torn sample is
-/// rejected and the reader falls back to `try_lock`.
+/// sequence brackets the fields independently of the clock so even two callback
+/// publications in the same microsecond cannot produce a mixed reading.
 pub struct FeedbackCell {
     /// Address of the deck's `Arc<Decoded>`; 0 when the deck is empty.
     audio: std::sync::atomic::AtomicUsize,
@@ -969,6 +969,7 @@ pub struct FeedbackCell {
     tempo: AtomicU64,
     level: std::sync::atomic::AtomicU32,
     flags: std::sync::atomic::AtomicU16,
+    version: AtomicU64,
     at_us: AtomicU64,
 }
 
@@ -1010,6 +1011,7 @@ impl FeedbackCell {
         tempo: AtomicU64::new(1.0f64.to_bits()),
         level: std::sync::atomic::AtomicU32::new(0),
         flags: std::sync::atomic::AtomicU16::new(0),
+        version: AtomicU64::new(0),
         at_us: AtomicU64::new(0),
     };
 
@@ -1031,15 +1033,22 @@ impl FeedbackCell {
             (s.stem_on[3], Self::FIRST_STEM << 3),
             (s.dk.arm_loop.is_some() || s.held_slip_loop.is_some(), Self::PAD_DETAIL),
         ].into_iter().fold(0, |bits, (on, bit)| if on { bits | bit } else { bits });
-        self.at_us.store(0, Relaxed);
-        // A reader that saw the previous stamp must not see these fields before the 0.
+        let version = self.version.load(Relaxed);
+        // A retiring stream and its replacement can overlap. Skip a contested
+        // update instead of waiting or interleaving two writers.
+        if version & 1 != 0 || self.version.compare_exchange(
+            version, version.wrapping_add(1), std::sync::atomic::Ordering::Acquire, Relaxed,
+        ).is_err() {
+            return;
+        }
         std::sync::atomic::fence(Release);
         self.audio.store(audio, Relaxed);
         self.seconds.store(seconds.to_bits(), Relaxed);
         self.tempo.store(s.tempo.to_bits(), Relaxed);
         self.level.store(s.peak[0].max(s.peak[1]).to_bits(), Relaxed);
         self.flags.store(flags, Relaxed);
-        self.at_us.store(at_us, Release);
+        self.at_us.store(at_us, Relaxed);
+        self.version.store(version.wrapping_add(2), Release);
     }
 
     /// Tempo, position and playback must come from the same deck and period.
@@ -1060,8 +1069,9 @@ impl FeedbackCell {
     /// this read.
     pub fn read(&self, within: std::time::Duration) -> Option<FeedbackSample> {
         use std::sync::atomic::{fence, Ordering::{Acquire, Relaxed}};
-        let before = self.at_us.load(Acquire);
-        if before == 0 || activity_clock_us().saturating_sub(before) > within.as_micros() as u64 {
+        let before = self.version.load(Acquire);
+        let at = self.at_us.load(Relaxed);
+        if before & 1 != 0 || at == 0 || activity_clock_us().saturating_sub(at) > within.as_micros() as u64 {
             return None;
         }
         let flags = self.flags.load(Relaxed);
@@ -1081,7 +1091,7 @@ impl FeedbackCell {
             pad_detail: flags & (Self::LOOPING | Self::PAD_DETAIL) != 0,
         };
         fence(Acquire);
-        (self.at_us.load(Relaxed) == before).then_some(sample)
+        (self.version.load(Relaxed) == before).then_some(sample)
     }
 }
 
@@ -6216,6 +6226,28 @@ mod deck_activity_tests {
         held.peak = [0.2, 0.3];
         activity.publish(2, &held);
         assert_eq!(activity.take_peaks(2), [0.2, 0.3]);
+    }
+
+    #[test]
+    fn feedback_uses_a_sequence_even_for_equal_timestamps() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let cell = FeedbackCell::EMPTY;
+        let now = activity_clock_us();
+        let recent = std::time::Duration::from_secs(1);
+        let mut deck = PlayState::default();
+        deck.tempo = 1.0;
+        cell.publish(&deck, now);
+        let first = cell.version.load(Relaxed);
+        deck.tempo = 1.25;
+        cell.publish(&deck, now);
+        let next = cell.version.load(Relaxed);
+        assert_ne!(first, next);
+        assert_eq!(cell.read(recent).unwrap().tempo, 1.25);
+        cell.version.store(next + 1, Relaxed);
+        deck.tempo = 0.75;
+        cell.publish(&deck, now);
+        assert!(cell.read(recent).is_none());
+        assert_eq!(cell.tempo.load(Relaxed), 1.25f64.to_bits());
     }
 
     #[test]
