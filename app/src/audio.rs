@@ -966,6 +966,7 @@ pub struct FeedbackCell {
     /// Address of the deck's `Arc<Decoded>`; 0 when the deck is empty.
     audio: std::sync::atomic::AtomicUsize,
     seconds: AtomicU64,
+    tempo: AtomicU64,
     level: std::sync::atomic::AtomicU32,
     flags: std::sync::atomic::AtomicU16,
     at_us: AtomicU64,
@@ -976,6 +977,7 @@ pub struct FeedbackCell {
 pub struct FeedbackSample {
     pub audio: usize,
     pub seconds: f64,
+    pub tempo: f64,
     pub level: f32,
     pub playing: bool,
     pub looping: bool,
@@ -1005,6 +1007,7 @@ impl FeedbackCell {
     const EMPTY: Self = Self {
         audio: std::sync::atomic::AtomicUsize::new(0),
         seconds: AtomicU64::new(0),
+        tempo: AtomicU64::new(1.0f64.to_bits()),
         level: std::sync::atomic::AtomicU32::new(0),
         flags: std::sync::atomic::AtomicU16::new(0),
         at_us: AtomicU64::new(0),
@@ -1033,9 +1036,24 @@ impl FeedbackCell {
         std::sync::atomic::fence(Release);
         self.audio.store(audio, Relaxed);
         self.seconds.store(seconds.to_bits(), Relaxed);
+        self.tempo.store(s.tempo.to_bits(), Relaxed);
         self.level.store(s.peak[0].max(s.peak[1]).to_bits(), Relaxed);
         self.flags.store(flags, Relaxed);
         self.at_us.store(at_us, Release);
+    }
+
+    /// Tempo, position and playback must come from the same deck and period.
+    /// A stopped deck may have just been edited, so prefer its current state.
+    pub(crate) fn fx_transport(&self, state: &Mutex<PlayState>, audio: &Arc<Decoded>) -> Option<(f64, f64, bool)> {
+        let last = self.read(std::time::Duration::from_millis(100))
+            .filter(|s| s.audio == Arc::as_ptr(audio) as usize)
+            .map(|s| (s.seconds, s.tempo, s.playing));
+        if last.is_some_and(|(_, _, playing)| playing) {
+            return last;
+        }
+        let Some(s) = state.try_lock() else { return last };
+        s.audio.as_ref().filter(|a| Arc::ptr_eq(a, audio))
+            .map(|a| (s.pos / f64::from(a.sr.max(1)), s.tempo, s.playing))
     }
 
     /// The last sample, if a callback published it within `within` and no publish overlapped
@@ -1050,6 +1068,7 @@ impl FeedbackCell {
         let sample = FeedbackSample {
             audio: self.audio.load(Relaxed),
             seconds: f64::from_bits(self.seconds.load(Relaxed)),
+            tempo: f64::from_bits(self.tempo.load(Relaxed)),
             level: f32::from_bits(self.level.load(Relaxed)),
             playing: flags & Self::PLAYING != 0,
             looping: flags & Self::LOOPING != 0,
@@ -6197,6 +6216,35 @@ mod deck_activity_tests {
         held.peak = [0.2, 0.3];
         activity.publish(2, &held);
         assert_eq!(activity.take_peaks(2), [0.2, 0.3]);
+    }
+
+    #[test]
+    fn fx_transport_never_waits_or_reuses_a_different_track() {
+        let cell = FeedbackCell::EMPTY;
+        let decoded = || Arc::new(Decoded { sr: 48_000, samples: Vec::new(), raw_frames: 0, damaged: 0, truncated: false });
+        let current = decoded();
+        let replacement = decoded();
+        let state = Mutex::new(PlayState::default());
+        {
+            let mut held = state.lock();
+            held.audio = Some(current.clone());
+            held.pos = 12_000.0;
+            held.tempo = 1.125;
+            held.playing = true;
+            assert_eq!(cell.fx_transport(&state, &current), None);
+            cell.publish(&held, activity_clock_us());
+            assert_eq!(cell.fx_transport(&state, &current), Some((0.25, 1.125, true)));
+            assert_eq!(cell.fx_transport(&state, &replacement), None);
+            cell.at_us.store(0, std::sync::atomic::Ordering::Release);
+            assert_eq!(cell.fx_transport(&state, &current), None);
+            held.audio = Some(replacement.clone());
+            held.playing = false;
+            cell.publish(&held, activity_clock_us());
+            held.pos = 36_000.0;
+            held.tempo = 0.875;
+        }
+        assert_eq!(cell.fx_transport(&state, &current), None);
+        assert_eq!(cell.fx_transport(&state, &replacement), Some((0.75, 0.875, false)));
     }
 
     #[test]

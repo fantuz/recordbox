@@ -169,6 +169,7 @@ fn visible_feedback_reuses_only_the_last_confirmed_audio() {
     let sample = crate::audio::FeedbackSample {
         audio: Arc::as_ptr(&track) as usize,
         seconds: 1.25,
+        tempo: 1.0,
         level: 0.375,
         playing: true,
         looping: false,
