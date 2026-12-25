@@ -69,7 +69,7 @@ bumpalo = { version = "3", optional = true }
 candle-nn = "0.11.1"
 sha2 = "0.10"
 tempfile = "3"
-ureq = "2"
+ureq = "3"
 # Clipboard text for Edit > Paste (already in the tree through egui).
 arboard = { version = "3", default-features = false }
 # Library backup archives (stored entries only: the database is small and audio/artwork
