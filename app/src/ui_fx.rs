@@ -776,6 +776,25 @@ impl FxTransport {
     }
 }
 
+// Shared by the independent delay preview and the live rack. The preview
+// also runs when the rack is idle, so take a reading only when requested.
+fn fx_reading(app: &mut App, n: u8) -> (Option<f32>, bool) {
+    let i = n as usize;
+    let audio = app.deck_of(n).audio.clone();
+    let sample = audio.as_ref().and_then(|a| crate::audio::DECK_FEEDBACK[i].fx_transport(&app.player.decks[i], a));
+    let (seconds, speed, playing) = app.px.fxx.transport[i].update(audio.as_ref(), sample);
+    let deck = app.deck_of(n);
+    let bpm = deck.track.map(|id| {
+        let base = if deck.beats.is_empty() {
+            app.track(id).map_or(0.0, |track| track.bpm)
+        } else {
+            crate::player_ext::bpm_at(&deck.beats, seconds)
+        };
+        (base * speed) as f32
+    });
+    (bpm, playing)
+}
+
 #[cfg(test)]
 mod rack_sync_tests {
     use super::*;
@@ -1019,9 +1038,12 @@ pub fn sync(app: &mut App) {
         app.px.fxx.independent_delay.enabled = false;
     }
     let preview_delay = app.px.fxx.independent_delay;
+    let mut readings = [None; 4];
     let preview_bpm = if preview_delay.enabled && preview_delay.timing != crate::live_delay::Timing::Fixed {
         let master = app.px.master.min(app.deck_count().saturating_sub(1));
-        app.with_deck(master, |a| a.deck.track.as_ref().map(|_| a.effective_bpm() as f32))
+        let reading = fx_reading(app, master);
+        readings[master as usize] = Some(reading);
+        reading.0
     } else {
         None
     };
@@ -1098,22 +1120,12 @@ pub fn sync(app: &mut App) {
     let mut quantize = [false; fx::CHANNELS];
     for n in 0..app.deck_count() {
         let i = n as usize;
-        let audio = app.deck_of(n).audio.clone();
-        let sample = audio.as_ref().and_then(|a| crate::audio::DECK_FEEDBACK[i].fx_transport(&app.player.decks[i], a));
-        let (seconds, speed, playing) = app.px.fxx.transport[i].update(audio.as_ref(), sample);
+        let (tempo, playing) = readings[i].unwrap_or_else(|| fx_reading(app, n));
         if merge {
             app.px.fxx.mfx.playing[i] = playing;
         }
-        let deck = app.deck_of(n);
-        let b = deck.track.map_or(0.0, |id| {
-            if deck.beats.is_empty() {
-                app.track(id).map_or(0.0, |track| track.bpm)
-            } else {
-                crate::player_ext::bpm_at(&deck.beats, seconds)
-            }
-        }) * speed;
-        if b > 0.0 {
-            bpm[n as usize] = b as f32;
+        if let Some(b) = tempo.filter(|b| b.is_finite() && *b > 0.0) {
+            bpm[i] = b;
         }
         quantize[n as usize] = if n == app.px.active { app.prefs.quantize } else { app.px.parked_quantize[n as usize] };
     }
