@@ -19,6 +19,22 @@ pub enum Renderer {
 }
 
 impl Renderer {
+    /// eframe 0.31 defaults to wgpu when both painters are enabled. A Windows
+    /// fallback must explicitly select Glow or it can reopen the failed API.
+    pub(crate) fn options(self, viewport: eframe::egui::ViewportBuilder) -> eframe::NativeOptions {
+        let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, ..Default::default() };
+        #[cfg(windows)]
+        if self == Self::Direct3D12 {
+            let mut options = options;
+            options.renderer = eframe::Renderer::Wgpu;
+            let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::default();
+            setup.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
+            options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(setup);
+            return options;
+        }
+        options
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::OpenGl => "OpenGL",
@@ -230,6 +246,21 @@ fn for_platform_start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opengl_selects_glow_even_in_builds_with_both_painters() {
+        let options = Renderer::OpenGl.options(Default::default());
+        assert!(matches!(options.renderer, eframe::Renderer::Glow));
+        #[cfg(windows)]
+        {
+            let options = Renderer::Direct3D12.options(Default::default());
+            assert!(matches!(options.renderer, eframe::Renderer::Wgpu));
+            let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = options.wgpu_options.wgpu_setup else {
+                panic!("Direct3D 12 must use its own device");
+            };
+            assert_eq!(setup.instance_descriptor.backends, eframe::wgpu::Backends::DX12);
+        }
+    }
 
     #[test]
     fn only_a_lost_or_exhausted_device_switches_the_next_start_to_opengl() {

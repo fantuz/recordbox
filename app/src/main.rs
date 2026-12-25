@@ -1687,16 +1687,8 @@ fn main() -> eframe::Result<()> {
     // need the original on_exit path. Desktop Windows and Linux return to main.
     let defer_exit = !shot_mode && cfg!(any(windows, target_os = "linux"));
     let result = renderer::run_windows(&data, first, defer_exit, |renderer_start, attempt| {
-        let mut options = eframe::NativeOptions { viewport: viewport.clone(), ..Default::default() };
-        // OpenGL, or Direct3D 12 on Windows when chosen in Preferences → View → Graphics (#97).
         let graphics = renderer_start.renderer;
-        #[cfg(windows)]
-        if graphics == renderer::Renderer::Direct3D12 {
-            options.renderer = eframe::Renderer::Wgpu;
-            let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::default();
-            setup.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
-            options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(setup);
-        }
+        let mut options = graphics.options(viewport.clone());
         applog::info(format!("graphics: {} selected for this start", graphics.label()));
         if shot_mode {
             options.event_loop_builder = Some(Box::new(|b| {
