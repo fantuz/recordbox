@@ -109,6 +109,29 @@ filter quickly in both directions, with a dry/FX recording if possible. Check
 Echo decay, delay-time changes and the two sides of Filter separately; rhythmic
 cuts from a gated effect aren't knob clicks.
 
+## Live pitch and rack handoff in 0.11.10
+
+PITCH and ROBOT now take a live change over 3 ms of read-head movement.
+The forward and reverse pitch echo shifters use the same glide. A head
+splice can pause the glide. Sending the same target each audio period
+does not restart it. The parity setting keeps the reference step limit.
+Color PITCH keeps its last pitch until the wet fade reaches zero. Both
+7-bit center codes rearm the next gesture at unity with a warm delay.
+
+The live pitch echo drain budgets 30 ms of shifter delay and a 3 ms
+crossfade per pass in addition to the tap time, within the existing
+ring-out cap. The zero-feedback test sends a stereo impulse immediately
+before OFF, unassign and rack disable. It compares each return with the
+same impulse played with the effect left on at 44.1, 48, 96 and 192 kHz.
+A matching software render does not establish how another vendor handles OFF.
+
+FX tempo and MERGE FX playback now share a callback reading for the
+current decode. During contention the UI reuses a reading only while
+that decode remains loaded. A replacement for a different sample rate
+is provisional until audio accepts it. Returning to the original rate
+before then preserves the sounding rack. A failed third-rate allocation
+also falls back to the sounding rack and discards old button presses.
+
 ## Sound choices (#180)
 
 Preferences → Controller → Effect → **Beat FX sound** has two switches for the live
