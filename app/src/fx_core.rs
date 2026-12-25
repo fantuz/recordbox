@@ -125,7 +125,11 @@ impl PitchShifter {
         let target = if shift.is_finite() { shift.clamp(-2.0, 3.0) } else { 0.0 };
         if target != self.target || self.shift_step == 0.05 {
             self.target = target;
-            self.shift_step = ((target - self.cur).abs() * self.inv_xf).clamp(4.0 * f32::EPSILON, 0.05);
+            // Make progress by at least one representable increment at this
+            // magnitude. An absolute epsilon shortens fine rides near zero.
+            let ulp = self.cur.abs().max(target.abs()) * f32::EPSILON;
+            self.shift_step = ((target - self.cur).abs() * self.inv_xf)
+                .clamp(ulp.max(f32::from_bits(1)), 0.05);
         }
     }
 
@@ -1428,8 +1432,9 @@ mod tests {
                 for _ in 0..rate / 16 {
                     ps.process(0.0, 0.0);
                 }
-                // Alternate small 7-bit and fine 14-bit changes about unity. No
-                // read-head splice should be needed this close to the center.
+                // Isolate glide time from the startup head's first splice.
+                ps.delay = ((ps.min_d + ps.max_d) / 2) as f32;
+                // Alternate small 7-bit and fine 14-bit changes about unity.
                 for target in [1.0 / 127.0, -1.0 / 127.0, 1.0 / 16383.0, 0.0] {
                     let start = ps.cur;
                     for i in 0..frames + 3 {
@@ -1457,6 +1462,29 @@ mod tests {
                 assert_eq!(ps.cur, before - 0.05);
             });
             assert_eq!(heap, 0);
+        }
+    }
+
+    #[test]
+    fn a_live_reversal_during_the_first_splice_reaches_the_newest_request() {
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            let mut ps = PitchShifter::new(rate as f32);
+            for _ in 0..rate / 16 {
+                ps.process(0.0, 0.0);
+            }
+            // Moving down from the initial 30 ms delay starts a head splice.
+            ps.set_live_shift(-0.1);
+            ps.process(0.0, 0.0);
+            assert!(ps.fading);
+            let initial = ps.cur;
+            ps.set_live_shift(0.125);
+            ps.process(0.0, 0.0);
+            assert_eq!(ps.cur, initial);
+            // The reversal can trigger a second splice at the near boundary.
+            for _ in 0..ps.xf * 5 {
+                ps.process(0.0, 0.0);
+            }
+            assert_eq!(ps.cur, 0.125);
         }
     }
 
