@@ -95,6 +95,29 @@ mod tests {
     }
 
     #[test]
+    fn a_valid_prefix_at_the_read_limit_does_not_qualify_a_truncated_descriptor() {
+        // Pad with Logical Minimum items so the first 4096 bytes end at a
+        // valid collection boundary. The next collection extends report ID 1.
+        let mut descriptor = vec![0x16, 0, 0];
+        while descriptor.len() + RMX_DESCRIPTOR.len() < 4096 {
+            descriptor.extend_from_slice(&[0x15, 0]);
+        }
+        descriptor.extend_from_slice(RMX_DESCRIPTOR);
+        assert_eq!(descriptor.len(), 4096);
+        let mut port = FakePort {
+            descriptor: Some(descriptor),
+            ..FakePort::new()
+        };
+        lamps::qualify(&port).unwrap();
+        port.descriptor
+            .as_mut()
+            .unwrap()
+            .extend_from_slice(RMX_DESCRIPTOR);
+        assert!(cycle(&port, &mut Vec::new(), |_| panic!("unexpected wait")).is_err());
+        assert!(port.reports().is_empty());
+    }
+
+    #[test]
     fn ten_labelled_writes_have_dark_gaps_and_a_final_off_report() {
         let port = FakePort::new();
         let mut log = Vec::new();

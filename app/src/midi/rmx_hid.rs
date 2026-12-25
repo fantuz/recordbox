@@ -190,49 +190,55 @@ fn open_output(input: &HidDevice) -> Result<HidDevice> {
 /// One registered Rmx. Fields drop in order: the device leaves the hub first, then the lamps
 /// stop with a final all-off report.
 struct Connection<'a> {
-    registration: direct_reader::Registration<'a>,
-    lamps: Option<lamps::Feedback>,
-    hub: &'a Weak<Hub>,
+    _registration: direct_reader::Registration<'a>,
+    _lamps: Option<lamps::Feedback>,
     status: String,
 }
 
 impl<'a> Connection<'a> {
-    /// Start lamp feedback on `port` when it qualifies, then register the device.
+    #[cfg(test)]
     fn new(
         hub: &'a Weak<Hub>,
         device: &'a Arc<Device>,
         port: Result<Box<dyn lamps::LampPort>>,
     ) -> Self {
-        let lamps = port
-            .map_err(|error| format!("{error:#}"))
-            .and_then(|port| lamps::Feedback::start(device, port));
+        let owner = hub.upgrade().unwrap();
+        Self::connect(hub, device, &owner.rmx.test_session(), || port).unwrap()
+    }
+
+    /// Qualify output before registering the device. A writer still draining
+    /// an older session must never delay input or share the wire with a new one.
+    fn connect(
+        hub: &'a Weak<Hub>,
+        device: &'a Arc<Device>,
+        session: &direct_reader::Session<'_>,
+        open: impl FnOnce() -> Result<Box<dyn lamps::LampPort>>,
+    ) -> Option<Self> {
+        if !session.active() {
+            return None;
+        }
+        let lamps = if session.output_busy() {
+            Err("the previous lamp writer is still stopping".into())
+        } else {
+            let port = open();
+            if !session.active() || hub.strong_count() == 0 {
+                return None;
+            }
+            port.map_err(|error| format!("{error:#}"))
+                .and_then(|port| lamps::Feedback::start_for(device, port, session))
+        };
+        if !session.active() {
+            return None;
+        }
         let status = match &lamps {
             Ok(_) => "lamp feedback on".to_owned(),
             Err(reason) => format!("input only, {reason}"),
         };
-        let lamps = lamps.ok();
-        if let (Some(lamps), Some(owner)) = (&lamps, hub.upgrade()) {
-            *owner.rmx.output_shutdown.lock() = Some(lamps.shutdown_hook());
-        }
-        let registration = direct_reader::Registration::new(hub, device, "Rmx HID");
-        Self {
-            registration,
-            lamps,
-            hub,
+        Some(Self {
+            _registration: direct_reader::Registration::new(hub, device, "Rmx HID"),
+            _lamps: lamps.ok(),
             status,
-        }
-    }
-}
-
-impl Drop for Connection<'_> {
-    /// Runs before the fields drop: forget this connection's quit hook.
-    fn drop(&mut self) {
-        if let (Some(lamps), Some(owner)) = (&self.lamps, self.hub.upgrade()) {
-            let mut hook = owner.rmx.output_shutdown.lock();
-            if hook.as_ref().is_some_and(|hook| lamps.owns(hook)) {
-                *hook = None;
-            }
-        }
+        })
     }
 }
 
@@ -428,8 +434,11 @@ fn run(hub: &Weak<Hub>, hid: HidDevice, session: &direct_reader::Session<'_>) ->
         }
     }
     let device = mapped_device()?;
-    let output = open_output(&hid).map(|port| Box::new(port) as Box<dyn lamps::LampPort>);
-    let connection = Connection::new(hub, &device, output);
+    let Some(connection) = Connection::connect(hub, &device, session, || {
+        Ok(Box::new(open_output(&hid)?))
+    }) else {
+        return Ok(());
+    };
     eprintln!("Rmx HID: connected · {}", connection.status);
     crate::applog::try_info(format!("Rmx HID: {}", connection.status));
     let mut jog_until = started;
@@ -473,6 +482,8 @@ fn run(hub: &Weak<Hub>, hid: HidDevice, session: &direct_reader::Session<'_>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lamps::{fake::FakePort, LampPort};
+    use std::sync::mpsc::{channel, Receiver, Sender};
 
     const MACOS_RMX_DESCRIPTOR: &[u8] = &[
         0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x01, 0x06, 0x00, 0x01, 0x09, 0x01,
@@ -502,9 +513,134 @@ mod tests {
         }
     }
 
+    /// Hold either descriptor discovery or the lit and subsequent all-off
+    /// reports until the test has exercised quit or reconnect.
+    struct BlockedPort {
+        wire: FakePort,
+        descriptor: bool,
+        entered: Sender<()>,
+        resume: Receiver<()>,
+    }
+
+    impl BlockedPort {
+        fn new(wire: FakePort, descriptor: bool) -> (Self, Receiver<()>, Sender<()>) {
+            let (entered, waiting) = channel();
+            let (release, resume) = channel();
+            let port = Self {
+                wire,
+                descriptor,
+                entered,
+                resume,
+            };
+            (port, waiting, release)
+        }
+
+        fn block(&self) {
+            self.entered.send(()).unwrap();
+            self.resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+    }
+
+    impl LampPort for BlockedPort {
+        fn descriptor(&self, buffer: &mut [u8]) -> Result<usize> {
+            if self.descriptor {
+                self.block();
+            }
+            self.wire.descriptor(buffer)
+        }
+
+        fn write(&self, report: &[u8]) -> Result<usize> {
+            if !self.descriptor && (report != DARK_LAMPS || self.wire.started() > 0) {
+                self.block();
+            }
+            self.wire.write(report)
+        }
+    }
+
+    #[test]
+    fn quit_during_descriptor_read_cannot_publish_a_retired_writer_on_reenable() {
+        let (hub, _events) = Hub::new(Default::default(), Default::default(), true);
+        let weak = Arc::downgrade(&hub);
+        let wire = FakePort::new();
+        let (port, waiting, release) = BlockedPort::new(wire.clone(), true);
+        let session = hub.rmx.test_session();
+        std::thread::scope(|scope| {
+            let connect = scope.spawn(move || {
+                let device = mapped_device().unwrap();
+                let connection =
+                    Connection::connect(&weak, &device, &session, || Ok(Box::new(port)));
+                assert!(connection.is_none());
+                assert!(!device.has_output());
+            });
+            waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(hub.shutdown_direct(Duration::ZERO));
+            assert!(hub.rmx.test_session().active());
+            release.send(()).unwrap();
+            connect.join().unwrap();
+        });
+        assert_eq!(wire.started(), 0);
+        assert!(hub.devices.lock().is_empty());
+        assert!(hub.rmx.output_shutdown.lock().is_none());
+    }
+
+    #[test]
+    fn a_timed_out_writer_keeps_the_wire_until_its_final_all_off() {
+        use crate::midi::{registry, Led};
+        let (hub, _events) = Hub::new(Default::default(), Default::default(), true);
+        let weak = Arc::downgrade(&hub);
+        let wire = FakePort::new();
+        let (port, waiting, release) = BlockedPort::new(wire.clone(), false);
+        let first = mapped_device().unwrap();
+        let connection = Connection::new(&weak, &first, Ok(Box::new(port)));
+        wait_until("the initial frame", || wire.reports().len() == 1);
+        first.set_led(registry().tag("Sync"), 1, Led::On);
+        let timeout = Duration::from_secs(5);
+        waiting.recv_timeout(timeout).unwrap();
+        drop(connection);
+        assert!(!first.has_output());
+        let hook = hub.rmx.output_shutdown.lock().clone().unwrap();
+        let (other, _other_events) = Hub::new(Default::default(), Default::default(), true);
+        assert!(!other.rmx.test_session().output_busy());
+
+        // Neither an in-flight lamp write nor the final dark report may be
+        // overtaken by a second writer. Input is immediately usable both times.
+        for stage in 0..2 {
+            assert!(!hook.shutdown(Duration::ZERO));
+            let input = mapped_device().unwrap();
+            let session = hub.rmx.test_session();
+            let fallback = Connection::connect(&weak, &input, &session, || {
+                panic!("must not open a second output while the first is draining")
+            })
+            .unwrap();
+            assert!(fallback.status.starts_with("input only"));
+            assert!(!input.has_output());
+            assert!(hub.devices.lock().iter().any(|d| Arc::ptr_eq(d, &input)));
+            drop(fallback);
+            release.send(()).unwrap();
+            if stage == 0 {
+                waiting.recv_timeout(timeout).unwrap();
+            }
+        }
+        assert!(hook.shutdown(timeout));
+        assert_eq!(
+            wire.reports(),
+            [DARK_LAMPS.to_vec(), vec![1, 0x20, 0, 0, 0], DARK_LAMPS.to_vec()]
+        );
+        let fresh = mapped_device().unwrap();
+        let before = wire.started();
+        let _connection = Connection::new(&weak, &fresh, Ok(Box::new(wire.clone())));
+        wait_until("the new writer starts dark", || {
+            wire.reports().len() > before
+        });
+        assert_eq!(wire.reports()[before], DARK_LAMPS);
+        fresh.set_led(registry().tag("Sync"), 2, Led::On);
+        wait_until("only the new deck lights", || {
+            wire.reports().last() == Some(&vec![1, 0, 0x20, 0, 0])
+        });
+    }
+
     #[test]
     fn closing_a_connection_darkens_the_lamps_after_the_device_left_the_hub() {
-        use lamps::fake::FakePort;
         let (hub, _events) = Hub::new(Default::default(), Default::default(), true);
         let weak = Arc::downgrade(&hub);
         let device = mapped_device().unwrap();
@@ -557,7 +693,6 @@ mod tests {
     #[test]
     fn reconnect_requalifies_the_port_and_forgets_the_previous_deck() {
         use crate::midi::{registry, Led};
-        use lamps::fake::FakePort;
         let (hub, _events) = Hub::new(Default::default(), Default::default(), true);
         let weak = Arc::downgrade(&hub);
         let first = mapped_device().unwrap();
@@ -614,7 +749,6 @@ mod tests {
     #[test]
     fn quitting_darkens_the_lamps_within_the_shutdown_bound() {
         use crate::midi::{registry, Led};
-        use lamps::fake::FakePort;
         let (hub, _events) = Hub::new(Default::default(), Default::default(), true);
         let weak = Arc::downgrade(&hub);
         let device = mapped_device().unwrap();
