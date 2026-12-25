@@ -1276,6 +1276,8 @@ pub struct Device {
     pub received: AtomicU64,
     input_check: input_check::InputCheck,
     panic_log_after_ms: AtomicU64,
+    /// Suppress this controller's lamp calculation briefly after a panic (#128).
+    feedback_retry_ms: AtomicU64,
     pub sent: AtomicU64,
 }
 
@@ -1354,6 +1356,7 @@ impl Device {
             received: AtomicU64::new(0),
             input_check: input_check::InputCheck::default(),
             panic_log_after_ms: AtomicU64::new(0),
+            feedback_retry_ms: AtomicU64::new(0),
             sent: AtomicU64::new(0),
         });
         dev.reindex();
@@ -3117,8 +3120,8 @@ impl Hub {
             } else {
                 feedback::Deck::default()
             };
-            for d in devs {
-                if !visible && !d.feedback.native() { continue; }
+            refresh_feedback(devs, |d| {
+                if !visible && !d.feedback.native() { return; }
                 if d.feedback.native() { d.load_illumination(n as u8 + 1, visible, &state, now); }
                 for deck in [n as u8 + 1, if n as u8 == snap.active { 0 } else { 255 }] {
                     if deck == 255 {
@@ -3134,7 +3137,7 @@ impl Hub {
                         d.set_named(name, deck, |e| d.feedback.switch(e, on));
                     }
                 }
-            }
+            });
         }
     }
 
@@ -3163,15 +3166,39 @@ impl Hub {
     fn send_transport_leds(devs: &[Arc<Device>], n: usize, active: usize, (pl, cl): (Led, Led)) {
         let reg = registry();
         let (play, cue) = (reg.tag("PlayPause"), reg.tag("Cue"));
-        for d in devs {
+        refresh_feedback(devs, |d| {
             d.set_led(play, n as u8 + 1, pl);
             d.set_led(cue, n as u8 + 1, cl);
             if n == active {
                 d.set_led(play, 0, pl);
                 d.set_led(cue, 0, cl);
             }
+        });
+    }
+}
+
+// All three lamp paths share the cooldown, including redraws and the background
+// refresh. A bad mapping must not skip any later controller or stop transport input.
+fn refresh_feedback(devs: &[Arc<Device>], refresh: impl FnMut(&Arc<Device>)) {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let now = START.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    let errors = refresh_feedback_at(devs, now, refresh);
+    if errors != 0 {
+        CONTROLLER_PANICS.fetch_add(errors, Relaxed);
+    }
+}
+
+fn refresh_feedback_at(devs: &[Arc<Device>], now: u64, mut refresh: impl FnMut(&Arc<Device>)) -> u64 {
+    let mut errors = 0;
+    for dev in devs {
+        if now < dev.feedback_retry_ms.load(Relaxed) { continue; }
+        if crate::applog::catch_controller_panic(|| refresh(dev)) {
+            dev.feedback_retry_ms.fetch_max(now.saturating_add(1_000), Relaxed);
+            errors += 1;
+            crate::applog::try_info(format!("controller {}: feedback failed, retrying in one second", dev.name));
         }
     }
+    errors
 }
 
 /// The platter has the record: scratch, let go, or spin on.
@@ -3339,7 +3366,10 @@ fn start(app: &mut App, midi_ready: bool) {
     let scanner = std::thread::Builder::new().name("midi-ports".into()).spawn(move || {
         let mut retry_now = false;
         while let Some(hub) = h.upgrade() {
-            hub.scan(retry_now);
+            if crate::applog::catch_controller_panic(|| hub.scan(retry_now)) {
+                CONTROLLER_PANICS.fetch_add(1, Relaxed);
+                crate::applog::try_info("MIDI port scan failed, retrying on the next scan".to_owned());
+            }
             drop(hub);
             retry_now = match wait.recv_timeout(Duration::from_secs(1)) {
                 Ok(()) => true,
@@ -3498,7 +3528,7 @@ pub fn poll(app: &mut App) {
     if FEEDBACK_STOPPED.swap(false, Relaxed) {
         app.toast_err("Controller feedback stopped after repeated errors. Reconnect the controller to restart its lights.");
     } else if changed {
-        app.toast_err("A controller message caused an internal error and was skipped.");
+        app.toast_err("A controller operation failed and was skipped. The controller service is still running.");
     }
     rx3_controls::refresh_fx(app);
     if !app.midi.started {
@@ -5217,7 +5247,7 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
     let drum_beats: [_; crate::groove::DECKS] = std::array::from_fn(|_| std::cell::OnceCell::new());
     let (seq_playing, seq_rec, seq_cur) = crate::sampler::SAMPLER.try_lock().and_then(|g| g.as_ref().map(|e| (e.seq.playing, e.seq.rec, e.seq.current()))).unwrap_or((false, false, 0));
     let hercules_samples = std::cell::OnceCell::new();
-    for dev in &devs {
+    refresh_feedback(&devs, |dev| {
         let pitch_straight = dev.pitch_straight.unwrap_or_else(|| app.key_scale1());
         let hercules = hercules::Model::from_profile(crate::midi_csv::trial_profile(&dev.name));
         dev.set_named("FX1BeatMultiplier", 0, |_| feedback::grv6_fx_beat(&app.px.fx[0].params));
@@ -5336,7 +5366,7 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
             };
             dev.set_led(tag, deck, led);
         }
-    }
+    });
 }
 
 #[cfg(test)]

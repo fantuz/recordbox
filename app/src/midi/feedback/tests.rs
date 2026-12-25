@@ -484,6 +484,26 @@ fn az_imports_keep_their_declared_jog_resolution_and_an_uses_its_own_map() {
 }
 
 #[test]
+fn a_faulty_lamp_mapping_only_pauses_its_own_feedback() {
+    let csv = b"@file,1,Test\nChannelLevel,ChannelLevel,Indicator,,,,,,B003,0,1,,,RO;,\n";
+    let devices = [controller("Test", csv), controller("Test", csv)];
+    let mut seen = Vec::new();
+    for now in [10, 11, 1009, 1010] {
+        let errors = crate::midi::refresh_feedback_at(&devices, now, |dev| {
+            let first = Arc::ptr_eq(dev, &devices[0]);
+            seen.push((now, first));
+            if first && now == 10 {
+                let _rows = dev.named.lock();
+                panic!("injected lamp calculation failure");
+            }
+            assert!(dev.named.try_lock().is_some());
+        });
+        assert_eq!(errors, u64::from(now == 10));
+    }
+    assert_eq!(seen, [(10, true), (10, false), (11, false), (1009, false), (1010, true), (1010, false)]);
+}
+
+#[test]
 fn a_busy_deck_does_not_delay_the_other_decks_feedback() {
     let dev = controller("Test", b"@file,1,Test\nChannelLevel,ChannelLevel,Indicator,,,,,,B003,0,1,,,RO;,\n");
     let (hub, _) = Hub::new(std::array::from_fn(|_| Arc::default()), Default::default(), false);
