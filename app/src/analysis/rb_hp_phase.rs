@@ -277,11 +277,17 @@ pub(super) fn recover(
             }
         }
         let Some(period) = measured else { return false };
-        let Some(candidate) = rescue::long_drift(&hits, beats, sr, period, frames) else {
+        let Some(candidate) = rescue::long_drift(&hits, beats, sr, period, frames)
+            .or_else(|| rescue::offbeat_advance(&hits, beats, sr, period, frames))
+        else {
             return false;
         };
+        // At quarter rate these bookends cover 40 ms each. Changing the
+        // count must not turn a clipped attack into an apparent boundary.
         if cancelled()
-            || (candidate.len() < beats.len()
+            || (candidate.len() > beats.len()
+                && env.all.iter().take(sr as usize / 100).any(|&a| a > 32))
+            || (candidate.len() != beats.len()
                 && env
                     .all
                     .iter()

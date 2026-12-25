@@ -4,6 +4,8 @@
 //! phase across the entire recording before a fresh estimate can rotate.
 use super::{around, Attack, Beat, SUPPORT};
 
+const LONG_SUPPORT: usize = 9 * 4;
+
 pub(super) struct Clock {
     start: usize,
     origin: f64,
@@ -147,6 +149,20 @@ pub(super) fn straight_period(beats: &[Beat], sr: u32) -> Option<f64> {
         .then_some(step)
 }
 
+// Require one and the same beat to stand out in every sliding group,
+// including the groups spanning the cut and any partial closing bar.
+fn accent_phase(hits: &[Attack]) -> Option<usize> {
+    (0..4).find(|&phase| {
+        hits.windows(4).enumerate().all(|(i, group)| {
+            let j = (phase + 4 - i % 4) % 4;
+            group
+                .iter()
+                .enumerate()
+                .all(|(k, h)| k == j || group[j].level > 1.5 * h.level)
+        })
+    })
+}
+
 /// A wrong initial pulse can also put the downbeat on the wrong marker.
 /// Admit only one sustained jump. Require a single accent phase above
 /// every other hit by 50% in every group of four, including across the cut.
@@ -159,13 +175,12 @@ pub(super) fn long_drift(
     step: f64,
     frames: usize,
 ) -> Option<Vec<Beat>> {
-    const MIN: usize = 9 * 4;
-    if hits.len() < 2 * MIN || !(hits.len()..=hits.len() + 1).contains(&beats.len()) {
+    if hits.len() < 2 * LONG_SUPPORT || !(hits.len()..=hits.len() + 1).contains(&beats.len()) {
         return None;
     }
     let tolerance = f64::from(sr) * 0.006;
     let cuts = sections(hits, step, tolerance)?;
-    if cuts.len() != 3 || cuts[1] < MIN || hits.len() - cuts[1] < MIN {
+    if cuts.len() != 3 || cuts[1] < LONG_SUPPORT || hits.len() - cuts[1] < LONG_SUPPORT {
         return None;
     }
     let cut = cuts[1];
@@ -186,21 +201,67 @@ pub(super) fn long_drift(
     {
         return None;
     }
-    let winner = (0..4).find(|&phase| {
-        hits.windows(4).enumerate().all(|(i, group)| {
-            let j = (phase + 4 - i % 4) % 4;
-            group
-                .iter()
-                .enumerate()
-                .all(|(k, h)| k == j || group[j].level > 1.5 * h.level)
-        })
-    })?;
+    let winner = accent_phase(hits)?;
     let mut candidate = beats[..hits.len()].to_vec();
     for (i, b) in candidate.iter_mut().enumerate() {
         b.1 = ((i + 4 - winner) % 4 + 1) as i32;
     }
     let positions = fit_positions(hits, &candidate, sr, step, frames, true)?;
     for (beat, at) in candidate.iter_mut().zip(positions) {
+        beat.0 = at;
+    }
+    Some(candidate)
+}
+
+/// A late offbeat estimate can end one marker short after a sustained
+/// advance. Test a complete beat sequence, never insert at an interior gap.
+/// The original bar labels must already identify every recurring accent.
+pub(super) fn offbeat_advance(
+    hits: &[Attack],
+    beats: &[Beat],
+    sr: u32,
+    step: f64,
+    frames: usize,
+) -> Option<Vec<Beat>> {
+    if hits.len() != beats.len() + 1 || hits.len() < 2 * LONG_SUPPORT {
+        return None;
+    }
+    let tolerance = f64::from(sr) * 0.006;
+    let cuts = sections(hits, step, tolerance)?;
+    let &[_, cut, _] = cuts.as_slice() else {
+        return None;
+    };
+    if cut < LONG_SUPPORT || hits.len() - cut < LONG_SUPPORT {
+        return None;
+    }
+    let first = Clock::fit(&hits[..cut], 0, tolerance)?;
+    let last = Clock::fit(&hits[cut..], cut, tolerance)?;
+    let late = f64::from(beats[0].0) - first.origin;
+    let advance = first.at(cut) - last.origin;
+    let &(at, bar, bpm) = beats.last()?;
+    let projected = f64::from(at) + step;
+    // Both predictions must account for their boundaries. Reject either
+    // interpretation near a half-beat cut. A single attack within 50 ms
+    // of an original marker is evidence against moving the whole grid.
+    if f64::from(beats[0].0) - step >= -tolerance
+        || projected <= frames as f64 + tolerance
+        || last.at(hits.len()) <= frames as f64 + tolerance
+        || (late - step * 0.5).abs() > step * 0.08
+        || advance <= step / 8.0 + 2.0 * tolerance
+        || advance >= step / 2.0 - 2.0 * tolerance
+        || beats
+            .iter()
+            .any(|b| !around(hits, b.0, sr as i32 / 20).is_empty())
+        || accent_phase(hits)? != (5 - beats[0].1) as usize % 4
+    {
+        return None;
+    }
+    let mut candidate = beats.to_vec();
+    candidate.push((projected.round() as i32, bar % 4 + 1, bpm));
+    // The projected marker is outside the audio. Only return a candidate
+    // after both the free and common-period fits support the final attack.
+    let fitted = positions(hits, &candidate, sr, step, frames)?;
+    for (beat, at) in candidate.iter_mut().zip(fitted) {
         beat.0 = at;
     }
     Some(candidate)

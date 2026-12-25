@@ -247,6 +247,30 @@ fn recorded_controls_have_no_rescue_clock() {
     assert!(checked >= 2);
 }
 
+fn rendered_attacks(sr: i32, frames: usize, want: &[Beat], brush: bool) -> Uba {
+    let rate = f64::from(sr);
+    let mut pcm = vec![0i16; frames * 2];
+    for &(at, bar, _) in want {
+        for (j, pair) in pcm[2 * at as usize..]
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .take(sr as usize / 24)
+            .enumerate()
+        {
+            let t = j as f64 / rate;
+            let x = if brush {
+                // A repeatable, bright brush transient.
+                (j as u32).wrapping_mul(2_654_435_761) as i32 as f64 / i32::MAX as f64
+            } else {
+                (std::f64::consts::TAU * 96.0 * t).sin()
+            };
+            pair.fill((x * (-55.0 * t).exp() * if bar == 1 { 20_000.0 } else { 12_000.0 }) as i16);
+        }
+    }
+    Uba::new(sr, &pcm)
+}
+
 // Generate audio independently of the candidate clock. Every fourth hit
 // has an accent. Changing model timing never changes the PCM or the labels.
 #[test]
@@ -296,27 +320,7 @@ fn issue_251_ordered_recovery_and_grid_replay() {
                     })
                     .collect();
                 let frames = want.last().unwrap().0 as usize + (0.94 * period) as usize;
-                let mut pcm = vec![0i16; frames * 2];
-                for &(at, bar, _) in &want {
-                    for (j, pair) in pcm[2 * at as usize..]
-                        .chunks_exact_mut(2)
-                        .take(sr as usize / 24)
-                        .enumerate()
-                    {
-                        let t = j as f64 / rate;
-                        let x = if tempo == 10735 {
-                            // A repeatable, bright brush transient.
-                            (j as u32).wrapping_mul(2_654_435_761) as i32 as f64 / i32::MAX as f64
-                        } else {
-                            (std::f64::consts::TAU * 96.0 * t).sin()
-                        };
-                        pair.fill(
-                            (x * (-55.0 * t).exp() * if bar == 1 { 20_000.0 } else { 12_000.0 })
-                                as i16,
-                        );
-                    }
-                }
-                let env = Uba::new(sr, &pcm);
+                let env = rendered_attacks(sr, frames, &want, tempo == 10735);
                 let mut got = original.clone();
                 let changed = recover(&env, sr as u32, &mut got, frames, true, &|| false);
                 if tempo == 10735 {
@@ -439,4 +443,152 @@ fn issue_251_abstains_on_subdivisions_fills_ties_and_tempo_changes() {
         h.frame -= 8000;
     }
     assert!(fit(&hits).is_none());
+}
+
+// Let the end of the 64-second performance determine both counts. The
+// model starts half a beat late. Neither its beat count nor its tempo is
+// available to the audio generator, and recovery sees no edit location.
+#[test]
+fn issue_251_an_advance_can_expose_one_more_complete_attack() {
+    for sr in [44_100, 48_000] {
+        let rate = f64::from(sr);
+        let frames = sr as usize * 64;
+        for (tempo, estimate, offset, cut, advance, jitter_step) in [
+            (10735, 10735, 0.259, 57, 1.0 / 3.0, 0.0),
+            (11983, 11983, 0.193, 41, 0.25, 0.0),
+            (12726, 12720, 0.147, 49, 0.23, 0.00025),
+            (13860, 13864, 0.206, 71, 0.36, 0.00025),
+        ] {
+            let period = 6000.0 / f64::from(tempo);
+            let modeled = 6000.0 / f64::from(estimate);
+            let original: Vec<Beat> = (0..)
+                .map(|i| {
+                    let time = offset + (i as f64 + 0.5) * modeled;
+                    ((time * rate).round() as i32, 1 + i % 4, estimate)
+                })
+                .take_while(|b| b.0 < frames as i32)
+                .collect();
+            for shift in [0.0, advance] {
+                let want: Vec<Beat> = (0..)
+                    .map(|i| {
+                        let jitter = f64::from((i * 29 + 7) % 11 - 5) * jitter_step;
+                        let t = offset + period * (i as f64 - if i < cut { 0.0 } else { shift });
+                        (((t + jitter) * rate).round() as i32, 1 + i % 4, tempo)
+                    })
+                    .take_while(|b| b.0 < frames as i32)
+                    .collect();
+                assert_eq!(want.len(), original.len() + 1);
+                let env = rendered_attacks(sr, frames, &want, tempo == 10735);
+                let mut got = original.clone();
+                assert!(!recover(&env, sr as u32, &mut got, frames, false, &|| {
+                    false
+                }));
+                assert_eq!(got, original);
+                let changed = recover(&env, sr as u32, &mut got, frames, true, &|| false);
+                if shift == 0.0 {
+                    assert!(!changed);
+                    assert_eq!(got, original);
+                    continue;
+                }
+                for ms in [5, 50] {
+                    let before = ordered(&want, &original, ms * sr / 1000);
+                    let after = ordered(&want, &got, ms * sr / 1000);
+                    let displaced = ordered(&want[cut as usize..], &got, ms * sr / 1000)[0];
+                    println!("{sr} Hz {tempo} advance {advance:.4} at {ms} ms [matches, extra, missed, bar errors] {before:?} -> {after:?}, displaced {displaced}");
+                    assert_eq!(before, [0, original.len(), want.len(), 0]);
+                    assert_eq!(after, [want.len(), 0, 0, 0]);
+                    assert_eq!(displaced, want.len() - cut as usize);
+                }
+                assert!(changed);
+                assert!(got.iter().all(|b| b.2 == estimate));
+                let grid = super::super::super::grid_from_list(&got, sr as u32, frames);
+                assert!(super::super::super::grid_replays(
+                    &grid, &got, sr as u32, frames
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn issue_251_an_extra_attack_cannot_override_a_competing_clock() {
+    let beats: Vec<Beat> = (0..96)
+        .map(|i| (18000 + 24000 * i, 1 + i % 4, 12000))
+        .collect();
+    let frames = 96 * 24000 + 6000;
+    let pulse = |cut, advance| -> Vec<Attack> {
+        (0..97)
+            .map(|i| {
+                let frame = 6000 + 24000 * i - if i >= cut { advance } else { 0 };
+                let mut hit = accented(i as usize, frame);
+                if i % 4 == 0 {
+                    hit.level = 1.7;
+                }
+                hit
+            })
+            .collect()
+    };
+    let run = |hits: &[Attack]| offbeat_advance(hits, &beats, 48_000, 24000.0, frames);
+    let hits = pulse(48, 6000);
+    assert!(run(&hits).is_some());
+    for (cut, advance) in [
+        (35, 6000),
+        (62, 6000), // one side lacks nine bars
+        (48, 0),
+        (48, -6000), // continuing pulse or reverse direction
+        (48, 12000), // half-beat tie
+        (48, 9600),  // a model marker still has support within 50 ms
+    ] {
+        assert!(run(&pulse(cut, advance)).is_none(), "{cut} {advance}");
+    }
+    // A real period change of less than 0.07% accumulates beyond the
+    // timing uncertainty. Both section fits are exact in isolation.
+    let mut mixed = hits.clone();
+    for (i, h) in mixed[48..].iter_mut().enumerate() {
+        h.frame += 14 * i as i32;
+    }
+    assert!(run(&mixed).is_none());
+    // A tie in the opening, across the cut or at the last hit is enough.
+    for i in [0, 48, 96] {
+        let mut tie = hits.clone();
+        tie[i].level = 1.5;
+        assert!(run(&tie).is_none());
+    }
+    // A missing beat can cancel an extra subdivision in the count.
+    let mut displaced = hits.clone();
+    displaced.remove(54);
+    displaced.insert(21, accented(21, hits[20].frame + 12000));
+    assert!(run(&displaced).is_none());
+    let mut competing = hits.clone();
+    competing.extend((48..60).map(|i| accented(i, 6000 + 24000 * i as i32)));
+    competing.sort_unstable_by_key(|h| h.frame);
+    assert!(run(&competing).is_none());
+
+    // Neither clock can run through a silent unresolved ending. The model
+    // and candidate must both have their next beat beyond the audio.
+    for end in [frames + 12000, frames + 18000] {
+        assert!(offbeat_advance(&hits, &beats, 48_000, 24000.0, end).is_none());
+    }
+    let want: Vec<Beat> = hits
+        .iter()
+        .enumerate()
+        .map(|(i, h)| (h.frame, 1 + i as i32 % 4, 12000))
+        .collect();
+    let mut env = rendered_attacks(48000, frames, &want, false);
+    let mut actual = beats.clone();
+    assert!(recover(&env, 48000, &mut actual, frames, true, &|| false));
+    for boundary in [0, env.all.len() - 1] {
+        env.all[boundary] = 33;
+        let mut actual = beats.clone();
+        assert!(!recover(&env, 48000, &mut actual, frames, true, &|| false));
+        assert_eq!(actual, beats);
+        env.all[boundary] = 0;
+    }
+    let mut rotated: Vec<Beat> = beats
+        .iter()
+        .map(|&(at, bar, bpm)| (at, bar % 4 + 1, bpm))
+        .collect();
+    let original = rotated.clone();
+    assert!(!recover(&env, 48000, &mut rotated, frames, true, &|| false));
+    assert_eq!(rotated, original);
 }

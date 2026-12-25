@@ -6,7 +6,8 @@ only after the original repair abstains on a fresh Auto estimate. Dynamic
 keeps its existing detector. The save path still checks for a locked grid
 and intervening manual edits.
 
-A rigid estimate at 44.1 or 48 kHz must have one distinct attack per marker.
+The ordinary fit at 44.1 or 48 kHz needs a rigid estimate with one distinct
+attack per marker.
 One abrupt change in spacing can signal a shifted passage. A second must
 return to the opening clock. Fit each section separately over at least three
 bars. Reject a continuing clock, inconsistent slopes, unclear bar accents,
@@ -54,10 +55,45 @@ Every sliding group of four attacks must agree on one accent phase and
 that attack must be more than 50% stronger than each alternative. Only
 then can a fresh Auto estimate rotate all four beat numbers together.
 A late shift may discard one terminal estimate if the next fitted beat
-lies beyond the recording by over 6 ms and the last 10 ms are silent
+lies beyond the recording by over 6 ms and the last 40 ms are quiet
 below −60 dBFS. No internal beat may be dropped. Dynamic and varying
 tempo results skip this rigid-clock check. Existing saved grids remain
 subject to the same lock and manual edit checks.
+
+### When an advance exposes one more complete attack
+
+In the 64-second brush example, a clock starting half a beat late
+predicts 114 markers. Advancing the rhythm by a third of a beat leaves
+115 audible attacks. Auto can now test one additional final marker after
+the other fits decline. This check applies only to a fresh straight
+estimate with constant tempo and sequential beat numbers.
+
+There must be exactly one advance with at least 36 attacks on each side.
+The opening estimate must be 42–58% of a beat late. Even one attack within
+50 ms of any original marker rules out moving the grid. The advance must
+lie between an eighth and half a beat with 12 ms of clearance at both
+ends. Independent tempo fits and the shared period must support the edit
+and rule out a continuing pulse on either side. Every sliding group of
+four must agree with the original bar labels by the same 50% accent
+margin as the long-drift check.
+
+The preceding model beat must fall more than 6 ms before the start.
+The next beat on both the model and fitted clocks must fall more than
+6 ms beyond the recording. The first and last 40 ms must be quiet.
+Only a measured attack can support the new last beat.
+Auto keeps the tempo and bar sequence and
+checks that the entire result replays. Ties, changes in instrumentation,
+extra subdivisions, gaps and conflicting bar accents leave the estimate
+unchanged.
+
+The regression injects a late estimate into four 64-second rhythms at
+107.35, 119.83, 127.26 and 138.60 BPM. At each of 44.1 and 48 kHz,
+the corrected grids match all 527 programmed attacks, including 309
+after the advance, at both 5 and 50 ms. There are no extra markers,
+misses or wrong beat numbers. The unshifted counterparts and Dynamic
+results stay unchanged. These numbers measure the correction given
+that opening estimate. The independent CPU comparison below checks
+which estimates the model actually produces.
 
 ## When Auto follows the hi-hats
 
