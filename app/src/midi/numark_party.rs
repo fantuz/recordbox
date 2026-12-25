@@ -173,14 +173,23 @@ fn pad_fx_release_survives_mode_changes_and_disconnect() {
     let (hub, rx) = Hub::new(app.player.decks.clone(), PathBuf::new(), false);
     hub.routing.lock().performance = true;
     hub.snap.lock().count = 2;
-    app.midi.rx = Some(rx);
+    app.midi.rx = Some(rx.clone());
+    // A mode change can spend the whole 2 ms UI budget. This isolated hub has
+    // no repaint loop, so drive the remaining frames after each input burst.
+    let drain = |app: &mut App| {
+        while !rx.is_empty() {
+            let before = rx.len();
+            apply_pending(app, &hub);
+            assert!(rx.len() < before, "Party Mix UI queue made no progress");
+        }
+    };
     let dev = controller(None);
     let send = |msg| hub.input_message(&dev, msg, 0.0, 0, 0);
     for side in 0..2 {
         send([0x94 + side, 0x18, 127]);
         send([0x94 + side, 0x14, 127]);
     }
-    apply_pending(&mut app, &hub);
+    drain(&mut app);
     for deck in 0..2 {
         assert_eq!(app.px.pad_mode[deck], crate::ui_padfx::PAD_FX);
         assert_eq!(app.px.fxx.pad.decks[deck].held, [0]);
@@ -189,13 +198,13 @@ fn pad_fx_release_survives_mode_changes_and_disconnect() {
     // A mode change before Note Off must leave no stuck FX on the original deck.
     send([0x94, 0x0b, 127]);
     send([0x84, 0x14, 64]);
-    apply_pending(&mut app, &hub);
+    drain(&mut app);
     assert_eq!(app.px.pad_mode[0], crate::pads::PadMode::BeatLoop.code());
     assert!(app.px.fxx.pad.decks[0].held.is_empty());
     assert_eq!(app.px.fxx.pad.decks[1].held, [0]);
 
     // The remaining pad never sends a release.
     hub.release_device(&dev);
-    apply_pending(&mut app, &hub);
+    drain(&mut app);
     assert!(app.px.fxx.pad.decks[1].held.is_empty());
 }
