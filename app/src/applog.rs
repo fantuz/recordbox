@@ -7,7 +7,7 @@ use parking_lot::Mutex;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
+use crossbeam_channel::{bounded, RecvTimeoutError, Sender};
 #[cfg(any(windows, target_os = "linux"))]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,15 +25,23 @@ const MEMORY_INTERVAL: Duration = Duration::from_secs(60);
 const SESSION_MARKER: &str = "session.open";
 
 static LOG: OnceLock<Mutex<Log>> = OnceLock::new();
-static PENDING_INFO: OnceLock<PendingInfo> = OnceLock::new();
+static PENDING_LOG: OnceLock<PendingLog> = OnceLock::new();
 
-struct PendingInfo {
-    sender: SyncSender<String>,
+// Keep room for warnings and errors even when regular UI diagnostics arrive in bursts.
+const INFO_LIMIT: usize = 64;
+
+enum LogRequest {
+    Line(&'static str, String),
+    Close(Sender<()>),
+}
+
+struct PendingLog {
+    sender: Sender<LogRequest>,
     lost: AtomicU64,
 }
 
-impl PendingInfo {
-    fn new(sender: SyncSender<String>) -> Self {
+impl PendingLog {
+    fn new(sender: Sender<LogRequest>) -> Self {
         Self { sender, lost: AtomicU64::new(0) }
     }
 
@@ -43,7 +51,11 @@ impl PendingInfo {
         });
     }
 
-    fn send(&self, message: String) {
+    fn send(&self, level: &'static str, message: String) {
+        if level == "INFO" && self.sender.len() >= INFO_LIMIT {
+            self.count_loss(1);
+            return;
+        }
         // Bound retained bytes as well as entry count without waiting on disk.
         const TRUNCATED: &str = " [truncated]";
         let message = if message.len() > MAX_MESSAGE_BYTES || message.capacity() > MAX_MESSAGE_BYTES {
@@ -56,8 +68,29 @@ impl PendingInfo {
         } else {
             message
         };
-        if matches!(self.sender.try_send(message), Err(TrySendError::Full(_))) {
+        if self.sender.try_send(LogRequest::Line(level, message)).is_err() {
             self.count_loss(1);
+        }
+    }
+
+    // Queue a fence after every accepted event. Waiting here is limited to orderly
+    // exit, with a shared deadline for a full queue and a stalled storage device.
+    fn finish(&self, budget: Duration) {
+        let deadline = Instant::now() + budget;
+        let (done, wait) = bounded(1);
+        if self.sender.send_deadline(LogRequest::Close(done), deadline).is_ok() {
+            let _ = wait.recv_deadline(deadline);
+        }
+    }
+
+    fn handle(&self, log: &mut Log, request: LogRequest) {
+        match request {
+            LogRequest::Line(level, text) => { log.write(level, &text); }
+            LogRequest::Close(done) => {
+                self.report(log);
+                close_session(log);
+                let _ = done.try_send(());
+            }
         }
     }
 
@@ -86,7 +119,9 @@ struct Log {
     dirty: bool,
     sync_failure: Option<SyncFailure>,
     dropped: u64,
-    /// `close_session` has run (several orderly exit paths can reach it).
+    /// Several exit paths can reach close_session. Keep the final line unique
+    /// even if a failed sync requires another attempt.
+    closing: bool,
     closed: bool,
 }
 
@@ -102,11 +137,12 @@ impl Log {
         let size = file.metadata()?.len();
         Ok(Self {
             dir: dir.to_path_buf(), file, size, last_sync_attempt: Instant::now(),
-            dirty: false, sync_failure: None, dropped: 0, closed: false,
+            dirty: false, sync_failure: None, dropped: 0, closing: false, closed: false,
         })
     }
 
     fn write(&mut self, level: &str, message: &str) -> bool {
+        if self.closing { return false; }
         let end = message.floor_char_boundary(MAX_MESSAGE_BYTES.min(message.len()));
         // Preserve panic backtraces, but never let one unusually large message overrun a file.
         let suffix = if end < message.len() { " [truncated]" } else { "" };
@@ -196,7 +232,7 @@ impl Log {
     fn maintain(
         &mut self, now: Instant, sync_file: impl FnOnce(&File) -> std::io::Result<()>,
     ) {
-        if !self.sync_with(now, sync_file) {
+        if self.closing || !self.sync_with(now, sync_file) {
             return;
         }
         let Some(failure) = &self.sync_failure else { return };
@@ -257,8 +293,8 @@ impl Log {
 fn begin_session(dir: &Path) -> Option<String> {
     let marker = dir.join(SESSION_MARKER);
     let warning = marker.exists().then(|| match last_entry_time(dir) {
-        Some(at) => format!("The previous session did not close normally; its last log entry is from {at}. If the computer crashed or lost power, the entries before it show what Recordbox was doing."),
-        None => "The previous session did not close normally.".to_owned(),
+        Some(at) => format!("The previous session did not close normally or could not finish writing its log; its last log entry is from {at}. If the computer crashed or lost power, the entries before it show what Recordbox was doing."),
+        None => "The previous session did not close normally or could not finish writing its log.".to_owned(),
     });
     if warning.is_some() {
         // Reported once. This start marks its own session when its window opens.
@@ -323,7 +359,9 @@ pub fn session_started() {
 
 /// The window closed and recordbox is about to exit normally: say so and clear the marker.
 pub fn session_closed() {
-    if let Some(mut log) = LOG.get().and_then(|log| log.try_lock_for(Duration::from_secs(1))) {
+    if let Some(pending) = PENDING_LOG.get() {
+        pending.finish(SYNC_INTERVAL);
+    } else if let Some(mut log) = LOG.get().and_then(|log| log.try_lock_for(SYNC_INTERVAL)) {
         close_session(&mut log);
     }
 }
@@ -333,9 +371,14 @@ fn close_session(log: &mut Log) -> bool {
     if log.closed {
         return false;
     }
+    if !log.closing {
+        log.closing = log.write("INFO", "recordbox closed normally");
+    }
+    if !log.closing || !log.sync_with(Instant::now(), File::sync_data) {
+        // Keep the marker if storage failed. Another exit path may still retry.
+        return false;
+    }
     log.closed = true;
-    log.write("INFO", "recordbox closed normally");
-    log.sync_with(Instant::now(), File::sync_data);
     let _ = std::fs::remove_file(log.dir.join(SESSION_MARKER));
     sync_folder(&log.dir);
     true
@@ -360,11 +403,11 @@ pub fn init(data: &Path) {
     if let Some(warning) = previous {
         warn(warning);
     }
-    let (send, receive) = mpsc::sync_channel(64);
+    let (send, receive) = bounded(INFO_LIMIT + 16);
     let started = std::thread::Builder::new().name("app-log".into()).spawn(move || {
         let (cpu, ram_bytes) = crate::stems::log_inventory();
-        info(system_summary(cpu.as_deref(), ram_bytes, crate::package_advice::windows_build()));
-        info(crate::memory_budget::startup_line());
+        write_direct("INFO", system_summary(cpu.as_deref(), ram_bytes, crate::package_advice::windows_build()));
+        write_direct("INFO", crate::memory_budget::startup_line());
         let mut next_sample = Instant::now();
         let mut next_sync = next_sample;
         #[cfg(windows)]
@@ -374,9 +417,9 @@ pub fn init(data: &Path) {
         loop {
             let now = Instant::now();
             if now >= next_sample {
-                info(memory());
+                write_direct("INFO", memory());
                 if let Some(report) = crate::gl_debug::take_report() {
-                    warn(report);
+                    write_direct("WARN", report);
                 }
                 next_sample = now + MEMORY_INTERVAL;
             }
@@ -390,14 +433,19 @@ pub fn init(data: &Path) {
                     if oversized != 0 {
                         log.write("WARN", &format!("Silenced {oversized} output buffer(s) that exceeded the reserved workspace or did not match the configured channel layout."));
                     }
-                    if let Some(pending) = PENDING_INFO.get() { pending.report(&mut log); }
+                    if let Some(pending) = PENDING_LOG.get() { pending.report(&mut log); }
                     log.maintain(Instant::now(), File::sync_data);
                 }
                 next_sync = Instant::now() + SYNC_INTERVAL;
             }
             let until_sync = next_sync.saturating_duration_since(Instant::now());
             match receive.recv_timeout(until_sync) {
-                Ok(message) => info(message),
+                Ok(request) => {
+                    // A producer can only send after both globals have been installed.
+                    if let (Some(log), Some(pending)) = (LOG.get(), PENDING_LOG.get()) {
+                        pending.handle(&mut log.lock(), request);
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -405,7 +453,7 @@ pub fn init(data: &Path) {
     });
     match started {
         Ok(_) => {
-            let _ = PENDING_INFO.set(PendingInfo::new(send));
+            let _ = PENDING_LOG.set(PendingLog::new(send));
         }
         Err(error) => eprintln!("Could not start the app log: {error}"),
     }
@@ -413,8 +461,8 @@ pub fn init(data: &Path) {
 
 /// Record a UI transition through the log worker without waiting for disk or space in the queue.
 pub fn try_info(message: String) {
-    if let Some(pending) = PENDING_INFO.get() {
-        pending.send(message);
+    if let Some(pending) = PENDING_LOG.get() {
+        pending.send("INFO", message);
     }
 }
 
@@ -634,9 +682,19 @@ pub fn error(message: impl std::fmt::Display) {
     write_line("ERROR", message);
 }
 
-/// Without init (tests, command-line tools) this does nothing. A line that cannot get the log
-/// within a second is dropped rather than block its thread, a panicking one included.
-fn write_line(level: &str, message: impl std::fmt::Display) {
+/// During normal operation only the worker touches the file. A busy drive
+/// must not hold up a redraw, controller input or a renderer error callback.
+fn write_line(level: &'static str, message: impl std::fmt::Display) {
+    if let Some(pending) = PENDING_LOG.get() {
+        pending.send(level, message.to_string());
+    } else {
+        write_direct(level, message);
+    }
+}
+
+// Before the worker starts, and for potentially fatal panics that may end
+// the process before a queued entry can be synced. Never used by audio.
+fn write_direct(level: &str, message: impl std::fmt::Display) {
     let Some(log) = LOG.get() else { return };
     let Some(mut log) = log.try_lock_for(Duration::from_secs(1)) else { return };
     log.write(level, &message.to_string());
@@ -698,9 +756,9 @@ fn install_panic_hook() {
         // A frame that panics every frame must not symbolise and sync a full backtrace
         // each time (#130): one per interval, then one line per panic.
         if trace_due(&LAST_PANIC_TRACE_MS, process_ms(), PANIC_TRACE_INTERVAL_MS) {
-            error(format!("panic on thread {name}: {info}\n{}", std::backtrace::Backtrace::force_capture()));
+            write_direct("ERROR", format!("panic on thread {name}: {info}\n{}", std::backtrace::Backtrace::force_capture()));
         } else {
-            error(format!("panic on thread {name}: {info} (backtrace logged in the last {} s)", PANIC_TRACE_INTERVAL_MS / 1000));
+            write_direct("ERROR", format!("panic on thread {name}: {info} (backtrace logged in the last {} s)", PANIC_TRACE_INTERVAL_MS / 1000));
         }
         previous(info);
     }));
@@ -942,12 +1000,12 @@ mod tests {
 
     #[test]
     fn full_info_queue_is_counted_without_blocking_or_repeating_the_report() {
-        let (tx, rx) = mpsc::sync_channel(1);
-        let pending = PendingInfo::new(tx);
-        pending.send("first".to_owned());
-        pending.send("missed one".to_owned());
-        pending.send("missed two".to_owned());
-        assert_eq!(rx.try_recv().unwrap(), "first");
+        let (tx, rx) = bounded(1);
+        let pending = PendingLog::new(tx);
+        pending.send("INFO", "first".to_owned());
+        pending.send("INFO", "missed one".to_owned());
+        pending.send("INFO", "missed two".to_owned());
+        assert!(matches!(rx.try_recv(), Ok(LogRequest::Line("INFO", message)) if message == "first"));
         assert!(rx.try_recv().is_err());
 
         let dir = tempfile::tempdir().unwrap();
@@ -961,11 +1019,11 @@ mod tests {
 
     #[test]
     fn queue_loss_is_retried_after_rotation_unblocks_and_payloads_remain_bounded() {
-        let (tx, rx) = mpsc::sync_channel(1);
-        let pending = PendingInfo::new(tx);
-        pending.send("🎵".repeat(MAX_MESSAGE_BYTES));
-        pending.send("missed".into());
-        let message = rx.try_recv().unwrap();
+        let (tx, rx) = bounded(1);
+        let pending = PendingLog::new(tx);
+        pending.send("INFO", "🎵".repeat(MAX_MESSAGE_BYTES));
+        pending.send("INFO", "missed".into());
+        let LogRequest::Line("INFO", message) = rx.try_recv().unwrap() else { panic!("expected a log entry") };
         assert!(message.len() <= MAX_MESSAGE_BYTES && message.ends_with(" [truncated]"));
 
         let dir = tempfile::tempdir().unwrap();
@@ -981,6 +1039,54 @@ mod tests {
         assert_eq!(pending.lost.load(Ordering::Relaxed), 0);
         let contents = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
         assert!(contents.contains("queue was full; dropped 1 diagnostic entry"));
+    }
+
+    #[test]
+    fn queued_warnings_survive_an_info_burst_and_close_drains_the_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        mark_session_started(dir.path()).unwrap();
+        let mut log = Log::open(dir.path()).unwrap();
+        let (tx, rx) = bounded(INFO_LIMIT + 2);
+        let pending = PendingLog::new(tx);
+        for n in 0..INFO_LIMIT {
+            pending.send("INFO", format!("FX setting {n}"));
+        }
+        pending.send("INFO", "overflow".into());
+        pending.send("ERROR", "audio output lost".into());
+        // No writer has run yet. Closing must wait for the ERROR and the loss report.
+        std::thread::scope(|scope| {
+            let finish = scope.spawn(|| pending.finish(Duration::from_secs(5)));
+            for _ in 0..INFO_LIMIT + 2 {
+                let request = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                pending.handle(&mut log, request);
+            }
+            finish.join().unwrap();
+        });
+        assert!(log.closed && !log.dirty);
+        assert!(!dir.path().join(SESSION_MARKER).exists());
+        assert!(!log.write("INFO", "late diagnostic"));
+        let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(text.contains("INFO FX setting 63"));
+        assert!(!text.contains("overflow"));
+        assert!(text.contains("ERROR audio output lost"));
+        assert!(text.contains("queue was full; dropped 1 diagnostic entry"));
+        assert!(text.ends_with(" INFO recordbox closed normally\n"));
+    }
+
+    #[test]
+    fn a_failed_final_sync_keeps_the_session_marker_for_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        mark_session_started(dir.path()).unwrap();
+        let mut log = Log::open(dir.path()).unwrap();
+        log.dirty = true;
+        assert!(!log.sync_with(Instant::now(), |_| Err(std::io::ErrorKind::Other.into())));
+        assert!(!close_session(&mut log));
+        assert!(dir.path().join(SESSION_MARKER).exists());
+        log.last_sync_attempt = Instant::now() - SYNC_INTERVAL;
+        assert!(close_session(&mut log));
+        assert!(!dir.path().join(SESSION_MARKER).exists());
+        let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert_eq!(text.matches("recordbox closed normally").count(), 1);
     }
 
     #[test]
