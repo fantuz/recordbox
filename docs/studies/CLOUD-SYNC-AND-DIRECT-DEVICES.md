@@ -7,7 +7,7 @@
 Build controller support first and library sync second, and make both event-driven. When nothing has changed, recordbox should read no library data.
 
 - **Cloud sync** means syncing the recordbox library between one DJ's own computers through a folder that is already synced (Dropbox, Google Drive, OneDrive, Syncthing). Each computer appends small change files and reads the others'. The live database never leaves the computer. No recordbox server, no provider login, no AlphaTheta account.
-- **Direct controllers** include Rmx HID and X1 USB. Continuous Rmx lamp feedback and CDJ input remain open.
+- **Direct controllers** include Rmx HID and X1 USB. Physical Rmx feedback checks and CDJ input remain open.
 - **Built-in and MIDI support** means closing the unsupported rows in factory maps. The three four-channel units are the gap: DDJ-1000 stands at 334 of 424 input rows and 281 of 376 output rows.
 - **Why event-driven:** Rekordbox 7.3.0's sync agent was measured reading 188 MB of its library every 32 seconds with nothing changed. That is the behaviour this design exists to avoid.
 
@@ -254,7 +254,7 @@ flowchart LR
   OT --> DD
 ```
 
-The device worker is the only device-specific code. Everything from the device map onward is shared. Lamp frames exist for the Traktor X1. The Rmx is input only for now.
+The shared mapping drives both readers. The Traktor X1 and original Rmx each have a device-specific lamp writer. See [Rmx feedback and qualification](HERCULES-MIDI.md#lamp-feedback-over-hid).
 
 ### What exists today
 
@@ -311,7 +311,7 @@ recordbox already ships direct HID and USB input for two controllers. This secti
 
 | Device | Transport | Input | Lamps | How to turn it on |
 | --- | --- | --- | --- | --- |
-| Hercules DJ Console Rmx, original (`06f8:b101`) | HID through `hidapi` | Yes | Not yet | `--rmx-hid` |
+| Hercules DJ Console Rmx, original (`06f8:b101`) | HID through `hidapi` | Yes | Ten lamps on a qualified endpoint | `--rmx-hid` |
 | Traktor Kontrol X1, first model (`17cc:2305`) | Vendor USB through `nusb` | Yes | Yes, 31 lamps | `--x1-usb`, with the WinUSB driver on Windows |
 | Pioneer CDJ-2000, original (`08e4:014a`) | HID through `hidapi` | Capture only, outside the app | No | The separate `recordbox-cdj-hid-probe` program |
 
@@ -341,14 +341,14 @@ Three details matter for cost and safety:
 | A `ControlSource` trait and a transport tag on the address | Not needed. Devices send the MIDI packets of their own map. |
 | A declarative profile file per device | Half done. The action map is a CSV profile. The report layout is Rust code per device. |
 | A capture command and replay tests | Done per device: `--rmx-hid-probe`, `--x1-usb-probe`, and capture and replay in the CDJ probe. |
-| LED feedback through the same path | Done for the X1. Open for the Rmx. |
+| LED feedback through the same path | Implemented for the X1 and Rmx. The Rmx falls back to input alone if lamp qualification fails. |
 | Mixxx as a reference for facts only | Already the practice. The CDJ probe takes USB identifiers from Mixxx and no mapping logic. |
 
 ### What is still missing
 
 | Gap | Tracked in | Next step |
 | --- | --- | --- |
-| Rmx lamps in normal use | [#195], with a probe in [#196] | Turn feedback rows into the five-byte frame that #196 confirmed, on the worker that owns the handle |
+| Rmx lamps in normal use | [#195], with a probe in [#196] | Verify live feedback and reconnect on real hardware. The lamp worker owns a separate handle. |
 | CDJ input inside the app | [#149] | Capture fixtures per player and firmware first, as the issue plans |
 | CDJ display feedback | [#149] | After input, per model |
 | X1 driver switching on Windows | [#100] | As the issue plans |
@@ -362,7 +362,7 @@ Three details matter for cost and safety:
 | Platform | Known from the repository |
 | --- | --- |
 | Windows | `hidapi` uses its `windows-native` backend. The X1 needs the WinUSB driver ([#100]). |
-| macOS | `hidapi` uses `macos-shared-device`. The Rmx was qualified on macOS 14.4.1 ([#196]). |
+| macOS | `hidapi` uses `macos-shared-device`. The ten-lamp probe passed on Intel macOS 14.4.1 ([#196]). |
 | Linux | `hidapi` uses `linux-native-basic-udev`. Device permissions were not checked here. |
 
 ### Limits that stay

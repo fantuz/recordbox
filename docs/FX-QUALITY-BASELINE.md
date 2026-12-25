@@ -44,3 +44,69 @@ Commit the new file with the change, so the review shows each effect's numbers m
 ## Comparing with another tree
 
 `fx_quality.rs` relies on two hooks in `fx.rs`: `ab_shipped_fp`, the callback's floating-point mode, and `ab_shipped_unit`, which applies what the interface does to every unit. The same file therefore compiles unchanged in another tree of the same rack, given that tree's own hooks. #154 used it this way to compare against adamsardo/recordbox.
+
+### ROLL history and playback (#173)
+
+The ROLL, REV ROLL and SLIP ROLL writer copies consecutive stereo frames up
+to the next wrap or validity boundary. It writes silence for expired history.
+The reader normalizes a late restart once and steps in either direction
+without dividing on every frame. Both modes use the same path.
+
+Run `cargo test --locked --manifest-path app/Cargo.toml --bin recordbox fx_roll:: -- --test-threads=1`.
+The scalar reference covers empty, partial and full history, negative starts,
+multiple wraps and the exact stereo bits. The reader test checks both
+directions through a moving fade at 44.1, 48, 96 and 192 kHz.
+
+A local Windows x64 comparison compiled the original module at `95b3cd2a`
+and the new one together with Rust 1.100.0 MSVC, optimization level 3.
+All 180 renders of 131,072 stereo frames matched bit for bit. The matrix
+used those four rates, 17/64/256/511/2048-frame blocks, all three modes
+and swing of −3.3, 0 and +4.1 ms, with repeated starts and time changes.
+At 48 kHz, 256 frames and −3.3 ms swing, one warm-up pair and nine timed
+pairs in alternating order gave the following core times in ns per stereo
+frame. These timings include copying the output but exclude setup, the
+rest of the rack and the audio driver.
+
+| Effect | Previous median (range) | Updated median (range) |
+|---|---:|---:|
+| ROLL | 16.06 (15.03–17.91) | 10.27 (8.85–16.01) |
+| REV ROLL | 14.74 (14.51–20.37) | 8.52 (8.13–12.02) |
+| SLIP ROLL | 12.24 (11.95–16.24) | 5.39 (4.71–9.13) |
+
+### HELIX at higher speeds
+
+The default live read widens the linear interpolation triangle with speed.
+It averages up to 32 frames within the playing loop, including across its
+seam. The width stops growing at 16× to bound work in the audio callback.
+Faster changes can still alias. Recorded timing, gain and the transition
+into the next loop follow the original core.
+
+Run `cargo test --locked --manifest-path app/Cargo.toml --bin recordbox helix_ -- --test-threads=1 --nocapture`.
+The tone test measures 256 frames of steady recapture, away from the seam.
+The left input would play at three quarters of the sample rate, folding
+back to one quarter. The right plays at one sixteenth. The test requires
+at least 15 dB less foldback and under 0.15 dB of change on the lower tone.
+These limits describe those tones only. Frequencies nearer the cutoff
+can lose more treble. A separate test checks the live and reference routes.
+
+Local Windows x64 results with Rust 1.100.0 MSVC at optimization level 3
+matched across 44.1, 48, 96 and 192 kHz to the precision shown.
+
+| Speed | Foldback change vs parity | Lower tone change |
+|---|---:|---:|
+| 2× | −16.69 dB | −0.08 dB |
+| 2.5× | −18.26 dB | −0.09 dB |
+| 4× | −19.89 dB | −0.10 dB |
+| 8× | −20.66 dB | −0.11 dB |
+| 16× | −20.85 dB | −0.11 dB |
+
+An isolated comparison with the core at `95b3cd2a` covered 196,608 stereo
+frames per case. All 160 parity renders matched bit for bit, using the four
+rates and five block sizes above, with 0.5×, 1×, 1.125× and the five faster
+ratios in the table. The improved reads also matched at 0.5× and 1×.
+
+The extra reads cost CPU. At 48 kHz with 256-frame blocks, recording a
+160 ms loop and holding it at 16× cost a median 112 ns per frame in the
+live core (102–163) and 41 ns in parity (34–51). At 2× the figures were
+58 ns (48–72) and 50 ns (38–56). These are nine alternating pairs after
+one warm-up pair. No audio device or external recording was involved.
