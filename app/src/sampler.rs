@@ -153,6 +153,8 @@ pub struct Engine {
     pub volume: f32,
     /// Level of the sampler in the headphones (0 = CUE off).
     pub cue_gain: f32,
+    /// Master and CUE levels shared by the direct output and the FX return.
+    sends: Option<[crate::deck::Ramp; 2]>,
     pub bpm: f32,
     /// Q: launches wait for the next multiple of `q_beats` on the sampler's clock.
     pub quantize: bool,
@@ -174,8 +176,8 @@ pub struct Engine {
     /// BPM SYNC is on and the sampler is not the sync master: its beats are held on the
     /// master deck's (`FOLLOW_PHASE`).
     pub follow: bool,
-    /// The sampler's own mix of the last buffer goes to `out` (false: the caller takes it
-    /// from `take_mix`, to send it through effects first).
+    /// Send directly to `out`. Otherwise the caller processes `mix_mut` through
+    /// effects before calling `mix_sends`.
     pub direct: bool,
     /// 0 = master output, 1 = headphones output only.
     pub route: u8,
@@ -222,7 +224,7 @@ pub fn phase_diff(own: f64, master: f64) -> f64 {
 
 impl Engine {
     pub fn new() -> Engine {
-        Engine { voices: (0..PADS).map(|_| Voice::new()).collect(), gain: 1.0, volume: 1.0, cue_gain: 0.0, bpm: 120.0, quantize: false, q_beats: 1.0, clock: 0.0, buf: vec![0.0; crate::fx::SCRATCH_SAMPLES], peak: [0.0; 2], seq: Sequencer::new(), click: Arc::new(default_click()), click_gain: METRONOME_GAINS[1], click_pos: None, click_at: [0; 4], nclick: 0, sounding: false, silent: false, follow: false, direct: true, route: 0 }
+        Engine { voices: (0..PADS).map(|_| Voice::new()).collect(), gain: 1.0, volume: 1.0, cue_gain: 0.0, sends: None, bpm: 120.0, quantize: false, q_beats: 1.0, clock: 0.0, buf: vec![0.0; crate::fx::SCRATCH_SAMPLES], peak: [0.0; 2], seq: Sequencer::new(), click: Arc::new(default_click()), click_gain: METRONOME_GAINS[1], click_pos: None, click_at: [0; 4], nclick: 0, sounding: false, silent: false, follow: false, direct: true, route: 0 }
     }
 
     /// The metronome's sound (stereo).
@@ -304,11 +306,7 @@ impl Engine {
         }
         &mut self.buf[..n * 2]
     }
-    /// The level of the sampler's output for the meter, when the caller mixed it.
-    pub fn note_peak(&mut self, l: f32, r: f32) {
-        self.peak = [self.peak[0].max(l), self.peak[1].max(r)];
-    }
-    pub fn out_gains(&self) -> (f32, f32) {
+    fn out_gains(&self) -> (f32, f32) {
         if self.silent { (0.0, 0.0) } else if self.route == 1 { (0.0, self.gain * self.volume) } else { (self.gain * self.volume, self.gain * self.cue_gain) }
     }
 
@@ -494,13 +492,18 @@ impl Engine {
         }
         self.sounding = self.voices.iter().any(|v| v.playing || v.nsched > 0);
         if self.sounding {
-            self.render_voices(out, cue, rate, n);
+            self.render_voices(rate, n);
+            if self.direct {
+                self.mix_sends(out, cue, rate);
+            }
+        } else if self.direct {
+            // No pads or FX tails. The next launch starts at its own levels.
+            self.sends = None;
         }
         self.render_click(out, rate, n);
     }
 
-    fn render_voices(&mut self, out: &mut [f32], cue: &mut [f32], rate: u32, n: usize) {
-        let (g, cue_g) = self.out_gains();
+    fn render_voices(&mut self, rate: u32, n: usize) {
         let buf = &mut self.buf[..n * 2];
         buf.iter_mut().for_each(|v| *v = 0.0);
         let fade_frames = (FADE_SECS * rate as f32).round().max(1.0);
@@ -607,18 +610,36 @@ impl Engine {
             }
             v.nsched = 0;
         }
-        if self.silent || !self.direct {
+    }
+
+    /// Apply the same 5 ms level change to dry pads and FX returns, including
+    /// tails. Route exclusions and scripted silence must take effect immediately.
+    pub(crate) fn mix_sends(&mut self, out: &mut [f32], cue: &mut [f32], rate: u32) {
+        use crate::deck::Ramp;
+        if self.silent {
+            self.sends = Some([Ramp::at(0.0); 2]);
             return;
         }
-        let cue_g = if cue.len() >= out.len() { cue_g } else { 0.0 };
+        let (main, phones) = self.out_gains();
+        let [main, phones] = [main, phones].map(|v| if v.is_finite() { v } else { 0.0 });
+        let [master, monitor] = self.sends.get_or_insert_with(|| [Ramp::at(main), Ramp::at(phones)]);
+        let frames = (0.005 * rate as f32).round();
+        if self.route == 1 {
+            *master = Ramp::at(0.0);
+        } else {
+            master.set(main, frames);
+        }
+        monitor.set(phones, frames);
+        let have_cue = cue.len() >= out.len();
         let mut peak = self.peak;
-        for i in 0..n {
-            let (l, r) = (buf[i * 2], buf[i * 2 + 1]);
+        for i in 0..out.len() / 2 {
+            let (g, cue_g) = (master.next(), monitor.next());
+            let (l, r) = (self.buf[i * 2], self.buf[i * 2 + 1]);
             out[i * 2] += l * g;
             out[i * 2 + 1] += r * g;
             peak[0] = peak[0].max((l * g).abs());
             peak[1] = peak[1].max((r * g).abs());
-            if cue_g > 0.0 {
+            if have_cue && cue_g > 0.0 {
                 cue[i * 2] += l * cue_g;
                 cue[i * 2 + 1] += r * cue_g;
             }
@@ -852,6 +873,76 @@ mod tests {
             assert!(out[end * 2 + 2..].iter().all(|&v| v == 0.0));
             assert!(!e.slot_state(0, 0).0);
         }
+    }
+
+    #[test]
+    fn sampler_sends_ramp_for_five_ms_on_direct_and_fx_paths() {
+        fn render(rate: u32, block: usize, direct: bool) -> (Vec<f32>, Vec<f32>) {
+            let frames = rate as usize / 200;
+            let mut e = Engine::new();
+            e.direct = direct;
+            let mut pad = clip(8192, 0);
+            Arc::get_mut(&mut pad.audio).unwrap().sr = rate;
+            e.set_clip(0, 0, Some(pad));
+            e.launch(0, 0, 1.0);
+            let mut out = vec![0.0; 6 * frames];
+            let mut cue = vec![0.0; out.len()];
+            let ((), heap) = crate::rt_guard::forbid_alloc(|| {
+                let levels = [(1.0, 1.0, 0.0), (0.5, 0.0, 1.0), (1.0, 1.0, 0.0)];
+                let sections = out.chunks_mut(2 * frames).zip(cue.chunks_mut(2 * frames));
+                for ((o, c), (gain, volume, send)) in sections.zip(levels) {
+                    e.gain = gain;
+                    e.volume = volume;
+                    e.cue_gain = send;
+                    for (o, c) in o.chunks_mut(block * 2).zip(c.chunks_mut(block * 2)) {
+                        e.process(o, c, rate);
+                        if !direct {
+                            // Unity rack return. The callback applies these gains after FX.
+                            e.mix_sends(o, c, rate);
+                        }
+                    }
+                }
+            });
+            assert_eq!(heap, 0);
+            assert_eq!(e.take_peak(), [0.5; 2]);
+            for (i, (master, phones)) in [(0.5, 0.0), (0.0, 0.25), (0.5, 0.0)].into_iter().enumerate() {
+                let end = (i + 1) * 2 * frames;
+                assert_eq!(&out[end - 2..end], &[master; 2]);
+                assert_eq!(&cue[end - 2..end], &[phones; 2]);
+            }
+            for signal in [&out, &cue] {
+                for w in signal[2 * frames - 2..].windows(3) {
+                    assert!((w[2] - w[0]).abs() <= 0.51 / frames as f32);
+                }
+            }
+            (out, cue)
+        }
+        for rate in [48_000, 96_000, 192_000] {
+            let expected = render(rate, 1024, true);
+            assert_eq!(expected, render(rate, 37, false));
+            assert_eq!(expected, render(rate, 1, true));
+        }
+    }
+
+    #[test]
+    fn sampler_fx_tail_obeys_headphones_only_and_silent_immediately() {
+        let mut e = Engine::new();
+        e.direct = false;
+        let mut out = [0.0; 32];
+        let mut cue = [0.0; 32];
+        e.mix_mut(16).fill(0.5);
+        e.mix_sends(&mut out, &mut cue, 48_000);
+        assert_eq!(out, [0.5; 32]);
+        out.fill(0.0);
+        e.route = 1;
+        e.mix_sends(&mut out, &mut cue, 48_000);
+        assert_eq!(out, [0.0; 32]);
+        assert!(cue[0] > 0.0 && cue[0] < cue[31]);
+        cue.fill(0.0);
+        e.silent = true;
+        e.mix_sends(&mut out, &mut cue, 48_000);
+        assert_eq!(out, [0.0; 32]);
+        assert_eq!(cue, [0.0; 32]);
     }
 
     #[test]

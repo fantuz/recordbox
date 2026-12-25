@@ -2541,7 +2541,7 @@ impl ClipReader {
 
 /// The sampler deck joins the mix after the decks (before the master's effects and limiter).
 /// With `rack`, and the sampler assigned to a Beat FX unit or CFX set to act on it, its mix
-/// goes through them first (after its GAIN, before its fader: the decks' order).
+/// goes through them before the sampler's master and headphones sends.
 fn mix_sampler(out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, rack: Option<&mut crate::fx::Rack>, wait: &mut std::time::Duration) {
     if channels != 2 {
         return;
@@ -2552,25 +2552,11 @@ fn mix_sampler(out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, rac
             e.direct = fx.is_none();
             e.process(out, cue, rate);
             if let Some(rack) = fx {
-                let n = out.len() / 2;
-                let (g, cue_g) = e.out_gains();
-                let cue_g = if cue.len() >= out.len() { cue_g } else { 0.0 };
-                let buf = e.mix_mut(n);
+                let buf = e.mix_mut(out.len() / 2);
                 crate::fx_health::RACK_HEALTH.process_bus(crate::fx::SAMPLER, buf, |samples| {
                     rack.process(crate::fx::SAMPLER, samples, rate);
                 });
-                let mut peak = (0.0f32, 0.0f32);
-                for i in 0..n {
-                    let (l, r) = (buf[i * 2], buf[i * 2 + 1]);
-                    out[i * 2] += l * g;
-                    out[i * 2 + 1] += r * g;
-                    peak = (peak.0.max((l * g).abs()), peak.1.max((r * g).abs()));
-                    if cue_g > 0.0 {
-                        cue[i * 2] += l * cue_g;
-                        cue[i * 2 + 1] += r * cue_g;
-                    }
-                }
-                e.note_peak(peak.0, peak.1);
+                e.mix_sends(out, cue, rate);
             }
         }
     }

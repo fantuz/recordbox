@@ -51,6 +51,35 @@ a frame. This keeps the two channels together even when the mono sum vanishes.
 The checks measure synthetic signals. They do not assess drum transients by
 ear or establish parity with a recording from rekordbox.
 
+## Recording and sampler regression checks
+
+- **Recording peaks ([#120](https://github.com/fantuz/recordbox/issues/120)).**
+  The REC tap protects both sources at the device rate. Conversion to 44.1 kHz
+  can create new peaks, so the writer applies linked stereo gain after conversion
+  and before dither. One envelope covers the entire take, including the last
+  buffered samples. `recorder_writer_links_stereo_peaks_reconstructed_by_src`
+  sends a 96 kHz square with a quieter, inverted right channel through the WAV
+  recorder. It checks that the converter alone produces overs, the encoder sees
+  none and the file preserves the channel ratio within rounding and dither
+  error. This measures sample peaks. It makes no analog true-peak guarantee.
+- **Recording timing ([#123](https://github.com/fantuz/recordbox/issues/123)).**
+  At 32 kHz the file clock steps through 441 fractional positions. Selecting
+  the preceding row from a 256-phase table creates a periodic timing error.
+  The converter interpolates adjacent rows for ratios above that cap. Common
+  48, 96 and 192 kHz inputs keep their exact 147 phases.
+  `recorder_src_preserves_fractional_timing_with_a_bounded_table` subtracts
+  a 13 kHz sine/cosine pair at the file clock from conversions of the same
+  signal at 32, 47.999 and 64 kHz. The maximum stereo error away from the
+  padded ends must stay below 0.00005 of full scale.
+- **Sampler levels ([#122](https://github.com/fantuz/recordbox/issues/122)).**
+  Direct pads and effect returns use the same 5 ms ramps for GAIN, volume and
+  headphone level. `sampler_sends_ramp_for_five_ms_on_direct_and_fx_paths`
+  checks adjacent samples, exact endpoints and matching output at 48, 96 and
+  192 kHz with callback sizes of 1, 37 and up to 1024 frames. The headphones-only
+  route cuts master output immediately. Scripted silence cuts both sends,
+  including effect tails. Deck SILENT remains an immediate safety gate to keep
+  excluded audio out of the mix and recording.
+
 ## rekordbox parity as a dimension
 
 The report renders every Beat FX twice with the live `rekordbox_parity` preference
