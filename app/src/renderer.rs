@@ -9,6 +9,8 @@
 //! window failure schedules a fallback to OpenGL on the next normal start.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Renderer {
@@ -67,9 +69,63 @@ impl Start {
     }
 }
 
-/// The window's graphics device was lost or ran out of memory this session (#130). The
-/// session keeps running; the next start falls back as after a failed window.
-pub(crate) static WINDOW_RENDER_FAULT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Each attempt gets its own fault flag. A late notification from the
+/// previous device must not close its replacement (#130).
+#[derive(Default)]
+pub(crate) struct Attempt {
+    pub fault: Arc<AtomicBool>,
+    pub can_reopen: bool,
+    pub reopened: bool,
+    pub restart_requested: bool,
+    pub quitting: bool,
+    /// Set only after successful application creation and outside callbacks.
+    pub in_renderer: bool,
+}
+
+/// One recovery attempt. eframe's run-and-return mode reuses the main thread's
+/// event loop. The caller owns the live session across both invocations.
+pub(crate) fn run_windows(
+    data: &Path, first: Start, allow_retry: bool,
+    mut open: impl FnMut(Start, &mut Attempt) -> eframe::Result<()>,
+) -> eframe::Result<()> {
+    let mut start = first;
+    for reopened in [false, true] {
+        let mut attempt = Attempt { can_reopen: allow_retry && !reopened, reopened, ..Default::default() };
+        // Windows winit resets its runner before propagating a renderer panic.
+        // Never replay App::new, an application callback or an exit after a panic.
+        let result = if cfg!(windows) && attempt.can_reopen {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| open(start, &mut attempt))) {
+                Ok(result) => result,
+                Err(payload) if attempt.in_renderer && !attempt.quitting => {
+                    crate::applog::error("renderer panicked outside the app, restarting the display");
+                    attempt.restart_requested = true;
+                    drop(payload);
+                    Ok(())
+                }
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+        } else {
+            open(start, &mut attempt)
+        };
+        start.finish(data, result.is_err() || attempt.restart_requested || attempt.fault.load(Relaxed));
+        if let Err(error) = &result {
+            crate::applog::error(format!("renderer: {} window returned an error: {error}", start.renderer.label()));
+        }
+        if !attempt.can_reopen || attempt.quitting || matches!(&result, Err(eframe::Error::AppCreation(_)))
+            || (result.is_ok() && !attempt.restart_requested)
+        {
+            return result;
+        }
+        let renderer = if direct3d12_available() && first.renderer == Renderer::OpenGl {
+            Renderer::Direct3D12
+        } else {
+            Renderer::OpenGl
+        };
+        start = Start { renderer, preference: Preference::LeaveAlone };
+        crate::applog::warn(format!("renderer: trying a replacement window with {}", renderer.label()));
+    }
+    unreachable!("the second attempt cannot request a third window")
+}
 
 /// What the window's graphics device reported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,9 +146,9 @@ impl WindowFault {
 }
 
 /// Record a window fault; only device-loss-class faults change the next start.
-pub(crate) fn note_window_fault(fault: WindowFault) {
+pub(crate) fn note_window_fault(flag: &AtomicBool, fault: WindowFault) {
     if fault.needs_another_renderer() {
-        WINDOW_RENDER_FAULT.store(true, std::sync::atomic::Ordering::Relaxed);
+        flag.store(true, Relaxed);
     }
 }
 
@@ -187,6 +243,86 @@ mod tests {
 
     fn default_windows(data: &Path) -> (Start, Option<String>) {
         for_platform_start(data, &[], None, true)
+    }
+
+    #[test]
+    fn replacing_a_lost_device_is_bounded_and_preserves_new_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        write(data, D3D12);
+        let first = default_windows(data).0;
+        let mut devices = Vec::new();
+        let result = run_windows(data, first, true, |start, attempt| {
+            if !attempt.reopened {
+                assert_eq!(start.renderer, Renderer::Direct3D12);
+                write(data, D3D12_TRIAL); // The DJ changed the choice while playing.
+                note_window_fault(&attempt.fault, WindowFault::DeviceLost);
+                attempt.restart_requested = true;
+            } else {
+                assert_eq!(start.renderer, Renderer::OpenGl);
+                assert!(!attempt.can_reopen);
+                assert!(!attempt.fault.load(Relaxed));
+            }
+            devices.push(attempt.fault.clone());
+            if attempt.reopened { Err(eframe::Error::WinitEventLoop(winit::error::EventLoopError::ExitFailure(1))) } else { Ok(()) }
+        });
+        assert!(result.is_err());
+        assert_eq!(devices.len(), 2);
+        assert!(!Arc::ptr_eq(&devices[0], &devices[1]));
+        assert_eq!(read(data), D3D12_TRIAL);
+    }
+
+    #[test]
+    fn an_ordinary_quit_or_shutdown_error_cannot_reopen_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        for (retry, quitting, fail) in [(true, false, false), (true, true, true), (false, false, true)] {
+            let mut calls = 0;
+            let result = run_windows(dir.path(), default_windows(dir.path()).0, retry, |_, attempt| {
+                calls += 1;
+                attempt.quitting = quitting;
+                if fail { Err(eframe::Error::WinitEventLoop(winit::error::EventLoopError::ExitFailure(1))) } else { Ok(()) }
+            });
+            assert_eq!(calls, 1);
+            assert_eq!(result.is_err(), fail);
+        }
+    }
+
+    #[test]
+    fn application_creation_errors_never_repeat_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut calls = 0;
+        let result = run_windows(dir.path(), default_windows(dir.path()).0, true, |_, _| {
+            calls += 1;
+            Err(eframe::Error::AppCreation("application initialisation failed".into()))
+        });
+        assert_eq!(calls, 1);
+        assert!(matches!(result, Err(eframe::Error::AppCreation(_))));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_only_retries_an_unwind_from_the_renderer() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = default_windows(dir.path()).0;
+        let mut calls = 0;
+        run_windows(dir.path(), start, true, |next, attempt| {
+            calls += 1;
+            if !attempt.reopened {
+                attempt.in_renderer = true;
+                panic!("simulated renderer failure");
+            }
+            assert_eq!(next.renderer, Renderer::Direct3D12);
+            Ok(())
+        }).unwrap();
+        assert_eq!(calls, 2);
+
+        let panic = std::panic::catch_unwind(|| {
+            let _ = run_windows(dir.path(), start, true, |_, attempt| {
+                if !attempt.reopened { panic!("application startup failure"); }
+                Ok(())
+            });
+        });
+        assert!(panic.is_err(), "application startup panic must propagate");
     }
 
     #[test]

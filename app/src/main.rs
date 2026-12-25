@@ -358,31 +358,37 @@ fn log_gl_driver(cc: &eframe::CreationContext<'_>) {
 }
 
 /// Names the Direct3D 12 adapter that draws the window, like `log_gl_driver` (#97).
-fn log_wgpu_adapter(cc: &eframe::CreationContext<'_>) {
+fn log_wgpu_adapter(cc: &eframe::CreationContext<'_>, attempt: &renderer::Attempt) {
     #[cfg(windows)]
     if let Some(state) = cc.wgpu_render_state.as_ref() {
         let info = state.adapter.get_info();
         let line = format!("renderer: Direct3D 12 | {:?} | {} | driver {} {}", info.backend, info.name, info.driver, info.driver_info);
         eprintln!("{line}");
         crate::applog::info(line);
-        // wgpu's default handlers panic, which ends the process and the music (#130). Log
-        // instead, keep drawing if the device still can, and start with OpenGL next time.
-        state.device.on_uncaptured_error(Box::new(|error: eframe::wgpu::Error| {
+        // Each fault belongs to this window only. The UI thread performs recovery.
+        let flag = attempt.fault.clone();
+        let wake = cc.egui_ctx.clone();
+        state.device.on_uncaptured_error(Box::new(move |error: eframe::wgpu::Error| {
             let fault = match &error {
                 eframe::wgpu::Error::OutOfMemory { .. } => renderer::WindowFault::OutOfMemory,
                 eframe::wgpu::Error::Validation { .. } => renderer::WindowFault::Validation,
                 eframe::wgpu::Error::Internal { .. } => renderer::WindowFault::Internal,
             };
-            renderer::note_window_fault(fault);
+            renderer::note_window_fault(&flag, fault);
+            if fault.needs_another_renderer() { wake.request_repaint_of(egui::ViewportId::ROOT); }
             crate::applog::error(format!("renderer: Direct3D 12 {fault:?} error; playback continues: {error}"));
         }));
-        state.device.set_device_lost_callback(|reason: eframe::wgpu::DeviceLostReason, message: String| {
-            renderer::note_window_fault(renderer::WindowFault::DeviceLost);
+        let flag = attempt.fault.clone();
+        let wake = cc.egui_ctx.clone();
+        state.device.set_device_lost_callback(move |reason: eframe::wgpu::DeviceLostReason, message: String| {
+            if reason == eframe::wgpu::DeviceLostReason::Destroyed { return; }
+            renderer::note_window_fault(&flag, renderer::WindowFault::DeviceLost);
+            wake.request_repaint_of(egui::ViewportId::ROOT);
             crate::applog::error(format!("renderer: Direct3D 12 device lost ({reason:?}); playback continues: {message}"));
         });
     }
     #[cfg(not(windows))]
-    let _ = cc;
+    let _ = (cc, attempt);
 }
 
 /// The recorder's next frame, asked for after the transport has scheduled its own (#97).
@@ -426,6 +432,80 @@ fn library_panel(app: &mut App, ctx: &egui::Context) {
         ui_browser::browser(app, ui);
         ui_feel::watch_library(app, rect);
     });
+}
+
+/// Only the window belongs to eframe. Keep the player, recorder, MIDI hub,
+/// database connection and in-flight jobs in the caller while it reopens (#130).
+struct Window<'a> {
+    gui: &'a mut Gui,
+    attempt: &'a mut renderer::Attempt,
+    defer_exit: bool,
+}
+
+impl eframe::App for Window<'_> {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.attempt.in_renderer = false;
+        if !self.attempt.restart_requested {
+            if raw.viewport_id == egui::ViewportId::ROOT && raw.viewport().close_requested() {
+                self.attempt.quitting = true;
+            }
+            let failed = applog::catch_ui_panic(|| eframe::App::raw_input_hook(self.gui, ctx, raw));
+            if failed {
+                self.gui.ui_panics.frame(true, &mut self.gui.app);
+            }
+        }
+        self.attempt.in_renderer = true;
+    }
+
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.attempt.in_renderer = false;
+        let fault = self.attempt.fault.load(std::sync::atomic::Ordering::Relaxed);
+        if fault && self.attempt.can_reopen && !self.attempt.quitting && !self.gui.shutdown.owns_window() {
+            // Close just this viewport. Do not enter the application's shutdown path.
+            self.attempt.restart_requested = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            eframe::App::update(self.gui, ctx, frame);
+            self.attempt.quitting = self.gui.shutdown.owns_window()
+                || ctx.input(|input| input.viewport().close_requested());
+            if fault && !self.gui.ui_panics.told_render_fault {
+                self.gui.ui_panics.told_render_fault = true;
+                self.gui.app.toast_err("Graphics device unavailable. Save your work and restart Recordbox when possible.");
+            }
+            if self.attempt.reopened {
+                // Jobs submitted before recovery can still notify the old context.
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
+        }
+        self.attempt.in_renderer = true;
+    }
+
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.attempt.in_renderer = false;
+        if !self.defer_exit {
+            eframe::App::on_exit(self.gui, gl);
+        }
+    }
+}
+
+impl Gui {
+    fn replace_display(&mut self, ctx: &egui::Context, start: renderer::Start) {
+        // Texture handles belong to the old context, even if both windows use OpenGL.
+        self.app.textures.clear();
+        self.app.gc.textures.clear();
+        self.app.list_artwork = Default::default();
+        ui_perf_layouts::clear_skin_textures();
+        theme::apply(ctx);
+        egui_extras::install_image_loaders(ctx);
+        self.app.ctx = ctx.clone();
+        if let Some(hub) = &self.app.midi.hub {
+            hub.replace_display(ctx);
+        }
+        self.renderer_start = start;
+        self.renderer_frames = 0;
+        self.app.toast(format!("Display restarted with {}.", start.renderer.label()));
+        ctx.request_repaint();
+    }
 }
 
 impl eframe::App for Gui {
@@ -508,10 +588,6 @@ impl eframe::App for Gui {
             exit_request::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         self.ui_panics.frame(failed, &mut self.app);
-        if renderer::WINDOW_RENDER_FAULT.load(std::sync::atomic::Ordering::Relaxed) && !self.ui_panics.told_render_fault {
-            self.ui_panics.told_render_fault = true;
-            self.app.toast_err("The graphics driver reported an error. Playback continues; Recordbox will start with OpenGL next time.");
-        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1351,6 +1427,35 @@ mod launch_tests {
     }
 }
 
+fn create_session(
+    cc: &eframe::CreationContext<'_>, screenshot: Option<String>, deck_options: DeckOptions,
+    link_config: Option<pro_link_follow::Config>, graphics_note: Option<String>, renderer_start: renderer::Start,
+) -> Box<Gui> {
+    let shot_mode = screenshot.is_some();
+    let mut app = App::new(cc, screenshot, deck_options);
+    if let Some(config) = link_config.filter(|_| !deck_options.disable_play && !shot_mode) {
+        match pro_link_follow::Follower::start(config) {
+            Ok(follower) => {
+                app.link_follow = Some(follower);
+                app.toast("LINK tempo is disarmed. To enable it, use Preferences > DJ System > Others.");
+            }
+            Err(error) => app.toast_err(format!("PRO DJ LINK listener did not start: {error}")),
+        }
+    }
+    if let Some(note) = graphics_note {
+        app.toast_err(note);
+    }
+    Box::new(Gui {
+        app,
+        pending_docked_size: None,
+        shutdown: Default::default(),
+        frame_stats: Default::default(),
+        renderer_start,
+        renderer_frames: 0,
+        ui_panics: UiPanics::default(),
+    })
+}
+
 fn main() -> eframe::Result<()> {
     let mut native_args = std::env::args_os().skip(1);
     let native_mode = native_args.next();
@@ -1571,80 +1676,77 @@ fn main() -> eframe::Result<()> {
             viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
         }
     }
-    let mut options = eframe::NativeOptions { viewport, ..Default::default() };
-    // OpenGL, or Direct3D 12 on Windows when chosen in Preferences → View → Graphics (#97).
-    let (renderer_start, graphics_note) = renderer::for_this_start(&data, &args[1..]);
-    let graphics = renderer_start.renderer;
-    #[cfg(windows)]
-    if graphics == renderer::Renderer::Direct3D12 {
-        options.renderer = eframe::Renderer::Wgpu;
-        let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::default();
-        setup.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
-        options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(setup);
-    }
-    applog::info(format!("graphics: {} selected for this start", graphics.label()));
-    if shot_mode {
-        options.event_loop_builder = Some(Box::new(|b| {
-            #[cfg(target_os = "macos")]
-            {
-                use winit::platform::macos::EventLoopBuilderExtMacOS;
-                b.with_activate_ignoring_other_apps(false);
-            }
-            let _ = b;
-        }));
-        options.run_and_return = false;
-    }
+    let (first, graphics_note) = renderer::for_this_start(&data, &args[1..]);
     let t0 = std::time::Instant::now();
     let gl_workaround = gl_debug::for_this_start(gl_debug::saved(&data), gl_debug::env_setting().as_deref());
     // From here an exit that does not close the window or return from main is reported by
     // the next start (#94).
     applog::session_started();
-    let result = eframe::run_native("recordbox", options, Box::new(move |cc| {
-        #[cfg(target_os = "linux")]
-        x11_fullscreen::install(cc);
-        log_gl_driver(cc);
-        if let Some(line) = gl_debug::install(cc, gl_workaround) {
-            eprintln!("{line}");
-            applog::info(line);
-        }
-        log_wgpu_adapter(cc);
+    let mut session: Option<Box<Gui>> = None;
+    // macOS Quit and screenshot runs can terminate inside eframe. They still
+    // need the original on_exit path. Desktop Windows and Linux return to main.
+    let defer_exit = !shot_mode && cfg!(any(windows, target_os = "linux"));
+    let result = renderer::run_windows(&data, first, defer_exit, |renderer_start, attempt| {
+        let mut options = eframe::NativeOptions { viewport: viewport.clone(), ..Default::default() };
+        // OpenGL, or Direct3D 12 on Windows when chosen in Preferences → View → Graphics (#97).
+        let graphics = renderer_start.renderer;
         #[cfg(windows)]
-        win_pointer::configure();
-        let mut app = App::new(cc, screenshot, deck_options);
-        if let Some(config) = link_config.filter(|_| !deck_options.disable_play && !shot_mode) {
-            match pro_link_follow::Follower::start(config) {
-                Ok(follower) => {
-                    app.link_follow = Some(follower);
-                    app.toast("LINK tempo is disarmed. To enable it, use Preferences > DJ System > Others.");
+        if graphics == renderer::Renderer::Direct3D12 {
+            options.renderer = eframe::Renderer::Wgpu;
+            let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::default();
+            setup.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
+            options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(setup);
+        }
+        applog::info(format!("graphics: {} selected for this start", graphics.label()));
+        if shot_mode {
+            options.event_loop_builder = Some(Box::new(|b| {
+                #[cfg(target_os = "macos")]
+                {
+                    use winit::platform::macos::EventLoopBuilderExtMacOS;
+                    b.with_activate_ignoring_other_apps(false);
                 }
-                Err(error) => app.toast_err(format!("PRO DJ LINK listener did not start: {error}")),
+                let _ = b;
+            }));
+            options.run_and_return = false;
+        }
+        let session = &mut session;
+        let screenshot = screenshot.clone();
+        let note = if attempt.reopened { None } else { graphics_note.clone() };
+        eframe::run_native("recordbox", options, Box::new(move |cc| {
+            #[cfg(target_os = "linux")]
+            x11_fullscreen::install(cc);
+            log_gl_driver(cc);
+            if let Some(line) = gl_debug::install(cc, gl_workaround) {
+                eprintln!("{line}");
+                applog::info(line);
             }
-        }
-        if let Some(note) = graphics_note {
-            app.toast_err(note);
-        }
-        if bench_on() {
-            eprintln!("bench: ready to draw {:.0} ms after launch", t0.elapsed().as_secs_f32() * 1000.0);
-        }
-        #[cfg(all(windows, target_pointer_width = "64"))]
-        win_close::install(cc);
-        // SIGTERM and SIGHUP close the window as an orderly exit (#94).
-        #[cfg(unix)]
-        exit_request::install_signal_handlers(cc.egui_ctx.clone());
-        Ok(Box::new(Gui {
-            app,
-            pending_docked_size: None,
-            shutdown: Default::default(),
-            frame_stats: Default::default(),
-            renderer_start,
-            renderer_frames: 0,
-            ui_panics: UiPanics::default(),
+            log_wgpu_adapter(cc, attempt);
+            #[cfg(windows)]
+            win_pointer::configure();
+            let replacing = session.is_some();
+            let gui = session.get_or_insert_with(|| create_session(cc, screenshot, deck_options, link_config, note, renderer_start));
+            if replacing {
+                gui.replace_display(&cc.egui_ctx, renderer_start);
+            } else if attempt.reopened {
+                gui.app.toast(format!("Display started with {} after a graphics error.", graphics.label()));
+            }
+            if bench_on() {
+                eprintln!("bench: ready to draw {:.0} ms after launch", t0.elapsed().as_secs_f32() * 1000.0);
+            }
+            #[cfg(all(windows, target_pointer_width = "64"))]
+            win_close::install(cc);
+            #[cfg(unix)]
+            exit_request::install_signal_handlers(cc.egui_ctx.clone());
+            attempt.in_renderer = true;
+            Ok(Box::new(Window { gui, attempt, defer_exit }))
         }))
-    }));
-    renderer_start.finish(&data, result.is_err() || renderer::WINDOW_RENDER_FAULT.load(std::sync::atomic::Ordering::Relaxed));
-    if let Err(error) = &result {
-        applog::error(format!("renderer: {} window returned an error: {error}", graphics.label()));
+    });
+    if defer_exit {
+        if let Some(gui) = session.as_deref_mut() {
+            eframe::App::on_exit(gui, None);
+        }
     }
+    drop(session);
     applog::session_closed();
     result
 }

@@ -201,11 +201,16 @@ mod signals {
 #[cfg(unix)]
 pub(crate) fn install_signal_handlers(ctx: eframe::egui::Context) {
     use std::sync::atomic::Ordering::Relaxed;
+    // Rebind the existing signal relay when the window is replaced. Never
+    // install a second set of signal handlers or leave a pipe reader behind.
+    static DISPLAY: parking_lot::Mutex<Option<eframe::egui::Context>> = parking_lot::Mutex::new(None);
+    if DISPLAY.lock().replace(ctx).is_some() { return; }
     let at_request = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let seen = std::sync::Arc::clone(&at_request);
     let installed = signals::install(
         Box::new(move || {
             seen.store(FRAMES.load(Relaxed), Relaxed);
+            let Some(ctx) = DISPLAY.lock().clone() else { return };
             ctx.send_viewport_cmd_to(
                 eframe::egui::ViewportId::ROOT,
                 eframe::egui::ViewportCommand::Close,
@@ -227,6 +232,7 @@ pub(crate) fn install_signal_handlers(ctx: eframe::egui::Context) {
         SIGNAL_WAIT,
     );
     if let Err(error) = installed {
+        *DISPLAY.lock() = None;
         crate::applog::warn(format!(
             "could not handle SIGTERM and SIGHUP as an orderly exit: {error}"
         ));

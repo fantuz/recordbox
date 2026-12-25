@@ -1913,6 +1913,10 @@ impl Preview {
 }
 
 impl Hub {
+    pub(crate) fn replace_display(&self, ctx: &eframe::egui::Context) {
+        self.ui_wake.replace_display(ctx);
+    }
+
     pub fn new(decks: [Arc<Mutex<PlayState>>; 4], user_dir: PathBuf, playback_enabled: bool) -> (Arc<Hub>, crossbeam_channel::Receiver<UiEvent>) {
         Self::with_ui_wake(decks, user_dir, playback_enabled, wake::UiWake::default())
     }
