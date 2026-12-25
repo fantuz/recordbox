@@ -220,14 +220,22 @@ impl PitchEchoCore {
     /// The parameters as `processEffect` takes them at its start: the delay (ms, both lines),
     /// the feedback, the pitch percent (truncated to a whole percent).
     pub fn set(&mut self, ms: f32, fb: f32, pct: f32) {
-        self.set_controls(ms, fb, pct, false);
+        self.set_controls(ms, fb, false);
+        self.ps.set_percent(pct.trunc());
     }
 
-    pub fn set_live(&mut self, ms: f32, fb: f32, pct: f32) {
-        self.set_controls(ms, fb, pct, true);
+    pub fn set_live(&mut self, ms: f32, fb: f32, pct: f32, pitch_knob: bool) {
+        self.set_controls(ms, fb, true);
+        // UP/DOWN ECHO derive pitch from LEVEL. Preserve their established
+        // modulation and glide only the independent PITCH ECHO control.
+        if pitch_knob {
+            self.ps.set_live_shift(crate::fx_core::percent_shift(pct.trunc()));
+        } else {
+            self.ps.set_percent(pct.trunc());
+        }
     }
 
-    fn set_controls(&mut self, ms: f32, fb: f32, pct: f32, live: bool) {
+    fn set_controls(&mut self, ms: f32, fb: f32, live: bool) {
         if live {
             // Both lines keep the same tap transition. Always update the request:
             // returning to the current tap must also cancel a queued change.
@@ -240,11 +248,6 @@ impl PitchEchoCore {
         }
         if (fb - self.fb.target).abs() >= EPS {
             self.fb.set_target(fb);
-        }
-        if live {
-            self.ps.set_live_shift(crate::fx_core::percent_shift(pct.trunc()));
-        } else {
-            self.ps.set_percent(pct.trunc());
         }
     }
 
@@ -1015,7 +1018,7 @@ mod tests {
         p.reset(10.0, 0.0, 0.0);
         for (ms, n) in [(10.0, 2400), (20.0, 41), (30.0, 37)] {
             e.set_live([ms; 2], [0.0; 2]);
-            p.set_live(ms, 0.0, 0.0);
+            p.set_live(ms, 0.0, 0.0, true);
             e.call(n);
             p.call(n);
             for _ in 0..n {
@@ -1097,7 +1100,7 @@ mod tests {
         let mut legacy_floor = 1.0_f32;
         for block in 0..60 {
             let ms = if block < 30 { 10.0 } else { 20.0 };
-            live.set_live(ms, 0.0, 0.0);
+            live.set_live(ms, 0.0, 0.0, true);
             legacy.set(ms, 0.0, 0.0);
             live.call(128);
             legacy.call(128);

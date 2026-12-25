@@ -2136,8 +2136,7 @@ impl Slot {
                 // (UP ECHO's repeats rise each time: its ring-out ends once they are four octaves
                 // up, before they fold past Nyquist. DOWN ECHO's only fall.)
                 let up = if ratio > 1.0001 { 16f32.ln() / ratio.ln() } else { f32::INFINITY };
-                let period = t_ms.clamp(1.0, 4000.0) * 0.001 + pitch_latency;
-                if up < n { (up.ceil() * period, true) } else { (n * period + SMOOTH_SECS, false) }
+                if up < n { (up.ceil() * t_ms * 0.001, true) } else { (n * t_ms * 0.001, false) }
             }
             BpfEcho | HpfEcho | LpfEcho | CrushEcho if use_fxp => (repeats(0.75) * beat_secs, false),
             Helix => (repeats(helix_keep.min(0.7)) * echo_secs, false),
@@ -2978,7 +2977,7 @@ impl Slot {
             _ => false,
         };
         if ps_on && matches!(kind, UpEcho | DownEcho | PitchEcho) {
-            if retime_live { self.ps.set_live_shift(e.ratio - 1.0); } else { self.ps.set_shift(e.ratio - 1.0); }
+            if retime_live && kind == PitchEcho { self.ps.set_live_shift(e.ratio - 1.0); } else { self.ps.set_shift(e.ratio - 1.0); }
         }
         // fx7b: SPIRAL's core for this block (`SpiralCore::processEffectConcrete`): made for the
         // effect (mode, shifter), `onCalledTurnOn` (the first after the effect was selected
@@ -3280,12 +3279,12 @@ impl Slot {
                             if sync.beat_ms[ei] > 0.0 {
                                 pe_t = pe_ms(sync.beat_ms[ei]);
                             }
-                            if retime_live { c.set_live(pe_t, e.fb, pe_pct); } else { c.set(pe_t, e.fb, pe_pct); }
+                            if retime_live { c.set_live(pe_t, e.fb, pe_pct, kind == PitchEcho); } else { c.set(pe_t, e.fb, pe_pct); }
                             c.call(sync.len[ei] as usize);
                             ei += 1;
                         }
                         if sync.n == 0 && n == 0 {
-                            if retime_live { c.set_live(pe_t, e.fb, pe_pct); } else { c.set(pe_t, e.fb, pe_pct); }
+                            if retime_live { c.set_live(pe_t, e.fb, pe_pct, kind == PitchEcho); } else { c.set(pe_t, e.fb, pe_pct); }
                             c.call(frames);
                         }
                         c.next(il, ir)
