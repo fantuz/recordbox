@@ -119,7 +119,7 @@ jobs:
           components: rustfmt, clippy
       - name: Native dependencies
         # NSIS lets the tooling tests compile the generated Windows Setup script on every run.
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libssl-dev pkg-config nsis
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libssl-dev pkg-config nsis shellcheck
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: app -> target
@@ -129,10 +129,15 @@ jobs:
         run: |
           python -m unittest discover -s packaging -p 'test_*.py' -v
           python -m unittest discover -s packaging/windows_installer -p 'test_*.py' -v
+      - name: ShellCheck the Linux audio check (warning level)
+        run: |
+          shellcheck --version
+          shellcheck --severity=warning packaging/linux/recordbox-linux-audio-check.sh
       - name: Application tests
         env:
           RECORDBOX_FX_RENDER_REPORT_DIR: ${{ github.workspace }}/reports/fx-render
           RECORDBOX_LIBRARY_REPORT_DIR: ${{ github.workspace }}/reports/library
+          RECORDBOX_FRAME_UPLOADS_REPORT: ${{ github.workspace }}/reports/frame-uploads
         run: python packaging/run_tests.py --output reports
       - name: Compare live Beat FX takes against the recorder and master controls
         run: python packaging/check_fx_level_takes.py reports/fx-render
@@ -559,7 +564,7 @@ jobs:
           browser_ext::matching::tests:: app::match_enrichment::tests:: app::lookup_query::tests:: onetagger::tests::
           onetagger::file_inspection::tests:: ui_dialogs::file_inspection::tests:: file_ratings::tests:: reviewed_file_ratings_
           output_health_reports_first_frames_and_coalesces_xruns
-          live_env:: memory_budget::tests:: resampling_tables_fit_one_shared_budget_line gl_debug::tests:: session_log::tests:: exit_request::tests::
+          live_env:: jobs::background_priority:: jobs::compute_pool:: memory_budget::tests:: resampling_tables_fit_one_shared_budget_line gl_debug::tests:: session_log::tests:: exit_request::tests::
           mixer_eq_ignores_a_nonfinite_knob_and_recovers_from_invalid_previous_state
           recording_writer_counts_actual_pcm_overs_without_changing_quantization
           live_gate_comp_ pitch_echo_live_retime_preserves_stereo_repeat_energy
@@ -656,7 +661,8 @@ jobs:
         shell: bash
         run: >-
           python packaging/native_checks.py test
-          frame_stats::tests:: app::track_list_cache_tests:: ui_browser::preview_mesh_cache_tests::
+          frame_stats::tests:: frame_uploads::tests:: app::frame_upload_tests::
+          app::track_list_cache_tests:: ui_browser::preview_mesh_cache_tests::
           ui_browser::explorer_cache_tests:: ui_browser::explorer_io::tests:: ui_rec::rec_io::tests:: wave_drag::tests::
           grouped_detail_layers_match_each_original_pixel_at_every_zoom_and_source
           cached_overview_mesh_matches_original_at_live_positions
@@ -902,10 +908,18 @@ jobs:
         run: |
           archives=(dist/*.tar.gz)
           test "${#archives[@]}" -eq 1
-          companion="${archives[0]##*/}"
-          companion="${companion%.tar.gz}/extras/prolink"
+          root="${archives[0]##*/}"
+          root="${root%.tar.gz}"
+          companion="$root/extras/prolink"
+          check="$root/tools/recordbox-linux-audio-check.sh"
           extracted="$(mktemp -d)"
-          tar -xf "${archives[0]}" -C "$extracted" "$companion"
+          tar -xf "${archives[0]}" -C "$extracted" "$companion" "$check" "$root/LINUX-LOW-LATENCY.md"
+          # The read-only audio check runs from the archive and finds the guide beside it.
+          test -x "$extracted/$check"
+          "$extracted/$check" --no-color > "$extracted/audio-check.txt"
+          cat "$extracted/audio-check.txt"
+          grep -F "$extracted/$root/LINUX-LOW-LATENCY.md" "$extracted/audio-check.txt"
+          grep -Fq 'This script changed nothing on your system.' "$extracted/audio-check.txt"
           "$extracted/$companion/prolink" serve --help | grep -F -- --usb
           python packaging/check_prolink_consume.py "$extracted/$companion/prolink"
           cmp "$extracted/$companion/COPYING" "$RUNNER_TEMP/prolink-companion/COPYING"

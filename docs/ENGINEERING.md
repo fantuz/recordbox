@@ -5,7 +5,7 @@ Audio must keep playing when the window is busy. A responsive window, a responsi
 | Area | Current design | Rule for changes |
 |---|---|---|
 | Audio ([rendering](../app/src/audio.rs), [effects](../app/src/fx.rs)) | The output callback renders decks, sampler and effects. Some shared state still uses time-budgeted lock attempts, with counters and deck recovery fades. | Do not add I/O, allocations or unbounded work to the callback. Build big buffers and DSP state before use; move destruction of large state off the real-time path. Count lock misses rather than waiting longer. |
-| Controllers ([MIDI engine](../app/src/midi.rs), [mapping](../app/src/midi_map.rs)) | The worker applies selected controls directly to the engine; others still go through the UI. Some feedback also runs independently of UI drawing. | Keep transport events ordered and bounded. Coalesce values where only the latest matters, not note-on/off pairs. Treat hardware support, replay tests and physical testing as separate claims. |
+| Controllers ([MIDI engine](../app/src/midi.rs), [mapping](../app/src/midi_map.rs)) | The worker applies transport, mixer, jog, hot cue, loop, Beat Jump, BEAT SYNC, MASTER and deck COLOR controls directly to the engine ([below](#controller-presses-without-a-frame-117)); others still go through the UI. Some feedback also runs independently of UI drawing. | Keep transport events ordered and bounded. Coalesce values where only the latest matters, not note-on/off pairs. Treat hardware support, replay tests and physical testing as separate claims. |
 | Window ([frame loop](../app/src/main.rs), [frame timing](../app/src/frame_stats.rs)) | An egui frame handles graphics, some commands, and portions of library work. The UI can run late without the audio thread missing its own deadline. | Don't add synchronous disk or network work to a per-frame path. Cache expensive rendering inputs, keep pointer and keyboard interactions working, and test moving input as well as idle frames. |
 | Library ([database](../app/src/db.rs)) | SQLite uses WAL, with a background connection handling passive checkpoints. Some library reads and writes still use the UI connection. | Use a transaction or nested savepoint for coupled changes, surface failed writes, and verify rollback by reopening a fixture. Keep review, backups and I/O out of the write transaction where consistency allows. |
 
@@ -91,13 +91,29 @@ times have millisecond resolution. Total frame time also includes non-SQL
 work and scheduling. The fixture excludes GPU presentation and simulates
 the writer lock without running a native library conversion.
 
-Completed track analysis prepares its waveform preview on a worker. The UI's
-per-track atomic save does not wait on a competing writer: it retains one
-pending result and retries admission for 750 ms. A late repaint after that
-deadline reports failure and the track needs another analysis. Completion
-still requires a successful local commit, and the admitted save is
-synchronous. See [the frame timing guide](FRAME-TIMING.md#check-frame-gaps-after-analysis-saves)
-and [the remaining writer work](https://github.com/fantuz/recordbox/issues/189).
+### Queued analysis saves ([#189](https://github.com/fantuz/recordbox/issues/189))
+
+The analysis pool records source size and modification time before decoding.
+It prepares the preview after decoding. At most two completed results wait in
+the channel, each limited to 32 MiB of allocated payload. Producers blocked
+on send retain their working-memory reservations. One further result can be
+in flight or waiting to retry. The UI only polls the reply.
+
+The [analysis writer](../app/src/app/analysis_writer.rs) reopens the active
+Recordbox `library.db` without creating or upgrading it. Each attempt checks
+the audio file before reserving the writer, then checks the current track,
+path, grid, lock, manual key and cues in a fresh immediate transaction.
+A busy writer waits at most 10 ms per SQLite busy handler on this worker.
+The UI schedules retries 25 ms apart for up to 750 ms. Known maintenance
+pauses the deadline. Permanent errors roll back and are reported.
+
+Only the acknowledgement publishes measured fields, preview, cues and deck
+updates. A new edit of the same track's cues waits for that reply. Full-row
+edits during the save are refused visibly to avoid overwriting a fresh
+measurement. An unsuccessful track edit restores the visible row and leaves
+Undo history unchanged. Quit and restore wait for the admitted transaction
+while frames continue. Key-only, direct and USB saves retain separate
+admission rules. See the [measurement procedure](FRAME-TIMING.md#check-frame-gaps-after-analysis-saves).
 
 ### Live FX handoff ([#171](https://github.com/fantuz/recordbox/issues/171))
 
@@ -134,6 +150,69 @@ retirement, rate failures and audible color tails. `mfx::tests` checks
 sample ownership and cancellation across delayed feedback. These are
 device-free regression tests. They do not measure driver latency.
 
+### Controller presses without a frame ([#117](https://github.com/fantuz/recordbox/issues/117))
+
+The MIDI and HID workers apply these controls within the message's own handling, with or
+without the row's Fast option. They do not wait for a window frame, so they also act while
+the window is minimised, hidden, covered or stalled:
+
+| Path | Controls |
+|---|---|
+| Worker, as before | PLAY/PAUSE, CUE, STOP, hot cues, sampler pads, mixer faders and EQ, TEMPO, master level, jog, drum pads, headphones |
+| Worker, new in 0.11.10 | LOOP IN, LOOP OUT, RELOOP/EXIT, RE-TRIGGER, AUTO and 4-BEAT LOOP, BEAT LOOP buttons and pads, LOOP 1/2, x2 and the loop size rotary, Beat Jump pads, pages and banks and fixed jumps (playing, stopped or with a loop), BEAT SYNC with the follower's tempo and its jump onto the master's beat, MASTER, and the COLOR knob of deck channels 1–4 |
+| Interface | Beat FX on, select, beat, level, TAP and Release FX, COLOR on the master and sampler channels, CFX select, Q, SLIP, REVERSE, key shift and KEY SYNC, tempo range and reset, PAD FX, SLICER, memory cues, LOAD, library and panel controls |
+
+One code path serves both threads. [`deck_actions`](../app/src/deck_actions.rs) holds the
+quantize, loop, jump and sync calculations that the interface's own buttons call. The
+interface publishes the inputs those calculations read in each frame's snapshot: Q, the
+quantize types and values, REVERSE, the track length and BPM, the loop points, the loop
+size, the BEAT SYNC switches and rules, MASTER and whether each deck's COLOR passes. The
+engine grid carries each beat's BPM beside its time, so BPM-dependent results are exact.
+The worker refuses, and the interface applies the press instead, outside Performance, with
+nothing loaded, with a one-beat grid or while a hot cue or loop entry is scheduled.
+
+Interface state a worker press changes, such as the loop points, the loop size, a stopped
+deck's cue point, the Beat Jump page, BEAT SYNC and MASTER, waits in the hub with the press's sequence number.
+The interface takes it over exactly once before it publishes deck controls, snapshots its
+decks or applies its own loop, jump, SYNC or MASTER press (`absorb_worker_state`). Until then the worker reads its own newer values instead of
+the snapshot's, and a frame never puts back an older value. A change made for one track is
+never taken over onto a deck that has loaded another. The queued event for such a press is
+a mirror: the interface does not apply it again, and only shows messages. A deck's COLOR
+knob uses the mixer's pending-value overlay, as the faders do. While the master's TEMPO
+fader moves, followers take its new tempo on the worker, and the interface publishes the
+same pending master tempo.
+
+A press still keeps its order behind an earlier press for the same deck that waits for the
+interface, as Beat Jump already did. After 50 ms without a frame that hold no longer
+applies, so a loop or sync press is not lost behind an interface-only press, with one
+exception. A queued interface press that changes what the worker reads for that deck (Q,
+SLIP, REVERSE, TEMPO RESET, a memory cue call, or a Beat Jump page the worker refused) keeps
+the deck's worker presses behind it whether or not frames run. Otherwise they would act on
+the old value. The `midi-leds` thread drains the interface queue every 33 ms while no frame
+runs (`drain_hidden`). It applies a held-back worker press while that press is still within
+the 500 ms transport age and nothing above holds it, drops stale presses as the interface
+would, coalesces superseded tempo, COLOR and FX level positions, and puts everything else
+back in order before any newer press can be queued. It also refreshes BEAT SYNC followers,
+so a master on a tempo-changing grid keeps carrying them.
+
+Interface-only performance presses wait for a frame and expire after 500 ms: loop, jump,
+sync and FX presses as before, and also Q, SLIP, MASTER TEMPO, tempo range and reset,
+memory cues, hot cue delete, LOAD and track search, pad modes, grid halve and double, the
+STEMS buttons and the FX mode, AUTO and assign buttons. None of them replays when frames
+resume. Releases, switch positions such as the FX assign switches, CUE, library browsing
+and continuous controls are kept until the interface applies them.
+
+`midi::hidden_replay_tests` replays a two-deck controller capture for 1.2 s with no frame
+and checks every loop, sync, jump and COLOR result as each message returns, then that
+resuming frames changes nothing. `midi::worker_actions_tests` compares the interface and
+worker results on a grid with tempo changes, with Q on and off, playing and stopped, and
+checks the drain, its coalescing and that a mirrored press is not applied twice.
+`midi::hidden_order_tests` checks a page press before a jump pad, a Q press before LOOP IN
+and stale Q and SLIP presses with no frame, and that the drain keeps the queue's order
+while another thread routes presses.
+`deck_actions::tests` covers the shared calculations. These are device-free tests. Pad to
+sound latency, lamps and real controllers need a physical check.
+
 ## Measuring waveform copies on removal
 
 The private library and collection import connections cache up to 48
@@ -144,32 +223,51 @@ comparison. SQLite counts trigger subprograms in each statement's execution
 counter. The test compares the batch with 32 times the count for one track
 on the same schema. It also checks playlist order and waveform bytes
 against a cache-disabled run.
-Elapsed times are diagnostic. This test leaves the v5 storage format intact.
+Elapsed times are diagnostic.
 
-Schema v5 keeps restorable waveform bytes in `trash`. SQLite copies them
-directly during removal, so the app avoids fetching them into Rust. The
-copy still costs disk writes ([#127](https://github.com/fantuz/recordbox/issues/127)).
-An isolated Windows probe with Python and SQLite 3.45.1 measured the
-following results over three fresh databases per case.
+For [#127](https://github.com/fantuz/recordbox/issues/127), schema 6 stores
+each new analysis in `wave_payloads`. Its `wave_owners` row must point to
+exactly one live track or Removed Tracks entry. Removal and restore change
+that reference inside the existing savepoint. The payload keeps its ID
+even if restore assigns the track a new one. A permanent deletion cascades
+through the owner to the payload. The browser still reads `wave_previews`
+for live tracks only.
 
-| Ten tracks in one transaction | Median time (range) | WAL bytes after commit |
-|---|---:|---:|
-| No waveform rows | 1.86 ms (1.65–2.00) | 8,272 |
-| 512 KiB waveform and 3 KiB preview per track | 103.6 ms (85.3–115.2) | 5,335,432 |
+Before upgrading, Recordbox takes its usual dated database backup. The
+upgrade transaction renames `waves.data` to `legacy_data` so that an
+already-open v5 connection's waveform save, removal and restore statements
+fail when recompiled. Older versions refuse a fresh open. Close other copies
+before upgrading. This safeguard does not support mixed-version writers.
+The upgrade leaves the existing inline bytes in place. Each old live row
+is copied once on first removal, and each old inline Removed Tracks entry
+once on first restore. Reanalysis replaces the old data outright.
+Portable backups upgrade in the restore staging directory. The original
+archive keeps its schema. Run `db::wave_storage::tests` and
+`collection_cleanup::store::tests` for the migration and recovery cases.
 
-To reproduce, use a disposable file with WAL, synchronous NORMAL, foreign
-keys enabled and automatic checkpoints disabled. Create only `tracks` with
-an integer primary key, `waves` with a cascading track key and two blobs,
-and the v5 `trash` table. Insert ten tracks and optionally one pair of
-`zeroblob(524288)` and `zeroblob(3072)` per track. Commit and truncate the
-fixture WAL. Time from BEGIN through COMMIT, running the `INSERT … SELECT`
-from `Db::trash_track_in_savepoint` with constant metadata and `{}` JSON
-followed by deletion of each track. Read the WAL size before closing.
+An isolated Windows SQL probe compared the v5 statements at `95b3cd2a`
+with [the owner transfers](../app/src/db/wave_storage.rs) using Python
+3.12.16 and SQLite 3.55.0. One warm-up and five measured fresh databases
+per case, rotating case order, gave these medians and ranges.
 
-These figures isolate the SQL copy and cascading delete. Full library and
-frame timings need a separate test. Skipping the copy would lose data on
-restore. Sharing blob ownership needs a versioned migration with backups,
-rollback, reopen, purge and restore tests, plus safeguards for older clients.
+| Ten tracks | Remove ms (range) | Restore ms (range) | Median WAL bytes, remove / restore |
+|---|---:|---:|---:|
+| v5 inline | 82.13 (72.85–95.22) | 91.05 (83.27–107.81) | 5,351,912 / 5,380,752 |
+| v6 first removal of legacy waves | 84.08 (79.44–111.34) | 2.95 (2.64–3.70) | 5,368,392 / 74,192 |
+| v6 existing references | 2.53 (2.32–94.62) | 2.44 (2.18–64.56) | 41,232 / 70,072 |
+| v6 no waveform | 1.83 (1.74–1.93) | 1.86 (1.69–1.97) | 8,272 / 8,272 |
+
+To reproduce, use disposable WAL databases with synchronous NORMAL,
+foreign keys on and automatic checkpoints off. Include an integer-key
+`tracks` table, `waves`, `trash`, the preview table and triggers, and the two
+owner and payload tables. Seed ten tracks with 512 KiB of constant detail
+and 3 KiB of constant preview each, or no waveforms for the control.
+Use one transaction for all removals and one for all restores, truncating
+the WAL immediately before each. Time BEGIN through COMMIT with constant
+metadata and `{}` JSON. Include deletion of the old rows, measure the WAL
+before closing, then verify the bytes, previews and foreign keys.
+The reference case still had a slow outlier. These SQL figures exclude the
+upgrade backup, the rest of the catalog and UI frame time.
 
 ## Audio and controller review checklist
 
@@ -177,7 +275,7 @@ rollback, reopen, purge and restore tests, plus safeguards for older clients.
 - Check idle, play, seek, pause, loop wrap, and stop. Run a stepped knob sweep and reverse direction mid-sweep. Separate intentional chopping or pitch changes from unintended clicks.
 - For a realtime change, measure lock misses and callback overruns with a busy library or UI. A smooth offline render does not prove the driver and real devices keep their deadlines.
 - MIDI tests should replay raw packets, including first messages, reversals and missing messages where relevant. Check paused and playing states, both decks, and the hidden window. A saved mapping round trip and an on-device timing test prove different things.
-- For an app-wide design change, identify which thread owns each state, which channel carries it, and what happens if the producer or consumer stops. Treat engine/window lifetime separation and full UI-independent control as open work ([#130](https://github.com/fantuz/recordbox/issues/130), [#117](https://github.com/fantuz/recordbox/issues/117)), not as current guarantees.
+- For an app-wide design change, identify which thread owns each state, which channel carries it, and what happens if the producer or consumer stops. Treat engine/window lifetime separation and full UI-independent control as open work ([#130](https://github.com/fantuz/recordbox/issues/130); [#117](https://github.com/fantuz/recordbox/issues/117) covers loop, jump, sync and COLOR but not the Beat FX unit), not as current guarantees.
 
 ## Deck identity and work budgets
 
@@ -216,10 +314,10 @@ The rules below are a review checklist for changes that touch the audio callback
 
 | Thread | Priority | May block? | Exchanges data through |
 |---|---|---|---|
-| Audio callback (cpal) | Real-time: MMCSS "Pro Audio" on Windows (also for WASAPI exclusive output) and the CoreAudio I/O thread on macOS. On Linux the ALSA worker asks for `SCHED_FIFO` on its first callback, then RealtimeKit, and otherwise stays at normal priority ([#131](https://github.com/fantuz/recordbox/issues/131)) | **Never** | Commands in through lock-free queues or atomics; state out through atomics and seqlocks |
-| MIDI and HID input/output | Above normal, below audio | Never on anything the UI or a worker holds | Engine commands; published snapshots |
+| Audio callback (cpal) | Real-time: MMCSS "Pro Audio" on Windows (also for WASAPI exclusive and low-latency shared output) and the CoreAudio I/O thread on macOS. On Linux the ALSA worker asks for `SCHED_FIFO` on its first callback, then RealtimeKit, and otherwise stays at normal priority ([#131](https://github.com/fantuz/recordbox/issues/131)) | **Never** | Commands in through lock-free queues or atomics; state out through atomics and seqlocks |
+| MIDI and HID input/output | Above normal, below audio. On Linux this includes midir's ALSA input thread, raised on its first message | Never on anything the UI or a worker holds | Engine commands; published snapshots |
 | Interface (egui) | Normal | Never on file, network or database I/O; locks shared with audio only with a time limit | Commands to the engine and workers; reads published state |
-| Workers (decode, analysis, STEMS, artwork, database writes, backups) | Below normal while playing | Yes | Channels whose results the interface polls within a time budget |
+| Workers (decode, analysis, STEMS, artwork, database writes, backups) | Below normal (`jobs::lower_background_priority`). Analysis and background separation (key detection) use `lower_compute_priority`, which adds EcoQoS on Windows. A separation started from a deck holds `jobs::deck_compute`: below normal without EcoQoS, for its thread and its STFT helpers. Rayon's global pool and Candle's workers, which run CPU STEMS, are bounded and lowered; they leave EcoQoS while a deck separation runs | Yes | Channels whose results the interface polls within a time budget |
 
 - **A thread waits only on threads of equal or higher priority, and never on the interface.**
   - Sound and controllers must behave the same while the window is hidden, minimised,

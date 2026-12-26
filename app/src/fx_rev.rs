@@ -808,7 +808,7 @@ impl RevFx {
                     }
                 }
                 self.fb[0].set_target(fb[0]);
-                self.ps.set_shift(shift);
+                if live { self.ps.set_live_shift(shift); } else { self.ps.set_shift(shift); }
                 // `processEffect` 0x1029b9a04: running itself, a restart every delay time
                 // (the echo line's).
                 let (mut at, mut left, mut n) = (0i32, len, 0usize);

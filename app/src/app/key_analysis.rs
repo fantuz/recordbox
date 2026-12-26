@@ -2,7 +2,7 @@
 //! result cannot use another job's permission to replace a manual key.
 use super::{analysis_save, guard_stem_work, manual_stems, App};
 use crate::analysis::{audio_identity, valid_saved_grid};
-use crate::jobs::{analysis_memory_budget, lower_background_priority, AnalysisJob, KeyTiming};
+use crate::jobs::{analysis_memory_budget, lower_compute_priority, AnalysisJob, KeyTiming};
 use crate::model::Track;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -92,7 +92,7 @@ impl App {
         let cancel = self.pool.cancellation();
         let n = jobs.len();
         let worker = std::thread::Builder::new().name("rb-stem-key-analysis".into()).spawn(move || {
-            lower_background_priority();
+            lower_compute_priority();
             let stopped = || cancel.load(Ordering::Relaxed);
             let _ = guard_stem_work("Key analysis", || {
                 for (id, path, timing) in jobs {

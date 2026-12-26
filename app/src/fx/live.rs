@@ -150,7 +150,7 @@ impl Storage {
 }
 
 /// Metadata only. No DSP history, sample pointers or callback-owned scratch.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Inventory {
     rate: usize,
     channels: [[Storage; CHANNELS]; 2],
@@ -352,6 +352,9 @@ impl Change {
 
 struct Stage {
     inventory: Inventory,
+    // Last inventory acknowledged by audio. A queued replacement is only
+    // a proposal until audio consumes it, even if it is fully prepared.
+    installed: Inventory,
     target_rate: Option<usize>,
     failed: Option<Instant>,
     edges: VecDeque<Change>,
@@ -365,6 +368,7 @@ impl Default for Stage {
     fn default() -> Self {
         Self {
             inventory: Inventory::default(),
+            installed: Inventory::default(),
             target_rate: None,
             failed: None,
             edges: VecDeque::with_capacity(EDGES),
@@ -404,6 +408,13 @@ impl Stage {
             // Prior-device presses expire even when we must temporarily
             // keep rendering through the original bounded buffers.
             self.edges.clear();
+            if self.installed.rate != 0 && self.replacement.is_some() {
+                // A -> B -> A before the next callback keeps A's wet history.
+                // If C fails to prepare, also fall back to A, never unplayed B.
+                self.replacement = None;
+                self.additions.clear();
+                self.inventory = self.installed;
+            }
             self.target_rate = Some(rate);
             self.failed = None;
         }
@@ -524,6 +535,7 @@ impl Mailbox {
 
     fn reclaim(&self, stage: &mut Stage) {
         if self.retired.load(Acquire) {
+            stage.installed = stage.inventory;
             stage.replacement = None;
             stage.additions.clear();
             if std::mem::take(&mut stage.installed_samples) {

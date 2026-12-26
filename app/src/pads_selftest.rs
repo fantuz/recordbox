@@ -184,7 +184,7 @@ impl App {
             Kind::Hold(p) => match f {
                 0 => raw.events.push(egui::Event::PointerMoved(*p)),
                 3 => raw.events.push(button(*p, true)),
-                3..=19 => std::thread::sleep(std::time::Duration::from_millis(16)),
+                4..=19 => std::thread::sleep(std::time::Duration::from_millis(16)),
                 20 => raw.events.push(button(*p, false)),
                 _ => {}
             },

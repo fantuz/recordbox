@@ -580,7 +580,10 @@ impl Resampler {
         };
         // Exact phase tables for common clock ratios; keep exotic ratios bounded.
         let table_phases = (phases as usize).min(RS_MAX_PHASES);
-        let mut table = Vec::with_capacity(table_phases * 2 * half);
+        // A capped table needs the endpoint at 1.0 for the last interpolation
+        // interval. Phase zero would center the filter one input frame too early.
+        let rows = table_phases + usize::from(phases > table_phases as u64);
+        let mut table = Vec::with_capacity(rows * 2 * half);
         if !bypass {
             // Centre of the transition band, as a fraction of the input's Nyquist frequency.
             let cut = ratio * (1.0 + RS_PASS) / 2.0;
@@ -595,7 +598,7 @@ impl Resampler {
             };
             let beta = RS_BETA;
             let norm = bessel(beta);
-            for phase in 0..table_phases {
+            for phase in 0..rows {
                 let frac = phase as f64 / table_phases as f64;
                 let start = table.len();
                 let mut sum = 0.0_f64;
@@ -640,14 +643,28 @@ impl Resampler {
             if first + taps > frames {
                 break;
             }
-            let phase = ((self.pos % self.phases) * self.table_phases as u64 / self.phases) as usize;
-            let weights = &self.table[phase * taps..(phase + 1) * taps];
+            let frac = self.pos % self.phases;
             let samples = &self.hist[first * 2..(first + taps) * 2];
             let mut l = 0.0;
             let mut r = 0.0;
-            for (frame, w) in samples.chunks_exact(2).zip(weights) {
-                l += frame[0] * w;
-                r += frame[1] * w;
+            if self.table_phases as u64 == self.phases {
+                let start = frac as usize * taps;
+                for (frame, w) in samples.as_chunks::<2>().0.iter().zip(&self.table[start..start + taps]) {
+                    l += frame[0] * w;
+                    r += frame[1] * w;
+                }
+            } else {
+                // At e.g. 32 -> 44.1 kHz, rounding 441 phases down to 256
+                // introduces a repeating timing error, audible as sidebands.
+                let scaled = frac * self.table_phases as u64;
+                let start = (scaled / self.phases) as usize * taps;
+                let blend = (scaled % self.phases) as f32 / self.phases as f32;
+                let (a, b) = self.table[start..start + 2 * taps].split_at(taps);
+                for (frame, (&wa, &wb)) in samples.as_chunks::<2>().0.iter().zip(a.iter().zip(b)) {
+                    let w = wa + blend * (wb - wa);
+                    l += frame[0] * w;
+                    r += frame[1] * w;
+                }
             }
             out.extend([l, r]);
             self.pos += self.advance;
@@ -748,8 +765,8 @@ pub fn wav_header(data_bytes: u64, rate: u32) -> Vec<u8> {
 }
 
 /// 16-bit stereo WAV writer (dithered, `Pcm16`); the sizes in the header are filled in by
-/// `finish`. Any limiting happens on the tap, before the ring; the resampler after it can still
-/// make inter-sample overs, which `Pcm16` clamps to full scale and `clipped_samples` counts.
+/// `finish`. The raw writer counts samples that would clip in `Pcm16`. The live recorder
+/// protects its converted stream separately so other WAV callers keep their exact samples.
 pub struct WavWriter {
     file: std::io::BufWriter<std::fs::File>,
     pub frames: u64,
@@ -781,6 +798,14 @@ impl WavWriter {
         self.frames += (interleaved.len() / 2) as u64;
         Ok(())
     }
+
+    fn write_recording(&mut self, samples: &mut [f32], limiter: &mut crate::mixer::Limiter) -> std::io::Result<()> {
+        // #120: SRC can reconstruct peaks above full scale even after limiting
+        // the device-rate tap. Keep stereo linked before quantizing to PCM.
+        limiter.process(samples, 2, self.rate, true);
+        self.write(samples)
+    }
+
     pub fn finish(mut self) -> std::io::Result<u64> {
         self.file.flush()?;
         let mut f = self.file.into_inner().map_err(|e| e.into_error())?;
@@ -922,7 +947,7 @@ pub struct Recorded {
     pub error: Option<RecError>,
     /// Frames lost because the writer did not keep up (0 unless the disk stalls).
     pub dropped: u64,
-    /// PCM channel samples whose magnitude exceeded full scale after the recording resampler.
+    /// Channel samples still over full scale at the input to the PCM encoder.
     pub clipped_samples: u64,
 }
 
@@ -1000,6 +1025,8 @@ fn write_loop(engine: &Engine, mut writer: WavWriter, tmp: PathBuf, wav: PathBuf
     let mut conv: Vec<f32> = Vec::with_capacity(32768);
     let mut rate = engine.rate.load(Relaxed).max(1);
     let mut rs = Resampler::new(rate, REC_RATE);
+    // One envelope per take, including the final lookahead and device rate changes.
+    let mut file_limiter = crate::mixer::Limiter::new();
     let mut judge = SilenceJudge::new(rate, s.silence_db, s.silence_ms, s.auto_split, s.auto_stop);
     let mut splits = vec![];
     let (mut auto_stopped, mut error) = (false, None);
@@ -1032,7 +1059,7 @@ fn write_loop(engine: &Engine, mut writer: WavWriter, tmp: PathBuf, wav: PathBuf
             // Finish the previous SRC segment before resetting its clock.
             conv.clear();
             rs.finish(&mut conv);
-            if writer.write(&conv).is_err() {
+            if writer.write_recording(&mut conv, &mut file_limiter).is_err() {
                 error = Some(RecError::Write);
                 engine.recording.store(false, SeqCst);
                 ended.store(true, SeqCst);
@@ -1060,7 +1087,7 @@ fn write_loop(engine: &Engine, mut writer: WavWriter, tmp: PathBuf, wav: PathBuf
             }
             conv.clear();
             rs.process(&buf[..n], &mut conv);
-            if writer.write(&conv).is_err() {
+            if writer.write_recording(&mut conv, &mut file_limiter).is_err() {
                 error = Some(RecError::Write);
                 engine.recording.store(false, SeqCst);
                 ended.store(true, SeqCst);
@@ -1082,7 +1109,7 @@ fn write_loop(engine: &Engine, mut writer: WavWriter, tmp: PathBuf, wav: PathBuf
     if error.is_none() {
         conv.clear();
         rs.finish(&mut conv);
-        if writer.write(&conv).is_err() {
+        if writer.write_recording(&mut conv, &mut file_limiter).is_err() {
             error = Some(RecError::Write);
         }
     }
@@ -2408,6 +2435,34 @@ mod tests {
     }
 
     #[test]
+    fn recorder_src_preserves_fractional_timing_with_a_bounded_table() {
+        // A level measurement alone misses phase errors. Null both channels
+        // against the exact file clock, away from the zero-padded edges.
+        let omega = std::f64::consts::TAU * 13_000.0;
+        for rate in [32_000_u32, 47_999, 64_000] {
+            let input: Vec<_> = (0..rate / 5).flat_map(|i| {
+                let (l, r) = (omega * f64::from(i) / f64::from(rate)).sin_cos();
+                [l as f32, r as f32]
+            }).collect();
+            let mut src = Resampler::new(rate, REC_RATE);
+            assert!(src.phases > RS_MAX_PHASES as u64);
+            assert_eq!(src.table.len(), (RS_MAX_PHASES + 1) * 2 * src.half);
+            let mut output = Vec::new();
+            for chunk in input.chunks(2 * 37) {
+                src.process(chunk, &mut output);
+            }
+            src.finish(&mut output);
+            assert_eq!(output.len() / 2, (input.len() / 2 * REC_RATE as usize).div_ceil(rate as usize));
+            let mut worst = 0.0_f64;
+            for i in 512..output.len() / 2 - 512 {
+                let (l, r) = (omega * i as f64 / f64::from(REC_RATE)).sin_cos();
+                worst = worst.max((f64::from(output[2 * i]) - l).hypot(f64::from(output[2 * i + 1]) - r));
+            }
+            assert!(worst < 0.00005, "{rate} Hz: worst stereo null {worst:.2e}");
+        }
+    }
+
+    #[test]
     fn recorder_src_keeps_20khz_and_folds_nothing_back_from_any_device_rate() {
         // #123: from a 48 kHz device a 23 kHz tone folded to 21.1 kHz at -32.5 dB, and 20 kHz
         // lost 0.41 dB. Above the file's Nyquist (22.05 kHz) nothing may come back; up to
@@ -2526,6 +2581,42 @@ mod tests {
                     assert!(a.iter().any(|&v| v.abs() > 0.01), "short take lost: {rate} Hz, {frames} frames");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn recorder_writer_links_stereo_peaks_reconstructed_by_src() {
+        // A bounded square reaches above full scale in the 44.1 kHz file.
+        // Clamping just the loud channel would shift the stereo image.
+        let rate = 96_000;
+        let input: Vec<f32> = (0..4103).flat_map(|i| {
+            let left = if i / 37 % 2 == 0 { 0.97 } else { -0.97 };
+            [left, -0.25 * left]
+        }).collect();
+        let mut src = Resampler::new(rate, REC_RATE);
+        let mut raw = Vec::new();
+        src.process(&input, &mut raw);
+        let tail = raw.len();
+        src.finish(&mut raw);
+        assert!(raw[..tail].iter().any(|v| v.abs() > 1.05));
+        assert!(raw[tail..].iter().any(|v| v.abs() > 1.05));
+
+        let dir = tmp("src-overs");
+        let result = record(&dir, settings(), rate, false, |e, start| {
+            start();
+            for part in input.chunks(2 * 31) {
+                e.tap(part, 2, rate);
+            }
+        });
+        assert_eq!(result.error, None);
+        assert_eq!(result.clipped_samples, 0);
+        let (file_rate, pcm) = read_all(&result.file);
+        assert_eq!(file_rate, REC_RATE);
+        assert_eq!(pcm.len(), raw.len());
+        assert!(pcm.iter().any(|v| v.unsigned_abs() >= 32767));
+        for frame in pcm.as_chunks::<2>().0 {
+            // Independent TPDF dither and rounding contribute at most 1.5 LSB per channel.
+            assert!((i32::from(frame[0]) + 4 * i32::from(frame[1])).abs() <= 8, "{frame:?}");
         }
     }
 

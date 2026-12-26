@@ -262,7 +262,6 @@ impl App {
                         raw.events.push(key(true));
                     }
                     4..=11 => raw.modifiers = modifiers,
-                    10 if name.contains("held") => {}
                     12 => raw.events.push(key(false)),
                     30 => eprintln!("perftest: {name}: {}", self.perf_state_sampler()),
                     _ => {}

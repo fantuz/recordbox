@@ -12,10 +12,10 @@
 use std::time::Duration;
 
 use cpal::{Error, ErrorKind};
-use windows_audio::core::{HRESULT, PCWSTR};
-use windows_audio::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows_audio::Win32::Media::{Audio, KernelStreaming, Multimedia};
-use windows_audio::Win32::System::{Com, Threading};
+use windows::core::{HRESULT, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Media::{Audio, KernelStreaming, Multimedia};
+use windows::Win32::System::{Com, Threading};
 
 use super::{aligned_period, ExclusiveDevice, Layout, Session};
 
@@ -48,11 +48,12 @@ pub(crate) fn device(shared: &cpal::Device) -> Result<Option<ExclusiveDevice>, E
 }
 
 /// COM for the calling thread. Uninitialized again only if this guard initialized it; a
-/// thread that already chose another apartment (the window's STA) keeps it.
-struct ComScope(bool);
+/// thread that already chose another apartment (the window's STA) keeps it. Shared with
+/// low-latency shared output (`low_latency::wasapi`).
+pub(super) struct ComScope(bool);
 
 impl ComScope {
-    fn enter() -> Self {
+    pub(super) fn enter() -> Self {
         // SAFETY: no reserved pointer; balanced by Drop when it succeeds.
         let result = unsafe { Com::CoInitializeEx(None, Com::COINIT_MULTITHREADED) };
         // RPC_E_CHANGED_MODE (another apartment already) is a failure code: nothing to undo.
@@ -100,11 +101,11 @@ const _: () = {
     );
 };
 
-fn failure(error: windows_audio::core::Error) -> Error {
+fn failure(error: windows::core::Error) -> Error {
     super::failure_for(error.code().0 as u32)
 }
 
-fn check(result: windows_audio::core::Result<()>) -> Result<(), Error> {
+fn check(result: windows::core::Result<()>) -> Result<(), Error> {
     result.map_err(failure)
 }
 
@@ -163,7 +164,7 @@ impl Endpoint {
         client: &Audio::IAudioClient,
         format: &Audio::WAVEFORMATEXTENSIBLE,
         period: i64,
-    ) -> windows_audio::core::Result<()> {
+    ) -> windows::core::Result<()> {
         // SAFETY: `format` is a complete WAVEFORMATEXTENSIBLE that outlives the call.
         unsafe {
             client.Initialize(

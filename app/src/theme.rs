@@ -416,7 +416,7 @@ fn visuals(v: &mut egui::Visuals) {
     v.faint_bg_color = BG1.c();
     v.override_text_color = Some(TEXT.c());
     v.selection.bg_fill = BLUE.c();
-    v.selection.stroke = egui::Stroke::new(1.0, ON_ACCENT);
+    v.selection.stroke = egui::Stroke::new(1.0_f32, ON_ACCENT);
     v.widgets.noninteractive.bg_fill = BG2.c();
     v.widgets.inactive.bg_fill = THUMB.c();
     v.widgets.inactive.weak_bg_fill = BTN.c();
@@ -424,7 +424,7 @@ fn visuals(v: &mut egui::Visuals) {
     v.widgets.hovered.weak_bg_fill = HOVER.c();
     v.widgets.active.bg_fill = BLUE.c();
     v.widgets.active.weak_bg_fill = BLUE.c();
-    v.window_stroke = egui::Stroke::new(1.0, WIN_EDGE);
+    v.window_stroke = egui::Stroke::new(1.0_f32, WIN_EDGE);
 }
 
 #[cfg(test)]

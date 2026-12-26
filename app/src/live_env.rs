@@ -6,11 +6,19 @@
 //! - **Request idle-sleep inhibition in Performance mode.** Controller input does not reset the
 //!   operating system's idle timer, so a DJ working only from the controller could otherwise
 //!   see the screen lock or the computer sleep mid-set.
+//! - **Power state (#297).** On entering Performance mode a worker logs AC or battery and the
+//!   power plan, profile or Low Power Mode. Windows also opts the process out of power
+//!   throttling until Performance mode ends; macOS watches Low Power Mode and the thermal state
+//!   (`power_state.rs` and one module per OS).
 //!
 //! - **Desktop screen locks and App Nap.** On Linux the request also asks the desktop's
 //!   `org.freedesktop.ScreenSaver` service (GNOME, KDE) not to blank or lock the screen; on
 //!   macOS it also begins a latency-critical `NSProcessInfo` activity so App Nap cannot slow
 //!   controller handling while the window is hidden.
+//!
+//! - **Opt-in performance power profile (Linux).** With the preference on, Performance mode
+//!   asks power-profiles-daemon to hold its "performance" profile and releases it on leaving
+//!   (#296; `power_profile.rs`).
 //!
 //! All of it is best effort: a refused request leaves the default behaviour.
 
@@ -18,11 +26,21 @@ use parking_lot::Mutex;
 
 #[cfg(target_os = "linux")]
 pub(crate) mod audio_rt;
+#[cfg(any(target_os = "linux", test))]
+mod power_linux;
+#[cfg(any(target_os = "macos", test))]
+mod power_macos;
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
+mod power_state;
+#[cfg(any(windows, test))]
+mod power_windows;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod helper;
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod requests;
+#[cfg(any(target_os = "linux", test))]
+mod power_profile;
 
 /// Raises the calling thread above normal priority, below the audio thread's. Call it at
 /// the start of a controller input or output worker.
@@ -45,6 +63,27 @@ pub(crate) fn raise_control_priority() {
         // audio users); without either, RealtimeKit is asked from a helper thread, and if it
         // also refuses the thread keeps its priority (#131).
         audio_rt::raise_control_thread();
+    }
+}
+
+/// [`raise_control_priority`] once per thread, from a callback that a driver library runs on
+/// a thread of its own. midir's ALSA backend delivers each input port's messages on its
+/// "ALSA input handler" thread before Recordbox's raised `midi-in` worker sees them, so a
+/// busy machine could otherwise delay a jog or fader message there. Same policy as the other
+/// controller workers (`nice -5`, or rtkit's high-priority call), never a realtime class, and
+/// `RECORDBOX_NO_REALTIME=1` skips it. Only a flag check after the first call.
+#[cfg(target_os = "linux")]
+pub(crate) fn raise_control_priority_once() {
+    thread_local! { static RAISED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    once_per_thread(&RAISED, raise_control_priority);
+}
+
+/// Runs `raise` the first time the calling thread passes `flag`. Linux niceness changes are
+/// relative, so a second `nice -5` on the same thread would lower it to `-10`.
+#[cfg(any(target_os = "linux", test))]
+fn once_per_thread(flag: &'static std::thread::LocalKey<std::cell::Cell<bool>>, raise: impl FnOnce()) {
+    if !flag.replace(true) {
+        raise();
     }
 }
 
@@ -101,6 +140,16 @@ static HOLD: Mutex<Hold> = Mutex::new(Hold {
     activity: None,
 });
 
+/// A notice the interface shows once during Performance mode, such as macOS Low Power Mode
+/// being on (#297). Called every frame; it only reads two flags.
+pub(crate) fn take_power_notice() -> Option<&'static str> {
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    if power_state::NOTICE.take() {
+        return Some(power_state::LOW_POWER_NOTICE);
+    }
+    None
+}
+
 /// Called on the interface thread. The Windows state belongs to this thread.
 /// Separate workers own Unix helper processes and desktop bus operations.
 pub(crate) fn keep_awake(on: bool) {
@@ -117,10 +166,34 @@ pub(crate) fn keep_awake(on: bool) {
         app_nap::transition(&mut hold.activity, on);
         #[cfg(target_os = "linux")]
         screensaver::request(on);
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        power_state::transition(on);
         apply(&mut hold, on)
     };
     if let Some(status) = status {
         crate::applog::try_info(status.message().into());
+    }
+}
+
+/// Holds power-profiles-daemon's "performance" profile while `on` is true: Performance mode
+/// with "Use the performance power profile in Performance mode" switched on (Linux, #296).
+/// Called on the interface thread every frame; it returns at once and a worker talks to the
+/// system bus. Elsewhere, and in test builds, it does nothing.
+pub(crate) fn hold_power_profile(on: bool) {
+    #[cfg(target_os = "linux")]
+    if !cfg!(test) {
+        power_profile::request(on);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = on;
+}
+
+/// At quit: releases a held power profile, waiting at most a quarter of a second for the
+/// daemon. Without that the daemon still drops the hold when the process ends.
+pub(crate) fn release_power_profile_at_exit() {
+    #[cfg(target_os = "linux")]
+    if !cfg!(test) {
+        power_profile::release_at_exit(std::time::Duration::from_millis(250));
     }
 }
 
@@ -295,6 +368,22 @@ fn apply(_: &mut Hold, on: bool) -> Option<AwakeStatus> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn controller_raise_runs_once_per_driver_thread() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        thread_local! { static RAISED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        // One driver thread delivering three messages, as midir's ALSA input handler does.
+        let deliver = || for _ in 0..3 {
+            super::once_per_thread(&RAISED, || { CALLS.fetch_add(1, Relaxed); });
+        };
+        std::thread::spawn(deliver).join().unwrap();
+        assert_eq!(CALLS.load(Relaxed), 1);
+        // A reconnected port gets a new handler thread, which is raised again.
+        std::thread::spawn(deliver).join().unwrap();
+        assert_eq!(CALLS.load(Relaxed), 2);
+    }
+
+    #[test]
     fn raising_a_worker_priority_never_fails_the_thread() {
         // Best effort: without permission the call is refused and the thread carries on.
         std::thread::spawn(super::raise_control_priority).join().unwrap();
@@ -368,6 +457,18 @@ mod tests {
     fn test_builds_never_hold_the_computer_awake() {
         super::keep_awake(true);
         assert!(!super::HOLD.lock().on);
+    }
+
+    #[test]
+    fn test_builds_never_hold_a_power_profile_and_the_preference_is_off_by_default() {
+        super::hold_power_profile(true);
+        super::release_power_profile_at_exit();
+        #[cfg(target_os = "linux")]
+        assert!(!super::power_profile::started(), "no worker and no system bus in tests");
+        assert!(!crate::app::Prefs::default().perf_power_profile);
+        // Saved preferences from before the setting existed keep it off.
+        let saved: crate::app::Prefs = serde_json::from_str("{\"app_mode\": 1}").unwrap();
+        assert!(!saved.perf_power_profile);
     }
     #[test]
     fn reports_only_the_outcome_of_the_os_request() {

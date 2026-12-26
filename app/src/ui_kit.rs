@@ -50,7 +50,7 @@ pub fn apply_style(ui: &mut Ui) {
         s.text_styles.insert(ts, inter(size));
     }
     s.visuals.selection.bg_fill = PBLUE;
-    s.visuals.selection.stroke = Stroke::new(1.0, ON_ACCENT);
+    s.visuals.selection.stroke = Stroke::new(1.0_f32, ON_ACCENT);
     s.visuals.extreme_bg_color = gy(0x000000);
     let w = &mut s.visuals.widgets;
     for v in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
@@ -75,7 +75,7 @@ pub fn apply_style(ui: &mut Ui) {
 
 /// The look of a dialog window: #1E1E1E, hairline outline, 16 pt margin.
 pub fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
-    egui::Frame::window(&ctx.style()).fill(BG2.c()).stroke(Stroke::new(1.0, gy(0x3A3A3A))).inner_margin(16.0).corner_radius(4.0)
+    egui::Frame::window(&ctx.style()).fill(BG2.c()).stroke(Stroke::new(1.0_f32, gy(0x3A3A3A))).inner_margin(16.0).corner_radius(4.0)
 }
 
 // ------------------------------------------------------------------ layout flow
@@ -329,7 +329,7 @@ pub fn paint_check_at(p: &egui::Painter, min: egui::Pos2, t: f32, on: bool, enab
     if on {
         p.rect_filled(r, 0.0, faded(PBLUE, enabled, 0.5));
     }
-    p.rect_stroke(r, 0.0, Stroke::new(1.0, faded(GREY.c(), enabled, 0.5)), StrokeKind::Middle);
+    p.rect_stroke(r, 0.0, Stroke::new(1.0_f32, faded(GREY.c(), enabled, 0.5)), StrokeKind::Middle);
     if on {
         // rekordbox's tick, measured on View > Layout (in 32nds of the box): thicker than
         // the box's own lines and reaching just above its top right corner.
@@ -500,7 +500,7 @@ pub fn paint_check_t(p: &egui::Painter, min: egui::Pos2, t: f32, on: f32, enable
     }
     let r = Rect::from_min_size(min, vec2(t, t));
     p.rect_filled(r, 0.0, crate::motion::fade(faded(PBLUE, enabled, 0.5), on));
-    p.rect_stroke(r, 0.0, Stroke::new(1.0, faded(GREY.c(), enabled, 0.5)), StrokeKind::Middle);
+    p.rect_stroke(r, 0.0, Stroke::new(1.0_f32, faded(GREY.c(), enabled, 0.5)), StrokeKind::Middle);
     let at = |x: f32, y: f32| pos2(min.x + x * t / 32.0, min.y + y * t / 32.0);
     let c = crate::motion::fade(faded(WHITE.c(), enabled, 0.5), on);
     p.add(egui::Shape::convex_polygon(vec![at(3.0, 12.5), at(7.5, 9.5), at(13.5, 17.0), at(14.5, 24.5)], c, Stroke::NONE));
@@ -549,7 +549,7 @@ pub fn help_in(ui: &mut Ui, r: Rect, tip: &str) -> Response {
     if let Some((tex, _)) = crate::prefs_font::skin(ui.ctx(), "p3005_hint.png") {
         crate::prefs_font::paint_skin(ui.painter(), &tex, r, if resp.hovered() { WHITE.c() } else { Color32::from_white_alpha(255) });
     } else {
-        ui.painter().rect_stroke(r, 1.0, Stroke::new(0.6, gy(0x646464)), StrokeKind::Inside);
+        ui.painter().rect_stroke(r, 1.0, Stroke::new(0.6_f32, gy(0x646464)), StrokeKind::Inside);
         ui.painter().text(pos2(r.center().x, r.center().y + 0.25), Align2::CENTER_CENTER, "?", inter_bold(9.0), gy(0x8C8C8C));
     }
     resp.on_hover_text(tip)
@@ -577,7 +577,7 @@ fn chevron_col(ui: &Ui, rect: Rect, c: Color32) {
     // (w - 10, m + 3), (w - 3, m - 2), 2 pt wide.
     let w = rect.max.x + ui.spacing().button_padding.x;
     let m = rect.center().y.floor();
-    ui.painter().add(egui::Shape::line(vec![pos2(w - 17.0, m - 2.0), pos2(w - 10.0, m + 3.0), pos2(w - 3.0, m - 2.0)], Stroke::new(2.0, c)));
+    ui.painter().add(egui::Shape::line(vec![pos2(w - 17.0, m - 2.0), pos2(w - 10.0, m + 3.0), pos2(w - 3.0, m - 2.0)], Stroke::new(2.0_f32, c)));
 }
 
 /// Dropdown: black field with 3 pt corners, bold value, grey arrow. `size` is the value's

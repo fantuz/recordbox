@@ -1,0 +1,87 @@
+# Recovery during a set
+
+## Returning to a previous version after the 0.11.10 upgrade
+
+Close every copy of Recordbox before upgrading. Save a separate Recordbox
+library backup and keep the dated database snapshot created alongside the
+library during the upgrade. For a schema 5 library its name follows
+`library.v5-<timestamp>.bak.db`.
+
+Older versions cannot open schema 6. To go back, preserve the upgraded
+library and its sidecar files together, then restore a compatible pre-upgrade
+backup in a separate location. A dated database snapshot is a SQLite file,
+not a Recordbox backup ZIP. Keep the original snapshot intact. Check tracks,
+playlists, cues and waveforms in the restored copy before using it. Changes
+made after the backup remain in the upgraded library only.
+
+## Display failure (#130)
+
+On Windows, a failed window can reopen once with the other graphics API.
+On Linux, an error returned by the window also gets one retry with a fresh
+OpenGL context. The replacement borrows the same running session. The player,
+loaded decks, recorder, MIDI hub, library connection and background jobs stay
+alive between windows. A notice identifies the replacement renderer.
+
+A Direct3D 12 device loss or out-of-memory signal requests a redraw and a
+window restart. Validation and internal errors go to the log. Deliberately
+destroying a device during teardown is expected. The recovery renderer applies
+to this session only. The existing Direct3D 12 trial and next-start fallback
+rules still apply, including protection for a newly saved preference.
+
+An ordinary quit, an application creation error or a shutdown in progress
+does not trigger recovery. Windows also allows a single retry after an unwind
+outside the application callbacks once startup has succeeded. macOS Quit and
+screenshot mode keep their existing exit handlers. A driver hang, process
+termination, system crash or second window failure can still end a set.
+Save any work when the display returns.
+
+The replacement creates a fresh UI context and discards old graphics handles.
+The MIDI wake worker follows the new context. A background job already in
+flight may still wake the old one, so the replacement checks for updates
+at least every 250 ms while the event loop can draw. Linux reuses the same
+signal relay and Windows installs its close hook on the new window.
+
+## Controller recovery (#128)
+
+A failed input message is skipped. When calculating a controller's lamps
+fails, only that controller's feedback pauses for one second. The other
+controllers receive their updates on the same pass. Input stays available
+and a later refresh uses the latest state. The port scanner also survives a
+failed scan. Repeated failure while actually transmitting lamp data still
+uses the bounded output retry policy. Follow the reconnect prompt if it
+appears. See [the audio fault policy](ENGINEERING.md#how-this-is-checked)
+for separate deck, sampler and effects recovery.
+
+## Session log (#94)
+
+Use the log folder in Preferences to find `logs/recordbox.log`. The current
+file and four archives hold up to 5 MiB each. During normal operation, the
+log worker writes queued diagnostics and requests a sync about once a second,
+with an immediate sync attempt for each warning or error. A burst of ordinary
+events leaves room for urgent diagnostics. On overload, look for a dropped
+entry count. Diagnostic text is truncated at a UTF-8 boundary. Review the
+contents before sharing a log.
+
+An orderly exit gives the worker one second to process prior entries and
+sync the closing line. A failed final sync leaves the session marker in place.
+An interrupted-session warning can therefore also indicate a storage problem.
+The last recorded timestamp alone cannot identify a shutdown cause or prove
+how many entries survived a power loss.
+
+## Hardware-free regression checks
+
+- `renderer::tests` checks the retry limit, saved preferences, ordinary exits
+  and application creation errors. The Windows suite also injects a panic.
+- `a_window_failure_keeps_the_same_player_and_midi_hub_rendering` uses an
+  isolated library, a short generated WAV and an in-memory controller hub.
+  It injects a window error, renders deck audio across the gap, then checks
+  identity and rendering in a second egui context.
+- `a_controller_wakes_the_new_window_after_recovery` checks that a controller
+  repaint reaches the replacement context.
+- `a_faulty_lamp_mapping_only_pauses_its_own_feedback` injects a fault under
+  a lock and checks the next device and the one-second retry.
+- `applog::tests` exercises queue overflow, final drain, failed sync, retry,
+  rotation and interrupted-session detection in temporary directories.
+
+These tests do not reset a physical GPU, interrupt a machine's power supply
+or measure the durability of a particular storage device.

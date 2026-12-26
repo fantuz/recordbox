@@ -4,6 +4,8 @@
 //! phase across the entire recording before a fresh estimate can rotate.
 use super::{around, Attack, Beat, SUPPORT};
 
+const LONG_SUPPORT: usize = 9 * 4;
+
 pub(super) struct Clock {
     start: usize,
     origin: f64,
@@ -147,6 +149,20 @@ pub(super) fn straight_period(beats: &[Beat], sr: u32) -> Option<f64> {
         .then_some(step)
 }
 
+// Require one and the same beat to stand out in every sliding group,
+// including the groups spanning the cut and any partial closing bar.
+fn accent_phase(hits: &[Attack]) -> Option<usize> {
+    (0..4).find(|&phase| {
+        hits.windows(4).enumerate().all(|(i, group)| {
+            let j = (phase + 4 - i % 4) % 4;
+            group
+                .iter()
+                .enumerate()
+                .all(|(k, h)| k == j || group[j].level > 1.5 * h.level)
+        })
+    })
+}
+
 /// A wrong initial pulse can also put the downbeat on the wrong marker.
 /// Admit only one sustained jump. Require a single accent phase above
 /// every other hit by 50% in every group of four, including across the cut.
@@ -159,13 +175,12 @@ pub(super) fn long_drift(
     step: f64,
     frames: usize,
 ) -> Option<Vec<Beat>> {
-    const MIN: usize = 9 * 4;
-    if hits.len() < 2 * MIN || !(hits.len()..=hits.len() + 1).contains(&beats.len()) {
+    if hits.len() < 2 * LONG_SUPPORT || !(hits.len()..=hits.len() + 1).contains(&beats.len()) {
         return None;
     }
     let tolerance = f64::from(sr) * 0.006;
     let cuts = sections(hits, step, tolerance)?;
-    if cuts.len() != 3 || cuts[1] < MIN || hits.len() - cuts[1] < MIN {
+    if cuts.len() != 3 || cuts[1] < LONG_SUPPORT || hits.len() - cuts[1] < LONG_SUPPORT {
         return None;
     }
     let cut = cuts[1];
@@ -186,15 +201,7 @@ pub(super) fn long_drift(
     {
         return None;
     }
-    let winner = (0..4).find(|&phase| {
-        hits.windows(4).enumerate().all(|(i, group)| {
-            let j = (phase + 4 - i % 4) % 4;
-            group
-                .iter()
-                .enumerate()
-                .all(|(k, h)| k == j || group[j].level > 1.5 * h.level)
-        })
-    })?;
+    let winner = accent_phase(hits)?;
     let mut candidate = beats[..hits.len()].to_vec();
     for (i, b) in candidate.iter_mut().enumerate() {
         b.1 = ((i + 4 - winner) % 4 + 1) as i32;
@@ -204,6 +211,156 @@ pub(super) fn long_drift(
         beat.0 = at;
     }
     Some(candidate)
+}
+
+/// A late offbeat estimate can end one marker short after a sustained
+/// advance. Test a complete beat sequence, never insert at an interior gap.
+/// The original bar labels must already identify every recurring accent.
+pub(super) fn offbeat_advance(
+    hits: &[Attack],
+    beats: &[Beat],
+    sr: u32,
+    step: f64,
+    frames: usize,
+) -> Option<Vec<Beat>> {
+    if hits.len() != beats.len() + 1 || hits.len() < 2 * LONG_SUPPORT {
+        return None;
+    }
+    let tolerance = f64::from(sr) * 0.006;
+    let cuts = sections(hits, step, tolerance)?;
+    let &[_, cut, _] = cuts.as_slice() else {
+        return None;
+    };
+    if cut < LONG_SUPPORT || hits.len() - cut < LONG_SUPPORT {
+        return None;
+    }
+    let first = Clock::fit(&hits[..cut], 0, tolerance)?;
+    let last = Clock::fit(&hits[cut..], cut, tolerance)?;
+    let late = f64::from(beats[0].0) - first.origin;
+    let advance = first.at(cut) - last.origin;
+    let &(at, bar, bpm) = beats.last()?;
+    let projected = f64::from(at) + step;
+    // Both predictions must account for their boundaries. Reject either
+    // interpretation near a half-beat cut. A single attack within 50 ms
+    // of an original marker is evidence against moving the whole grid.
+    if f64::from(beats[0].0) - step >= -tolerance
+        || projected <= frames as f64 + tolerance
+        || last.at(hits.len()) <= frames as f64 + tolerance
+        || (late - step * 0.5).abs() > step * 0.08
+        || advance <= step / 8.0 + 2.0 * tolerance
+        || advance >= step / 2.0 - 2.0 * tolerance
+        || beats
+            .iter()
+            .any(|b| !around(hits, b.0, sr as i32 / 20).is_empty())
+        || accent_phase(hits)? != (5 - beats[0].1) as usize % 4
+    {
+        return None;
+    }
+    let mut candidate = beats.to_vec();
+    candidate.push((projected.round() as i32, bar % 4 + 1, bpm));
+    // The projected marker is outside the audio. Only return a candidate
+    // after both the free and common-period fits support the final attack.
+    let fitted = positions(hits, &candidate, sr, step, frames)?;
+    for (beat, at) in candidate.iter_mut().zip(fitted) {
+        beat.0 = at;
+    }
+    Some(candidate)
+}
+
+/// A varying model can spread a sharp change over several intervals.
+/// Require a direct match everywhere except the first two beats at
+/// each cut. A loud recurring accent is evidence for continuity only:
+/// it could be a backbeat, so never change the bar sequence here.
+pub(super) fn smoothed_edit(
+    hits: &[Attack],
+    beats: &[Beat],
+    sr: i32,
+    frames: i32,
+) -> Option<Vec<Beat>> {
+    if beats.len() < 2 * LONG_SUPPORT
+        || beats.len() != hits.len()
+        || beats.iter().all(|b| b.2 == beats[0].2)
+        || hits
+            .iter()
+            .enumerate()
+            .skip(4)
+            .any(|(i, h)| !h.resembles(hits[i % 4]))
+    {
+        return None;
+    }
+    let rate = f64::from(sr);
+    let period = |b: &Beat| 6000.0 * rate / f64::from(b.2);
+    let step = period(&beats[0]);
+    let tolerance = rate * 0.002; // one detector bin
+    if f64::from(hits[0].frame) >= step - tolerance
+        || f64::from(frames - hits.last()?.frame) >= step - tolerance
+        || beats.iter().any(|b| (period(b) - step).abs() > 0.05 * step)
+    {
+        return None;
+    }
+    let cuts = sections(hits, step, tolerance)?;
+    let mut clocks = Vec::new();
+    for section in cuts.windows(2) {
+        let (a, b) = (section[0], section[1]);
+        if b - a < LONG_SUPPORT {
+            return None;
+        }
+        let clock = Clock::fit(&hits[a..b], a, tolerance)?;
+        if (clock.step - step).abs() > 0.0015 * step {
+            return None;
+        }
+        clocks.push(clock);
+    }
+    accent_phase(hits)?;
+    if !unambiguous_edit(hits, &clocks, step, tolerance) {
+        return None;
+    }
+    common_period(hits, &mut clocks, &cuts[1..], step, tolerance)?;
+    if !unambiguous_edit(hits, &clocks, step, tolerance) {
+        return None;
+    }
+
+    let mut updated = beats.to_vec();
+    let mut changed = false;
+    for (k, (clock, &end)) in clocks.iter().zip(&cuts[1..]).enumerate() {
+        let jump = if k == 0 {
+            0.0
+        } else {
+            clock.origin - clocks[k - 1].at(clock.start)
+        };
+        let margin = 0.012 * rate;
+        if k > 0 && (jump.abs() <= step / 8.0 + margin || jump.abs() >= step / 2.0 - margin) {
+            return None;
+        }
+        let mut previous = jump.abs();
+        for i in clock.start..end {
+            let error = clock.at(i) - f64::from(beats[i].0);
+            let displaced = error.abs() > rate * 0.020;
+            if k > 0 && i == clock.start && !displaced {
+                return None;
+            }
+            if displaced {
+                // Require the model to follow the same jump and converge
+                // back onto the measured pulse within one more beat.
+                if k == 0
+                    || i >= clock.start + 2
+                    || error.signum() != jump.signum()
+                    || error.abs() >= 0.25 * step
+                    || error.abs() + margin >= previous
+                {
+                    return None;
+                }
+                // Preserve every existing 50 ms match, allowing one bin
+                // of uncertainty in the fitted position.
+                if error.abs() > rate * 0.050 + tolerance {
+                    updated[i].0 = clock.at(i).round() as i32;
+                    changed = true;
+                }
+            }
+            previous = error.abs();
+        }
+    }
+    changed.then_some(updated)
 }
 
 pub(super) fn positions(

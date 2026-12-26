@@ -253,40 +253,9 @@ impl App {
         if self.deck.audio.is_none() {
             return;
         }
-        let sign = if jump_forward(id) { 1.0 } else { -1.0 };
-        let p = self.pos();
-        let dur = self.deck.duration.max(0.0);
-        let target = |from: f64, app: &App| -> f64 {
-            match jump_beats(id) {
-                None => from + sign * JUMP_FINE_SECS,
-                Some(b) if b.fract() == 0.0 => grid_jump(&app.deck.beats, from, sign * b).unwrap_or(from + sign * b * app.beat_len()),
-                Some(b) => {
-                    // A part of a beat: that part of the beat interval the position is in.
-                    let g = &app.deck.beats;
-                    let i = g.partition_point(|x| x.time <= from).saturating_sub(1);
-                    let len = if g.len() >= 2 { g[(i + 1).min(g.len() - 1)].time - g[i.min(g.len() - 2)].time } else { app.beat_len() };
-                    from + sign * b * if len > 0.0 { len } else { app.beat_len() }
-                }
-            }
-        };
-        match self.loop_active() {
-            Some((a, b)) => {
-                let na = target(a, self).clamp(0.0, (dur - (b - a)).max(0.0));
-                let d = na - a;
-                {
-                    let mut s = self.player.state.lock();
-                    s.loop_range = Some((na, na + (b - a)));
-                }
-                self.deck.last_loop = Some((na, na + (b - a)));
-                self.seek((p + d).clamp(0.0, dur));
-            }
-            None => {
-                let t = target(p, self).clamp(0.0, dur);
-                self.seek(t);
-            }
-        }
-        if !self.playing() {
-            self.deck.cue_point = self.pos();
+        // Shared with the controller worker (#117).
+        if let Some(cue) = self.deck_action(|v, s, mem| crate::deck_actions::pad_beat_jump(v, s, mem, id)) {
+            self.deck.cue_point = cue;
         }
     }
 

@@ -76,6 +76,43 @@ fn queued_rate_change_retires_old_rack_once_and_ui_collects_it() {
 }
 
 #[test]
+fn a_superseded_rate_never_replaces_the_sounding_rack() {
+    let mail = Mailbox::new();
+    let mut live = None;
+    submit(&mail, base(), 48_000);
+    receive(&mail, &mut live);
+    let original = live.as_ref().unwrap().scratch[0].as_ptr();
+    live.as_mut().unwrap().scratch[0][0] = 0.75;
+    let mut stale = base();
+    stale.release = Some((2, 0.5));
+    stale.settings[0].assign[1] = true;
+    submit(&mail, stale, 96_000);
+    let mut back = base();
+    back.settings[1].assign[0] = true;
+    submit(&mail, back, 48_000);
+    receive(&mail, &mut live);
+    let r = live.as_ref().unwrap();
+    assert_eq!(r.scratch[0].as_ptr(), original);
+    assert_eq!(r.scratch[0][0], 0.75);
+    assert!(r.units[1].channels[0].is_some());
+    assert!(r.units[0].channels[1].is_none());
+    assert!(r.master_release.is_none());
+
+    submit(&mail, stale, 96_000);
+    let mut stage = mail.take().unwrap();
+    assert!(!stage.prepare_at(&back, [false; 4], false, 192_000, Instant::now(), || None));
+    stage.enqueue(Change::Route(back));
+    mail.publish(stage);
+    receive(&mail, &mut live);
+    let r = live.as_ref().unwrap();
+    assert_eq!(r.scratch[0].as_ptr(), original);
+    assert_eq!(r.rate_capacity, 48_000);
+    assert_eq!(r.rejected_rate, Some(192_000));
+    assert!(r.master_release.is_none());
+    assert!(!mail.pending.load(Acquire));
+}
+
+#[test]
 fn pad_merge_and_release_edges_survive_delayed_consumption_and_cancel_cleanly() {
     let mail = Mailbox::new();
     let mut live = None;

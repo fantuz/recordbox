@@ -166,3 +166,76 @@ fn child_initiated_cache_read_wakes_the_root_even_if_the_library_closes() -> Res
         Ok(())
     })
 }
+
+#[test]
+fn a_window_failure_keeps_the_same_player_and_midi_hub_rendering() -> Result<()> {
+    isolated("modes::a_window_failure_keeps_the_same_player_and_midi_hub_rendering", |dir| {
+        use crate::{audio, midi, renderer, Window};
+
+        let first = renderer::for_this_start(dir, &["--renderer".into(), "opengl".into()]).0;
+        let mut gui = Gui {
+            app: open_app(),
+            pending_docked_size: None,
+            shutdown: Default::default(),
+            frame_stats: Default::default(),
+            renderer_start: first,
+            renderer_frames: 3,
+            ui_panics: Default::default(),
+        };
+        let (id, _) = track(&gui.app, dir, "display-recovery.wav")?;
+        gui.app.reload_tracks();
+        gui.app.prefs.stems_auto_download = false;
+        gui.app.load_track(id);
+        finish_loading(&mut gui.app);
+        let deck = gui.app.player.state.clone();
+        let (hub, _events) = midi::Hub::new(gui.app.player.decks.clone(), dir.join("controllers"), true);
+        gui.app.midi.hub = Some(hub.clone());
+        // No OS audio device or MIDI ports. Render the actual decoded test track
+        // before the error, with no window attached, and in the replacement.
+        {
+            let mut state = deck.lock();
+            state.audio = gui.app.deck.audio.clone();
+            state.playing = true;
+            state.pos = 0.0;
+            state.volume = 1.0;
+            state.gain = 1.0;
+            state.trim = 1.0;
+            state.ch_fader = 1.0;
+            state.fader = 1.0;
+            state.tempo = 1.0;
+            state.smooth = false;
+        }
+        let render = || {
+            let mut state = deck.lock();
+            let before = state.pos;
+            let mut samples = [0.0; 512];
+            audio::render_deck(&mut state, &mut samples, 2, 44_100);
+            assert!(state.playing && state.pos > before);
+            assert!(samples.iter().any(|sample| sample.abs() > 0.0001));
+        };
+        gui.app.textures.insert("old".into(), None);
+        gui.app.gc.textures.insert("old", None);
+        let mut windows = 0;
+        renderer::run_windows(dir, first, true, |start, attempt| {
+            windows += 1;
+            if !attempt.reopened {
+                render();
+                let mut window = Window { gui: &mut gui, attempt, defer_exit: true };
+                eframe::App::on_exit(&mut window, None);
+                return Err(eframe::Error::WinitEventLoop(winit::error::EventLoopError::ExitFailure(1)));
+            }
+            render();
+            let ctx = egui::Context::default();
+            gui.replace_display(&ctx, start);
+            assert!(gui.app.textures.is_empty() && gui.app.gc.textures.is_empty());
+            assert!(Arc::ptr_eq(&gui.app.player.state, &deck));
+            assert!(Arc::ptr_eq(gui.app.midi.hub.as_ref().unwrap(), &hub));
+            assert_eq!(gui.app.deck.track, Some(id));
+            assert!(!gui.shutdown.owns_window());
+            let _ = ctx.run(input(ViewportId::ROOT), |_| render());
+            Ok(())
+        }).expect("replacement window should succeed");
+        assert_eq!(windows, 2);
+        Ok(())
+    })
+}

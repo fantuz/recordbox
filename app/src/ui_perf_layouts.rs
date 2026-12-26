@@ -278,6 +278,10 @@ pub(crate) fn zoom_step(app: &mut App, dir: i32) -> bool {
 
 // ------------------------------------------------------------------ rekordbox's skin images
 
+pub(crate) fn clear_skin_textures() {
+    SKIN.with(|skin| skin.borrow_mut().clear());
+}
+
 thread_local! {
     static SKIN: std::cell::RefCell<std::collections::HashMap<String, Option<egui::TextureHandle>>> = std::cell::RefCell::new(Default::default());
     /// The deck variant the pieces of `ui_perf.rs` are being drawn for (see `with_dk`).

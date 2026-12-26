@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, GetWindowLongPtrW, IsIconic, SetWindowLongPtrW, ShowWindow,
-    GWLP_WNDPROC, SW_RESTORE, WM_CLOSE, WNDPROC,
+    GWLP_WNDPROC, SW_RESTORE, WM_CLOSE, WM_NCDESTROY, WNDPROC,
 };
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -69,10 +69,15 @@ unsafe extern "system" fn restore_before_close(
             crate::exit_request::end_session();
         }
         let previous = std::mem::transmute::<isize, WNDPROC>(PREVIOUS.load(Relaxed));
-        if previous.is_some() {
+        let result = if previous.is_some() {
             CallWindowProcW(previous, hwnd, msg, wparam, lparam)
         } else {
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        };
+        // Last message for this HWND. A subsequent eframe window needs its own hook.
+        if msg == WM_NCDESTROY {
+            PREVIOUS.store(0, Relaxed);
         }
+        result
     }
 }

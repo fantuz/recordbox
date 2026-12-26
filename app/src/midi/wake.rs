@@ -46,7 +46,7 @@ impl State {
 pub(super) struct UiWake {
     state: Arc<State>,
     notify: Option<Sender<()>>,
-    fallback: Option<Context>,
+    display: Arc<parking_lot::Mutex<Option<Context>>>,
 }
 
 impl UiWake {
@@ -64,12 +64,14 @@ impl UiWake {
     pub(super) fn start(ctx: Context) -> Self {
         let (mut wake, rx) = Self::channel();
         let state = wake.state.clone();
-        let repaint = ctx.clone();
+        wake.replace_display(&ctx);
+        let display = wake.display.clone();
         if let Err(error) = std::thread::Builder::new()
             .name("midi-ui-wake".into())
             .spawn(move || {
                 let root = ViewportId::ROOT;
                 while rx.recv().is_ok() {
+                    let Some(repaint) = display.lock().clone() else { continue };
                     match state.repaint() {
                         None => continue, // The UI already started draining these events.
                         Some(Repaint::Now) => repaint.request_repaint_of(root),
@@ -86,15 +88,21 @@ impl UiWake {
         {
             eprintln!("Could not start MIDI UI waker: {error}");
             wake.notify = None;
-            wake.fallback = Some(ctx);
         }
         wake
+    }
+
+    /// Only the waker takes this lock on the normal path. The input workers
+    /// keep the same queue and do not need to learn about a window change.
+    pub(super) fn replace_display(&self, ctx: &Context) {
+        *self.display.lock() = Some(ctx.clone());
     }
 
     /// Call after enqueueing the UI event. An urgent event upgrades a pending fast wake.
     pub(super) fn request(&self, priority: Priority) {
         let Some(notify) = &self.notify else {
-            if let Some(ctx) = &self.fallback {
+            let display = self.display.lock().clone();
+            if let Some(ctx) = &display {
                 match priority {
                     Priority::Backlog => request_backlog_repaint(ctx, ViewportId::ROOT),
                     _ => ctx.request_repaint_of(ViewportId::ROOT),
@@ -168,6 +176,20 @@ fn drain_batch<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_controller_wakes_the_new_window_after_recovery() {
+        let initial = Context::default();
+        let replacement = Context::default();
+        let (sent, received) = bounded(2);
+        let old = sent.clone();
+        initial.set_request_repaint_callback(move |_| { let _ = old.try_send(false); });
+        replacement.set_request_repaint_callback(move |_| { let _ = sent.try_send(true); });
+        let wake = UiWake::start(initial);
+        wake.replace_display(&replacement);
+        wake.request(Priority::Urgent);
+        assert_eq!(received.recv_timeout(Duration::from_secs(5)), Ok(true));
+    }
 
     #[test]
     fn a_continuous_producer_cannot_extend_a_batch_or_reorder_a_release() {

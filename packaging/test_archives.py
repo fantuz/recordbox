@@ -29,6 +29,17 @@ def png(width=1, height=1, red=255, *, marker=False):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + row) * height)) + chunk(b"IEND", b"")
 
 
+def add_linux_audio_check(source):
+    """The Linux check script and its guide, which every Linux archive carries."""
+    script = source / package.LINUX_AUDIO_CHECK
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_bytes(b"#!/usr/bin/env bash\necho 'audio check fixture'\n")
+    script.chmod(0o644)  # The packager sets the executable bit itself.
+    guide = source / package.LINUX_LATENCY_GUIDE
+    guide.parent.mkdir(parents=True, exist_ok=True)
+    guide.write_text("# Linux low-latency guide fixture\n", encoding="utf-8")
+
+
 class Archives(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="recordbox-package-test-")
@@ -46,6 +57,7 @@ class Archives(unittest.TestCase):
             (self.source / name).write_text("private fixture - exclude\n")
         self.binary = self.source / "recordbox"; self.binary.write_bytes(b"native executable fixture"); self.binary.chmod(0o755)
         self.output = self.root / "output"; self.commit = "a" * 40
+        add_linux_audio_check(self.source)
 
     def build(self, platform="macos", architecture="arm64", inspector=None, **kwargs):
         info = package.BinaryInfo(architecture, {"/usr/lib/libSystem.B.dylib": "/usr/lib/libSystem.B.dylib"}, "11.0") if platform == "macos" else package.BinaryInfo(architecture)
@@ -67,6 +79,37 @@ class Archives(unittest.TestCase):
                 self.assertEqual(member.mode, mode)
                 self.assertEqual(archive.extractfile(member).read(), name.encode())
                 self.assertEqual(files[relative]["mode"], f"{mode:04o}")
+
+    def test_linux_archives_ship_the_audio_check_and_its_guide(self):
+        script = self.source / package.LINUX_AUDIO_CHECK
+        guide = self.source / package.LINUX_LATENCY_GUIDE
+        result = self.build(platform="linux", architecture="x86_64")
+        files = {entry["path"]: entry for entry in result["manifest"]["files"]}
+        prefix = f"{Path(result['bundle']).name}/"
+        with tarfile.open(result["archive"], "r:gz") as archive:
+            for relative, source, mode in (("tools/recordbox-linux-audio-check.sh", script, 0o755),
+                                           ("LINUX-LOW-LATENCY.md", guide, 0o644)):
+                member = archive.getmember(prefix + relative)
+                self.assertTrue(member.isfile(), relative)
+                self.assertEqual(member.mode, mode, relative)
+                self.assertEqual(archive.extractfile(member).read(), source.read_bytes(), relative)
+                self.assertEqual(files[relative]["mode"], f"{mode:04o}")
+                self.assertEqual(files[relative]["sha256"], package.sha256(source))
+        self.assertTrue(os.access(Path(result["bundle"]) / "tools/recordbox-linux-audio-check.sh", os.X_OK))
+        # macOS and Windows archives leave them out.
+        for platform, architecture in (("macos", "arm64"), ("windows", "x86_64")):
+            self.output = self.root / f"output-{platform}"
+            inspect = (lambda *_: package.BinaryInfo("x86_64", {"kernel32.dll": None})) if platform == "windows" else None
+            paths = {entry["path"] for entry in self.build(platform, architecture, inspect)["manifest"]["files"]}
+            self.assertFalse(any("audio-check" in path or "LOW-LATENCY" in path for path in paths), platform)
+        # A Linux archive without them is refused.
+        for missing in (script, guide):
+            with self.subTest(missing=missing.name):
+                kept = missing.read_bytes(); missing.unlink()
+                self.output = self.root / f"output-without-{missing.name}"
+                with self.assertRaisesRegex(package.PackageError, "The Linux archive needs"):
+                    self.build(platform="linux", architecture="x86_64")
+                missing.write_bytes(kept)
 
     def add_db_helper_sources(self):
         (self.source / "docs").mkdir(exist_ok=True)
@@ -466,7 +509,8 @@ build_archive.main()
         with patch.object(package.sys, "platform", "win32"):
             for target, executables in (
                 ("linux", ("recordbox", "bin/recordbox", "extras/prolink/prolink",
-                           "extras/rekordbox-db-helper/rekordbox-db-helper")),
+                           "extras/rekordbox-db-helper/rekordbox-db-helper",
+                           "tools/recordbox-linux-audio-check.sh")),
                 ("macos", ("Contents/MacOS/recordbox", "Contents/Resources/extras/prolink/prolink",
                            "Contents/Resources/extras/rekordbox-db-helper/rekordbox-db-helper",
                            "Contents/Resources/extras/rekordbox-db-helper/schedule-macos.sh")),
@@ -474,7 +518,8 @@ build_archive.main()
                 bundle = self.root / target
                 bundle.mkdir()
                 for name in (*executables, "docs/recordbox", "docs/prolink", "runtime-manifest.json",
-                             "docs/rekordbox-db-helper", "docs/schedule-macos.sh"):
+                             "docs/rekordbox-db-helper", "docs/schedule-macos.sh",
+                             "docs/recordbox-linux-audio-check.sh", "LINUX-LOW-LATENCY.md"):
                     path = bundle / name
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(b"fixture")
@@ -593,7 +638,7 @@ build_archive.main()
             self.build()
 
     def test_archive_carries_project_and_third_party_licence_guide(self):
-        docs = self.source / "docs"; docs.mkdir()
+        docs = self.source / "docs"; docs.mkdir(exist_ok=True)
         guide = docs / "LICENSING-AND-CREDITS.md"
         guide.write_text("Licence scope and credits fixture\n", encoding="utf-8")
         result = self.build()
@@ -619,7 +664,7 @@ build_archive.main()
         self.assertIn(b'"$bundle_dir/bin/recordbox" "$@"', (Path(result["bundle"]) / "recordbox").read_bytes())
 
     def test_linux_vulkan_preview_has_distinct_name_shader_and_guide(self):
-        (self.source / "docs").mkdir()
+        (self.source / "docs").mkdir(exist_ok=True)
         guide = self.source / "docs/VULKAN.md"
         guide.write_text("Vulkan preview fixture\n")
         shader = self.source / "app/src/stems/vulkan/linear.wgsl"

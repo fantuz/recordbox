@@ -134,10 +134,7 @@ impl App {
     /// A few controls optimistically change the visible row before saving.
     /// Restore its persisted fields without creating an Undo entry or losing
     /// transient state that only exists on the display thread.
-    pub(super) fn reject_track_save_during_import(&mut self, id: i64) -> bool {
-        if !self.track_edit_blocked() {
-            return false;
-        }
+    pub(super) fn restore_unsaved_track(&mut self, id: i64) {
         match self.db.track_checked(id) {
             Ok(Some(mut saved)) => {
                 if let Some(row) = self.track_mut(id) {
@@ -152,7 +149,6 @@ impl App {
             Err(e) => self.toast_err(format!("Could not reload the saved track. {e}")),
         }
         self.list_dirty = true;
-        true
     }
 
     /// Source files are only copied. All writes target the already-open private library.

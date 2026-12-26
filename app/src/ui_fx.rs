@@ -389,6 +389,7 @@ pub struct FxExtra {
     /// The pending `panic_reset` came from automatic recovery, not the Reset button.
     auto_rebuild: bool,
     rack_sync: RackSyncCache,
+    transport: [FxTransport; 4],
     /// CFX multi mode: an effect and an on/off per channel (decks 1 to 4, master, sampler).
     pub cfx_multi: bool,
     pub cfx_bypassed: bool,
@@ -406,7 +407,7 @@ pub struct FxExtra {
 
 impl Default for FxExtra {
     fn default() -> Self {
-        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], independent_delay: Default::default(), limited_fx_capacity: None, panic_reset: None, auto_recovery: Default::default(), auto_rebuild: false, rack_sync: RackSyncCache::default(), cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_focus: crate::cfx::DEFAULT_LIST[0], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
+        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], independent_delay: Default::default(), limited_fx_capacity: None, panic_reset: None, auto_recovery: Default::default(), auto_rebuild: false, rack_sync: RackSyncCache::default(), transport: Default::default(), cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_focus: crate::cfx::DEFAULT_LIST[0], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
     }
 }
 
@@ -578,11 +579,23 @@ pub fn restore(app: &mut App, s: &FxSaved) {
 /// The Sound Color FX of a channel (0..3 = decks 1 to 4, 4 = master, 5 = sampler): effect,
 /// COLOR, PARAM. Single mode: one effect for every channel; multi mode: the channel's own,
 /// out of the path while its button is off.
+// "Apply RELEASE FX on CFX": a held RELEASE FX switches the channel's CFX off too.
+fn colour_held_off(app: &App, ch: usize) -> bool {
+    app.px.fxx.cfx_bypassed || (app.prefs.fx.effect.release_on_cfx && app.px.fx.iter().any(|f| f.params.release.is_some() && f.params.assign[ch.min(5)]))
+}
+
+/// A hardware COLOR knob on channel `ch` reaches its filter: `routed_color` gives the knob's
+/// own position when this holds, else the centre. The controller worker applies a deck's
+/// COLOR knob with it before the interface mirrors the knob (#117).
+pub(crate) fn colour_passes(app: &App, ch: usize) -> bool {
+    let x = &app.px.fxx;
+    app.performance() && !colour_held_off(app, ch) && (!x.cfx_multi || x.cfx_multi_on[ch.min(5)])
+}
+
 pub fn cfx_for(app: &App, ch: usize) -> (u8, f32, f32) {
     let x = &app.px.fxx;
     let mut color = if ch == fx::SAMPLER { app.px.sampler.cfx_color } else { app.px.cfx_color[ch.min(4)] };
-    // "Apply RELEASE FX on CFX": a held RELEASE FX switches the channel's CFX off too.
-    if x.cfx_bypassed || (app.prefs.fx.effect.release_on_cfx && app.px.fx.iter().any(|f| f.params.release.is_some() && f.params.assign[ch.min(5)])) {
+    if colour_held_off(app, ch) {
         color = 0.5;
     }
     if x.cfx_multi {
@@ -751,9 +764,68 @@ impl RackSyncCache {
     }
 }
 
+// Keep a coherent reading through contention only for this exact decode.
+// Weak identity prevents address reuse without retaining the track samples.
+#[derive(Default)]
+struct FxTransport {
+    audio: std::sync::Weak<crate::audio::Decoded>,
+    last: Option<(f64, f64, bool)>,
+}
+
+impl FxTransport {
+    fn update(&mut self, audio: Option<&std::sync::Arc<crate::audio::Decoded>>, sample: Option<(f64, f64, bool)>) -> (f64, f64, bool) {
+        let neutral = (0.0, 1.0, false);
+        let Some(audio) = audio else {
+            *self = Self::default();
+            return neutral;
+        };
+        if self.audio.as_ptr() != std::sync::Arc::as_ptr(audio) {
+            self.audio = std::sync::Arc::downgrade(audio);
+            self.last = None;
+        }
+        self.last = sample.or(self.last);
+        self.last.unwrap_or(neutral)
+    }
+}
+
+// Shared by the independent delay preview and the live rack. The preview
+// also runs when the rack is idle, so take a reading only when requested.
+fn fx_reading(app: &mut App, n: u8) -> (Option<f32>, bool) {
+    let i = n as usize;
+    let audio = app.deck_of(n).audio.clone();
+    let sample = audio.as_ref().and_then(|a| crate::audio::DECK_FEEDBACK[i].fx_transport(&app.player.decks[i], a));
+    let (seconds, speed, playing) = app.px.fxx.transport[i].update(audio.as_ref(), sample);
+    let deck = app.deck_of(n);
+    let bpm = deck.track.map(|id| {
+        let base = if deck.beats.is_empty() {
+            app.track(id).map_or(0.0, |track| track.bpm)
+        } else {
+            crate::player_ext::bpm_at(&deck.beats, seconds)
+        };
+        (base * speed) as f32
+    });
+    (bpm, playing)
+}
+
 #[cfg(test)]
 mod rack_sync_tests {
     use super::*;
+
+    #[test]
+    fn a_missing_fx_sample_only_keeps_the_current_decode_running() {
+        let decoded = || std::sync::Arc::new(crate::audio::Decoded {
+            sr: 48_000, samples: Vec::new(), raw_frames: 0, damaged: 0, truncated: false,
+        });
+        let mut cache = FxTransport::default();
+        let first = decoded();
+        let reading = (10.0, 1.125, true);
+        assert_eq!(cache.update(Some(&first), Some(reading)), reading);
+        assert_eq!(cache.update(Some(&first), None), reading);
+        assert_eq!(std::sync::Arc::strong_count(&first), 1);
+        drop(first);
+        assert_eq!(cache.update(Some(&decoded()), None), (0.0, 1.0, false));
+        assert_eq!(cache.update(None, None), (0.0, 1.0, false));
+    }
 
     fn mixer(units: [UnitParams; 2], bpm: f32, rate: u32) -> Option<RackUiState> {
         RackUiState::mixer(rate, 2, bpm, units, [(0, 0.75, 0.5); 2], false, false, false, false)
@@ -978,9 +1050,12 @@ pub fn sync(app: &mut App) {
         app.px.fxx.independent_delay.enabled = false;
     }
     let preview_delay = app.px.fxx.independent_delay;
+    let mut readings = [None; 4];
     let preview_bpm = if preview_delay.enabled && preview_delay.timing != crate::live_delay::Timing::Fixed {
         let master = app.px.master.min(app.deck_count().saturating_sub(1));
-        app.with_deck(master, |a| a.deck.track.as_ref().map(|_| a.effective_bpm() as f32))
+        let reading = fx_reading(app, master);
+        readings[master as usize] = Some(reading);
+        reading.0
     } else {
         None
     };
@@ -1056,9 +1131,13 @@ pub fn sync(app: &mut App) {
     let mut bpm = [120.0f32; fx::CHANNELS];
     let mut quantize = [false; fx::CHANNELS];
     for n in 0..app.deck_count() {
-        let b = app.with_deck(n, |a| if a.deck.track.is_some() { a.effective_bpm() } else { 0.0 });
-        if b > 0.0 {
-            bpm[n as usize] = b as f32;
+        let i = n as usize;
+        let (tempo, playing) = readings[i].unwrap_or_else(|| fx_reading(app, n));
+        if merge {
+            app.px.fxx.mfx.playing[i] = playing;
+        }
+        if let Some(b) = tempo.filter(|b| b.is_finite() && *b > 0.0) {
+            bpm[i] = b;
         }
         quantize[n as usize] = if n == app.px.active { app.prefs.quantize } else { app.px.parked_quantize[n as usize] };
     }
@@ -1066,12 +1145,6 @@ pub fn sync(app: &mut App) {
     bpm[fx::MASTER] = bpm[m];
     quantize[fx::MASTER] = quantize[m];
     bpm[fx::SAMPLER] = app.prefs.sampler.bpm.clamp(40.0, 499.0);
-    if merge {
-        // MERGE FX restarts its repeat grid on a playing deck.
-        for n in 0..app.deck_count().min(4) {
-            app.px.fxx.mfx.playing[n as usize] = app.with_deck(n, |a| a.player.state.lock().playing);
-        }
-    }
     let prepare_master_release = panel && master_release || release.is_some();
     if let Some(epoch) = panic_reset {
         app.px.fxx.rack_sync.applied(None);

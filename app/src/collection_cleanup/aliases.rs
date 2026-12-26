@@ -205,6 +205,7 @@ fn plan(
                 UNION ALL SELECT 1 FROM track_matches WHERE a=?1 OR b=?1),
              EXISTS(SELECT 1 FROM grids WHERE track_id=?1
                 UNION ALL SELECT 1 FROM waves WHERE track_id=?1
+                UNION ALL SELECT 1 FROM wave_owners WHERE track_id=?1
                 UNION ALL SELECT 1 FROM wave_previews WHERE track_id=?1
                 UNION ALL SELECT 1 FROM vocals WHERE track_id=?1
                 UNION ALL SELECT 1 FROM peaks WHERE track_id=?1
@@ -377,7 +378,7 @@ impl Review {
             "SELECT EXISTS(SELECT 1 FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f
               WHERE m.type='table' AND f.[table]='tracks' COLLATE NOCASE AND m.name NOT IN
                 ('direct_file_imports','playlist_tracks','history_entries','tag_list','track_tags',
-                 'track_matches','grids','waves','wave_previews','cues','vocals','peaks','xml_extra',
+                 'track_matches','grids','waves','wave_owners','wave_previews','cues','vocals','peaks','xml_extra',
                  'media_stamps','match_enrichment','match_enrichment_sources','native_edit_baseline',
                  'file_rating_history'))", [], |r| r.get::<_,bool>(0))?, "Unrecognized library links");
         let fields: i64 = db.conn.query_row(

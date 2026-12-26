@@ -61,13 +61,149 @@ and over-budget counts are the ending rows' counter deltas. The counters
 are sampled during updates and cannot establish exact callback timing.
 `--gap-spacing` shows whether the roughly 167 ms recurrence in #134 returns
 under steady conditions in the candidate. Use a separate presentation trace
-to measure when frames reach the screen. Identifying a redraw trigger needs
-additional event-loop instrumentation.
+to measure when frames reach the screen. The `repaint_causes` column lists the
+repaint requests before each update ([below](#find-what-asks-for-a-redraw)).
 
 With `--json`, each capture's `gap_breakdown` contains aggregate statistics
 for groups with long gaps. Unrecognized step labels appear as `other`.
 Older captures missing these timing columns still work with the ordinary
 interval report.
+
+## Find what asks for a redraw
+
+From 0.11.10 each row also has `input_events`, the number of egui input events
+delivered to that update, and `repaint_causes`, the source locations that asked
+egui for a repaint since the previous update. A label is `file:line` in the
+build that wrote the CSV: `src/...` for Recordbox, `egui-0.31.1/src/...` for egui
+itself. Requests from the detached library window start with `library:`. A site
+that asked several times shows `*n`. `follow-up` marks egui's second update after
+an immediate request, when nothing new asked. No paths, positions or keystrokes
+are recorded.
+
+Several labels can share a row. The one with the shortest delay woke the update.
+The labels don't record the delays. An update with input events can run with no
+request at all, and so can one the window system asks for, such as an expose.
+
+```sh
+python packaging/analyze_frame_stats.py capture.csv --repaint-causes
+python packaging/analyze_frame_stats.py capture.csv --repaint-causes --max-idle-fps 2
+```
+
+The report separates **idle** updates (transport stopped, no input events),
+**input** updates and **playing** updates. For each it gives the updates per
+second over the intervals ending in those updates, the most frequent labels with
+their share of updates, and the updates with neither a request nor input. It also
+lists the labels on the rows that end continuous playback gaps longer than
+`--long-gap-ms`. Labels that are not source locations are counted as `other`.
+`--max-idle-fps` exits with status 1 when idle updates per second exceed the
+limit, and with status 2 when the capture has no idle updates. `--json` adds the
+same aggregates under `repaint_causes`. Older captures without these columns
+still work without `--repaint-causes`.
+
+`egui-0.31.1/src/context.rs` after input is egui's own request for one more
+update after any input event. A label in `src/app.rs` near `repaint_playback` is
+the playback schedule, which asks once per frame at the redraw cap.
+
+The `idle_window_stays_under_the_repaint_limit` test checks the idle rate without
+a window. It loads four synthetic tracks on four stopped decks with the library
+at 1512×921 in Performance mode. It follows egui's repaint requests like eframe
+for six seconds without input. On a 2-core Linux VM no update ran in those six
+seconds. The test fails above 2 updates per second, which leaves room for late
+background work and catches a timer of 4 Hz or faster. A status message then
+checks that the schedule and the labels see real requests. Set
+`RECORDBOX_FRAME_UPLOADS_REPORT` to a folder to keep `idle-repaints.json` with
+the rate and the top labels:
+
+```sh
+RECORDBOX_FRAME_UPLOADS_REPORT=reports cargo test --locked --manifest-path app/Cargo.toml --bin recordbox frame_upload_tests -- --test-threads=1
+```
+
+The test doesn't cover window-system redraws, the display rate or a real GPU.
+
+## Check idle redraws and #134 in Windows Sandbox
+
+Run this on TIM-N683, or on LENOVO-MAX if Windows Sandbox is unavailable there.
+Windows Sandbox needs Windows 10/11 Pro or Enterprise with the optional feature
+**Windows Sandbox** enabled. Each start is a clean Windows without your library.
+
+1. Download the **Windows x86-64 ZIP** artifact for the release candidate from the
+   CI run of the commit under test (the standard build, not CUDA 12). On the host,
+   create `C:\rb-sandbox`, extract the ZIP into `C:\rb-sandbox\app` and create
+   `C:\rb-sandbox\out`.
+2. Save this as `C:\rb-sandbox\recordbox.wsb` and open it:
+
+   ```xml
+   <Configuration>
+     <VGpu>Enable</VGpu>
+     <Networking>Disable</Networking>
+     <AudioInput>Disable</AudioInput>
+     <MappedFolders>
+       <MappedFolder>
+         <HostFolder>C:\rb-sandbox</HostFolder>
+         <SandboxFolder>C:\rb</SandboxFolder>
+         <ReadOnly>false</ReadOnly>
+       </MappedFolder>
+     </MappedFolders>
+   </Configuration>
+   ```
+
+3. In the sandbox, open PowerShell. Record the **idle** capture first: start
+   Recordbox with a new CSV path, wait for the demo tracks, load one onto a
+   deck, then leave the pointer outside the window and don't touch anything
+   for 60 seconds. Press **Ctrl+Alt+Shift+F12** and wait for **Frame stats saved**.
+
+   ```powershell
+   cd C:\rb\app
+   $env:PREPDECK_DATA = 'C:\rb\out\data'
+   $env:RECORDBOX_FRAME_STATS = 'C:\rb\out\idle-d3d12.csv'
+   .\recordbox.exe --renderer d3d12
+   ```
+
+4. Restart with a new path (`play-30fps-d3d12.csv`) and record the #134 workload:
+   play the demo track, keep the pointer still for 10 s, sweep it over the
+   waveform and library for 10 s, then keep it still for 10 s. Repeat at
+   **Display rate** (`play-display-d3d12.csv`). In **Performance** mode, repeat both.
+5. For each playing capture, take one more with mesh joining switched the other
+   way. Direct3D 12 leaves it off by default: set `$env:RECORDBOX_MESH_BATCHING = '1'`
+   (names ending `-joined`). OpenGL joins by default: set it to `'0'` (names ending
+   `-nobatch`). Remove the variable afterward. The log line `graphics: mesh joining`
+   confirms the setting.
+6. If OpenGL starts in the sandbox, repeat steps 3–5 with `--renderer opengl`,
+   with `opengl` in place of `d3d12` in the file names.
+   The `renderer:` lines in `C:\rb\out\data\logs\recordbox.log` name the
+   adapter. It is often the sandbox's virtual GPU or Microsoft Basic Render
+   Driver, not the host's GPU. The log stays in the mapped folder after the
+   sandbox closes.
+
+On the host, from a Recordbox checkout:
+
+```sh
+python packaging/analyze_frame_stats.py C:\rb-sandbox\out\idle-d3d12.csv --repaint-causes --max-idle-fps 2
+python packaging/analyze_frame_stats.py C:\rb-sandbox\out\play-display-d3d12.csv --repaint-causes --gap-spacing --gap-breakdown
+python packaging/analyze_frame_stats.py C:\rb-sandbox\out\play-display-d3d12-joined.csv --baseline C:\rb-sandbox\out\play-display-d3d12.csv --gap-spacing
+python packaging/analyze_frame_stats.py C:\rb-sandbox\out\play-display-opengl.csv --baseline C:\rb-sandbox\out\play-display-opengl-nobatch.csv --gap-spacing
+```
+
+How to read the result:
+
+- **Idle:** the idle line gives updates per second and the labels behind them.
+  The limit of 2 matches the CI test. Above it, the top label is the site to
+  change. Many idle updates without a request or input point to the window
+  system rather than to Recordbox.
+- **#134:** `--gap-spacing` shows whether gaps above 40 ms still recur about
+  every 167 ms. Compare the labels before those gaps with the playing labels. If
+  they show only the playback schedule, nothing else asked for that update, so
+  look after the request: waiting, presenting or the driver. If another label appears
+  before most gaps, that site joins the schedule at the gap, for example a timer
+  or a controller wake-up. Check that label in the source of the tested commit. A
+  recurrence near 167 ms that disappears with mesh joining on, or appears only
+  with it off, points to the per-mesh draws and uploads (#97). With Direct3D 12 a
+  difference would come from draw calls alone. Joining on costs one extra
+  tessellation per frame after the update, so compare `prev_cpu_ms` as well.
+- Report the renderer line, refresh rate, redraw setting, Performance mode,
+  pointer polling rate if known, and the summary lines. Keep raw CSVs private.
+  The Sandbox adapter is not the host GPU, so treat a missing recurrence there as
+  that adapter's result.
 
 ## Measure display intervals independently
 
@@ -120,15 +256,23 @@ playing, or compare two builds with the same batch started at the same point.
 python packaging/analyze_frame_stats.py candidate.csv --baseline baseline.csv --analysis-saves
 ```
 
-An analysis save is reported in the update that attempted it. Its potential
-effect on pacing appears in the **following** interval, not the one before it.
-The report groups those following intervals by playback mode, redraw cap and
-pointer activity, then separates updates with and without an attempt. It
-excludes dropped-row gaps and changes in the measured conditions. An attempt
-does not mean a successful commit; the longest reported save and commit times
-are shown separately. Treat small groups as observations, not evidence of a
-regression. Use the lock and audio counters and separate traces to investigate
-why a particular update ran late.
+Queued full-track saves report the worker's save and commit duration in the
+update that receives its reply. Those durations can overlap earlier frames.
+The frame analyzer groups the **following** intervals by playback mode,
+redraw cap and pointer activity and separates updates with and without
+attempts. It excludes dropped rows and changes in the measured conditions.
+Check the UI step, lock and audio timeout counters independently. A long
+worker commit alone does not establish a display delay.
+
+For a repeatable software check, the
+`hundred_track_queued_saves_match_direct_results_and_report_ui_time` test
+compares two sets of 100 synthetic saves. Set
+`RECORDBOX_LIBRARY_REPORT_DIR` to write `analysis-writer.json` with p95
+and longest direct calls and UI polls. Direct calls include preview creation.
+Polls include both submission and acknowledgement samples. These measure
+individual calls. For end-to-end pacing, collect separate traces on each
+storage type with playback, scrolling and the same 100-track batch on both
+builds.
 
 `--analysis-saves --json` adds aggregate statistics under each capture's
 `analysis_saves` key. Older CSVs that lack the analysis columns can still use

@@ -192,7 +192,7 @@ pub fn mytag_panel(app: &mut App, ui: &mut Ui, r: Rect) {
                 }
                 let bx = Rect::from_min_size(pos2(rr.min.x + 8.0, rr.center().y - 6.0), vec2(12.0, 12.0));
                 pt.rect_filled(bx, 0.0, gy(0x282828));
-                pt.rect_stroke(bx, 0.0, Stroke::new(0.5, gy(0x181818)), egui::StrokeKind::Inside);
+                pt.rect_stroke(bx, 0.0, Stroke::new(0.5_f32, gy(0x181818)), egui::StrokeKind::Inside);
                 if on {
                     crate::icons_src::tick(pt, bx.center(), 12.0, WHITE.c());
                 } else if partial {
@@ -415,7 +415,7 @@ pub fn related_window(app: &mut App, ui: &mut Ui, r: Rect, which: usize) {
         let br = Rect::from_min_size(pos2(l + x, t + 32.0), vec2(w, 16.0));
         let resp = ui.interact(br, ui.id().with(("relwin_src", which, k)), Sense::click());
         let on = src_now == k;
-        p.rect_stroke(br, 2.0, Stroke::new(1.0, if on { BLUE.c() } else { crate::ui_feel::hl(&resp, OFF.c(), gy(0x8C8C8C)) }), egui::StrokeKind::Inside);
+        p.rect_stroke(br, 2.0, Stroke::new(1.0_f32, if on { BLUE.c() } else { crate::ui_feel::hl(&resp, OFF.c(), gy(0x8C8C8C)) }), egui::StrokeKind::Inside);
         p.text(br.center() + vec2(0.0, 0.5), Align2::CENTER_CENTER, label, rb_bold(if k >= 2 { 9.75 } else { 9.0 }), if k >= 2 { BLUE.c() } else { WHITE.c() });
         let resp = if tips { resp.on_hover_text(tip) } else { resp };
         if resp.clicked() {
@@ -640,7 +640,7 @@ pub fn node_row_extras(app: &mut App, ui: &mut Ui, n: &PlaylistNode, rr: Rect, s
             let _sel_dark = crate::theme::dark_scope(sel);
             let col = if busy { BLUE } else if resp.hovered() { WHITE } else { DIM };
             ui.painter().rect_filled(br, 0.0, if sel { ROW_SEL } else { BG2 });
-            ui.painter().rect_stroke(br, 0.0, Stroke::new(1.0, col), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(br, 0.0, Stroke::new(1.0_f32, col), egui::StrokeKind::Inside);
             ui.painter().text(br.center(), Align2::CENTER_CENTER, "Start", rb(9.5), col.c());
             let resp = if tips {
                 resp.on_hover_text("Analyzes CUE points of tracks registered to this playlist and generates personal CUE Tendency Information.\nThe more track CUE point tendencies are collected, the more you will be capable of achieving CUE points similar to your CUE points.\nTo add/remove tracks in a playlist, click the button again and update the personal CUE Tendency Information.\nYour personal CUE Tendency information can be reset by pressing the button when there are no tracks registered to the playlist.")
@@ -1071,7 +1071,7 @@ pub fn sub_browser(app: &mut App, ui: &mut Ui, r: Rect, drop: &mut Vec<(Rect, i6
         let bg = if on {
             p.rect_filled(Rect::from_min_max(pos2(r.min.x, rr.min.y), pos2(r.min.x + 2.0, rr.max.y)), 0.0, ROW_SEL);
             p.rect_filled(rr, 1.5, ROW_SEL);
-            p.rect_stroke(rr, 1.5, Stroke::new(1.0, WHITE), egui::StrokeKind::Inside);
+            p.rect_stroke(rr, 1.5, Stroke::new(1.0_f32, WHITE), egui::StrokeKind::Inside);
             ROW_SEL.c()
         } else {
             src::tile(&p, rr, false, resp.hovered(), mode.is_some(), BG2.c())

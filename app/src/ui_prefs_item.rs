@@ -483,7 +483,7 @@ pub fn paint_knob(p: &egui::Painter, r: Rect, t: f32, enabled: bool) {
     if t > 0.0 {
         p.add(egui::Shape::line(arc(a0, av), egui::Stroke::new(wd, fade(PBLUE))));
     }
-    p.line_segment([pt(av, rad - wd / 2.0 - 2.0), pt(av, rad + wd / 2.0 + 2.5)], egui::Stroke::new(1.5, fade(WHITE.c())));
+    p.line_segment([pt(av, rad - wd / 2.0 - 2.0), pt(av, rad + wd / 2.0 + 2.5)], egui::Stroke::new(1.5_f32, fade(WHITE.c())));
     let _ = GREY;
 }
 

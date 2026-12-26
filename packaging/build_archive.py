@@ -389,8 +389,15 @@ POSIX_EXECUTABLES = {
               "Contents/Resources/extras/rekordbox-db-helper/rekordbox-db-helper",
               "Contents/Resources/extras/rekordbox-db-helper/schedule-macos.sh"},
     "linux": {"recordbox", "bin/recordbox", "extras/prolink/prolink",
-              "extras/rekordbox-db-helper/rekordbox-db-helper"},
+              "extras/rekordbox-db-helper/rekordbox-db-helper",
+              "tools/recordbox-linux-audio-check.sh"},
 }
+# Every Linux archive carries the read-only audio check and the guide it points to
+# (docs/LINUX-LOW-LATENCY.md): archive path -> (source path, mode, name in errors).
+LINUX_AUDIO_CHECK = "packaging/linux/recordbox-linux-audio-check.sh"
+LINUX_LATENCY_GUIDE = "docs/LINUX-LOW-LATENCY.md"
+LINUX_TOOLS = {"tools/recordbox-linux-audio-check.sh": (LINUX_AUDIO_CHECK, 0o755, "Linux audio check"),
+               "LINUX-LOW-LATENCY.md": (LINUX_LATENCY_GUIDE, 0o644, "Linux low-latency guide")}
 
 
 def distribution_mode(path: Path, platform: str, bundle: Path | None = None) -> int:
@@ -645,6 +652,11 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
         if platform == "linux":
             write_file(bundle / "recordbox", linux_launcher(cuda12 and consolidated(version)), 0o755)
             (bundle / "lib").mkdir()
+            for packaged, (original, mode, _) in LINUX_TOOLS.items():
+                path = source_root / original
+                if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+                    raise PackageError(f"The Linux archive needs {original}")
+                write_file(bundle / packaged, path.read_bytes(), mode)
         if prolink_companion is not None:
             companion = resources / "extras/prolink"
             copy_prolink_companion(prolink_companion, companion, wired_windows=platform == "windows")

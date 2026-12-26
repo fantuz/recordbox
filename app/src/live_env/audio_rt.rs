@@ -98,15 +98,17 @@ pub(crate) fn alsa_pcm_type(name: &str) -> Option<u32> {
 /// ALSA PCM opens made to read a type, so tests can see each output inspected once.
 static PCM_PROBES: AtomicU64 = AtomicU64::new(0);
 
+/// Each output's PCM type by name, as inspected for the session (None: not inspectable).
+static PCM_TYPES: std::sync::LazyLock<
+    parking_lot::Mutex<std::collections::HashMap<String, Option<u32>>>,
+> = std::sync::LazyLock::new(Default::default);
+
 /// The PCM type of an output, inspected once per name for the session. The lock also keeps
 /// Recordbox's own probes from overlapping, as some ALSA plugins are not reentrant. CPAL's
 /// opens take CPAL's private lock, which Recordbox cannot share; the one-time probe runs just
 /// before the stream is built, on the thread that builds it.
 fn cached_pcm_type(name: &str) -> Option<u32> {
-    static TYPES: std::sync::LazyLock<
-        parking_lot::Mutex<std::collections::HashMap<String, Option<u32>>>,
-    > = std::sync::LazyLock::new(Default::default);
-    let mut types = TYPES.lock();
+    let mut types = PCM_TYPES.lock();
     if let Some(&kind) = types.get(name) {
         return kind;
     }
@@ -114,6 +116,15 @@ fn cached_pcm_type(name: &str) -> Option<u32> {
     let kind = alsa_pcm_type(name);
     types.insert(name.to_owned(), kind);
     kind
+}
+
+/// Whether the output `name` is an ioplug (PipeWire, PulseAudio and other sound servers), as
+/// inspected when it opened as the performance output. Never opens the PCM and never waits for
+/// a probe: None until an open inspected it, while a probe runs, or when it could not be
+/// inspected. Preferences → Audio reads it for the buffer hint (#296); scheduling is unchanged.
+pub(crate) fn inspected_ioplug(name: &str) -> Option<bool> {
+    let kind = (*PCM_TYPES.try_lock()?.get(name)?)?;
+    Some(kind == pcm_type::IOPLUG)
 }
 
 /// Whether the output's callback may ask for realtime, or why not.
@@ -965,6 +976,22 @@ mod tests {
         )
         .is_none());
         assert_eq!(RT_TID.swap(0, Ordering::AcqRel), 777_003);
+    }
+
+    #[test]
+    fn the_buffer_hint_reads_inspected_types_without_probing() {
+        assert_eq!(inspected_ioplug("{never-opened-output}"), None);
+        assert!(!PCM_TYPES.lock().contains_key("{never-opened-output}"), "reading never probes");
+        PCM_TYPES.lock().insert("{ioplug-test-output}".into(), Some(pcm_type::IOPLUG));
+        PCM_TYPES.lock().insert("{hw-test-output}".into(), Some(pcm_type::HW));
+        PCM_TYPES.lock().insert("{uninspectable-test-output}".into(), None);
+        assert_eq!(inspected_ioplug("{ioplug-test-output}"), Some(true));
+        assert_eq!(inspected_ioplug("{hw-test-output}"), Some(false));
+        assert_eq!(inspected_ioplug("{uninspectable-test-output}"), None);
+        // A probe holding the lock is never waited for.
+        let held = PCM_TYPES.lock();
+        assert_eq!(inspected_ioplug("{ioplug-test-output}"), None);
+        drop(held);
     }
 
     #[test]

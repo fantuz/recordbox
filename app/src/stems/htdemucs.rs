@@ -1016,6 +1016,11 @@ fn run_parts(
             });
         }
     }
+    if device.is_cpu() {
+        // Candle's barrier workers start at normal priority on Windows and raise themselves
+        // on macOS. Lower them before this process's first CPU separation (#297).
+        crate::jobs::lower_candle_workers_once();
+    }
     let segment = TRAINING_FRAMES;
     let (offsets, weight) = plan(len, opts.overlap);
     let planes: usize = parts.iter().map(|(_, source)| if source.is_some() { 2 } else { 8 }).sum();
@@ -1132,10 +1137,13 @@ fn separate_accelerated(audio: &[f32], len: usize, opts: &Options, buffered_segm
     let mut out = vec![0f32; n_src * 2 * len];
     let (stft, envelope, weight, offsets) = (&stft, &envelope, &weight, &offsets);
 
+    // Helpers work for whoever started this separation: a deck, or background key detection.
+    let origin = crate::jobs::compute_origin();
     let result = std::thread::scope(|scope| -> anyhow::Result<()> {
         let (tx_in, rx_in) = std::sync::mpsc::sync_channel::<Prepared>(buffered_segments);
         let (tx_out, rx_out) = std::sync::mpsc::sync_channel::<Raw>(buffered_segments);
         scope.spawn(move || {
+            crate::jobs::enter_compute(origin);
             for &offset in offsets {
                 let input = segment_at(audio, len, offset);
                 let mut spec = vec![0f32; 4 * plane];
@@ -1143,6 +1151,7 @@ fn separate_accelerated(audio: &[f32], len: usize, opts: &Options, buffered_segm
                     for (ch, planes) in spec.chunks_mut(2 * plane).enumerate() {
                         let x = &input[ch * segment..(ch + 1) * segment];
                         s.spawn(move || {
+                            crate::jobs::enter_compute(origin);
                             let (re, im) = planes.split_at_mut(plane);
                             stft.forward(x, re, im);
                         });
@@ -1161,6 +1170,7 @@ fn separate_accelerated(audio: &[f32], len: usize, opts: &Options, buffered_segm
         });
         let out = &mut out;
         let post = scope.spawn(move || {
+            crate::jobs::enter_compute(origin);
             for (index, raw) in rx_out.into_iter().enumerate() {
                 let chunk_len = (len - raw.offset).min(segment);
                 let crop = (segment - chunk_len) / 2;
@@ -1168,6 +1178,7 @@ fn separate_accelerated(audio: &[f32], len: usize, opts: &Options, buffered_segm
                 std::thread::scope(|s| {
                     for (n, dst) in out.chunks_mut(len).enumerate() {
                         s.spawn(move || {
+                            crate::jobs::enter_compute(origin);
                             let (re, im) = raw.spec[n * 2 * plane..(n + 1) * 2 * plane].split_at(plane);
                             let mut wave = vec![0f32; segment];
                             stft.inverse(re, im, frames, raw.stats[0].1, raw.stats[0].0, envelope, &mut wave);

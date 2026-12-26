@@ -12,6 +12,8 @@ const POLL: Duration = Duration::from_millis(100);
 pub(crate) fn active_library_write(app: &App) -> Option<&'static str> {
     if crate::collection_cleanup::ui::applying(app) {
         Some("Applying collection cleanup")
+    } else if app.analysis_saving() {
+        Some("Saving analysis")
     } else if app.has_pending_library_edits() {
         Some("Waiting to save library edits")
     } else if let Some(job) = &app.rb_job {

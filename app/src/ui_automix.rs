@@ -70,11 +70,11 @@ fn tile_icon(p: &Painter, r: Rect, c: Color32) {
 fn play_icon(p: &Painter, r: Rect, on: bool) {
     let c = r.center();
     let (ring, glyph) = if on { (BEAT_BLUE.c(), BEAT_BLUE.c()) } else { (gy(0x4B4B4B), gy(0x969696)) };
-    p.circle_stroke(c, 10.5, Stroke::new(1.0, ring));
+    p.circle_stroke(c, 10.5, Stroke::new(1.0_f32, ring));
     let o = r.min;
     // The two loops and the arrow head (skin coordinates, 22 x 22).
     for cx in [7.25f32, 11.9] {
-        p.circle_stroke(o + vec2(cx, 11.0), 2.3, Stroke::new(1.8, glyph));
+        p.circle_stroke(o + vec2(cx, 11.0), 2.3, Stroke::new(1.8_f32, glyph));
     }
     p.add(Shape::convex_polygon(vec![o + vec2(12.56, 5.01), o + vec2(18.99, 11.0), o + vec2(12.56, 16.99)], glyph, Stroke::NONE));
 }
@@ -90,7 +90,7 @@ fn clear_icon(p: &Painter, r: Rect, c: Color32, bg: Color32) {
     p.circle_filled(o + vec2(12.0, 5.0), 5.6, bg);
     p.circle_filled(o + vec2(12.0, 5.0), 5.0, c);
     for (a, b) in [((9.5, 2.5), (14.5, 7.5)), ((14.5, 2.5), (9.5, 7.5))] {
-        p.line_segment([o + vec2(a.0, a.1), o + vec2(b.0, b.1)], Stroke::new(1.4, bg));
+        p.line_segment([o + vec2(a.0, a.1), o + vec2(b.0, b.1)], Stroke::new(1.4_f32, bg));
     }
 }
 
@@ -115,10 +115,10 @@ pub fn strip_tile(app: &mut App, ui: &mut Ui, r: Rect, y0: f32) {
     let resp = ui.interact(rr, ui.id().with("ricon_automix"), Sense::click());
     if on {
         ui.painter().rect_filled(rr.expand(1.0), 0.0, TILE_ON);
-        ui.painter().rect_stroke(rr, 1.5, Stroke::new(1.0, WHITE), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(rr, 1.5, Stroke::new(1.0_f32, WHITE), egui::StrokeKind::Inside);
     } else {
         ui.painter().rect_filled(rr, 1.5, gy(0x212121));
-        ui.painter().rect_stroke(rr, 1.5, Stroke::new(1.0, crate::ui_feel::hl(&resp, gy(0x565656), gy(0x8C8C8C))), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(rr, 1.5, Stroke::new(1.0_f32, crate::ui_feel::hl(&resp, gy(0x565656), gy(0x8C8C8C))), egui::StrokeKind::Inside);
     }
     tile_icon(ui.painter(), rr, WHITE.c());
     let resp = if app.prefs.tooltips { resp.on_hover_text(TIP_TILE) } else { resp };
@@ -220,7 +220,7 @@ pub fn pane(app: &mut App, ui: &mut Ui, list: Rect) -> Rect {
     let released = ui.input(|i| i.pointer.any_released());
     let over = ptr.is_some_and(|pp| r.contains(pp));
     if (app.drag.is_some() || dragged_node.is_some() || app.node_drag.is_some()) && crate::ui_feel::drop_glow(ui, ui.id().with("automix_drop"), r, over, 2.0) {
-        ui.painter().rect_stroke(r, 2.0, Stroke::new(1.5, BLUE), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(r, 2.0, Stroke::new(1.5_f32, BLUE), egui::StrokeKind::Inside);
     }
     if released && over {
         if let Some(ids) = app.drag.clone() {
@@ -245,7 +245,7 @@ pub fn pane(app: &mut App, ui: &mut Ui, list: Rect) -> Rect {
         } else {
             bui.painter().text(pos2(x + 5.0, hr.center().y), Align2::LEFT_CENTER, *c, FontId::proportional(11.0), WHITE.c());
         }
-        bui.painter().line_segment([pos2(x + w - 0.5, hr.min.y + 1.0), pos2(x + w - 0.5, hr.max.y - 1.0)], Stroke::new(1.0, BG));
+        bui.painter().line_segment([pos2(x + w - 0.5, hr.min.y + 1.0), pos2(x + w - 0.5, hr.max.y - 1.0)], Stroke::new(1.0_f32, BG));
         x += w;
     }
     if n == 0 {
@@ -482,7 +482,7 @@ fn settings_dialog(app: &mut App, ctx: &egui::Context) {
         .title_bar(false)
         .resizable(true).scroll([true, true])
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .frame(egui::Frame::window(&ctx.style()).fill(BG2.c()).stroke(Stroke::new(1.0, gy(0x3A3A3A))).inner_margin(0.0).corner_radius(4.0))
+        .frame(egui::Frame::window(&ctx.style()).fill(BG2.c()).stroke(Stroke::new(1.0_f32, gy(0x3A3A3A))).inner_margin(0.0).corner_radius(4.0))
         .show(ctx, |ui| {
             kit::apply_style(ui);
             let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
@@ -567,9 +567,9 @@ pub fn wave_overlay(app: &App, ui: &Ui, deck: usize) {
         p.rect_filled(Rect::from_min_max(pos2(xa, r.min.y), pos2(xb, r.max.y)), 0.0, BLUE.gamma_multiply(0.18));
         // The level through the range: up for the deck coming in, down for the one going out.
         let (ya, yb) = if rising { (r.max.y - 2.0, r.min.y + 2.0) } else { (r.min.y + 2.0, r.max.y - 2.0) };
-        p.line_segment([pos2(xa, ya), pos2(xb, yb)], Stroke::new(1.0, BLUE));
+        p.line_segment([pos2(xa, ya), pos2(xb, yb)], Stroke::new(1.0_f32, BLUE));
         for x in [xa, xb] {
-            p.line_segment([pos2(x, r.min.y), pos2(x, r.max.y)], Stroke::new(1.0, BLUE));
+            p.line_segment([pos2(x, r.min.y), pos2(x, r.max.y)], Stroke::new(1.0_f32, BLUE));
         }
     }
 }

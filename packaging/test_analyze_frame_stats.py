@@ -313,6 +313,90 @@ class FrameStatsReportTests(unittest.TestCase):
             self.assertIn("Outside update p50/p95/max 47.00/47.00/47.00 ms", text)
             self.assertNotIn("private", text)
 
+    CAUSE_ROWS = (
+        "0,,0,1,0,,0,0,0,",                                  # No interval yet
+        "0.5,500,0,1,0,,0,0,0,src/ui_perf.rs:873",
+        '1.0,500,0,1,0,,0,0,0,"follow-up;src/ui_perf.rs:873"',
+        "1.016,16,0,1,0,,0,0,0,follow-up",
+        '1.5,484,0,1,0,,0,0,0,"egui-0.31.1/src/response.rs:767*2;src/ui_perf.rs:873"',
+        "1.6,100,0,1,0,,3,0,3,egui-0.31.1/src/context.rs:2383",  # Input
+        "1.7,100,0,1,0,,0,0,0,",                             # No request and no input
+        '1.8,100,0,1,0,,0,0,0,"C:\\private\\x.rs:1;../../etc/passwd:3;src/a.rs:1*x"',
+        "2.0,200,1,1,0,30,0,0,0,src/app.rs:4939",            # Playback starts
+        "2.033,33,1,1,0,30,0,0,0,src/app.rs:4939",
+        '2.083,50,1,1,0,30,0,0,0,"library:src/ui_browser.rs:488;src/app.rs:4939"',
+        "2.116,33,1,1,1,30,0,0,0,src/app.rs:4939",            # After dropped rows
+    )
+
+    @staticmethod
+    def cause_capture(*rows):
+        header = ",".join(analyzer.COLUMNS + analyzer.CAUSE_COLUMNS)
+        return io.StringIO(header + "\n" + "\n".join(rows) + "\n")
+
+    def test_repaint_causes_count_idle_updates_and_requests_by_activity(self):
+        causes = analyzer.RepaintCauses()
+        analyzer.collect(self.cause_capture(*self.CAUSE_ROWS), repaint_causes=causes, long_gap_ms=40)
+        report = causes.report()
+        self.assertIs(report["association_not_causation"], True)
+        idle, playing, active = (next(a for a in report["activities"] if a["activity"] == kind)
+                                 for kind in ("idle", "playing", "input"))
+        self.assertEqual((idle["updates"], idle["seconds"]), (6, 1.7))
+        self.assertAlmostEqual(report["idle_updates_per_second"], 6 / 1.7)
+        self.assertEqual(idle["without_request_or_input"], 1)
+        self.assertEqual([(c["label"], c["updates"]) for c in idle["top_causes"]], [
+            ("src/ui_perf.rs:873", 3), ("follow-up", 2),
+            ("egui-0.31.1/src/response.rs:767", 1), ("other", 1),
+        ])
+        self.assertAlmostEqual(idle["top_causes"][0]["share"], 0.5)
+        self.assertEqual((active["updates"], active["without_request_or_input"]), (1, 0))
+        self.assertEqual((playing["updates"], round(playing["seconds"], 3)), (3, 0.283))
+        self.assertEqual(playing["top_causes"][0], {"label": "src/app.rs:4939", "updates": 3, "share": 1.0})
+        gaps = report["long_playback_gaps"]
+        self.assertEqual((gaps["threshold_ms"], gaps["gaps"]), (40, 1))
+        self.assertEqual([c["label"] for c in gaps["top_causes"]],
+                         ["library:src/ui_browser.rs:488", "src/app.rs:4939"])
+        text = io.StringIO()
+        analyzer.print_repaint_causes("Candidate", report, text)
+        self.assertIn("idle: 6 updates in 1.70 s (3.53 per second), 1 without a request or input", text.getvalue())
+        self.assertIn("src/ui_perf.rs:873 (3, 50.0%)", text.getvalue())
+        for private in ("private", "passwd", "*x"):
+            self.assertNotIn(private, json.dumps(report) + text.getvalue())
+
+    def test_repaint_causes_require_their_columns_and_valid_counts(self):
+        with self.assertRaisesRegex(ValueError, "missing frame-stats columns: input_events, repaint_causes"):
+            analyzer.collect(capture("0,,0,1,0,,0,0"), repaint_causes=analyzer.RepaintCauses())
+        with self.assertRaisesRegex(ValueError, "input_events"):
+            analyzer.collect(self.cause_capture("0,,0,1,0,,0,0,-1,"), repaint_causes=analyzer.RepaintCauses())
+        empty = analyzer.RepaintCauses()
+        analyzer.collect(self.cause_capture("0,,0,1,0,,0,0,0,"), repaint_causes=empty)
+        self.assertIsNone(empty.report()["idle_updates_per_second"])
+
+    def test_repaint_cause_cli_checks_the_idle_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "private capture.csv"
+            path.write_text(self.cause_capture(*self.CAUSE_ROWS).getvalue(), encoding="utf-8")
+            command = [sys.executable, analyzer.__file__, str(path), "--repaint-causes"]
+            options = {"capture_output": True, "encoding": "utf-8"}
+            passed = subprocess.run([*command, "--max-idle-fps", "4"], check=True, **options)
+            self.assertIn("Idle updates 3.53 per second, within the limit of 4", passed.stdout)
+            failed = subprocess.run([*command, "--max-idle-fps", "3"], check=False, **options)
+            self.assertEqual(failed.returncode, 1)
+            self.assertIn("3.53 idle updates per second exceed the limit of 3", failed.stderr)
+            report = json.loads(subprocess.run([*command, "--json", "--max-idle-fps", "4"],
+                                               check=True, **options).stdout)
+            self.assertEqual(report["candidate"]["repaint_causes"]["long_playback_gaps"]["gaps"], 1)
+            self.assertNotIn("private", json.dumps(report))
+            idle_free = Path(directory) / "playing.csv"
+            idle_free.write_text(self.cause_capture(*self.CAUSE_ROWS[8:]).getvalue(), encoding="utf-8")
+            unknown = subprocess.run([sys.executable, analyzer.__file__, str(idle_free), "--repaint-causes",
+                                      "--max-idle-fps", "4"], check=False, **options)
+            self.assertEqual(unknown.returncode, 2)
+            self.assertIn("no idle updates to check", unknown.stderr)
+            usage = subprocess.run([sys.executable, analyzer.__file__, str(path), "--max-idle-fps", "4"],
+                                   check=False, **options)
+            self.assertEqual(usage.returncode, 2)
+            self.assertIn("--max-idle-fps requires --repaint-causes", usage.stderr)
+
     def test_external_display_uses_adjacent_times_and_counts_only_gaps_above_threshold(self):
         report = analyzer.display_report(io.StringIO(
             "display_time_ms\n"

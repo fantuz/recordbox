@@ -136,6 +136,39 @@ For a Radeon, also run the [Radeon DirectML ZIP](DIRECTML.md) with the same `--c
 
 Separation must not disturb playback. While a deck separates, play the other deck for the whole separation and listen for clicks, dropouts or UI stalls. Note anything you hear.
 
+### CPU threads during playback
+
+Since 0.11.10 ([#297](https://github.com/fantuz/recordbox/issues/297)) CPU separation runs on threads that are bounded and below normal priority:
+
+- **Rayon's global pool** (`rb-compute-N` threads), which Candle uses for matrix products and convolutions, is built once at startup. Its size is the number of logical CPUs minus one (up to four CPUs) or minus two (more than four), never more than Candle's own default (physical cores, or performance cores on Apple silicon) and never fewer than one. Recordbox sets `RAYON_NUM_THREADS` to that size, so Candle splits each matrix product into as many pieces and sizes its element-wise worker pool to match. An existing `RAYON_NUM_THREADS` is kept as the user's choice.
+- **Priority:** below normal on Windows, plus EcoQoS (efficiency cores on hybrid CPUs); the utility QoS class on macOS; five steps nicer than the interface on Linux. The same applies to Candle's element-wise workers (`candle-bp-N`, which start at normal priority on Windows and raise themselves on macOS; they are lowered before the first CPU separation), the separation thread and the STFT threads of the accelerated paths.
+- `--stems-status` prints the result, for example `CPU separation threads: 6 of 8 logical CPUs, below normal priority (Candle default 8)`.
+
+The cost is separation time on machines with few cores: a two-CPU machine separates on one thread instead of two. Set `RAYON_NUM_THREADS` before starting recordbox to compare.
+
+**Playback soak.** `audio::stems_playback_soak` plays the real stereo callback at its buffer period on one thread, runs a fixed interface workload every 16.7 ms on another and separates on a lowered thread, all at once and without a device. It reports callbacks over budget, *late completions* (a buffer not ready one period after it was due, which a device would play as an XRUN), callback wake-up delay, interface frame p95 and the separation time. Rayon's pool can be built once per process, so run one mode per process, alone:
+
+```sh
+for mode in idle default bounded; do
+  RECORDBOX_STEMS_SOAK=$mode cargo test --manifest-path app/Cargo.toml --locked --release --bin recordbox \
+    audio::stems_playback_soak -- --ignored --nocapture --test-threads=1
+done
+```
+
+`default` leaves Rayon and Candle at their own defaults, as before 0.11.10; `bounded` configures them as recordbox does. Without a model the workload is a fixed stand-in for HTDemucs's three kinds of CPU work (a transformer-sized matrix product, an encoder convolution and large element-wise operations). `RECORDBOX_STEMS_SOAK_MODEL=/path/to/htdemucs.th` separates generated audio with a real checkpoint instead; Candle's element-wise workers are then lowered in both modes. `RECORDBOX_STEMS_SOAK_FRAMES`, `_DECKS`, `_ROUNDS` and `_SECONDS` change the buffer (256), decks (2), stand-in rounds (60) and generated or idle seconds. The callback thread keeps normal priority, as on a Linux `default` (PipeWire) output; a `hw:` output's realtime thread is not modelled.
+
+First figures, 26 Dec 2026: a shared two-vCPU Linux VM (Xeon, 2.1 GHz, no SMT) while other builds ran on it (load average 1.6–3.2), test profile (`opt-level` 2), stand-in workload of 100 rounds, two decks. Modes alternated to spread the background load. On this VM both modes ran their threads at nice 5, because Linux threads inherit the separating thread's niceness, so only the thread count differed (two Rayon threads and a two-way split before, one after). Windows threads did not inherit it before 0.11.10, so the priority change matters more there; that has not been measured. Treat these as indicative, not as a gate.
+
+| Buffer | Mode | Runs | Separation (s) | Late completions / buffers | Worst wake-up delay (ms) | Interface frame p95 (ms) |
+|---|---|---|---|---|---|---|
+| 256 | idle | 2 | — | 1 / 8,230 | 5.6, 5.0 | 1.44, 4.34 |
+| 256 | default | 4 | 19.3, 21.3, 17.4, 17.5 | 122 / 15,629 | 12.3, 15.0, 4.5, 8.8 | 4.90, 6.23, 4.56, 4.84 |
+| 256 | bounded | 4 | 21.8, 21.9, 19.6, 19.8 | 26 / 17,050 | 9.7, 7.3, 8.1, 5.2 | 4.15, 4.51, 3.96, 4.06 |
+| 128 | default | 1 | 18.4 | 109 / 7,630 | 9.6 | 3.99 |
+| 128 | bounded | 1 | 20.7 | 21 / 8,494 | 6.5 | 3.89 |
+
+Separation took about 13% longer with the bounded pool (median 20.8 s against 18.4 s at 256 frames). Late completions fell from 0.8% to 0.15% of buffers at 256 frames and from 1.4% to 0.25% at 128. The callback itself stayed far below budget in every run (p99 under 0.07 ms), so the late completions are scheduling delay, not callback work. Still to measure: a real checkpoint, a release build, a Windows hybrid laptop (EcoQoS) and a Mac.
+
 ## What to report
 
 Comment on [#86](https://github.com/fantuz/recordbox/issues/86) with one block per machine:

@@ -127,11 +127,11 @@ impl LivePitch {
         if rate != self.rate {
             self.set_rate(rate);
         }
+        let dry = dry.map(|x| if x.is_finite() { x } else { 0.0 });
         if rate == 0 || rate > MAX_RATE {
             return dry;
         }
         self.update_controls(color, parameter);
-        let dry = dry.map(|x| if x.is_finite() { x } else { 0.0 });
         self.history[self.write] = dry;
         self.written = (self.written + 1).min(self.history_needed);
         let target_mix = if self.written == self.history_needed {
@@ -141,7 +141,10 @@ impl LivePitch {
         };
         self.mix = move_to(self.mix, target_mix, self.fade_step);
         let out = if self.mix == 0.0 {
-            // Do not color or delay the settled dry center.
+            // Once inaudible, re-arm at unity. Keep the delay line warm, but
+            // never start a new downward bend at the previous upward ratio.
+            self.ratio = 1.0;
+            self.phase = 0.0;
             dry
         } else {
             // While fading dry, preserve the last pitch rather than sweep it back to unity.
@@ -443,6 +446,51 @@ mod tests {
             // Settled at the centre again: exactly dry.
             let tail = n * 2 + 100 * ms;
             assert!((tail..n * 3).all(|i| out[i] == tone(i, rate, 330.0)));
+        }
+    }
+
+    #[test]
+    fn a_settled_midi_center_rearms_both_directions_without_cooling_the_delay() {
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            for (start, middle) in [(1.0, 63.0 / 127.0), (0.0, 64.0 / 127.0)] {
+                let mut used = LivePitch::new();
+                let mut fresh = LivePitch::new();
+                let ((), heap) = crate::rt_guard::forbid_alloc(|| {
+                    let warm = rate as usize / 10;
+                    for n in 0..warm {
+                        let dry = [tone(n, rate, 330.0), tone(n, rate, 440.0)];
+                        used.process(dry, start, 1.0, rate);
+                        fresh.process(dry, middle, 1.0, rate);
+                    }
+                    let held = used.ratio;
+                    assert_ne!(held, 1.0);
+                    for n in warm..warm * 2 {
+                        let dry = [tone(n, rate, 330.0), tone(n, rate, 440.0)];
+                        let out = used.process(dry, middle, 1.0, rate);
+                        fresh.process(dry, middle, 1.0, rate);
+                        if used.mix > 0.0 {
+                            assert_eq!(used.ratio, held, "no glide during fade-out");
+                        } else {
+                            assert_eq!(out, dry);
+                        }
+                    }
+                    for n in warm * 2..warm * 3 {
+                        let dry = [tone(n, rate, 330.0), tone(n, rate, 440.0)];
+                        let actual = used.process(dry, 1.0 - start, 1.0, rate);
+                        assert_eq!(actual, fresh.process(dry, 1.0 - start, 1.0, rate));
+                        assert!(used.mix > 0.0);
+                    }
+                });
+                assert_eq!(heap, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn unsupported_rates_still_sanitize_the_dry_signal() {
+        let mut fx = LivePitch::new();
+        for rate in [0, MAX_RATE + 1] {
+            assert_eq!(fx.process([f32::NAN, -0.25], 0.0, 1.0, rate), [0.0, -0.25]);
         }
     }
 

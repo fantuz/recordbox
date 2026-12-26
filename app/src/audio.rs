@@ -1,13 +1,19 @@
 //! Audio decoding (symphonia) and the preview player (cpal).
 
 pub(crate) mod aiff;
+pub(crate) mod buffer_check;
 mod control_lock;
 pub(crate) use control_lock::lock_for_control;
 #[cfg(any(windows, test))]
 pub(crate) mod exclusive;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) mod linux_reserve;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) mod linux_reopen;
 mod flac_tail;
 pub(crate) mod live_fx_controls;
 pub(crate) mod mixer_route;
+pub(crate) mod shared_period;
 mod stem_fx;
 #[cfg(test)]
 mod stem_fx_rack_tests;
@@ -786,6 +792,9 @@ pub struct PlayState {
     pub(crate) held_slip_loop: Option<crate::midi::rx3_controls::HeldSlipLoop>,
     /// Beat times of the loaded track (seconds), for BEAT SYNC.
     pub grid: Option<Arc<Vec<f64>>>,
+    /// Each beat's BPM, in step with `grid`, for loop, jump and sync controls applied on the
+    /// controller worker (#117). The audio callback never reads it.
+    pub grid_bpm: Option<Arc<Vec<f64>>>,
     /// BEAT SYNC: this deck follows the other deck's beat phase while both play.
     pub sync_follow: bool,
     /// Speed correction the audio callback applies to hold the beat phase (BEAT SYNC).
@@ -877,6 +886,7 @@ impl Default for PlayState {
             slip_pos: None,
             held_slip_loop: None,
             grid: None,
+            grid_bpm: None,
             sync_follow: false,
             sync_bend: 0.0,
             dk: Default::default(),
@@ -906,9 +916,19 @@ pub struct Player {
     output_diagnostics: OutputDiagnostics,
     requested_buffer_frames: Option<u32>,
     output_path: OutputPath,
+    /// Linux exclusive mode's card reservation (#296), kept with the stream. Declared after
+    /// `stream`, so a dropped player closes the card before it gives the reservation up.
+    #[cfg(target_os = "linux")]
+    card_hold: Option<linux_reserve::Hold>,
+    /// The ALSA PCM the open stream uses, to tell whether its replacement can open beside it.
+    #[cfg(target_os = "linux")]
+    output_label: Option<String>,
     /// Finds the exclusive twin of an output when exclusive mode is selected (#61).
     #[cfg(any(windows, test))]
     exclusive_twin: Option<ExclusiveTwin>,
+    /// Finds the low-latency shared twin of an output when that mode is selected (#297).
+    #[cfg(any(windows, test))]
+    shared_twin: Option<SharedTwin>,
     idle_since: Option<std::time::Instant>,
     parked: bool,
     pub device_rate: u32,
@@ -922,6 +942,8 @@ struct CallbackTiming {
     // Only the stream's output callback writes these bounds.
     frame_bounds: AtomicU64,
     peak: std::sync::atomic::AtomicU32,
+    /// The same peak since the guided buffer check last took it (#296).
+    window_peak: std::sync::atomic::AtomicU32,
     over_budget: std::sync::atomic::AtomicU64,
     driver_xruns: AtomicU64,
     /// The driver's estimate of the time from a callback to the converter, in microseconds
@@ -960,14 +982,16 @@ struct DeckPosition {
 
 /// Controller feedback for one deck as an output callback last rendered it (#60). The MIDI
 /// feedback paths read this instead of taking the deck lock while the transport runs. The
-/// fields are separate atomics; `at_us`, written last, brackets a read so a torn sample is
-/// rejected and the reader falls back to `try_lock`.
+/// sequence brackets the fields independently of the clock so even two callback
+/// publications in the same microsecond cannot produce a mixed reading.
 pub struct FeedbackCell {
     /// Address of the deck's `Arc<Decoded>`; 0 when the deck is empty.
     audio: std::sync::atomic::AtomicUsize,
     seconds: AtomicU64,
+    tempo: AtomicU64,
     level: std::sync::atomic::AtomicU32,
     flags: std::sync::atomic::AtomicU16,
+    version: AtomicU64,
     at_us: AtomicU64,
 }
 
@@ -976,6 +1000,7 @@ pub struct FeedbackCell {
 pub struct FeedbackSample {
     pub audio: usize,
     pub seconds: f64,
+    pub tempo: f64,
     pub level: f32,
     pub playing: bool,
     pub looping: bool,
@@ -1005,8 +1030,10 @@ impl FeedbackCell {
     const EMPTY: Self = Self {
         audio: std::sync::atomic::AtomicUsize::new(0),
         seconds: AtomicU64::new(0),
+        tempo: AtomicU64::new(1.0f64.to_bits()),
         level: std::sync::atomic::AtomicU32::new(0),
         flags: std::sync::atomic::AtomicU16::new(0),
+        version: AtomicU64::new(0),
         at_us: AtomicU64::new(0),
     };
 
@@ -1028,28 +1055,52 @@ impl FeedbackCell {
             (s.stem_on[3], Self::FIRST_STEM << 3),
             (s.dk.arm_loop.is_some() || s.held_slip_loop.is_some(), Self::PAD_DETAIL),
         ].into_iter().fold(0, |bits, (on, bit)| if on { bits | bit } else { bits });
-        self.at_us.store(0, Relaxed);
-        // A reader that saw the previous stamp must not see these fields before the 0.
+        let version = self.version.load(Relaxed);
+        // A retiring stream and its replacement can overlap. Skip a contested
+        // update instead of waiting or interleaving two writers.
+        if version & 1 != 0 || self.version.compare_exchange(
+            version, version.wrapping_add(1), std::sync::atomic::Ordering::Acquire, Relaxed,
+        ).is_err() {
+            return;
+        }
         std::sync::atomic::fence(Release);
         self.audio.store(audio, Relaxed);
         self.seconds.store(seconds.to_bits(), Relaxed);
+        self.tempo.store(s.tempo.to_bits(), Relaxed);
         self.level.store(s.peak[0].max(s.peak[1]).to_bits(), Relaxed);
         self.flags.store(flags, Relaxed);
-        self.at_us.store(at_us, Release);
+        self.at_us.store(at_us, Relaxed);
+        self.version.store(version.wrapping_add(2), Release);
+    }
+
+    /// Tempo, position and playback must come from the same deck and period.
+    /// A stopped deck may have just been edited, so prefer its current state.
+    pub(crate) fn fx_transport(&self, state: &Mutex<PlayState>, audio: &Arc<Decoded>) -> Option<(f64, f64, bool)> {
+        let last = self.read(std::time::Duration::from_millis(100))
+            .filter(|s| s.audio == Arc::as_ptr(audio) as usize)
+            .map(|s| (s.seconds, s.tempo, s.playing));
+        if last.is_some_and(|(_, _, playing)| playing) {
+            return last;
+        }
+        let Some(s) = state.try_lock() else { return last };
+        s.audio.as_ref().filter(|a| Arc::ptr_eq(a, audio))
+            .map(|a| (s.pos / f64::from(a.sr.max(1)), s.tempo, s.playing))
     }
 
     /// The last sample, if a callback published it within `within` and no publish overlapped
     /// this read.
     pub fn read(&self, within: std::time::Duration) -> Option<FeedbackSample> {
         use std::sync::atomic::{fence, Ordering::{Acquire, Relaxed}};
-        let before = self.at_us.load(Acquire);
-        if before == 0 || activity_clock_us().saturating_sub(before) > within.as_micros() as u64 {
+        let before = self.version.load(Acquire);
+        let at = self.at_us.load(Relaxed);
+        if before & 1 != 0 || at == 0 || activity_clock_us().saturating_sub(at) > within.as_micros() as u64 {
             return None;
         }
         let flags = self.flags.load(Relaxed);
         let sample = FeedbackSample {
             audio: self.audio.load(Relaxed),
             seconds: f64::from_bits(self.seconds.load(Relaxed)),
+            tempo: f64::from_bits(self.tempo.load(Relaxed)),
             level: f32::from_bits(self.level.load(Relaxed)),
             playing: flags & Self::PLAYING != 0,
             looping: flags & Self::LOOPING != 0,
@@ -1062,7 +1113,7 @@ impl FeedbackCell {
             pad_detail: flags & (Self::LOOPING | Self::PAD_DETAIL) != 0,
         };
         fence(Acquire);
-        (self.at_us.load(Relaxed) == before).then_some(sample)
+        (self.version.load(Relaxed) == before).then_some(sample)
     }
 }
 
@@ -1174,6 +1225,7 @@ impl CallbackTiming {
         }
         self.latest.store((u64::from(frames) << 32) | u64::from(percent), Release);
         if percent > self.peak.load(Relaxed) { self.peak.fetch_max(percent, Relaxed); }
+        if percent > self.window_peak.load(Relaxed) { self.window_peak.fetch_max(percent, Relaxed); }
         if load > 1.0 { self.over_budget.fetch_add(1, Relaxed); }
     }
 
@@ -1245,12 +1297,9 @@ pub(crate) struct OutputTiming {
     pub(crate) callback_frames: Option<u32>,
     pub(crate) callback_frame_bounds: Option<(u32, u32)>,
     pub(crate) load_pct: Option<f32>,
-    /// How the output reaches the device (#61). Shown on the Audio page, which reads it on
-    /// Windows only.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// How the output reaches the device (#61), shown on the Audio page.
     pub(crate) path: OutputPath,
     /// The driver's own estimate of output latency, from the callback timestamps.
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) latency: Option<std::time::Duration>,
 }
 
@@ -1280,13 +1329,65 @@ fn platform_exclusive_twin() -> Option<ExclusiveTwin> {
     None
 }
 
+/// The label of a low-latency shared WASAPI output on the Audio page and in the log (#297).
+const LOW_LATENCY_HOST: &str = "WASAPI low-latency shared";
+
+/// A low-latency shared device to try first, and where its stream leaves the engine period
+/// it got (#297). Windows only; tests script one.
+#[derive(Clone)]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) struct LowLatencyTwin {
+    pub(crate) device: cpal::Device,
+    pub(crate) period: shared_period::PeriodSlot,
+}
+
+/// What low-latency shared mode makes of an output (#297), shaped as [`ExclusiveChoice`]:
+/// `None` when the mode is off, `Some(Ok(None))` for an output of another host (ASIO),
+/// `Some(Ok(Some(twin)))` to try first, `Some(Err(reason))` to fall back at once.
+type SharedChoice = Option<std::result::Result<Option<LowLatencyTwin>, cpal::Error>>;
+
+#[cfg(any(windows, test))]
+type SharedTwin = Arc<dyn Fn(&cpal::Device) -> SharedChoice + Send + Sync>;
+
+#[cfg(windows)]
+fn platform_shared_twin() -> Option<SharedTwin> {
+    Some(Arc::new(|device: &cpal::Device| {
+        crate::prefs_ext::low_latency_requested().map(|rate| {
+            exclusive::low_latency::wasapi::device(device, rate).map(|twin| {
+                twin.map(|twin| LowLatencyTwin {
+                    period: twin.report(),
+                    device: cpal::Device::from(cpal::platform::CustomDevice::from_device(twin)),
+                })
+            })
+        })
+    }))
+}
+
+#[cfg(all(test, not(windows)))]
+fn platform_shared_twin() -> Option<SharedTwin> {
+    None
+}
+
+/// The reason a twin could not even be found, for the log and the Audio page.
+fn twin_refusal(error: &cpal::Error) -> String {
+    error.message().map_or_else(|| error.to_string(), str::to_owned)
+}
+
 /// How the open output reaches the device, for the Audio page and the log (#61).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct OutputPath {
-    /// The audio system: "WASAPI", "WASAPI exclusive", "ASIO", "CoreAudio", "ALSA"…
+    /// The audio system: "WASAPI", "WASAPI exclusive", "WASAPI low-latency shared", "ASIO",
+    /// "CoreAudio", "ALSA"…
     pub(crate) host: String,
-    /// Why exclusive mode was asked for but the output opened in shared mode.
+    /// Why exclusive mode was asked for but the output opened in shared mode. The Audio page
+    /// shows it on Windows, and under the exclusive-mode switch on Linux.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) exclusive_fallback: Option<String>,
+    /// Why low-latency shared mode was asked for but the output opened in standard shared mode
+    /// (#297).
+    pub(crate) low_latency_fallback: Option<String>,
+    /// The engine period a low-latency shared output got, against the one it asked for.
+    pub(crate) engine_period: Option<shared_period::EnginePeriod>,
 }
 
 /// Prefix of ASIO drivers' names in the output list and in saved preferences (#61).
@@ -1450,8 +1551,14 @@ impl Player {
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(deferred));
         let invalidated = Arc::new(std::sync::atomic::AtomicBool::new(deferred));
         let mut player = Player { state, decks, lost, invalidated, stream: None, output_enabled, buffer_load: Default::default(), output_diagnostics: Default::default(), requested_buffer_frames: None, output_path: OutputPath::default(),
+            #[cfg(target_os = "linux")]
+            card_hold: None,
+            #[cfg(target_os = "linux")]
+            output_label: None,
             #[cfg(any(windows, test))]
             exclusive_twin: platform_exclusive_twin(),
+            #[cfg(any(windows, test))]
+            shared_twin: platform_shared_twin(),
             idle_since: None, parked: false, device_rate: 44100, error: None };
         if !deferred {
             if let Err(e) = player.switch_device(device) {
@@ -1512,23 +1619,59 @@ impl Player {
         let twin: ExclusiveChoice = self.exclusive_twin.as_ref().and_then(|find| find(&device));
         #[cfg(not(any(windows, test)))]
         let twin: ExclusiveChoice = None;
+        // Exclusive mode wins should both be selected; the Audio page never selects both.
+        #[cfg(any(windows, test))]
+        let shared_twin: SharedChoice = match twin {
+            Some(_) => None,
+            None => self.shared_twin.as_ref().and_then(|find| find(&device)),
+        };
+        #[cfg(not(any(windows, test)))]
+        let shared_twin: SharedChoice = None;
+        // Linux exclusive mode (#296) reserves the card before anything closes, so a refusal
+        // keeps the current output playing.
+        #[cfg(target_os = "linux")]
+        let mut claim = linux_reserve::Claim::for_output(&device, &mut self.card_hold)?;
+        #[cfg(target_os = "linux")]
+        let card_exclusive = claim.closes_current();
+        #[cfg(not(target_os = "linux"))]
+        let card_exclusive = false;
+        // ALSA opens a direct card PCM once: its replacement can open only after the current
+        // stream let go, so a new buffer size or rate on `hw:` would fail as busy (#296).
+        #[cfg(target_os = "linux")]
+        let new_label = device_label(&device);
+        #[cfg(target_os = "linux")]
+        let single_open = || linux_reopen::must_close_current(self.output_label.as_deref(), new_label.as_deref());
+        #[cfg(not(target_os = "linux"))]
+        let single_open = || false;
         // An exclusive stream (WASAPI exclusive, or any ASIO driver) holds the endpoint until it
         // is dropped. Opening the replacement first would fail for both kinds while the old
         // stream kept playing, so release it first whenever the old or the new one is exclusive.
+        // A low-latency shared stream holds the engine at its period (#297): released first,
+        // its replacement asks for its own period instead of inheriting the old one.
         let asio = |host: &str| host == "ASIO";
         let new_host = cpal::traits::DeviceTrait::id(&device).map(|id| id.host().name()).unwrap_or_default();
-        let retired = self.stream.is_some() && (self.output_path.host == EXCLUSIVE_HOST || asio(&self.output_path.host) || twin.is_some() || asio(new_host));
+        let held = |host: &str| host == EXCLUSIVE_HOST || host == LOW_LATENCY_HOST || asio(host);
+        // Only a usable low-latency twin holds the engine. When the driver offers no small
+        // period (or the output has another host), the standard shared stream opens beside
+        // the current one, as without the option.
+        let low_latency = matches!(shared_twin, Some(Ok(Some(_))));
+        let retired = self.stream.is_some()
+            && (held(&self.output_path.host) || twin.is_some() || low_latency || asio(new_host) || card_exclusive || single_open());
         if retired {
             self.retire_lost_output();
         }
+        #[cfg(target_os = "linux")]
+        claim.current_closed();
         let buffer_load = Arc::default();
         // Callbacks from the previous stream must not mark its replacement lost.
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let invalidated = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let opened = Self::open_stream(
             self.decks.clone(), device, Arc::clone(&lost), Arc::clone(&invalidated),
-            Arc::clone(&buffer_load), twin,
+            Arc::clone(&buffer_load), twin, shared_twin,
         );
+        #[cfg(target_os = "linux")]
+        let opened = claim.opened(opened, &mut self.card_hold);
         let (s, rate, requested_buffer_frames, path) = match opened {
             Ok(opened) => opened,
             Err(error) => {
@@ -1546,6 +1689,14 @@ impl Player {
         self.output_diagnostics = OutputDiagnostics::default();
         self.requested_buffer_frames = requested_buffer_frames;
         self.output_path = path;
+        #[cfg(target_os = "linux")]
+        {
+            self.output_label = new_label;
+            if let Some(line) = claim.log_line() {
+                crate::applog::try_info(line);
+            }
+            claim.finish(&mut self.output_path, &mut self.card_hold);
+        }
         self.lost = lost;
         self.invalidated = invalidated;
         self.stream = Some(s);
@@ -1583,6 +1734,8 @@ impl Player {
     /// Retire an invalid stream before retrying, including exclusive-mode streams.
     pub(crate) fn retire_lost_output(&mut self) {
         self.stream = None;
+        #[cfg(target_os = "linux")]
+        linux_reserve::pause(&self.card_hold);
         self.parked = false;
         self.idle_since = None;
         HP_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -1731,6 +1884,8 @@ impl Player {
         let remaining = Duration::from_secs(2).saturating_sub(since.elapsed());
         if !remaining.is_zero() { return Some(remaining); }
         self.stream = None;
+        #[cfg(target_os = "linux")]
+        linux_reserve::pause(&self.card_hold);
         self.parked = true;
         HP_ACTIVE.store(false, Relaxed);
         None
@@ -1740,6 +1895,22 @@ impl Player {
     pub fn buffer_load_percent(&self) -> Option<f32> {
         self.stream.as_ref()?;
         Some(self.buffer_load.latest().map_or(0.0, |(_, load_pct)| load_pct))
+    }
+
+    /// Driver XRUNs and over-budget callbacks since the open output started (#296).
+    pub(crate) fn output_counters(&self) -> Option<buffer_check::Counters> {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.stream.as_ref()?;
+        Some(buffer_check::Counters { xruns: self.buffer_load.driver_xruns.load(Relaxed), over_budget: self.buffer_load.over_budget.load(Relaxed) })
+    }
+
+    /// A reading for the guided buffer check (#296). Takes the peak callback load since the
+    /// previous reading; the peak since the output opened stays as it is.
+    pub(crate) fn buffer_check_reading(&self) -> Option<buffer_check::Reading> {
+        let counters = self.output_counters()?;
+        let peak = self.buffer_load.window_peak.swap(0, std::sync::atomic::Ordering::Relaxed);
+        let delivered = self.buffer_load.latest().map(|(frames, _)| frames);
+        Some(buffer_check::Reading { open_frames: self.requested_buffer_frames, counters, peak_load_pct: f32::from_bits(peak), delivered })
     }
 
     pub fn buffer_load_history(&self) -> (f32, u64) {
@@ -1788,7 +1959,9 @@ impl Player {
     /// Start a resolved device. Recovery passes only the real selected route. With exclusive
     /// mode selected, a WASAPI output is first opened exclusively; if the endpoint refuses,
     /// the same output opens in shared mode and the reason is kept for the Audio page (#61).
-    fn open_stream(state: [Arc<Mutex<PlayState>>; 4], dev: cpal::Device, lost: Arc<std::sync::atomic::AtomicBool>, invalidated: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>, twin: ExclusiveChoice) -> Result<(cpal::Stream, u32, Option<u32>, OutputPath)> {
+    /// Low-latency shared mode works the same way, with its own twin (#297).
+    #[allow(clippy::too_many_arguments)]
+    fn open_stream(state: [Arc<Mutex<PlayState>>; 4], dev: cpal::Device, lost: Arc<std::sync::atomic::AtomicBool>, invalidated: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>, twin: ExclusiveChoice, shared_twin: SharedChoice) -> Result<(cpal::Stream, u32, Option<u32>, OutputPath)> {
         use cpal::traits::DeviceTrait;
         let host = dev.id().ok().map_or("unknown host", |id| id.host().name()).to_string();
         let fallback = match twin {
@@ -1796,7 +1969,7 @@ impl Player {
             None | Some(Ok(None)) => None,
             Some(Ok(Some(exclusive))) => match Self::start_stream(state.clone(), &exclusive, lost.clone(), invalidated.clone(), buffer_load.clone(), EXCLUSIVE_HOST) {
                 Ok((stream, rate, requested)) => {
-                    return Ok((stream, rate, requested, OutputPath { host: EXCLUSIVE_HOST.into(), exclusive_fallback: None }));
+                    return Ok((stream, rate, requested, OutputPath { host: EXCLUSIVE_HOST.into(), ..OutputPath::default() }));
                 }
                 Err(error) => Some(error.to_string()),
             },
@@ -1805,8 +1978,26 @@ impl Player {
         if let Some(reason) = &fallback {
             crate::applog::try_info(format!("WASAPI exclusive mode unavailable, using shared mode: {reason}"));
         }
+        let low_latency_fallback = match shared_twin {
+            // Low-latency shared mode is off, or this output belongs to another host (ASIO).
+            None | Some(Ok(None)) => None,
+            Some(Ok(Some(twin))) => match Self::start_stream(state.clone(), &twin.device, lost.clone(), invalidated.clone(), buffer_load.clone(), LOW_LATENCY_HOST) {
+                Ok((stream, rate, requested)) => {
+                    let engine_period = *twin.period.lock();
+                    if let Some(period) = engine_period {
+                        crate::applog::try_info(format!("WASAPI low-latency shared mode: {}", period.describe()));
+                    }
+                    return Ok((stream, rate, requested, OutputPath { host: LOW_LATENCY_HOST.into(), engine_period, ..OutputPath::default() }));
+                }
+                Err(error) => Some(error.to_string()),
+            },
+            Some(Err(error)) => Some(twin_refusal(&error)),
+        };
+        if let Some(reason) = &low_latency_fallback {
+            crate::applog::try_info(format!("WASAPI low-latency shared mode unavailable, using standard shared mode: {reason}"));
+        }
         let (stream, rate, requested) = Self::start_stream(state, &dev, lost, invalidated, buffer_load, &host)?;
-        Ok((stream, rate, requested, OutputPath { host, exclusive_fallback: fallback }))
+        Ok((stream, rate, requested, OutputPath { host, exclusive_fallback: fallback, low_latency_fallback, engine_period: None }))
     }
 
     fn start_stream(state: [Arc<Mutex<PlayState>>; 4], dev: &cpal::Device, lost: Arc<std::sync::atomic::AtomicBool>, invalidated: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>, host: &str) -> Result<(cpal::Stream, u32, Option<u32>)> {
@@ -2541,7 +2732,7 @@ impl ClipReader {
 
 /// The sampler deck joins the mix after the decks (before the master's effects and limiter).
 /// With `rack`, and the sampler assigned to a Beat FX unit or CFX set to act on it, its mix
-/// goes through them first (after its GAIN, before its fader: the decks' order).
+/// goes through them before the sampler's master and headphones sends.
 fn mix_sampler(out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, rack: Option<&mut crate::fx::Rack>, wait: &mut std::time::Duration) {
     if channels != 2 {
         return;
@@ -2552,25 +2743,11 @@ fn mix_sampler(out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, rac
             e.direct = fx.is_none();
             e.process(out, cue, rate);
             if let Some(rack) = fx {
-                let n = out.len() / 2;
-                let (g, cue_g) = e.out_gains();
-                let cue_g = if cue.len() >= out.len() { cue_g } else { 0.0 };
-                let buf = e.mix_mut(n);
+                let buf = e.mix_mut(out.len() / 2);
                 crate::fx_health::RACK_HEALTH.process_bus(crate::fx::SAMPLER, buf, |samples| {
                     rack.process(crate::fx::SAMPLER, samples, rate);
                 });
-                let mut peak = (0.0f32, 0.0f32);
-                for i in 0..n {
-                    let (l, r) = (buf[i * 2], buf[i * 2 + 1]);
-                    out[i * 2] += l * g;
-                    out[i * 2 + 1] += r * g;
-                    peak = (peak.0.max((l * g).abs()), peak.1.max((r * g).abs()));
-                    if cue_g > 0.0 {
-                        cue[i * 2] += l * cue_g;
-                        cue[i * 2 + 1] += r * cue_g;
-                    }
-                }
-                e.note_peak(peak.0, peak.1);
+                e.mix_sends(out, cue, rate);
             }
         }
     }
@@ -4520,6 +4697,10 @@ mod resample_tests;
 mod fx_latency_bench;
 
 #[cfg(test)]
+#[path = "audio/stems_playback_soak.rs"]
+mod stems_playback_soak;
+
+#[cfg(test)]
 #[path = "audio/playback_quality.rs"]
 mod playback_quality;
 
@@ -6211,6 +6392,56 @@ mod deck_activity_tests {
         held.peak = [0.2, 0.3];
         activity.publish(2, &held);
         assert_eq!(activity.take_peaks(2), [0.2, 0.3]);
+    }
+
+    #[test]
+    fn feedback_uses_a_sequence_even_for_equal_timestamps() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let cell = FeedbackCell::EMPTY;
+        let now = activity_clock_us();
+        let recent = std::time::Duration::from_secs(1);
+        let mut deck = PlayState { tempo: 1.0, ..PlayState::default() };
+        cell.publish(&deck, now);
+        let first = cell.version.load(Relaxed);
+        deck.tempo = 1.25;
+        cell.publish(&deck, now);
+        let next = cell.version.load(Relaxed);
+        assert_ne!(first, next);
+        assert_eq!(cell.read(recent).unwrap().tempo, 1.25);
+        cell.version.store(next + 1, Relaxed);
+        deck.tempo = 0.75;
+        cell.publish(&deck, now);
+        assert!(cell.read(recent).is_none());
+        assert_eq!(cell.tempo.load(Relaxed), 1.25f64.to_bits());
+    }
+
+    #[test]
+    fn fx_transport_never_waits_or_reuses_a_different_track() {
+        let cell = FeedbackCell::EMPTY;
+        let decoded = || Arc::new(Decoded { sr: 48_000, samples: Vec::new(), raw_frames: 0, damaged: 0, truncated: false });
+        let current = decoded();
+        let replacement = decoded();
+        let state = Mutex::new(PlayState::default());
+        {
+            let mut held = state.lock();
+            held.audio = Some(current.clone());
+            held.pos = 12_000.0;
+            held.tempo = 1.125;
+            held.playing = true;
+            assert_eq!(cell.fx_transport(&state, &current), None);
+            cell.publish(&held, activity_clock_us());
+            assert_eq!(cell.fx_transport(&state, &current), Some((0.25, 1.125, true)));
+            assert_eq!(cell.fx_transport(&state, &replacement), None);
+            cell.at_us.store(0, std::sync::atomic::Ordering::Release);
+            assert_eq!(cell.fx_transport(&state, &current), None);
+            held.audio = Some(replacement.clone());
+            held.playing = false;
+            cell.publish(&held, activity_clock_us());
+            held.pos = 36_000.0;
+            held.tempo = 0.875;
+        }
+        assert_eq!(cell.fx_transport(&state, &current), None);
+        assert_eq!(cell.fx_transport(&state, &replacement), Some((0.75, 0.875, false)));
     }
 
     #[test]

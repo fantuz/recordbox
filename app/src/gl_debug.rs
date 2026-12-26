@@ -191,6 +191,9 @@ type DebugMessageControl = unsafe extern "system" fn(u32, u32, u32, i32, *const 
 /// that owns it.
 pub(crate) fn install(cc: &eframe::CreationContext<'_>, mode: Mode) -> Option<String> {
     use eframe::glow::HasContext;
+    // A replacement window may switch to Direct3D 12 in this process.
+    ACTIVE.store(false, Relaxed);
+    NVIDIA_OPENGL.store(false, Relaxed);
     let gl = cc.gl.as_ref()?;
     // SAFETY: the context is current (see above); GL_VENDOR is an OpenGL 1.1 string query.
     let (vendor, renderer) = unsafe {

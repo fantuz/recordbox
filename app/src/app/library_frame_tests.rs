@@ -118,7 +118,7 @@ fn exercise(dir: &Path) -> Result<()> {
     )?;
     writer.execute_batch(
         "CREATE TABLE receipts(kind TEXT);
-         CREATE TRIGGER wave_saved AFTER INSERT ON waves
+         CREATE TRIGGER wave_saved AFTER INSERT ON wave_payloads
              BEGIN INSERT INTO receipts VALUES('wave'); END;
          CREATE TRIGGER cue_saved AFTER INSERT ON cues WHEN new.comment='frame edit'
              BEGIN INSERT INTO receipts VALUES('cue'); END;
@@ -183,6 +183,15 @@ fn exercise(dir: &Path) -> Result<()> {
         "SQLite profiling did not record the busy attempt"
     );
     assert!(gui.app.analysis_save_waiting());
+    // Finish the actual busy attempt before starting the synthetic maintenance
+    // window. The worker's response may arrive after this frame.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while gui.app.analysis_saving() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+        gui.app.poll_analysis(None);
+    }
+    assert!(gui.app.analysis_save_waiting());
     let pause = Instant::now();
     gui.app.set_library_writer(true, pause)?;
     let mut held = vec![first];
@@ -234,8 +243,14 @@ fn exercise(dir: &Path) -> Result<()> {
     let mut resumed = vec![frame(&mut gui, 122, |app| {
         app.set_library_writer(false, Instant::now()).unwrap();
     })];
-    for n in 123..134 {
+    // The frame submitting the save returns before the worker commits.
+    // Continue normal egui frames until the acknowledgement arrives.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for n in 123.. {
         resumed.push(frame(&mut gui, n, |_| {}));
+        if n >= 133 && gui.app.analysis_total == 0 { break; }
+        assert!(Instant::now() < deadline, "queued analysis save did not complete");
+        std::thread::yield_now();
     }
     if let Some(out) = std::env::var_os("RECORDBOX_LIBRARY_REPORT_DIR") {
         let out = std::path::PathBuf::from(out);

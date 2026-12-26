@@ -2040,7 +2040,7 @@ impl Slot {
             er = self.tap((self.time * e.mr).max(0.010 * r), 1);
         }
         if (e.ratio - 1.0).abs() > 1e-4 {
-            (el, er) = self.shift(el, er, e.ratio);
+            (el, er) = self.ps.process(el, er);
         }
         let (il, ir) = if e.freeze { (0.0, 0.0) } else { (il, ir) };
         if e.limit {
@@ -2118,8 +2118,14 @@ impl Slot {
             if !g.is_finite() || g >= 0.9999 { f32::INFINITY } else if g < 1e-3 { 1.0 } else { (-6.9078 / g.ln()).ceil() + 1.0 }
         };
         let echo_t = rv_ms[0].max(rv_ms[1]) * 0.001;
+        let shifted = self.pe.is_some() || ((ratio - 1.0).abs() > 1e-4 && !self.ps.is_empty());
+        let pitch_latency = if shifted { 0.033 } else { 0.0 };
         let (secs, short) = match kind {
-            Echo | PitchEcho | LowCutEcho | PingPong => (repeats(fb) * echo_t, false),
+            Echo | LowCutEcho | PingPong => (repeats(fb) * echo_t, false),
+            // Each pass through the prepared pitch line includes the shifter's
+            // 30 ms initial delay and up to one 3 ms head crossfade. Even with
+            // zero feedback the last input can still be inside the shifter.
+            PitchEcho => (repeats(fb) * (echo_t + pitch_latency) + SMOOTH_SECS, false),
             // (DELAY's one repeat, the reverse core's one pass, MT DELAY's last tap at 7/8 of the
             // time: what the line holds, then the 50 ms its send takes to close.)
             Delay | RevDelay | MtDelay => ((repeats(if kind == Delay { fb } else { 0.0 }) + 1.0) * echo_t + 0.06, false),
@@ -2805,6 +2811,10 @@ impl Slot {
         let pct = if !multi && (k1 - 0.5).abs() > 0.02 { (k1 - 0.5) * 200.0 } else { p.value };
         let robot_ratio = pitch_ratio(pct.clamp(-100.0, 100.0));
         let pitch_r = pitch_ratio(if multi { pct * 2.0 * level } else { pct });
+        if matches!(kind, Pitch | Robot) {
+            let shift = (if kind == Pitch { pitch_r } else { robot_ratio }) - 1.0;
+            if retime_live { self.ps.set_live_shift(shift); } else { self.ps.set_shift(shift); }
+        }
         // Single mode (`SingleFxRobot::updateParameter` 0x102a22e60): MODULATION sets the
         // core's PITCH GAIN by the multi law and its FLANGER GAIN straight; FLANGER RESONANCE
         // keeps its default 0.267 (`RobotCore::createParameter`).
@@ -2966,6 +2976,9 @@ impl Slot {
             VinylBrake => self.vb_state == 2,
             _ => false,
         };
+        if ps_on && matches!(kind, UpEcho | DownEcho | PitchEcho) {
+            if retime_live && kind == PitchEcho { self.ps.set_live_shift(e.ratio - 1.0); } else { self.ps.set_shift(e.ratio - 1.0); }
+        }
         // fx7b: SPIRAL's core for this block (`SpiralCore::processEffectConcrete`): made for the
         // effect (mode, shifter), `onCalledTurnOn` (the first after the effect was selected
         // runs `init`: line and shifter clean), the output gain and the limit worked out from
@@ -3267,12 +3280,12 @@ impl Slot {
                             if sync.beat_ms[ei] > 0.0 {
                                 pe_t = pe_ms(sync.beat_ms[ei]);
                             }
-                            if retime_live { c.set_live(pe_t, e.fb, pe_pct); } else { c.set(pe_t, e.fb, pe_pct); }
+                            if retime_live { c.set_live(pe_t, e.fb, pe_pct, kind == PitchEcho); } else { c.set(pe_t, e.fb, pe_pct); }
                             c.call(sync.len[ei] as usize);
                             ei += 1;
                         }
                         if sync.n == 0 && n == 0 {
-                            if retime_live { c.set_live(pe_t, e.fb, pe_pct); } else { c.set(pe_t, e.fb, pe_pct); }
+                            if retime_live { c.set_live(pe_t, e.fb, pe_pct, kind == PitchEcho); } else { c.set(pe_t, e.fb, pe_pct); }
                             c.call(frames);
                         }
                         c.next(il, ir)
@@ -3568,7 +3581,7 @@ impl Slot {
                     // the line's input is the shifted sound plus MOD x its last output, and
                     // its output is quieter below 0.5 ms (0.3686 + 0.02863 x delay at
                     // 44.1 kHz). Out: plain x A + robot voice x B.
-                    let (pl, pr) = self.shift(dl, dr, robot_ratio);
+                    let (pl, pr) = self.ps.process(dl, dr);
                     let rk = r / 44100.0;
                     let (hi, knee) = (117.6 * rk, 22.05 * rk);
                     self.rob[2] += pl;
@@ -3595,7 +3608,7 @@ impl Slot {
                 }
                 Pitch => {
                     // (fx7b: as ROBOT, `SingleFxPitch::processEffectConcrete` 0x102a233a0.)
-                    let (pl, pr) = self.shift(dl, dr, pitch_r);
+                    let (pl, pr) = self.ps.process(dl, dr);
                     mixed(pl + b3_thru, pr + b3_thru)
                 }
                 EnigmaJet => {
@@ -5156,6 +5169,52 @@ mod tests {
             }
         }
         assert_ne!(c.slots[3].hxc.state, 0, "HELIX stopped at the rate change");
+    }
+
+    #[test]
+    fn pitch_echo_keeps_the_last_shifted_repeat_with_zero_feedback() {
+        use super::*;
+        for rate in [44_100usize, 48_000, 96_000, 192_000] {
+            let render = |exit| {
+                let mut rack = Rack::new_at(rate.max(BASE_RATE));
+                let mut p = UnitParams::new();
+                p.single = true;
+                p.assign[0] = true;
+                p.live_depth = Some(LiveDepthLimit::Full);
+                p.one = SlotParams {
+                    on: true, level: 0.5, knob: [0.0, 0.5], time_ms: Some(25.0),
+                    ..SlotParams::new(Kind::PitchEcho)
+                };
+                rack.units[0].params = p;
+                rack.units[0].channels[0] = Some(Box::new(Channel::try_new_at(rate.max(BASE_RATE)).unwrap()));
+                rack.prepare_rev();
+                rack.enabled = true;
+                let mut warm = vec![0.0; 2 * (rate / 8)];
+                let mut tail = vec![0.0; 2 * (rate / 10)];
+                let ((), heap) = crate::rt_guard::forbid_alloc(|| {
+                    for block in warm.chunks_mut(256) { rack.process(0, block, rate as u32); }
+                    rack.process(0, &mut [0.5, -0.25], rate as u32);
+                    match exit {
+                        1 => rack.units[0].params.one.on = false,
+                        2 => rack.units[0].params.assign[0] = false,
+                        3 => rack.enabled = false,
+                        _ => {}
+                    }
+                    for block in tail.chunks_mut(254) { rack.process(0, block, rate as u32); }
+                });
+                assert_eq!(heap, 0);
+                tail
+            };
+            let held = render(0);
+            let repeat = 2 * (rate / 20)..2 * (rate * 6 / 100);
+            assert!(held[repeat.clone()].iter().any(|s| s.abs() > 0.01), "no repeat at {rate}");
+            for exit in 1..=3 {
+                let tail = render(exit);
+                let error = tail.iter().zip(&held).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                assert!(error < 1e-5, "missing shifted return at {rate}, exit {exit}, error {error}");
+                assert!(tail[2 * (rate * 8 / 100)..].iter().all(|s| *s == 0.0));
+            }
+        }
     }
 
     #[test]

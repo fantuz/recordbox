@@ -5,6 +5,9 @@ an unprepared track can also queue analysis before Play is pressed. These costs
 need separate measurements: a fast audio callback does not establish low CPU
 usage for the window, graphics driver, decoder or background jobs.
 
+For operating-system settings that keep playback glitch-free on Windows, macOS
+and Linux, see the [maximum performance checklist](PERFORMANCE-CHECKLIST.md).
+
 The waveform, library and mixer share these optimizations.
 
 - Each deck caches the overview waveform's static display data. Track loading,
@@ -163,7 +166,8 @@ applies the system and display request on the window thread. macOS combines a
 latency-critical App Nap activity with `caffeinate`. Linux asks the desktop
 screen saver and runs `systemd-inhibit` separately. The requests end on leaving
 Performance mode or quitting. Local policy can still lock the desktop or put
-the computer to sleep. Check power and lock settings before a set.
+the computer to sleep. Check power and lock settings before a set: the
+[maximum performance checklist](PERFORMANCE-CHECKLIST.md) lists them for each system.
 
 The Linux and macOS helper runs on a worker. After a 250 ms startup check,
 the worker checks every five seconds even when the window is hidden. A failed
@@ -171,11 +175,71 @@ launch or unexpected exit gets one delayed retry per session. Look for the
 result in `recordbox.log`. A running helper reports best effort. Desktop bus
 errors and the helper's status are separate. Linux closes a pipe to stop the
 inhibitor's child on each mode change, including when the app exits abruptly.
-Neither worker changes saved settings or requires elevated permissions.
+
+On Linux, **Use the performance power profile in Performance mode**
+(Preferences > Audio > Configuration, off by default) also asks
+power-profiles-daemon on the system bus to hold its `performance` profile
+while Performance mode is on. Recordbox calls `HoldProfile` on
+`org.freedesktop.UPower.PowerProfiles` first, then on the older
+`net.hadess.PowerProfiles`. A third worker keeps the bus connection and the
+hold's cookie. It calls `ReleaseProfile` on leaving Performance mode, turning
+the option off or quitting; quitting waits at most 250 ms for that. The daemon
+also drops the hold when Recordbox exits or crashes, and when you choose
+another profile. Recordbox then leaves the profile alone until Performance
+mode or the option turns it on again. The daemon's reply confirms the hold, so
+there is no startup check; while the hold lasts, the worker checks every five
+seconds that the daemon still lists it. A missing daemon, a machine without a
+performance profile or a refusal is one line in `recordbox.log`, with one
+delayed retry per session and no message on screen. The profile costs battery
+life and heat, and a hot laptop may throttle and lose the gain. Realtime
+scheduling does not change.
+
+None of these workers changes saved settings or requires elevated permissions;
+polkit lets the active local session hold a power profile.
+
+**Power state (#297).** A quarter of a second after entering Performance mode,
+a worker writes one line to `recordbox.log`, for example
+`Performance mode power: battery 54% · plan Balanced · power mode balanced`.
+It starts with AC, battery (with the charge when known), `AC (no battery)`
+for a desktop, or `power source unknown`. The rest depends on the system:
+
+- **Windows:** `battery saver on` when it is on, the active power plan's name
+  and the effective power mode (the Settings power mode slider and battery
+  saver together; Windows 10 1809 and later). None of them needs administrator
+  rights.
+- **macOS:** Low Power Mode on or off (macOS 12 and later) and the thermal
+  state: nominal, fair, serious or critical. AC or battery comes from
+  `pmset -g batt`.
+- **Linux:** the computer's own supplies in `/sys/class/power_supply` (a
+  mouse or headset battery does not count) and power-profiles-daemon's active
+  profile, or `profile unavailable` without the daemon.
+
+On Windows, Performance mode also opts recordbox out of power throttling, so
+Windows 11 cannot move a minimised or hidden window's process to efficiency
+cores or ignore its timer requests. MMCSS already protects the audio callback;
+this keeps the interface and MIDI threads at full speed. Leaving Performance
+mode hands the decision back to Windows. The log records the outcome, for
+example `Performance mode: Windows power throttling off (execution speed and
+timer resolution)`. Windows 10 has no timer-resolution setting, so there it
+reads `execution speed only`.
+
+On macOS the worker reads Low Power Mode and the thermal state again every
+five seconds while Performance mode lasts. A change is logged, such as
+`macOS thermal state: serious (was fair)`, next to the
+`Audio output timing … driver XRUNs` lines, so a thermal slowdown can be told
+apart from other drop-outs. When Performance mode starts with Low Power Mode
+on, or it is turned on during the set, recordbox shows a notice once: "Low
+Power Mode is on: macOS lowers performance, and audio may drop out. Turn it off
+in System Settings → Battery." The notice does not stop anything. Thermal
+changes are only logged in Performance mode.
 
 ## Linux deck loading and playback
 
-**Realtime scheduling (#131).** On its first callback the performance output's ALSA thread asks for `SCHED_FIFO` (priority 70, or lower to stay within your rtprio limit). That works for root, for `CAP_SYS_NICE` and for users with an rtprio allowance such as the `audio` group on most distributions. Otherwise recordbox asks RealtimeKit (`rtkit-daemon`) over the system D-Bus, within its limits (usually priority 20). Only outputs that CPAL itself would promote are asked for: hardware PCMs such as `hw:` and simple conversions on top of them. A `default` that goes through PipeWire or PulseAudio (an ioplug), `null`, `plughw:`, `dmix` and other plugins stay at normal priority, because a plugin can spin or wait on a sound server; the log says why. rtkit requires a CPU-time limit for the process's realtime threads, so recordbox lowers `RLIMIT_RTTIME` to rtkit's maximum as the hard limit and half of it as the soft limit. At the soft limit the kernel sends SIGXCPU, and recordbox puts the audio thread back to normal priority (keeping the reset-on-fork flag, which only `CAP_SYS_NICE` may clear) and logs it. Without that, a sustained callback overload would reach the hard limit, where the kernel kills the whole program. recordbox only asks rtkit when SIGXCPU still had its default action at startup: an inherited "ignore" or another handler would let that kill happen, so the thread then stays at normal priority. A SIGXCPU with no realtime audio thread registered, for example from a CPU-time limit (`ulimit -t`), keeps its default action and ends the program as before. If both requests refuse, playback continues at normal priority. Controller workers ask for `nice -5` and fall back to rtkit's high-priority call. The log records the outcome once, for example `Audio thread realtime priority: SCHED_FIFO 20 through RealtimeKit`. `RECORDBOX_NO_REALTIME=1` skips the audio thread's request and the controller workers' `nice -5` and rtkit requests. In Performance mode recordbox also asks the desktop's `org.freedesktop.ScreenSaver` service (GNOME, KDE) not to blank or lock the screen, in addition to `systemd-inhibit`.
+**Realtime scheduling (#131).** On its first callback the performance output's ALSA thread asks for `SCHED_FIFO` (priority 70, or lower to stay within your rtprio limit). That works for root, for `CAP_SYS_NICE` and for users with an rtprio allowance such as the `audio` group on most distributions. Otherwise recordbox asks RealtimeKit (`rtkit-daemon`) over the system D-Bus, within its limits (usually priority 20). Only outputs that CPAL itself would promote are asked for: hardware PCMs such as `hw:` and simple conversions on top of them. A `default` that goes through PipeWire or PulseAudio (an ioplug), `null`, `plughw:`, `dmix` and other plugins stay at normal priority, because a plugin can spin or wait on a sound server; the log says why. rtkit requires a CPU-time limit for the process's realtime threads, so recordbox lowers `RLIMIT_RTTIME` to rtkit's maximum as the hard limit and half of it as the soft limit. At the soft limit the kernel sends SIGXCPU, and recordbox puts the audio thread back to normal priority (keeping the reset-on-fork flag, which only `CAP_SYS_NICE` may clear) and logs it. Without that, a sustained callback overload would reach the hard limit, where the kernel kills the whole program. recordbox only asks rtkit when SIGXCPU still had its default action at startup: an inherited "ignore" or another handler would let that kill happen, so the thread then stays at normal priority. A SIGXCPU with no realtime audio thread registered, for example from a CPU-time limit (`ulimit -t`), keeps its default action and ends the program as before. If both requests refuse, playback continues at normal priority. Controller workers ask for `nice -5` and fall back to rtkit's high-priority call. So does midir's ALSA input thread, which receives each controller message before recordbox's `midi-in` worker does: the first message on each port's thread raises it once (#297). None of these use a realtime class. The log records the outcome once, for example `Audio thread realtime priority: SCHED_FIFO 20 through RealtimeKit`. `RECORDBOX_NO_REALTIME=1` skips the audio thread's request and the controller threads' `nice -5` and rtkit requests. In Performance mode recordbox also asks the desktop's `org.freedesktop.ScreenSaver` service (GNOME, KDE) not to blank or lock the screen, in addition to `systemd-inhibit`.
+
+**Buffer size ([#296](https://github.com/fantuz/recordbox/issues/296)).** A new Linux install starts at 256 frames (5.3 ms at 48 kHz) in **Preferences → Audio → Buffer size**, as a new macOS install does ([#297](https://github.com/fantuz/recordbox/issues/297)); Windows keeps the device's own setting. Preferences saved by an earlier version keep their size, including **Device setting**; **Reset to defaults** goes to 256 frames on Linux and macOS. With CPAL 0.18 a fixed size of N frames is one ALSA period of N frames with two periods queued. Through PipeWire's ALSA plugin the period becomes the plugin's `node.latency` (N/rate, at least 64 frames at 48 kHz), so PipeWire runs that small. With **Device setting**, CPAL leaves the period to the plugin, which takes PipeWire's default quantum, usually 1024 frames (21.3 ms). When the output goes through a sound server (`default`, `pipewire`, `pulse`, `sysdefault`, or any other output that opened as an ALSA ioplug) and the size is **Device setting**, the Audio page says so in one sentence and offers **Use 256 frames**. A smaller buffer reacts sooner but leaves each callback less time. After the open output reports driver XRUNs, the Audio page suggests one size up instead, without a pop-up. To find the smallest size your computer holds, use the [guided buffer check](#check-the-buffer-size-with-your-busiest-layout).
+
+**Lower latency.** Buffer sizes and their delay, shared output versus **Exclusive mode (direct to the sound card)**, the performance power profile option, **Check buffer size…** and optional system settings, each with its downside, are in the [Linux low-latency guide](LINUX-LOW-LATENCY.md). Linux archives include its read-only check script, `tools/recordbox-linux-audio-check.sh`.
 
 The published 0.5.3 Linux build can start HTDemucs when an already-analyzed
 track is loaded and the model has been downloaded. Ejecting the track previously
@@ -214,6 +278,22 @@ the display rate under **Preferences → View → Display Type → Waveform → 
 animation**. Export mode releases idle audio output after two seconds and
 reopens it on demand. Performance mode and an initialized sampler keep their
 output clock ready; library preview releases its own output on Stop or completion.
+
+**Reopening a direct card output.** Recordbox normally opens the replacement stream before it closes the current one. ALSA opens a direct card output (`hw:`, `plughw:`) only once, though, and so does `sysdefault:` or `front:` on a card without dmix. When the buffer size, rate, channel pair or output changes and the current or the new output is one of these, Recordbox closes the current stream first. The change, and each step of **Check buffer size…**, then makes a short gap instead of failing as busy. For `sysdefault:`, `front:` and other card configurations, a test open without waiting tells whether ALSA would refuse the second stream. PipeWire and PulseAudio outputs (`default`, `pipewire`, `pulse`), `jack` and `dmix` still open the replacement first. If the card refuses the new setting after the old stream closed, Preferences restores the last working setting. Otherwise Recordbox keeps trying the selected output, as after a disconnect. The scripted-card tests in `app/src/audio/linux_reopen_tests.rs` check this order; check it on a real card by changing the buffer size and rate on its `hw:` output and running the buffer check.
+
+### Linux exclusive mode
+
+**Preferences → Audio → Exclusive mode (direct to the sound card)** is off by default and applies to direct card outputs: `hw:CARD=…` and `plughw:CARD=…` ([#296](https://github.com/fantuz/recordbox/issues/296)). For `default`, `pipewire`, `pulse` and other plugins the switch is disabled; choose the card's `hw:CARD=…` output to use it. Saved preferences do not change.
+
+Before it opens the card, Recordbox reserves it with the D-Bus device reservation protocol on the session bus, as JACK does. It takes the name `org.freedesktop.ReserveDevice1.Audio<N>`, where N is the ALSA card index. WirePlumber (PipeWire) and PulseAudio own that name for each card they manage. Recordbox asks the owner to release the card at priority 10. WirePlumber holds its cards at priority -20 and PulseAudio at 0, so both release the card and remove its outputs. JACK holds its cards at the highest priority and keeps them. The card then opens directly through ALSA, without the sound server's buffering.
+
+While exclusive mode is on, other applications and system sounds can't play through this card. Bluetooth outputs aren't available, because they only exist inside the sound server. Everything comes back when you turn exclusive mode off, choose another output or quit: Recordbox closes the card, gives the name up and the sound server takes the card back. Changing the rate, buffer size or channel pair keeps the reservation and reopens the card with a short gap. While Recordbox's output is open, it refuses every request to release the card. Export mode closes an idle output after two seconds but keeps the reservation. While the output is closed, an application with a higher priority, such as JACK, can take the card, and the next playback asks for it again.
+
+If the owner refuses, nothing closes: the current output keeps playing and exclusive mode stays off. The message names the owner from its reservation, for example `Jack audio server`. If the owner does not answer within 3 seconds, the card opens without a reservation and the Audio page names the owner. If the card is still busy after it was reserved, for example because an application opened `hw:` without reserving it, the message names the process from ALSA's substream status (`/proc/asound/card<N>/pcm<D>p/sub*/status`), the reservation is given back and exclusive mode stays off. Recordbox then keeps trying the selected output, as after a disconnect. In both cases Recordbox does not ask for that card's reservation again, and opens it without one, until you choose another output or turn exclusive mode off and on. Waiting for the owner, and for a sound server to close the card after a takeover, holds up the window. An owner that never answers therefore costs one pause of up to 3.5 seconds, not one at every recovery retry. Audio keeps playing meanwhile. A session bus that does not answer when Recordbox connects holds up only that request, not later ones. Without a session D-Bus (some minimal sessions and containers), the card opens directly without a reservation and the Audio page says so. A sound server that holds the card then keeps it, and the open fails as busy.
+
+The Audio page shows whether the card is reserved, and the log records `Exclusive mode: reserved sound card 1 (Audio1) from WirePlumber`. To see who holds a card, run `busctl --user list | grep ReserveDevice1`. Realtime scheduling is unchanged: `hw:` outputs already ask for it, and `plughw:` stays at normal priority (see above).
+
+The protocol details follow the Device Reservation Spec 1.0, JACK2's `dbus/reserve.c` and `dbus/audio_reserve.c`, PulseAudio's `src/modules/reserve.c`, `reserve-wrap.c` and `alsa-util.c`, and WirePlumber's `modules/module-reserve-device` and `src/scripts/monitors/alsa.lua`. The scripted-bus tests in `app/src/audio/linux_reserve_tests.rs` and the private `dbus-daemon` tests in `app/src/audio/linux_reserve_bus_tests.rs` check the protocol, not a sound card. Qualify each setup by hand before relying on it: an onboard card held by WirePlumber, a USB interface, a PulseAudio-only system and a card JACK holds. Check playback, pause in Export mode, turning exclusive mode off, choosing another output, quitting, and unplugging during playback.
 
 ## STEMS across decks and windows
 
@@ -273,6 +353,19 @@ In **Preferences → Analysis → Track Analysis**, **Automatic** reserves one l
 Pick one worker to limit CPU usage during a set. A single track can overlap
 waveform and loudness measurement with tempo and key detection. Key detection
 follows the beat grid. Several tracks share the same worker limit.
+
+Analysis and STEMS threads run below normal priority on every platform: below
+normal on Windows, the utility QoS class on macOS and five steps nicer than the
+interface on Linux. On Windows, analysis and background separation (key
+detection) also ask for EcoQoS, which places them on the efficiency cores of a
+hybrid CPU and lets Windows lower their clock, so a batch can take longer there,
+especially on battery. A separation started from a deck keeps the lower priority
+but not EcoQoS, and Rayon's and Candle's shared workers leave EcoQoS while it
+runs, so a DJ waiting for STEMS is not slowed by efficiency cores. Windows can refuse EcoQoS
+on older builds; the lower priority still applies. Database saves and the
+recordings list keep only the lower priority, because SQLCipher encrypts pages
+on the CPU while it holds the write lock. CPU STEMS has its own bounded pool:
+[CPU threads during playback](STEMS-BENCHMARKS.md#cpu-threads-during-playback).
 
 **Add New Analysis Data** uses the CPU for collection analysis in both the
 standard Windows build and the Radeon DirectML build. DirectML accelerates
@@ -445,6 +538,27 @@ In Performance mode, hover the small audio-load bar beside the master meters. It
 
 At 48 kHz a 128-frame buffer gives the mixer 2.67 ms. A 256-frame buffer gives it 5.33 ms and a 512-frame buffer 10.67 ms. If the counter climbs during separation, try the next supported buffer size in **Preferences → Audio** and compare the count again. A larger buffer adds latency. Separating a track before the set lets playback use the four cached parts.
 
+### Check the buffer size with your busiest layout
+
+Under the Buffer size slider, every platform shows the timing line: the audio path, the requested size, the latest delivered callback and the driver's latency estimate, for example `ALSA · Requested device default · Latest callback 1024 frames at 48000 Hz (21.33 ms)`. Windows adds the reason when exclusive mode fell back to shared mode.
+
+**Preferences → Audio → Buffer size → Check buffer size…** (all platforms, [#296](https://github.com/fantuz/recordbox/issues/296)) steps the buffer down from the size the output runs at, through the slider's sizes (64 to 2048 frames) that the device accepts. With **Device setting**, the first step is the smallest slider size that holds the callbacks the device delivers: 1024 frames for PipeWire's usual quantum, 512 for WASAPI's 480-frame blocks. Before it starts, the page lists the sizes and explains that each step reopens the output the way the slider does, which makes a short gap. Use it while practising with your busiest layout, never during a gig.
+
+Each size plays for about a minute while you play as usual. The first two seconds after a reopen are left out, since a fresh stream's first callbacks run with cold caches. A step is clean when the output reports no new driver XRUNs and no callback over its time budget, and the busiest callback stays under 70% of the period. The load is recordbox's own time in the callback. The rest of the period absorbs the scheduler's wake-up delay, the driver's or sound server's work in the same cycle and moments busier than the practice run.
+
+The check stops at the first step that is not clean. It recommends the smallest clean size plus one slider step of margin, within what the device accepts. If even the first step was not clean, it recommends keeping the current size. A table shows each step's driver XRUNs, over-budget callbacks, peak load and result. Nothing changes until you press **Apply**.
+
+A step counts only if the output delivers it. The check compares the callbacks the output delivers with the step's size. Larger callbacks mean the sound server or driver keeps its own period, for example PipeWire with `clock.force-quantum`, standard shared WASAPI's 480-frame blocks below 512 frames, or a low-latency WASAPI period another application holds. That step shows as **not delivered** with its callback size, the check stops there, and the result says why. It recommends only sizes that were delivered. If the first size isn't delivered, the current setting stays.
+
+- The check keeps going with the Preferences window closed, and announces the result.
+- It never reopens the output during a recording or recording standby. The button is unavailable then, and a step that ends during a recording waits for it to stop.
+- **Cancel** puts the output back at the saved size. Sizes under test are never saved.
+- Choosing another size, output, rate or channel pair, switching to an external mixer, or losing the output stops the check without reopening anything.
+- The check needs the window: it advances from the window's frames. Minimising the window cancels it and puts the output back at the starting size at once. If the window stops drawing for more than two seconds (on some systems a minimised or covered window draws nothing), the check is cancelled as soon as drawing resumes, and the output goes back to the starting size then.
+- The log records each step and the recommendation, for example `Buffer check · 256 frames · clean · driver XRUNs 0 · over-budget callbacks 0 · peak load 41% · 60 s`.
+
+After the open output reports driver XRUNs, the Audio page suggests one size up, without a pop-up. Counters start over whenever the output reopens. `audio::buffer_check::tests` drive the check with simulated readings. They do not measure a device.
+
 Live FX run on the CPU. Delays, filters and feedback use samples from the preceding frames, and the mixer needs the result in the current audio buffer. Sending each short block to the GPU would add a submission and a wait, competing with STEMS on a shared adapter. A long convolution rendered ahead of playback would have a different latency budget.
 
 In a device-free comparison on one Linux Xeon core, Echo's median processing time at 48 kHz and 128 frames went from 22.82 to 20.43 µs. Reverse Delay went from 17.14 to 15.74 µs. At 512 frames the corresponding times were 87.47 to 80.24 µs and 60.10 to 56.27 µs. Reverb Up stayed about the same. The comparison interleaved the same input across the revisions and verified the output samples. These rack timings exclude the driver and OS scheduling.
@@ -490,6 +604,7 @@ Repeat the same actions with and without background analysis. Stop the capture a
 - `audio_requested_frames` records the fixed buffer size sent to the backend for the active stream. It is empty when the stream uses the device default, including if the selected size fell outside the device's supported range. `audio_callback_frames` records the most recent block delivered to recordbox, in frames per channel. Divide it by `audio_sample_rate_hz` to get the duration in seconds. Callback measurements are empty before the stream delivers its first block, and all three fields are empty when there is no stream.
 - `master_nonfinite_samples` is the number of individual non-finite samples replaced with silence by the master FX and pre-recorder safety checks since the previous saved row. It does not count samples already cleaned in deck, effect-internal or device stages. This column is appended in 0.10.7; older captures do not include it.
 - `audio_callback_min_frames` and `audio_callback_max_frames` show the smallest and largest blocks delivered since the active stream opened. They cover callbacks between UI updates and reset when the stream reopens.
+- `input_events` counts all input events delivered to the update. `repaint_causes` lists the source locations (`file:line`) that asked for a repaint since the previous update, with `library:` for the detached library window and `follow-up` for egui's second update after an immediate request. Both columns are appended in 0.11.10. [Find what asks for a redraw](FRAME-TIMING.md#find-what-asks-for-a-redraw) explains how to summarise them.
 
 To investigate pauses during batch analysis, run the same batch in fresh test libraries on internal storage and on the storage where you noticed the pauses. Save both timing CSVs and compare the updates with high `analysis_save_max_ms` and `analysis_commit_max_ms`. SQLite can checkpoint during a commit, so a long commit identifies where time was spent and calls for a separate checkpoint measurement. [Group the intervals after save attempts](FRAME-TIMING.md#check-frame-gaps-after-analysis-saves) with the frame analyzer.
 
@@ -497,9 +612,9 @@ Compare the timestamps of audible gaps, long updates and audio counter changes. 
 
 ## Measure Windows output buffers and redraw pacing
 
-In **Preferences → Audio → Buffer size** on Windows, check the active stream's request and latest callback size, sample rate, and block duration. If callback sizes vary, the panel shows their observed range since opening. After reopening a stream, the readout waits for its first observed callback. The values update when the panel redraws.
+In **Preferences → Audio → Buffer size** (shown on every platform), check the active stream's request and latest callback size, sample rate, and block duration. If callback sizes vary, the panel shows their observed range since opening. After reopening a stream, the readout waits for its first observed callback. The values update when the panel redraws.
 
-The Windows package uses shared-mode WASAPI unless exclusive mode is selected (below). CPAL 0.18.2 converts the fixed frame request to a buffer duration, rounded to the nearest 100 ns, at stream initialization. With the device default it passes no duration, and Windows chooses one. On each event it asks the audio engine for available frames, so the delivered block size can differ from the request and vary between callbacks. Compare the requested and observed columns in steady captures at two supported buffer settings on the same device and sample rate. The CSV samples the latest callback at each UI update. A block's duration is one part of the output path, and end-to-end latency needs a separate loopback measurement. [CPAL WASAPI stream creation](https://docs.rs/crate/cpal/0.18.2/source/src/host/wasapi/device.rs) · [CPAL WASAPI callbacks](https://docs.rs/crate/cpal/0.18.2/source/src/host/wasapi/stream.rs)
+The Windows package uses shared-mode WASAPI unless exclusive mode or low-latency shared mode is selected (below). CPAL 0.18.2 converts the fixed frame request to a buffer duration, rounded to the nearest 100 ns, at stream initialization. With the device default it passes no duration, and Windows chooses one. On each event it asks the audio engine for available frames, so the delivered block size can differ from the request and vary between callbacks. Compare the requested and observed columns in steady captures at two supported buffer settings on the same device and sample rate. The CSV samples the latest callback at each UI update. A block's duration is one part of the output path, and end-to-end latency needs a separate loopback measurement. [CPAL WASAPI stream creation](https://docs.rs/crate/cpal/0.18.2/source/src/host/wasapi/device.rs) · [CPAL WASAPI callbacks](https://docs.rs/crate/cpal/0.18.2/source/src/host/wasapi/stream.rs)
 
 `.\recordbox.exe --audio-devices` prints the outputs recordbox can open, with the names **Preferences → Audio** uses, and exits. Windows x64 downloads (from 0.10.0) also list ASIO drivers as `ASIO: <driver>`. They bypass WASAPI, so the notes above do not apply to them.
 
@@ -515,9 +630,34 @@ Changing the buffer size, rate, channel pair or output can cause a short gap. If
 
 If a named output is missing at startup, Recordbox waits for that output. When a device is unplugged during playback, Recordbox pauses playback and retries the selected output every two seconds. After a sample-rate change or driver reset, Recordbox tries to reopen the selected output.
 
-The Audio page shows the path (`WASAPI`, `WASAPI exclusive`, `ASIO`), requested buffer and delivered period. When available, **Output latency** is the difference between CPAL’s playback and callback timestamps. For WASAPI exclusive it includes the endpoint’s stream latency plus one period. Use a loopback measurement to check actual end-to-end latency. The `audio output opened` log entry records the path, sample format, requested buffer and any period reported at open.
+The Audio page shows the path (`WASAPI`, `WASAPI exclusive`, `WASAPI low-latency shared`, `ASIO`), requested buffer and delivered period. When available, **Output latency** is the difference between CPAL’s playback and callback timestamps. For WASAPI exclusive it includes the endpoint’s stream latency plus one period. Use a loopback measurement to check actual end-to-end latency. The `audio output opened` log entry records the path, sample format, requested buffer and any period reported at open.
 
 Before relying on exclusive mode, test an onboard codec and a USB interface at 44.1 and 48 kHz. Check playback, pause, switching back to shared mode, a second app holding the device, exclusive mode disabled in Windows and unplugging during playback. Compare the smallest buffer that stays free of dropouts with shared mode and ASIO on the same hardware. Measure jog-to-sound delay with the [MIDI replay tooling](studies/midi-replay/README.md).
+
+### WASAPI low-latency shared mode
+
+**Preferences → Audio → Low-latency shared mode (WASAPI)** (off by default, Windows only, from 0.11.10) keeps the output shared, so other applications stay audible, but asks the Windows audio engine for a smaller period than its usual 10 ms ([#297](https://github.com/fantuz/recordbox/issues/297), item 7). It uses `IAudioClient3`. `GetSharedModeEnginePeriod` reports the engine's default, fundamental, minimum and maximum periods for its mix format. `InitializeSharedAudioStream` then opens an event-driven stream at the buffer size chosen above, rounded up to a multiple of the fundamental period and kept between the minimum and the maximum. **Device setting** asks for the minimum. The maximum is usually the default, so buffer sizes above about 10 ms give the default period. The driver decides the smallest period: Microsoft's inbox HD Audio driver allows 128 to 480 frames at 48 kHz (2.67 to 10 ms), and drivers without small-buffer support offer 10 ms only. CPAL's shared streams call `IAudioClient::Initialize` with `AUTOCONVERTPCM` and always get the engine's default period ([CPAL WASAPI stream creation](https://docs.rs/crate/cpal/0.18.2/source/src/host/wasapi/device.rs)). [Low Latency Audio](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/low-latency-audio) · [InitializeSharedAudioStream](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient3-initializesharedaudiostream)
+
+The stream plays the engine's mix format as it is, because Windows converts nothing for it. That format is normally 32-bit float. The channel count and rate are the ones set for the device in Windows Sound settings. Each device event writes what fits in the stream's buffer, at most one period, so the callback size is the engine period. It is shorter only when the buffer is still partly full. The render thread, MMCSS "Pro Audio" registration and device-loss handling are exclusive mode's. Exclusive mode and low-latency shared mode exclude each other: turning one on turns the other off. Neither applies to ASIO drivers.
+
+Recordbox opens the standard shared stream instead, logs the reason and shows it on the Audio page (**Low-latency shared mode unavailable, using standard shared mode: …**) when:
+- Windows has no `IAudioClient3` (before Windows 10);
+- the driver offers no period shorter than the default;
+- the mix format is not 32-bit float or 16-, 24-in-32- or 32-bit PCM;
+- the sample rate chosen on the Audio page is not the engine's (choose the engine's rate or **Device setting**);
+- the stream cannot open, queue its first silent buffer or start in time.
+
+The engine runs at the period of the first stream on the endpoint, and every later stream gets that period. If another application already holds the engine at 10 ms, the stream opens at 10 ms. When Windows answers `AUDCLNT_E_ENGINE_PERIODICITY_LOCKED`, Recordbox joins the engine at its current period. Once the stream has started, Recordbox reads the period the engine actually runs at (`GetCurrentSharedModeEnginePeriod`); if it is longer than the period asked for, each event takes the engine's whole period. The Audio page shows it after the requested buffer, for example `Engine period 128 frames (2.67 ms)`. It also says what decided the period: the driver's smallest, the engine's largest, the next multiple of the fundamental period, or **held there by another application (asked for … frames)**. In that last case, close the other application and reopen the output. When the buffer size, rate, channel pair or output changes, Recordbox closes its own low-latency stream before opening the replacement, so it never holds the engine at its old period itself. If low-latency shared mode is on but unavailable for the output, because the driver offers no period shorter than the standard one, the standard shared stream opens its replacement first, as without the option, so the change makes no extra gap. **Output latency** includes the stream latency the engine reports plus one period.
+
+Qualification is manual, on a real Windows 10 or 11 machine and in Windows Sandbox, with a USB interface and an onboard Realtek device, at 44.1, 48 and 96 kHz:
+- compare the engine period shown with the buffer size chosen, at **Device setting** and at 64, 128 and 256 frames;
+- play a browser or media player through the same output and check that both stay audible;
+- start that application first, then Recordbox, and check that the readout says the period is held;
+- set a rate the engine does not run at, and an older driver if one is at hand, and check the fallback reason;
+- switch between exclusive mode, low-latency shared mode and ASIO, pause, and unplug during playback;
+- compare the smallest dropout-free buffer and the jog-to-sound delay ([MIDI replay tooling](studies/midi-replay/README.md)) with standard shared mode, exclusive mode and ASIO.
+
+In Windows Sandbox the output is the host's audio, redirected through a virtual device. A Sandbox run checks the switches, the readout and the fallback path, not the latency of the host's hardware.
 
 For frame pacing, capture steady playback at each redraw cap and at display rate. Keep the display refresh rate and workload fixed. Compare each `interval_ms` with the previous row's `playback_redraw_fps`. Use uninterrupted rows with `skipped_rows` at zero and check the nominal periods of 66.7, 33.3, and 25 ms for 15, 30, and 40 fps. Capped frames follow a fixed schedule, so their mean interval should equal the nominal period. Before 0.9.20 each period was counted from the frame before it, which added that frame's update time and the wake-up delay: a 30 fps cap measured 35.7 ms, 28.0 fps, on one Windows PC, and 33.3 ms, 30.0 fps, from 0.9.20. A cluster near 15.6 ms can also reflect redraw events, display synchronization, or scheduling under load. The pinned winit already attempts a high-resolution waitable timer for deadline waits on supported Windows versions, with a fallback when unavailable. [winit Windows event loop](https://docs.rs/crate/winit/0.30.13/source/src/platform_impl/windows/event_loop.rs)
 
@@ -529,7 +669,7 @@ On Windows, NVIDIA's OpenGL driver can keep memory for every frame recordbox dra
 
 The growth is process memory, not GPU memory. It follows the number of frames drawn, not playback: a paused deck grows too while the pointer moves over the window. CUDA is not involved: the standard and CUDA12 builds grew by the same amount per frame on the NVIDIA GPU, and the CUDA12 build kept nothing while Intel graphics drew its window and CUDA still loaded. A standalone WGL program using egui's pattern of buffer uploads, textures, scissoring and context switches kept nothing on the same driver.
 
-What recordbox asks of the driver each frame was counted on Linux (0.11.4, Mesa, 1280 × 960, a demo track playing): about 300 `glBufferData` calls carrying 0.9–1.0 MiB of vertices and indices, about 150 draws, and no texture uploads or new textures. egui re-specifies one vertex buffer and one index buffer for every mesh. The memory kept per frame on the NVIDIA laptop (0.11 MB with an empty library, 0.6 MB playing in PERFORMANCE) is of the same order as these uploads. NVIDIA's forum has reports of the same leak in `nvoglv64.dll` under per-frame buffer uploads on workstation GPUs, the RTX A2000 Laptop among them, from driver 572.83 on, still present on 595.97; creating a debug context or enabling debug output stops it there ([NVIDIA developer forum](https://forums.developer.nvidia.com/t/quadro-card-memory-leak-under-per-frame-vbo-churn/349313)).
+What recordbox asks of the driver each frame was counted on Linux (0.11.4, Mesa, 1280 × 960, a demo track playing): about 300 `glBufferData` calls carrying 0.9–1.0 MiB of vertices and indices, about 150 draws, and no texture uploads or new textures. egui re-specifies one vertex buffer and one index buffer for every mesh. From 0.11.10 Recordbox joins most of those meshes ([fewer meshes per frame](#fewer-meshes-per-frame-01110)). The memory kept per frame on the NVIDIA laptop (0.11 MB with an empty library, 0.6 MB playing in PERFORMANCE) is of the same order as these uploads. NVIDIA's forum has reports of the same leak in `nvoglv64.dll` under per-frame buffer uploads on workstation GPUs, the RTX A2000 Laptop among them, from driver 572.83 on, still present on 595.97; creating a debug context or enabling debug output stops it there ([NVIDIA developer forum](https://forums.developer.nvidia.com/t/quadro-card-memory-leak-under-per-frame-vbo-churn/349313)).
 
 That does not settle #97: the standalone WGL program above kept nothing, and the A2000 laptop still grew by 24 MB/s while minimised at about 4 frames a second, which per-frame uploads cannot explain.
 
@@ -615,6 +755,27 @@ The earlier measurements linked growth to the NVIDIA OpenGL renderer and the
 number of frames. The kernel crash in #93 still has no confirmed faulting
 module. [Windows crash report](https://github.com/fantuz/recordbox/issues/93) ·
 [Memory investigation](https://github.com/fantuz/recordbox/issues/97)
+
+### Fewer meshes per frame (0.11.10)
+
+egui starts a new mesh whenever the clip rectangle or the texture changes, and Recordbox clips most widgets, list cells and waveforms to their own rectangles. From 0.11.10 Recordbox joins those meshes at the end of each egui pass, before eframe draws them (`app/src/frame_uploads.rs`, #297 item 6). A mesh joins another draw only when every pixel it can cover passes both scissor rectangles, as egui_glow and egui-wgpu round them. It moves back past earlier draws only when it cannot touch their pixels. Meshes that cannot draw a pixel are dropped. The same triangles reach each pixel in the same order. A software coverage check confirms this on random frames at 100, 125, 150 and 200 % scale and on the benchmark frame below. Vertices, indices and textures stay the same; only the number of draws and buffer uploads falls.
+
+Joining is on by default only when OpenGL draws the window: the default on Windows, macOS and Linux. egui_glow uploads a vertex and an index buffer for every mesh, so each joined mesh saves two `glBufferData` calls and a draw. egui-wgpu, which draws Direct3D 12 on Windows, already writes all of a frame's vertices in one staging upload; there a joined mesh saves only a draw call and a scissor change, while the extra tessellation remains. Joining therefore stays off with Direct3D 12 unless `RECORDBOX_MESH_BATCHING=1` (also `on`, `true`). `RECORDBOX_MESH_BATCHING=0` (also `off`, `false`) turns it off with any renderer. Each start, and each renderer change after a graphics error, decides again for its new window; the log says `graphics: mesh joining on (Glow)` or `off (Wgpu)`.
+
+Screenshots at 1512 × 921 with Mesa llvmpipe under Xvfb, with and without `RECORDBOX_MESH_BATCHING=0`, from the same synthetic profile: the default layout matched pixel for pixel. The four-deck Performance layout with the browser matched except for the same three anti-aliased glyph-edge pixels in both pairs of captures, each one level of 255 apart. The coverage check rules out a change of coverage or order on the benchmark frame. The likely cause is llvmpipe's arithmetic for a mesh drawn under a different scissor, but that wasn't proven for the screenshot frame. Repeated captures with the same setting matched apart from the header clock and, in one capture, an audio-output status message.
+
+The headless benchmark `app::frame_upload_tests::four_decks_and_library_frame_uploads` draws four stopped decks with synthetic tracks and the library in Performance mode at 1512 × 921 points and 100 % scale. It counts what egui_glow would upload in each of 30 steady frames (2-core Linux VM, test profile):
+
+| Per frame | egui's own meshes | Joined |
+|---|---:|---:|
+| Meshes (draws; two buffer uploads each in egui_glow) | 837 | 149 |
+| Meshes started by a clip change / a texture change | 624 / 2 | 146 / 2 |
+| Vertices / indices | 63,398 / 150,687 | 63,398 / 150,687 |
+| Vertex and index bytes | 1.87 MB | 1.87 MB |
+| Texture updates after the first frame | 0 | 0 |
+| Tessellation time, median of three runs | 1.07–1.13 ms | 2.08–2.65 ms |
+
+The test fails above 225 joined meshes, or if a steady frame uploads a texture. Set `RECORDBOX_FRAME_UPLOADS_REPORT` to a folder to keep `frame-uploads.json` and the primitives of the last frame. Most remaining draws are list rows: a cell whose background reaches half a pixel past its clip still needs that clip. Joining costs about 1–1.5 ms per frame in the test profile (opt-level 2 with debug assertions, which check every mesh) on a shared 2-core VM. A release build was not measured. With Mesa llvmpipe, where a draw costs little, the median interval of 300 playing frames stayed within run-to-run noise: 61.7–63.9 ms joined, 60.6–70.6 ms not joined (three runs each, load average 3–4). With OpenGL this replaces about 690 draws and 1,380 `glBufferData` calls. Neither a release build nor Direct3D 12 was measured. On the NVIDIA laptop, compare the memory kept per frame with OpenGL and `RECORDBOX_MESH_BATCHING=0`.
 
 ## Check sustained Linux process CPU
 
