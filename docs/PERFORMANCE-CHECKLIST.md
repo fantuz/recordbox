@@ -76,9 +76,9 @@ These settings work the same way on every system and change only recordbox.
   when the controller message arrives, without waiting for the next screen
   frame. They keep working while the window is hidden or busy.
 - With OpenGL, the default renderer, the interface joins its drawing into far
-  fewer GPU draw calls per frame. It also skips redraws while nothing plays and
-  nothing on screen changes
-  ([details](PLAYBACK-PERFORMANCE.md#fewer-meshes-per-frame-01110)).
+  fewer GPU draw calls per frame, except on AMD graphics, where that costs more
+  than it saves. It also skips redraws while nothing plays and nothing on screen
+  changes ([details](PLAYBACK-PERFORMANCE.md#fewer-meshes-per-frame-01110)).
 - CPU STEMS separation and analysis run on a limited number of lower-priority
   threads, so playback, controllers and the interface keep their share of the
   CPU.
