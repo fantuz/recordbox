@@ -96,13 +96,13 @@ mod tests {
         let shared = OutputPath {
             host: "ALSA".into(),
             exclusive_fallback: None,
-            ..Default::default(),
+            ..Default::default()
         };
         assert_eq!(status(Some(&shared)), None);
         let reserved = OutputPath {
             host: linux_reserve::EXCLUSIVE_HOST.into(),
             exclusive_fallback: None,
-            ..Default::default(),
+            ..Default::default()
         };
         assert_eq!(
             status(Some(&reserved)).as_deref(),
@@ -111,7 +111,7 @@ mod tests {
         let direct = OutputPath {
             host: "ALSA".into(),
             exclusive_fallback: Some("no session D-Bus".into()),
-            ..Default::default(),
+            ..Default::default()
         };
         assert_eq!(status(Some(&direct)).as_deref(), Some("no session D-Bus"));
     }

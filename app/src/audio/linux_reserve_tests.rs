@@ -432,7 +432,7 @@ fn a_direct_card_is_reserved_and_kept_with_the_output() {
     let mut path = crate::audio::OutputPath {
         host: "ALSA".into(),
         exclusive_fallback: None,
-        ..Default::default(),
+        ..Default::default()
     };
     assert_eq!(
         claim.log_line().as_deref(),
@@ -562,7 +562,7 @@ fn turning_exclusive_mode_off_gives_the_card_up_after_the_output_closes() {
     let mut path = crate::audio::OutputPath {
         host: "ALSA".into(),
         exclusive_fallback: None,
-        ..Default::default(),
+        ..Default::default()
     };
     claim.finish(&mut path, &mut held);
     assert!(held.is_none());
@@ -578,7 +578,7 @@ fn without_a_session_bus_the_card_opens_directly_and_says_why() {
     let mut path = crate::audio::OutputPath {
         host: "ALSA".into(),
         exclusive_fallback: None,
-        ..Default::default(),
+        ..Default::default()
     };
     claim.finish(&mut path, &mut held);
     assert_eq!(path.host, "ALSA");
