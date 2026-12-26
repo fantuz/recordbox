@@ -48,6 +48,26 @@ pub(crate) fn raise_control_priority() {
     }
 }
 
+/// [`raise_control_priority`] once per thread, from a callback that a driver library runs on
+/// a thread of its own. midir's ALSA backend delivers each input port's messages on its
+/// "ALSA input handler" thread before Recordbox's raised `midi-in` worker sees them, so a
+/// busy machine could otherwise delay a jog or fader message there. Same policy as the other
+/// controller workers (`nice -5`, or rtkit's high-priority call), never a realtime class, and
+/// `RECORDBOX_NO_REALTIME=1` skips it. Only a flag check after the first call.
+#[cfg(target_os = "linux")]
+pub(crate) fn raise_control_priority_once() {
+    thread_local! { static RAISED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    once_per_thread(&RAISED, raise_control_priority);
+}
+
+/// Runs `raise` the first time the calling thread passes `flag`. Linux niceness changes are
+/// relative, so a second `nice -5` on the same thread would lower it to `-10`.
+#[cfg(any(target_os = "linux", test))]
+fn once_per_thread(flag: &'static std::thread::LocalKey<std::cell::Cell<bool>>, raise: impl FnOnce()) {
+    let _ = flag;
+    raise();
+}
+
 /// Outcome of Recordbox's request, not the machine's effective power or lock policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AwakeStatus {
@@ -294,6 +314,22 @@ fn apply(_: &mut Hold, on: bool) -> Option<AwakeStatus> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn controller_raise_runs_once_per_driver_thread() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        thread_local! { static RAISED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        // One driver thread delivering three messages, as midir's ALSA input handler does.
+        let deliver = || for _ in 0..3 {
+            super::once_per_thread(&RAISED, || { CALLS.fetch_add(1, Relaxed); });
+        };
+        std::thread::spawn(deliver).join().unwrap();
+        assert_eq!(CALLS.load(Relaxed), 1);
+        // A reconnected port gets a new handler thread, which is raised again.
+        std::thread::spawn(deliver).join().unwrap();
+        assert_eq!(CALLS.load(Relaxed), 2);
+    }
+
     #[test]
     fn raising_a_worker_priority_never_fails_the_thread() {
         // Best effort: without permission the call is refused and the thread carries on.

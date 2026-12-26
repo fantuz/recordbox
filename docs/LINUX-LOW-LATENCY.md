@@ -107,9 +107,17 @@ This guide changes nothing about that; the full description is in
 - If a sustained overload reaches the realtime CPU-time limit, recordbox puts the
   audio thread back to normal priority and logs it, instead of being stopped by
   the kernel. The buffer is then too small for the machine's load.
+- Controller threads ask for `nice -5`, or rtkit's high-priority call when the
+  niceness limit refuses it, never a realtime class. These are the MIDI and HID
+  workers and, since 0.11.10, midir's "ALSA input handler" thread, which receives
+  each controller message first. It is raised once, on the first message from
+  its port.
+- Analysis and STEMS threads run five steps nicer than the interface. CPU STEMS
+  uses a bounded thread pool that leaves one or two CPUs free for audio and the
+  interface; see [STEMS benchmarks](STEMS-BENCHMARKS.md#cpu-threads-during-playback).
 - The log records the outcome once, for example
   `Audio thread realtime priority: SCHED_FIFO 20 through RealtimeKit`.
-  `RECORDBOX_NO_REALTIME=1` turns these requests off.
+  `RECORDBOX_NO_REALTIME=1` turns the audio and controller requests off.
 
 ## Power profile
 
