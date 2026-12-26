@@ -281,7 +281,9 @@ pub(super) fn transition(on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn the_power_line_names_the_source_then_each_detail() {
@@ -411,6 +413,8 @@ mod tests {
         /// Returned in order; the last one repeats.
         watched: Vec<Watched>,
         reads: usize,
+        /// The read count, for a test that waits for the worker's next reads.
+        seen: Arc<AtomicUsize>,
     }
 
     impl Probe for Fake {
@@ -423,8 +427,23 @@ mod tests {
         }
         fn watched(&mut self) -> Watched {
             self.reads += 1;
+            self.seen.store(self.reads, Ordering::SeqCst);
             let at = (self.reads - 1).min(self.watched.len().saturating_sub(1));
             self.watched.get(at).copied().unwrap_or_default()
+        }
+    }
+
+    /// Waits until the worker has read the watched values `n` times. A busy test runner can
+    /// fit fewer polls into a fixed time, so tests wait for the reads instead of a duration.
+    fn wait_for_reads(seen: &AtomicUsize, n: usize) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while seen.load(Ordering::SeqCst) < n {
+            assert!(
+                Instant::now() < deadline,
+                "only {} of {n} reads within 5 s",
+                seen.load(Ordering::SeqCst)
+            );
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -521,6 +540,7 @@ mod tests {
             ],
             ..Default::default()
         };
+        let seen = fake.seen.clone();
         let worker = start(fake, Duration::from_millis(5));
         worker.tx.send(true).unwrap();
         assert_eq!(
@@ -533,6 +553,7 @@ mod tests {
         );
         assert!(worker.notices.recv_timeout(Duration::from_secs(5)).is_ok());
         assert_eq!(worker.next(), "macOS thermal state: fair (was nominal)");
+        wait_for_reads(&seen, 5);
         assert!(worker.quiet(), "an unchanged state is not logged again");
         assert!(worker.notices.is_empty(), "one notice for one change");
         worker.tx.send(false).unwrap();
@@ -592,12 +613,14 @@ mod tests {
             watched: vec![w(Some(Thermal::Fair)), w(None), w(Some(Thermal::Fair))],
             ..Default::default()
         };
+        let seen = fake.seen.clone();
         let worker = start(fake, Duration::from_millis(5));
         worker.tx.send(true).unwrap();
         assert_eq!(
             worker.next(),
             "Performance mode power: AC · session 1 · Low Power Mode off · thermal fair"
         );
+        wait_for_reads(&seen, 3);
         assert!(worker.quiet());
         assert!(worker.stop().reads >= 3);
     }
