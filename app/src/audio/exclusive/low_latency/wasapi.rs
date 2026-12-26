@@ -21,10 +21,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cpal::{Error, ErrorKind};
-use windows_audio::core::{Interface, PCWSTR};
-use windows_audio::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows_audio::Win32::Media::{Audio, KernelStreaming, Multimedia};
-use windows_audio::Win32::System::{Com, Threading};
+use windows::core::{Interface, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Media::{Audio, KernelStreaming, Multimedia};
+use windows::Win32::System::{Com, Threading};
 
 use super::super::wasapi::ComScope;
 use super::{
@@ -59,17 +59,17 @@ const _: () = {
     assert!(Audio::AUDCLNT_E_CPUUSAGE_EXCEEDED.0 as u32 == h::CPUUSAGE_EXCEEDED);
     assert!(Audio::AUDCLNT_E_ENGINE_PERIODICITY_LOCKED.0 as u32 == h::ENGINE_PERIODICITY_LOCKED);
     assert!(Audio::AUDCLNT_E_ENGINE_FORMAT_LOCKED.0 as u32 == h::ENGINE_FORMAT_LOCKED);
-    assert!(windows_audio::Win32::Foundation::E_NOINTERFACE.0 as u32 == h::NO_INTERFACE);
+    assert!(windows::Win32::Foundation::E_NOINTERFACE.0 as u32 == h::NO_INTERFACE);
     assert!(Audio::WAVE_FORMAT_PCM == format_tag::PCM as u32);
     assert!(Multimedia::WAVE_FORMAT_IEEE_FLOAT == format_tag::IEEE_FLOAT as u32);
     assert!(KernelStreaming::WAVE_FORMAT_EXTENSIBLE == format_tag::EXTENSIBLE as u32);
 };
 
-fn failure(error: windows_audio::core::Error) -> Error {
+fn failure(error: windows::core::Error) -> Error {
     super::failure_for(error.code().0 as u32)
 }
 
-fn check(result: windows_audio::core::Result<()>) -> Result<(), Error> {
+fn check(result: windows::core::Result<()>) -> Result<(), Error> {
     result.map_err(failure)
 }
 
@@ -195,7 +195,7 @@ impl Endpoint {
         client: &Audio::IAudioClient3,
         period: u32,
         mix: &TaskFormat,
-    ) -> windows_audio::core::Result<()> {
+    ) -> windows::core::Result<()> {
         // SAFETY: `mix` is a complete format that outlives the call; no session GUID.
         unsafe {
             client.InitializeSharedAudioStream(

@@ -25,7 +25,7 @@ apply.
 | macOS x86_64 `.app` + ZIP | Same, on a native x86_64 runner | Primary platform |
 | Windows x86_64 portable ZIP | Rust MSVC, Visual Studio tools including `dumpbin`, OpenSSL runtime, Steinberg's ASIO SDK and libclang, the pinned Windows ML runtime | Supported; from 0.10.0 Windows ML, DirectML and ASIO (SDK GPLv3 option) |
 | Windows x86_64 CUDA 12 ZIP | As Windows x86_64, plus CUDA Toolkit 12.9 | Supported; ASIO from 0.10.0 (SDK GPLv3 option) |
-| Windows ARM64 portable ZIP | Rust MSVC for `aarch64-pc-windows-msvc`, ARM64 Visual Studio tools, OpenSSL runtime | Supported from 0.9.21, CPU STEMS |
+| Windows ARM64 portable ZIP | Rust MSVC for `aarch64-pc-windows-msvc`, ARM64 Visual Studio tools, `clang-cl`, OpenSSL runtime | Supported from 0.9.21, CPU STEMS |
 | Linux x86_64 TAR.GZ (Vulkan from 0.10.0) and CUDA 12 TAR.GZ | Rust, C compiler, `pkg-config`, ALSA/OpenSSL development packages, `readelf`, `ldd`; CUDA Toolkit 12.9 for the CUDA archive | Supported |
 | Windows x86_64 Setup, macOS arm64/x86_64 DMG | NSIS (`makensis`), `hdiutil` and `codesign`; built from the smoke-tested archive above | Release assets from 0.11.5. [Installers](INSTALLERS.md) |
 
@@ -426,7 +426,10 @@ Visual Studio redistributable directory; see Microsoft's
 [redistribution guidance](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170)
 and [VS 2022 redistributable list](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution).
 
-For Windows on Arm, build with `--target aarch64-pc-windows-msvc` and pass
+The STEMS downloader uses `ureq` with rustls and AWS-LC.
+Building AWS-LC for Windows on Arm requires `clang-cl`. Its build script looks
+on `PATH` and in Visual Studio (the **C++ Clang Compiler for Windows** component).
+Build with `--target aarch64-pc-windows-msvc` and pass
 `--arch arm64` with the `arm64-windows` vcpkg directory and the `arm64`
 redistributable directory; the binary is then under
 `app/target/aarch64-pc-windows-msvc/release/`. `--asio` packages a Windows

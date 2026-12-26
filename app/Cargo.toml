@@ -15,12 +15,14 @@ path = "src/cdj_hid_probe.rs"
 required-features = ["cdj-hid-probe"]
 
 [features]
-directml = ["dep:ort", "dep:onnx-rs", "dep:bumpalo", "dep:windows"]
+# Share one windows-rs dependency with WASAPI. Only GPU builds need the graphics bindings.
+windows-graphics = ["windows/Win32_Graphics_Dxgi_Common", "windows/Win32_Graphics_Direct3D", "windows/Win32_Graphics_Direct3D12", "windows/Win32_AI_MachineLearning_DirectML"]
+directml = ["dep:ort", "dep:onnx-rs", "dep:bumpalo", "windows-graphics"]
 # Windows ML (#86): the DirectML build with the Windows App SDK ONNX Runtime and its vendor
 # execution providers (AMD MIGraphX, Intel OpenVINO, NVIDIA TensorRT for RTX). Radeons never use
 # Windows ML's own DirectML: they keep the classic DirectML path and its driver guard (#87).
 winml = ["directml"]
-cuda12 = ["candle-core/cuda", "candle-nn/cuda", "dep:windows"]
+cuda12 = ["candle-core/cuda", "candle-nn/cuda", "windows-graphics"]
 vulkan = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 # Direct input for the original Hercules DJ Console Rmx.
 rmx-hid = ["dep:hidapi"]
@@ -47,14 +49,14 @@ cpal = { version = "0.18", features = ["custom"] }
 midir = "0.11.2"
 mp3lame-encoder = "0.3"
 rustfft = "6.4"
-rfd = "0.15"
+rfd = "0.18"
 quick-xml = "0.41"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 crossbeam-channel = "0.5"
 rayon = "1.12"
-parking_lot = "0.12"
+parking_lot = "0.13"
 anyhow = "1"
 chrono = "0.4"
 walkdir = "2.5"
@@ -69,7 +71,7 @@ bumpalo = { version = "3", optional = true }
 candle-nn = "0.11.1"
 sha2 = "0.10"
 tempfile = "3"
-ureq = "2"
+ureq = "3.6"
 # Clipboard text for Edit > Paste (already in the tree through egui).
 arboard = { version = "3", default-features = false }
 # Library backup archives (stored entries only: the database is small and audio/artwork
@@ -100,10 +102,8 @@ bytemuck = { version = "1", optional = true }
 # Direct3D 12 renderer option (#97): eframe's wgpu painter with wgpu's DX12 backend.
 eframe = { version = "0.31.1", features = ["wgpu"] }
 wgpu-dx12 = { package = "wgpu", version = "24.0.5", default-features = false, features = ["dx12", "wgsl"] }
-windows = { version = "0.58", features = ["Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_AI_MachineLearning_DirectML"], optional = true }
-# WASAPI exclusive output (#61). The same windows-rs release and features CPAL's WASAPI host
-# already builds, so no new crate or feature is compiled.
-windows-audio = { package = "windows", version = "0.62", features = ["Win32_Foundation", "Win32_Media", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_System_Variant"] }
+# WASAPI exclusive output (#61) uses the same windows-rs release and features as CPAL's host.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_System_Variant"] }
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Media", "Win32_Security_Authorization", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_UI_Input", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
