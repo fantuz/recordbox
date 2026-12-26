@@ -952,6 +952,8 @@ fn audio_info(app: &App, ui: &Ui) -> AudioInfo {
 }
 
 mod deck_pcm;
+#[cfg(target_os = "linux")]
+mod power_profile;
 
 fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
     let info = audio_info(app, ui);
@@ -1128,6 +1130,8 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
     if mode == Mode::Performance {
         preview_and_device(app, ui);
     }
+    #[cfg(target_os = "linux")]
+    power_profile::card_ui(app, ui);
     card(ui, "Loaded deck PCM", |ui| deck_pcm::panel(ui, &app.player));
 }
 

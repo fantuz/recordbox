@@ -12,6 +12,10 @@
 //!   macOS it also begins a latency-critical `NSProcessInfo` activity so App Nap cannot slow
 //!   controller handling while the window is hidden.
 //!
+//! - **Opt-in performance power profile (Linux).** With the preference on, Performance mode
+//!   asks power-profiles-daemon to hold its "performance" profile and releases it on leaving
+//!   (#296; `power_profile.rs`).
+//!
 //! All of it is best effort: a refused request leaves the default behaviour.
 
 use parking_lot::Mutex;
@@ -23,6 +27,8 @@ pub(crate) mod audio_rt;
 mod helper;
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 mod requests;
+#[cfg(any(target_os = "linux", test))]
+mod power_profile;
 
 /// Raises the calling thread above normal priority, below the audio thread's. Call it at
 /// the start of a controller input or output worker.
@@ -122,6 +128,30 @@ pub(crate) fn keep_awake(on: bool) {
     if let Some(status) = status {
         crate::applog::try_info(status.message().into());
     }
+}
+
+/// Holds power-profiles-daemon's "performance" profile while `on` is true: Performance mode
+/// with "Use the performance power profile in Performance mode" switched on (Linux, #296).
+/// Called on the interface thread every frame; it returns at once and a worker talks to the
+/// system bus. Elsewhere, and in test builds, it does nothing.
+pub(crate) fn hold_power_profile(on: bool) {
+    if cfg!(test) {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    power_profile::request(on);
+    #[cfg(not(target_os = "linux"))]
+    let _ = on;
+}
+
+/// At quit: releases a held power profile, waiting at most a quarter of a second for the
+/// daemon. Without that the daemon still drops the hold when the process ends.
+pub(crate) fn release_power_profile_at_exit() {
+    if cfg!(test) {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    power_profile::release_at_exit(std::time::Duration::from_millis(250));
 }
 
 /// Desktop screen-saver inhibition requests are applied in order on one worker, latest wins,
@@ -368,6 +398,18 @@ mod tests {
     fn test_builds_never_hold_the_computer_awake() {
         super::keep_awake(true);
         assert!(!super::HOLD.lock().on);
+    }
+
+    #[test]
+    fn test_builds_never_hold_a_power_profile_and_the_preference_is_off_by_default() {
+        super::hold_power_profile(true);
+        super::release_power_profile_at_exit();
+        #[cfg(target_os = "linux")]
+        assert!(!super::power_profile::started(), "no worker and no system bus in tests");
+        assert!(!crate::app::Prefs::default().perf_power_profile);
+        // Saved preferences from before the setting existed keep it off.
+        let saved: crate::app::Prefs = serde_json::from_str("{\"app_mode\": 1}").unwrap();
+        assert!(!saved.perf_power_profile);
     }
     #[test]
     fn reports_only_the_outcome_of_the_os_request() {

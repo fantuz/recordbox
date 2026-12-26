@@ -402,6 +402,9 @@ pub struct Prefs {
     pub perf_lay: crate::ui_perf_layouts::LayoutPrefs,
     /// Performance: the sampler panel is shown.
     pub perf_sampler: bool,
+    /// Performance mode holds power-profiles-daemon's "performance" profile (Linux only;
+    /// opt-in, #296; live_env/power_profile.rs).
+    pub perf_power_profile: bool,
     /// The sampler deck: its slots and settings.
     pub sampler: crate::ui_sampler::SamplerPrefs,
     /// Traffic Light (traffic.rs): on / off, target per mode, range.
@@ -1211,6 +1214,7 @@ impl Default for Prefs {
             perf_four: false,
             perf_lay: Default::default(),
             perf_sampler: false,
+            perf_power_profile: false,
             sampler: Default::default(),
             traffic: Default::default(),
             deck: Default::default(),

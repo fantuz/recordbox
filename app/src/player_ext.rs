@@ -731,6 +731,8 @@ impl App {
     pub fn poll_decks(&mut self) {
         // Performance mode keeps the display and the computer awake (#131).
         crate::live_env::keep_awake(self.performance());
+        // Opt-in: power-profiles-daemon's performance profile, Linux only (#296).
+        crate::live_env::hold_power_profile(self.performance() && self.prefs.perf_power_profile);
         // Decks that do not exist in the layout showing are put away (stopped, not unloaded).
         let count = self.deck_count();
         if self.px.active >= count {
