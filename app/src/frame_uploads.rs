@@ -834,7 +834,7 @@ mod tests {
                 // Each widget in its own clip rectangle, as panels and rows do.
                 painter
                     .with_clip_rect(r(x - 2.0, 0.0, x + 12.0, 300.0))
-                    .rect_filled(r(x, 20.0, x + 10.0, 40.0), 0.0, Color32::from_gray(90));
+                    .rect_filled(r(x, 20.0, x + 10.0, 40.0), 0.0_f32, Color32::from_gray(90));
             }
             egui::Area::new(egui::Id::new("toast"))
                 .fixed_pos(pos2(20.0, 200.0))
