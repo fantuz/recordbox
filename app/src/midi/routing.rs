@@ -157,6 +157,8 @@ pub(super) struct Routing {
     /// Earliest queued non-Fast fader packet still owned by this source and software target.
     pub(super) tempo_since: [u64; 4],
     pub(super) deferred_transport: [u64; 4],
+    /// The newest queued interface press per deck that changes what worker presses read.
+    pub(super) input_hold: [u64; 4],
 }
 
 impl Routing {

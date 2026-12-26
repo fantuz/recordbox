@@ -91,6 +91,8 @@ mod cdj_units_tests;
 mod hidden_replay_tests;
 #[cfg(test)]
 mod worker_actions_tests;
+#[cfg(test)]
+mod hidden_order_tests;
 use routing::{JogInput, Platter, Routing};
 pub(crate) use routing::change_mode;
 
@@ -1160,7 +1162,14 @@ fn deferred_transport_deadline(act: Act, value: Val, fast_done: bool, clock: imp
             | Act::Rx3(Rx3::Loop(..) | Rx3::Jump(..) | Rx3::Gate(_) | Rx3::Slip(_) | Rx3::Release(..))
             | Act::Stub(Stub::PadFx(..) | Stub::PadFxBeat(..) | Stub::Reverse | Stub::SlipReverse
                 | Stub::SlicerPad(..) | Stub::SlicerShift(..) | Stub::SlicerRoll(..) | Stub::SlicerLength(..))
-            | Act::Performance(performance::Action::Jump(_) | performance::Action::KeyPad(_))
+            | Act::Performance(performance::Action::Jump(_) | performance::Action::KeyPad(_) | performance::Action::JumpBank(_))
+            // Switches and steps that only the interface applies (#117 review): pressed
+            // while no frame runs, they expire instead of replaying when frames resume.
+            | Act::BeatJumpPage(_) | Act::Quantize | Act::QuantizeAll | Act::Slip | Act::MasterTempo
+            | Act::TempoReset | Act::TempoRange | Act::MemoryStep(_) | Act::MemorySet | Act::MemoryDelete
+            | Act::HotCueDelete(_) | Act::Load | Act::Track(_) | Act::TrackStart | Act::PadMode(_)
+            | Act::GridHalfDouble(_) | Act::StemPart(_) | Act::StemFx(_) | Act::StemSolo
+            | Act::FxMode(_) | Act::FxAuto(_) | Act::FxAssign(..)
         ),
         Val::Rel(delta) => delta != 0 && matches!(act,
             Act::LoopSize | Act::LoopMoveRot | Act::FxSelect(..) | Act::FxUnitBeatRot(_) | Act::FxReleaseType(_)
@@ -1199,7 +1208,18 @@ fn worker_press(act: Act) -> bool {
     matches!(act,
         Act::LoopIn | Act::LoopOut | Act::Reloop | Act::ReTrigger | Act::AutoLoop | Act::Loop4 | Act::CdjFourBeatOrCut
         | Act::LoopResize(_) | Act::LoopSize | Act::BeatLoop(_) | Act::BeatLoopPad(_)
-        | Act::BeatJumpPad(_) | Act::BeatJumpFixed(_) | Act::Sync | Act::Master | Act::CfxColor(_))
+        | Act::BeatJumpPad(_) | Act::BeatJumpFixed(_) | Act::Sync | Act::Master | Act::CfxColor(_)
+        | Act::BeatJumpPage(_) | Act::Performance(performance::Action::JumpBank(_)))
+}
+
+/// Interface presses that change what worker presses on their deck read: Q, SLIP, REVERSE,
+/// TEMPO RESET (sync), a memory cue's loop and, when the worker cannot apply it, the Beat
+/// Jump page. While one waits for the interface, the deck's worker presses wait behind it,
+/// with or without frames (#117 review).
+fn changes_worker_input(act: Act) -> bool {
+    matches!(act,
+        Act::Quantize | Act::QuantizeAll | Act::Slip | Act::Stub(Stub::Reverse | Stub::SlipReverse)
+        | Act::TempoReset | Act::MemoryStep(_) | Act::BeatJumpPage(_) | Act::Performance(performance::Action::JumpBank(_)))
 }
 
 fn beat_jump_page_action(act: Act) -> bool {
@@ -1927,6 +1947,8 @@ struct WorkerState {
     /// The loop size and whether the interface saves it (as `select_loop_steps` does).
     loop_beats: Changed<(f64, bool)>,
     master: Changed<u8>,
+    /// Beat Jump pages (a preference per deck, not per track).
+    pages: [Changed<u8>; 4],
 }
 
 #[derive(Clone, Default)]
@@ -1958,6 +1980,7 @@ impl WorkerState {
     fn newest(&self) -> u64 {
         let deck = |d: &WorkerDeck| [d.loops.map(|v| v.1), d.cue_point.map(|v| v.1), d.sync.map(|v| v.1)];
         self.decks.iter().flat_map(deck).chain([self.loop_beats.map(|v| v.1), self.master.map(|v| v.1)])
+            .chain(self.pages.map(|page| page.map(|v| v.1)))
             .flatten().max().unwrap_or(0)
     }
 }
@@ -2571,10 +2594,17 @@ impl Hub {
         let pending_deck = expires.is_some() && func.is_some_and(|f| f.per_deck);
         // A shared deck button targets the deck selected at the physical press.
         // A global FX unit has no deck owner and must not delay a fast beat jump.
-        if pending_deck || func.is_some_and(|f| beat_jump_page_action(f.act) && matches!(ev.val, Val::On(true, _))) {
+        if pending_deck || (!done && func.is_some_and(|f| beat_jump_page_action(f.act) && matches!(ev.val, Val::On(true, _)))) {
             let Some(deck) = self.deck_ix(ev.deck) else { return; };
             ev.deck = deck as u8 + 1;
             route.deferred_transport[deck] = seq;
+        }
+        if !done && matches!(ev.val, Val::On(true, _)) && func.is_some_and(|f| changes_worker_input(f.act)) {
+            if func.is_some_and(|f| f.act == Act::QuantizeAll) {
+                route.input_hold = [seq; 4];
+            } else if let Some(deck) = self.deck_ix(ev.deck) {
+                route.input_hold[deck] = seq;
+            }
         }
         let capture_at = if matches!(ev.val, Val::On(true, _)) && func.is_some_and(|f| f.act == Act::DrumCapture) {
             self.deck_ix(ev.deck).and_then(|deck| {
@@ -2767,9 +2797,11 @@ impl Hub {
     }
 
     /// An earlier press for deck `n` still waits for the interface. A later press keeps that
-    /// order, unless no frame has run for a while (it would then wait or expire unheard).
+    /// order. With no frame for a while it stops waiting (it would expire unheard), except
+    /// behind a press that changes what it reads (`changes_worker_input`).
     fn transport_blocked(&self, route: &Routing, n: usize) -> bool {
-        route.deferred_transport[n] > self.ui_transport_ack.load(std::sync::atomic::Ordering::Acquire) && !self.ui_absent()
+        let ack = self.ui_transport_ack.load(std::sync::atomic::Ordering::Acquire);
+        route.input_hold[n] > ack || (route.deferred_transport[n] > ack && !self.ui_absent())
     }
 
     /// Run a loop or Beat Jump press on deck `n` with the interface's published inputs and the
@@ -2861,7 +2893,7 @@ impl Hub {
         use crate::deck_actions as shared;
         let (pad, fixed) = match act {
             Act::BeatJumpPad(pad) => {
-                let page = self.snap.lock().decks[n].beat_jump_page;
+                let page = self.jump_page(n);
                 let id = crate::pads::jump_page_first(page) + pad;
                 if id >= 24 { return true; }
                 (Some(id), None)
@@ -2883,6 +2915,33 @@ impl Hub {
             };
             Some(PressEffect { cue_point, ..Default::default() })
         })
+    }
+
+    /// Deck `n`'s Beat Jump page: the worker's newer change, else the snapshot's.
+    fn jump_page(&self, n: usize) -> u8 {
+        let snap = *self.snap.lock();
+        newer(self.worker.lock().pages[n], snap.decks[n].beat_jump_page, snap.worker_seq)
+    }
+
+    /// BEAT JUMP PAGE and the bank buttons on the worker (#117 review), so the deck's next
+    /// pad uses the new page without a frame. The interface takes the page over.
+    fn page_press(&self, n: usize, act: Act, seq: u64) -> bool {
+        let (up, shift) = match act {
+            Act::BeatJumpPage(dir) => (dir > 0, false),
+            Act::Performance(performance::Action::JumpBank(right)) => (right, true),
+            _ => return false,
+        };
+        let snap = *self.snap.lock();
+        if !snap.perf {
+            return false;
+        }
+        let mut worker = self.worker.lock();
+        let page = newer(worker.pages[n], snap.decks[n].beat_jump_page, snap.worker_seq);
+        let page = crate::pads::jump_page_step(page, up, shift);
+        worker.pages[n] = Some((page, seq));
+        drop(worker);
+        self.snap.lock().decks[n].beat_jump_page = page;
+        true
     }
 
     /// BEAT SYNC state of deck `k`: the snapshot's, or the worker's newer change for the same
@@ -3082,6 +3141,8 @@ impl Hub {
         // worker press the worker refused here also holds the deck's later worker presses.
         let mut holds = [0u64; 4];
         let mut refused = [false; 4];
+        // A kept press that changes what the deck's worker presses read holds them here too.
+        let mut input_holds = [0u64; 4];
         for _ in 0..pending {
             let Ok(event) = queue.try_recv() else { break };
             let UiEvent::Control { device, tag, deck, val, fast_done, seq, rx3, expires, transport_origin, capture_at } = event else {
@@ -3093,7 +3154,7 @@ impl Hub {
                 continue;
             }
             let func = registry().get(tag);
-            let held = (1..=4).contains(&deck) && refused[usize::from(deck - 1)];
+            let held = (1..=4).contains(&deck) && (refused[usize::from(deck - 1)] || input_holds[usize::from(deck - 1)] != 0);
             if !fast_done && expires.is_some() && !held && func.is_some_and(|f| worker_press(f.act)) {
                 let origin = transport_origin.as_ref().and_then(|o| o.device.upgrade());
                 if let (Some(f), Some(dev)) = (func, origin) {
@@ -3111,6 +3172,13 @@ impl Hub {
                 (expires.is_some() && f.per_deck) || (beat_jump_page_action(f.act) && matches!(val, Val::On(true, _))));
             if holds_deck {
                 holds[usize::from(deck - 1)] = seq;
+            }
+            if !fast_done && matches!(val, Val::On(true, _)) && func.is_some_and(|f| changes_worker_input(f.act)) {
+                if func.is_some_and(|f| f.act == Act::QuantizeAll) {
+                    input_holds = [seq; 4];
+                } else if (1..=4).contains(&deck) {
+                    input_holds[usize::from(deck - 1)] = seq;
+                }
             }
             kept.push(UiEvent::Control { device, tag, deck, val, fast_done, seq, rx3, expires, transport_origin, capture_at });
         }
@@ -3138,11 +3206,13 @@ impl Hub {
         changed += superseded.iter().filter(|s| **s).count();
         // Keep the order guard exact: only kept, unapplied presses hold a deck.
         route.deferred_transport = holds;
-        drop(route);
+        route.input_hold = input_holds;
+        // Requeue before releasing the routing lock: a press routed meanwhile goes behind.
         let notify = !kept.is_empty() && changed != 0;
         for event in kept {
             let _ = self.tx.send(event);
         }
+        drop(route);
         if notify {
             self.ui_wake.request(wake::Priority::Fast);
         }
@@ -3353,6 +3423,11 @@ impl Hub {
                 if !press { return true; }
                 if self.transport_blocked(route, n) { return false; }
                 self.jump_press(n, f.act, seq)
+            }
+            Act::BeatJumpPage(_) | Act::Performance(performance::Action::JumpBank(_)) => {
+                if !press { return true; }
+                if self.transport_blocked(route, n) { return false; }
+                self.page_press(n, f.act, seq)
             }
             Act::LoopIn | Act::LoopOut | Act::Reloop | Act::ReTrigger | Act::AutoLoop | Act::Loop4 | Act::CdjFourBeatOrCut
             | Act::LoopResize(_) | Act::BeatLoop(_) | Act::BeatLoopPad(_) => {
@@ -4255,6 +4330,16 @@ fn absorb_worker_state(app: &mut App, hub: &Hub) {
         app.px.master = master;
         app.px.sampler.master = false;
     }
+    let mut pages = false;
+    for (n, page) in state.pages.iter().enumerate() {
+        if let Some((page, _)) = page.filter(|c| fresh(c.1)) {
+            pages |= app.prefs.pads.beat_jump_page[n] != page;
+            app.prefs.pads.beat_jump_page[n] = page;
+        }
+    }
+    if pages {
+        app.save_prefs();
+    }
     app.midi.worker_seq = state.newest();
 }
 
@@ -4504,6 +4589,8 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
     match f.act {
         Act::Flx(action) => action.apply(app, hub, device, n, val),
         Act::Controller(action) => action.apply(app, device, n, val),
+        // A bank press the worker applied is only mirrored (`absorb_worker_state`).
+        Act::Performance(_) if fast_done && beat_jump_page_action(f.act) => {}
         Act::Performance(action) => {
             action.apply(app, hub, n, val, device);
             if press && beat_jump_page_action(f.act) {
@@ -4849,7 +4936,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             }
         }
         Act::BeatJumpPage(dir) => {
-            if press {
+            if press && !fast_done {
                 let page = app.prefs.pads.beat_jump_page[ni];
                 let page = crate::pads::jump_page_step(page, dir > 0, false);
                 app.prefs.pads.beat_jump_page[ni] = page;
@@ -6331,16 +6418,17 @@ mod tests {
         close(2.55);
         assert_eq!(app.midi.handled, 4, "two genuine presses and two releases, with no duplicate");
 
-        // Page selection remains ordered: a pad may not consume the old page
-        // while a page command is still pending on the UI thread.
+        // A page change applies on the worker too (#117 review): the next pad uses the new
+        // page at once, and the interface takes the page over at its next frame.
         hub.decks[0].lock().pos = 1.3 * sr;
         app.deck.beats = [0.0, 0.5, 1.0, 1.6, 2.3, 2.8, 3.6].into_iter()
             .enumerate().map(|(index, time)| crate::model::Beat { time, bpm: 120.0, beat: 1, index }).collect();
         send([0x90, 0x13, 127], 6.0);
         send([0x90, 0x12, 127], 7.0);
         send([0x90, 0x12, 0], 8.0);
-        close(1.3);
+        close(2.55);
         drain_jump_replay(&mut app, &hub);
+        app.push_deck_controls();
         assert_eq!(app.prefs.pads.beat_jump_page[0], 6);
         close(2.55);
         send([0x90, 0x12, 127], 9.0);

@@ -159,8 +159,8 @@ the window is minimised, hidden, covered or stalled:
 | Path | Controls |
 |---|---|
 | Worker, as before | PLAY/PAUSE, CUE, STOP, hot cues, sampler pads, mixer faders and EQ, TEMPO, master level, jog, drum pads, headphones |
-| Worker, new in 0.11.10 | LOOP IN, LOOP OUT, RELOOP/EXIT, RE-TRIGGER, AUTO and 4-BEAT LOOP, BEAT LOOP buttons and pads, LOOP 1/2, x2 and the loop size rotary, Beat Jump pads and fixed jumps (playing, stopped or with a loop), BEAT SYNC with the follower's tempo and its jump onto the master's beat, MASTER, and the COLOR knob of deck channels 1–4 |
-| Interface | Beat FX on, select, beat, level, TAP and Release FX, COLOR on the master and sampler channels, CFX select, key shift and KEY SYNC, PAD FX, SLICER, memory cues, library and panel controls |
+| Worker, new in 0.11.10 | LOOP IN, LOOP OUT, RELOOP/EXIT, RE-TRIGGER, AUTO and 4-BEAT LOOP, BEAT LOOP buttons and pads, LOOP 1/2, x2 and the loop size rotary, Beat Jump pads, pages and banks and fixed jumps (playing, stopped or with a loop), BEAT SYNC with the follower's tempo and its jump onto the master's beat, MASTER, and the COLOR knob of deck channels 1–4 |
+| Interface | Beat FX on, select, beat, level, TAP and Release FX, COLOR on the master and sampler channels, CFX select, Q, SLIP, REVERSE, key shift and KEY SYNC, tempo range and reset, PAD FX, SLICER, memory cues, LOAD, library and panel controls |
 
 One code path serves both threads. [`deck_actions`](../app/src/deck_actions.rs) holds the
 quantize, loop, jump and sync calculations that the interface's own buttons call. The
@@ -172,7 +172,7 @@ The worker refuses, and the interface applies the press instead, outside Perform
 nothing loaded, with a one-beat grid or while a hot cue or loop entry is scheduled.
 
 Interface state a worker press changes, such as the loop points, the loop size, a stopped
-deck's cue point, BEAT SYNC and MASTER, waits in the hub with the press's sequence number.
+deck's cue point, the Beat Jump page, BEAT SYNC and MASTER, waits in the hub with the press's sequence number.
 The interface takes it over exactly once before it publishes deck controls, snapshots its
 decks or applies its own loop, jump, SYNC or MASTER press (`absorb_worker_state`). Until then the worker reads its own newer values instead of
 the snapshot's, and a frame never puts back an older value. A change made for one track is
@@ -184,20 +184,32 @@ same pending master tempo.
 
 A press still keeps its order behind an earlier press for the same deck that waits for the
 interface, as Beat Jump already did. After 50 ms without a frame that hold no longer
-applies, so a loop or sync press is not lost behind an interface-only press. The
-`midi-leds` thread then drains the interface queue every 33 ms (`drain_hidden`). It
-applies a held-back press on the worker while that press is still within the 500 ms
-transport age, drops stale presses as the interface would, coalesces superseded tempo,
-COLOR and FX level positions, and keeps everything else in order for the interface. It also
-refreshes BEAT SYNC followers, so a master on a tempo-changing grid keeps carrying them.
-Interface-only presses still wait for a frame and expire after 500 ms. Nothing replays on
-restore.
+applies, so a loop or sync press is not lost behind an interface-only press, with one
+exception. A queued interface press that changes what the worker reads for that deck (Q,
+SLIP, REVERSE, TEMPO RESET, a memory cue call, or a Beat Jump page the worker refused) keeps
+the deck's worker presses behind it whether or not frames run. Otherwise they would act on
+the old value. The `midi-leds` thread drains the interface queue every 33 ms while no frame
+runs (`drain_hidden`). It applies a held-back worker press while that press is still within
+the 500 ms transport age and nothing above holds it, drops stale presses as the interface
+would, coalesces superseded tempo, COLOR and FX level positions, and puts everything else
+back in order before any newer press can be queued. It also refreshes BEAT SYNC followers,
+so a master on a tempo-changing grid keeps carrying them.
+
+Interface-only performance presses wait for a frame and expire after 500 ms: loop, jump,
+sync and FX presses as before, and also Q, SLIP, MASTER TEMPO, tempo range and reset,
+memory cues, hot cue delete, LOAD and track search, pad modes, grid halve and double, the
+STEMS buttons and the FX mode, AUTO and assign buttons. None of them replays when frames
+resume. Releases, switch positions such as the FX assign switches, CUE, library browsing
+and continuous controls are kept until the interface applies them.
 
 `midi::hidden_replay_tests` replays a two-deck controller capture for 1.2 s with no frame
 and checks every loop, sync, jump and COLOR result as each message returns, then that
 resuming frames changes nothing. `midi::worker_actions_tests` compares the interface and
 worker results on a grid with tempo changes, with Q on and off, playing and stopped, and
 checks the drain, its coalescing and that a mirrored press is not applied twice.
+`midi::hidden_order_tests` checks a page press before a jump pad, a Q press before LOOP IN
+and stale Q and SLIP presses with no frame, and that the drain keeps the queue's order
+while another thread routes presses.
 `deck_actions::tests` covers the shared calculations. These are device-free tests. Pad to
 sound latency, lamps and real controllers need a physical check.
 
