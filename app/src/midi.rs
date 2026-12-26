@@ -3514,7 +3514,7 @@ fn direct_requested(_prefs: &MidiPrefs) -> bool {
 
 // Count every fault, but log at most once every five seconds per device.
 fn allow_controller_panic_log(next: &AtomicU64, now: u64) -> bool {
-    next.fetch_update(Relaxed, Relaxed, |after| {
+    next.try_update(Relaxed, Relaxed, |after| {
         (now >= after).then(|| now.saturating_add(5_000))
     }).is_ok()
 }

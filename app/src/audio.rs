@@ -6252,8 +6252,7 @@ mod deck_activity_tests {
         let cell = FeedbackCell::EMPTY;
         let now = activity_clock_us();
         let recent = std::time::Duration::from_secs(1);
-        let mut deck = PlayState::default();
-        deck.tempo = 1.0;
+        let mut deck = PlayState { tempo: 1.0, ..PlayState::default() };
         cell.publish(&deck, now);
         let first = cell.version.load(Relaxed);
         deck.tempo = 1.25;
