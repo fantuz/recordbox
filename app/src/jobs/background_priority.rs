@@ -21,11 +21,38 @@ pub(crate) fn lower_background_priority() {
     unsafe { pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) };
 }
 
+/// Linux: five steps nicer than the main thread. Niceness belongs to each thread and new
+/// threads inherit their creator's, so a fixed `nice(5)` would stack: an STFT thread started
+/// by a lowered STEMS thread would end at 10 or 15. A thread that already runs at or below the
+/// target (inherited, or a user's `nice`) keeps its niceness.
 #[cfg(target_os = "linux")]
 pub(crate) fn lower_background_priority() {
-    // Linux niceness belongs to the calling thread. A positive increment also respects a
-    // worker that inherited a lower priority from its parent.
-    unsafe { libc::nice(5) };
+    // SAFETY: getpriority/setpriority read and change niceness only. On Linux `who == 0` is
+    // the calling thread and the process id is the main thread. errno is thread-local.
+    unsafe {
+        *libc::__errno_location() = 0;
+        let main = libc::getpriority(libc::PRIO_PROCESS, libc::getpid() as libc::id_t);
+        let main_ok = *libc::__errno_location() == 0;
+        let current = libc::getpriority(libc::PRIO_PROCESS, 0);
+        if !main_ok || *libc::__errno_location() != 0 {
+            libc::nice(BACKGROUND_NICE);
+            return;
+        }
+        if let Some(target) = background_nice(main, current) {
+            libc::setpriority(libc::PRIO_PROCESS, 0, target);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+const BACKGROUND_NICE: i32 = 5;
+
+/// The niceness to set, if any: the main thread's plus five, capped at 19, and never lower
+/// (higher priority) than the thread already has.
+#[cfg(target_os = "linux")]
+fn background_nice(main: i32, current: i32) -> Option<i32> {
+    let target = main.saturating_add(BACKGROUND_NICE).min(19);
+    (current < target).then_some(target)
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -34,6 +61,8 @@ pub(crate) fn lower_background_priority() {}
 /// Analysis and STEMS threads: [`lower_background_priority`], plus EcoQoS on Windows.
 pub(crate) fn lower_compute_priority() {
     lower_background_priority();
+    #[cfg(windows)]
+    request_eco_qos();
 }
 
 /// `THREAD_POWER_THROTTLING_STATE` for EcoQoS, as plain numbers so its meaning is tested on
@@ -48,7 +77,42 @@ struct PowerThrottling {
 }
 
 #[cfg(any(windows, test))]
-const ECO_QOS: PowerThrottling = PowerThrottling { version: 0, control: 0, state: 0 };
+const ECO_QOS: PowerThrottling = PowerThrottling {
+    version: 1, // THREAD_POWER_THROTTLING_CURRENT_VERSION
+    control: 1, // THREAD_POWER_THROTTLING_EXECUTION_SPEED
+    state: 1,
+};
+
+/// EcoQoS for the calling thread (`SetThreadInformation(ThreadPowerThrottling)`). Windows
+/// may refuse it on older builds; the thread then keeps only its lowered priority.
+#[cfg(windows)]
+fn request_eco_qos() -> bool {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadInformation, ThreadPowerThrottling,
+        THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        THREAD_POWER_THROTTLING_STATE,
+    };
+    const _: () = assert!(
+        ECO_QOS.version == THREAD_POWER_THROTTLING_CURRENT_VERSION
+            && ECO_QOS.control == THREAD_POWER_THROTTLING_EXECUTION_SPEED
+            && ECO_QOS.state == THREAD_POWER_THROTTLING_EXECUTION_SPEED
+    );
+    let state = THREAD_POWER_THROTTLING_STATE {
+        Version: ECO_QOS.version,
+        ControlMask: ECO_QOS.control,
+        StateMask: ECO_QOS.state,
+    };
+    // SAFETY: the pseudo-handle of the calling thread is always valid, and `state` is a live
+    // THREAD_POWER_THROTTLING_STATE whose exact size is passed.
+    unsafe {
+        SetThreadInformation(
+            GetCurrentThread(),
+            ThreadPowerThrottling,
+            std::ptr::from_ref(&state).cast(),
+            std::mem::size_of::<THREAD_POWER_THROTTLING_STATE>() as u32,
+        ) != 0
+    }
+}
 
 #[cfg(test)]
 pub(super) mod tests {
@@ -60,7 +124,14 @@ pub(super) mod tests {
 
     #[test]
     fn eco_qos_turns_execution_speed_throttling_on() {
-        assert_eq!(ECO_QOS, PowerThrottling { version: 1, control: EXECUTION_SPEED, state: EXECUTION_SPEED });
+        assert_eq!(
+            ECO_QOS,
+            PowerThrottling {
+                version: 1,
+                control: EXECUTION_SPEED,
+                state: EXECUTION_SPEED
+            }
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -88,13 +159,20 @@ pub(super) mod tests {
             let inner = std::thread::spawn(|| {
                 lower_background_priority();
                 thread_nice()
-            }).join().unwrap();
+            })
+            .join()
+            .unwrap();
             lower_background_priority();
             let again = thread_nice();
             lower_compute_priority();
             (outer, inner, again, thread_nice())
-        }).join().unwrap();
-        assert_eq!((outer, inner, again, compute), (expected, expected, expected, expected));
+        })
+        .join()
+        .unwrap();
+        assert_eq!(
+            (outer, inner, again, compute),
+            (expected, expected, expected, expected)
+        );
     }
 
     /// A worker that already runs below the target (a user-chosen `nice`) is never raised.
@@ -125,20 +203,11 @@ pub(super) mod tests {
             lower_compute_priority();
             // SAFETY: the pseudo-handle of the calling thread is always valid.
             (unsafe { GetThreadPriority(GetCurrentThread()) }, eco)
-        }).join().unwrap();
+        })
+        .join()
+        .unwrap();
         // EcoQoS is best effort (older builds can refuse it); the priority must hold either way.
         println!("EcoQoS accepted: {eco}");
         assert_eq!(priority, THREAD_PRIORITY_BELOW_NORMAL);
     }
-}
-
-#[cfg(target_os = "linux")]
-#[allow(dead_code)]
-fn background_nice(_main: i32, current: i32) -> Option<i32> {
-    Some(current + 5)
-}
-
-#[cfg(windows)]
-fn request_eco_qos() -> bool {
-    false
 }

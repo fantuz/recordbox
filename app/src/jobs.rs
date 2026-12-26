@@ -14,7 +14,7 @@ use std::sync::Arc;
 mod background_priority;
 mod compute_pool;
 pub(crate) use background_priority::{lower_background_priority, lower_compute_priority};
-pub(crate) use compute_pool::{compute_pool, compute_pool_summary, init_compute_pool, lower_candle_workers_once};
+pub(crate) use compute_pool::{compute_pool_summary, init_compute_pool, lower_candle_workers_once};
 
 pub struct AnalysisJob {
     pub track_id: i64,
@@ -254,7 +254,7 @@ pub(crate) fn automatic_workers(cpus: usize, analysis_bytes: u64) -> usize {
 
 fn build_workers(count: usize) -> rayon::ThreadPool {
     rayon::ThreadPoolBuilder::new().num_threads(count).thread_name(|i| format!("rb-analysis-{i}"))
-        .start_handler(|_| lower_background_priority())
+        .start_handler(|_| lower_compute_priority())
         .build().expect("start analysis workers")
 }
 

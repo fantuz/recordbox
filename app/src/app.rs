@@ -3603,7 +3603,7 @@ impl App {
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.deck.phrase_job = Some(crate::phrase::AnalysisJob::Running { result: rx, cancel: cancel.clone() });
         std::thread::spawn(move || {
-            lower_background_priority();
+            lower_compute_priority();
             let stopped = || cancel.load(std::sync::atomic::Ordering::Relaxed) || deck_cancel.load(std::sync::atomic::Ordering::Relaxed);
             if stopped() { return; }
             let from_rb = base.and_then(|b| {
@@ -3643,7 +3643,7 @@ impl App {
         let ctx = self.ctx.clone();
         let cancel = self.deck.cancel_work.clone();
         let worker = std::thread::Builder::new().name("rb-vocal-detection".into()).spawn(move || {
-            lower_background_priority();
+            lower_compute_priority();
             let r = guard_stem_work("Vocal detection", || {
                 let levels = if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                     None
@@ -4294,7 +4294,7 @@ impl App {
         let cache_limit = self.stem.cache_limit.clone();
         let needs_vocal = self.db.vocal(id).is_none();
         let worker = std::thread::Builder::new().name("rb-stems".into()).spawn(move || {
-            lower_background_priority();
+            lower_compute_priority();
             let run = || -> anyhow::Result<std::sync::Arc<crate::stems::Stems>> {
                 let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
                 let dec = match audio {

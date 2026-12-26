@@ -46,21 +46,34 @@ static POOL: OnceLock<ComputePool> = OnceLock::new();
 /// Never exceed Candle's own default, the physical or performance core count, because SMT
 /// siblings add little to gemm and only widen the contention. Never below one. An explicit
 /// `RAYON_NUM_THREADS` is the user's choice and is kept as is.
-pub(crate) fn compute_pool_threads(logical: usize, candle_default: usize, user: Option<usize>) -> usize {
-    let _ = logical;
-    user.unwrap_or(candle_default)
+pub(crate) fn compute_pool_threads(
+    logical: usize,
+    candle_default: usize,
+    user: Option<usize>,
+) -> usize {
+    if let Some(threads) = user {
+        return threads.max(1);
+    }
+    let reserve = if logical > 4 { 2 } else { 1 };
+    logical.saturating_sub(reserve).min(candle_default).max(1)
 }
 
 /// Worker threads named `rb-compute-N`, each lowered to the background compute priority
 /// before it takes any work.
 pub(crate) fn compute_pool_builder(threads: usize) -> rayon::ThreadPoolBuilder {
-    rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("rb-compute-{i}"))
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(|i| format!("rb-compute-{i}"))
+        .start_handler(|_| lower_compute_priority())
 }
 
 /// Configure the global pool. Call it first in `main`, before any other thread starts: it
 /// sets `RAYON_NUM_THREADS` for the process (Candle reads it on every matrix product).
 pub(crate) fn init_compute_pool() -> ComputePool {
-    let user = std::env::var("RAYON_NUM_THREADS").ok().and_then(|value| value.trim().parse::<usize>().ok()).filter(|&n| n > 0);
+    let user = std::env::var("RAYON_NUM_THREADS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0);
     let logical = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     // Read before the variable is set below.
     let candle_default = candle_core::utils::get_num_threads();
@@ -69,7 +82,13 @@ pub(crate) fn init_compute_pool() -> ComputePool {
         std::env::set_var("RAYON_NUM_THREADS", threads.to_string());
     }
     let built = compute_pool_builder(threads).build_global().is_ok();
-    *POOL.get_or_init(|| ComputePool { threads, logical, candle_default, user_override: user.is_some(), built })
+    *POOL.get_or_init(|| ComputePool {
+        threads,
+        logical,
+        candle_default,
+        user_override: user.is_some(),
+        built,
+    })
 }
 
 pub(crate) fn compute_pool() -> Option<ComputePool> {
@@ -92,7 +111,10 @@ pub(crate) fn compute_pool_summary() -> String {
 
 /// Run the background compute priority on every Candle barrier worker. The calling thread
 /// takes part too, so call it from a thread that is already lowered.
-pub(crate) fn lower_candle_workers() {}
+pub(crate) fn lower_candle_workers() {
+    // Every worker runs the closure once per call, and so does the calling thread.
+    candle_core::utils::barrier_pool().execute(|_| lower_compute_priority());
+}
 
 /// [`lower_candle_workers`] once per process, before the first CPU separation.
 pub(crate) fn lower_candle_workers_once() {
@@ -126,7 +148,11 @@ mod tests {
             ((2, 2, Some(16)), 16),
         ];
         for ((logical, candle, user), expected) in cases {
-            assert_eq!(compute_pool_threads(logical, candle, user), expected, "logical {logical}, Candle {candle}, user {user:?}");
+            assert_eq!(
+                compute_pool_threads(logical, candle, user),
+                expected,
+                "logical {logical}, Candle {candle}, user {user:?}"
+            );
         }
     }
 
@@ -155,13 +181,17 @@ mod tests {
         std::thread::spawn(|| {
             lower_compute_priority();
             lower_candle_workers();
-        }).join().unwrap();
+        })
+        .join()
+        .unwrap();
         let seen = std::thread::spawn(move || {
             lower_compute_priority();
             let seen = parking_lot::Mutex::new(Vec::new());
             pool.execute(|tid| seen.lock().push((tid, priority())));
             seen.into_inner()
-        }).join().unwrap();
+        })
+        .join()
+        .unwrap();
         assert_eq!(seen.len(), pool.n_workers() + 1);
         for (tid, priority) in seen {
             assert_eq!(priority, expected_priority(), "barrier worker {tid}");
@@ -192,8 +222,12 @@ mod tests {
 
     // macOS QoS classes are not compared here; the names and count still are.
     #[cfg(not(any(target_os = "linux", windows)))]
-    fn priority() -> i32 { 0 }
+    fn priority() -> i32 {
+        0
+    }
 
     #[cfg(not(any(target_os = "linux", windows)))]
-    fn expected_priority() -> i32 { 0 }
+    fn expected_priority() -> i32 {
+        0
+    }
 }

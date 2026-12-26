@@ -67,6 +67,7 @@ pub fn status_report() -> String {
         format!("Recordbox {} · {build} build", env!("CARGO_PKG_VERSION")),
         format!("CPU: {} · {} · {} available thread(s)", hw.cpu, hw.arch, hw.cores),
         format!("SIMD: {} · FMA: {}", hw.simd, if hw.fma { "available" } else { "unavailable" }),
+        crate::jobs::compute_pool_summary(),
         format!("System RAM: {ram}"),
         format!("STEMS device: {}", gpu.detail),
     ];

@@ -64,8 +64,9 @@ pub(crate) fn raise_control_priority_once() {
 /// relative, so a second `nice -5` on the same thread would lower it to `-10`.
 #[cfg(any(target_os = "linux", test))]
 fn once_per_thread(flag: &'static std::thread::LocalKey<std::cell::Cell<bool>>, raise: impl FnOnce()) {
-    let _ = flag;
-    raise();
+    if !flag.replace(true) {
+        raise();
+    }
 }
 
 /// Outcome of Recordbox's request, not the machine's effective power or lock policy.
