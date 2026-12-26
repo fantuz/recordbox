@@ -6,6 +6,8 @@ mod control_lock;
 pub(crate) use control_lock::lock_for_control;
 #[cfg(any(windows, test))]
 pub(crate) mod exclusive;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) mod linux_reserve;
 mod flac_tail;
 pub(crate) mod live_fx_controls;
 pub(crate) mod mixer_route;
@@ -908,6 +910,10 @@ pub struct Player {
     output_diagnostics: OutputDiagnostics,
     requested_buffer_frames: Option<u32>,
     output_path: OutputPath,
+    /// Linux exclusive mode's card reservation (#296), kept with the stream. Declared after
+    /// `stream`, so a dropped player closes the card before it gives the reservation up.
+    #[cfg(target_os = "linux")]
+    card_hold: Option<linux_reserve::Hold>,
     /// Finds the exclusive twin of an output when exclusive mode is selected (#61).
     #[cfg(any(windows, test))]
     exclusive_twin: Option<ExclusiveTwin>,
@@ -1536,6 +1542,8 @@ impl Player {
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(deferred));
         let invalidated = Arc::new(std::sync::atomic::AtomicBool::new(deferred));
         let mut player = Player { state, decks, lost, invalidated, stream: None, output_enabled, buffer_load: Default::default(), output_diagnostics: Default::default(), requested_buffer_frames: None, output_path: OutputPath::default(),
+            #[cfg(target_os = "linux")]
+            card_hold: None,
             #[cfg(any(windows, test))]
             exclusive_twin: platform_exclusive_twin(),
             #[cfg(any(windows, test))]
@@ -1608,6 +1616,14 @@ impl Player {
         };
         #[cfg(not(any(windows, test)))]
         let shared_twin: SharedChoice = None;
+        // Linux exclusive mode (#296) reserves the card before anything closes, so a refusal
+        // keeps the current output playing.
+        #[cfg(target_os = "linux")]
+        let mut claim = linux_reserve::Claim::for_output(&device, &mut self.card_hold)?;
+        #[cfg(target_os = "linux")]
+        let card_exclusive = claim.closes_current();
+        #[cfg(not(target_os = "linux"))]
+        let card_exclusive = false;
         // An exclusive stream (WASAPI exclusive, or any ASIO driver) holds the endpoint until it
         // is dropped. Opening the replacement first would fail for both kinds while the old
         // stream kept playing, so release it first whenever the old or the new one is exclusive.
@@ -1617,10 +1633,12 @@ impl Player {
         let new_host = cpal::traits::DeviceTrait::id(&device).map(|id| id.host().name()).unwrap_or_default();
         let held = |host: &str| host == EXCLUSIVE_HOST || host == LOW_LATENCY_HOST || asio(host);
         let retired = self.stream.is_some()
-            && (held(&self.output_path.host) || twin.is_some() || shared_twin.is_some() || asio(new_host));
+            && (held(&self.output_path.host) || twin.is_some() || shared_twin.is_some() || asio(new_host) || card_exclusive);
         if retired {
             self.retire_lost_output();
         }
+        #[cfg(target_os = "linux")]
+        claim.current_closed();
         let buffer_load = Arc::default();
         // Callbacks from the previous stream must not mark its replacement lost.
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1629,6 +1647,8 @@ impl Player {
             self.decks.clone(), device, Arc::clone(&lost), Arc::clone(&invalidated),
             Arc::clone(&buffer_load), twin, shared_twin,
         );
+        #[cfg(target_os = "linux")]
+        let opened = claim.opened(opened, &mut self.card_hold);
         let (s, rate, requested_buffer_frames, path) = match opened {
             Ok(opened) => opened,
             Err(error) => {
@@ -1646,6 +1666,13 @@ impl Player {
         self.output_diagnostics = OutputDiagnostics::default();
         self.requested_buffer_frames = requested_buffer_frames;
         self.output_path = path;
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(line) = claim.log_line() {
+                crate::applog::try_info(line);
+            }
+            claim.finish(&mut self.output_path, &mut self.card_hold);
+        }
         self.lost = lost;
         self.invalidated = invalidated;
         self.stream = Some(s);
@@ -1683,6 +1710,8 @@ impl Player {
     /// Retire an invalid stream before retrying, including exclusive-mode streams.
     pub(crate) fn retire_lost_output(&mut self) {
         self.stream = None;
+        #[cfg(target_os = "linux")]
+        linux_reserve::pause(&self.card_hold);
         self.parked = false;
         self.idle_since = None;
         HP_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -1831,6 +1860,8 @@ impl Player {
         let remaining = Duration::from_secs(2).saturating_sub(since.elapsed());
         if !remaining.is_zero() { return Some(remaining); }
         self.stream = None;
+        #[cfg(target_os = "linux")]
+        linux_reserve::pause(&self.card_hold);
         self.parked = true;
         HP_ACTIVE.store(false, Relaxed);
         None

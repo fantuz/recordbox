@@ -516,8 +516,9 @@ pub struct Prefs {
     pub audio_buffer: u32,
     pub audio_rate: u32,
     pub audio_channel: u16,
-    /// Audio: open a WASAPI output in exclusive mode, bypassing the Windows audio engine's
-    /// mixing and buffering, with shared mode as the fallback (#61). Windows only; off by default.
+    /// Audio: exclusive mode, off by default. Windows opens a WASAPI output exclusively, bypassing
+    /// the audio engine's mixing and buffering, with shared mode as the fallback (#61). Linux
+    /// reserves a direct card output (`hw:`/`plughw:`) over D-Bus before opening it (#296).
     pub audio_exclusive: bool,
     /// Audio: open a WASAPI output in shared mode at a small engine period (`IAudioClient3`),
     /// so other applications keep playing, with the standard shared stream as the fallback

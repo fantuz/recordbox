@@ -974,6 +974,7 @@ fn audio_info(app: &App, ui: &Ui) -> AudioInfo {
 
 mod deck_pcm;
 #[cfg(target_os = "linux")]
+mod linux_exclusive;
 mod power_profile;
 
 fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
@@ -1145,6 +1146,8 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
                 note(ui, "Lower latency while other applications keep playing; the driver decides the smallest buffer size.");
             }
         }
+        #[cfg(target_os = "linux")]
+        linux_exclusive::toggle_block(app, ui);
         {
             let timing = if app.player.lost.load(std::sync::atomic::Ordering::Relaxed) {
                 None
