@@ -627,7 +627,16 @@ fn a_card_still_busy_after_the_reservation_names_the_process_and_gives_it_back()
         "{message}"
     );
     drop(claim);
-    assert!(held.is_none());
+    assert!(
+        matches!(
+            &held,
+            Some(Hold::Direct {
+                backoff: Some(1),
+                ..
+            })
+        ),
+        "not taken over again at the next retry"
+    );
     assert_eq!(
         bus.owner("Audio1"),
         None,
@@ -658,4 +667,135 @@ fn a_reused_reservation_survives_a_refused_setting() {
         Some(true),
         "paused while no output is open"
     );
+}
+
+// ------------------------------------------------------------------ no repeated freezes
+
+fn release_requests(bus: &FakeBus) -> usize {
+    bus.log()
+        .iter()
+        .filter(|line| line.starts_with("request_release"))
+        .count()
+}
+
+#[test]
+fn an_owner_that_does_not_answer_is_not_asked_again_until_the_choice_changes() {
+    // Waiting for its answer blocks the window; recovery retries every 2 s.
+    let bus = FakeBus::new().held_by("Audio1", "Stuck app", Answer::Silent);
+    let mut held = None;
+    let claim = Claim::prepare(Some(PCM), true, &mut held, lookup, reserve_on(&bus))
+        .expect("the card opens without a reservation instead");
+    let mut path = crate::audio::OutputPath::default();
+    claim.finish(&mut path, &mut held);
+    let reason = path.exclusive_fallback.expect("the reason is shown");
+    assert!(reason.contains("Stuck app did not answer"), "{reason}");
+    assert!(matches!(
+        &held,
+        Some(Hold::Direct {
+            backoff: Some(1),
+            ..
+        })
+    ));
+    // A reopen (recovery, a new buffer size) does not ask again, even after a failed open.
+    let mut claim = Claim::prepare(Some(PCM), true, &mut held, lookup, never).unwrap();
+    assert!(claim.closes_current());
+    claim.current_closed_with(|_, _| panic!("nothing was taken over"));
+    let _ = claim.failed_with(anyhow!("busy"), &mut held, |_, _| None);
+    assert!(matches!(
+        &held,
+        Some(Hold::Direct {
+            backoff: Some(1),
+            ..
+        })
+    ));
+    let claim = Claim::prepare(Some(PCM), true, &mut held, lookup, never).unwrap();
+    claim.finish(&mut crate::audio::OutputPath::default(), &mut held);
+    assert_eq!(release_requests(&bus), 1);
+    // Turning exclusive mode off and on (or another output) asks again.
+    let claim = Claim::prepare(Some(PCM), false, &mut held, lookup, never).unwrap();
+    let mut claim = claim;
+    claim.current_closed_with(|_, _| {});
+    claim.finish(&mut crate::audio::OutputPath::default(), &mut held);
+    assert!(held.is_none());
+    let _ = Claim::prepare(Some(PCM), true, &mut held, lookup, reserve_on(&bus)).unwrap();
+    assert_eq!(release_requests(&bus), 2);
+}
+
+#[test]
+fn a_card_still_busy_after_a_takeover_is_not_taken_over_again() {
+    // Each takeover waits up to 750 ms for the card; a process holding it without a
+    // reservation would make every retry wait again.
+    let bus = FakeBus::new().held_by("Audio1", "WirePlumber", Answer::Release);
+    let mut held = None;
+    let mut claim = Claim::prepare(Some(PCM), true, &mut held, lookup, reserve_on(&bus)).unwrap();
+    claim.current_closed_with(|_, _| {});
+    let error = claim.failed_with(anyhow!("busy"), &mut held, |_, _| {
+        Some("aplay (process 4242)".to_owned())
+    });
+    assert!(error.to_string().contains("aplay (process 4242)"));
+    drop(claim);
+    assert_eq!(bus.owner("Audio1"), None, "the reservation went back");
+    let Some(Hold::Direct { reason, backoff }) = &held else {
+        panic!("the card is not reserved again")
+    };
+    assert_eq!(*backoff, Some(1));
+    assert!(reason.contains("aplay (process 4242)"), "{reason}");
+    let mut claim = Claim::prepare(Some(PCM), true, &mut held, lookup, never).unwrap();
+    claim.current_closed_with(|_, _| panic!("no takeover to wait for"));
+    assert_eq!(release_requests(&bus), 1);
+    // Another card is asked for normally.
+    let mut held = Some(Hold::Direct {
+        reason: "busy".into(),
+        backoff: Some(1),
+    });
+    let bus = FakeBus::new();
+    let claim = Claim::prepare(
+        Some("hw:CARD=2,DEV=0"),
+        true,
+        &mut held,
+        lookup,
+        reserve_on(&bus),
+    )
+    .unwrap();
+    assert!(claim.closes_current());
+    assert_eq!(bus.owner("Audio2"), Some(Owner::Us));
+}
+
+#[test]
+fn a_slow_connection_does_not_hold_up_the_next_reservation() {
+    use std::time::Duration;
+    let slot = Arc::new(Mutex::new(None::<u32>));
+    let (started_tx, started_rx) = crossbeam_channel::bounded::<()>(1);
+    let (release_tx, release_rx) = crossbeam_channel::bounded::<()>(0);
+    let stuck = {
+        let slot = Arc::clone(&slot);
+        std::thread::spawn(move || {
+            cached(&slot, || {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+                Ok(1)
+            })
+        })
+    };
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the first connection started");
+    let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+    let next = {
+        let slot = Arc::clone(&slot);
+        std::thread::spawn(move || {
+            let _ = done_tx.send(cached(&slot, || Ok(2)));
+        })
+    };
+    let answer = done_rx.recv_timeout(Duration::from_millis(500));
+    let _ = release_tx.send(());
+    let stuck = stuck.join().unwrap();
+    next.join().unwrap();
+    assert_eq!(
+        answer,
+        Ok(Ok(2)),
+        "the next reservation connects instead of waiting"
+    );
+    assert_eq!(stuck, Ok(2), "the first connection made is the one shared");
+    assert_eq!(*slot.lock(), Some(2));
 }
