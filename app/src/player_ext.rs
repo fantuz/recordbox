@@ -1566,7 +1566,7 @@ impl App {
     /// Exit/Reloop: leave the loop in play, or go back to the last one.
     pub fn exit_reloop(&mut self) {
         // Shared with the controller worker (#117).
-        self.deck_action(|v, s, mem| crate::deck_actions::exit_reloop(v, s, mem));
+        self.deck_action(crate::deck_actions::exit_reloop);
     }
 
     /// Loop In: sets the in point; during a loop it switches in-point adjust on and off.
@@ -1574,7 +1574,7 @@ impl App {
         // Performance: the result the controller worker also gives (#117). It refuses only
         // before the track's start, which `loop_in` reports.
         if self.performance() && self.deck.audio.is_some()
-            && self.deck_action(|v, s, mem| crate::deck_actions::loop_in_pressed(v, s, mem))
+            && self.deck_action(crate::deck_actions::loop_in_pressed)
         {
             return;
         }
@@ -1588,7 +1588,7 @@ impl App {
     /// Loop Out: closes the loop; during a loop it switches out-point adjust on and off.
     pub fn loop_out_pressed(&mut self) {
         if self.performance() && self.deck.audio.is_some()
-            && self.deck_action(|v, s, mem| crate::deck_actions::loop_out_pressed(v, s, mem))
+            && self.deck_action(crate::deck_actions::loop_out_pressed)
         {
             return;
         }

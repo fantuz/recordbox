@@ -160,7 +160,7 @@ impl crate::app::App {
         };
         let result = {
             let mut s = self.player.state.lock();
-            f(&view, &mut *s, &mut mem)
+            f(&view, &mut s, &mut mem)
         };
         self.deck.loop_in = mem.loop_in;
         self.deck.last_loop = mem.last_loop;

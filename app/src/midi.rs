@@ -2794,7 +2794,7 @@ impl Hub {
         let loops = if ours { newer(worker.decks[n].loops, d.loops, snap.worker_seq) } else { d.loops };
         let (size, pending_save) = newer(worker.loop_beats, (snap.loop_beats, false), snap.worker_seq);
         let (mut loops_now, mut size_now) = (loops, size);
-        let Some(effect) = press(&snap, &view, &mut *s, &mut loops_now, &mut size_now) else { return false };
+        let Some(effect) = press(&snap, &view, &mut s, &mut loops_now, &mut size_now) else { return false };
         drop(s);
         let deck = worker.decks[n].of(&audio);
         if loops_now != loops {

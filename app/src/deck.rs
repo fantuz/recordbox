@@ -1095,7 +1095,7 @@ impl App {
         if !self.performance() || self.deck.audio.is_none() {
             return false;
         }
-        self.deck_action(|v, s, mem| crate::deck_actions::perf_loop_out(v, s, mem));
+        self.deck_action(crate::deck_actions::perf_loop_out);
         true
     }
 
