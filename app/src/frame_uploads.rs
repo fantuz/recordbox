@@ -12,8 +12,11 @@
 //! its texture only past draws whose pixels it cannot touch, so every pixel still blends the
 //! same triangles in the same order.
 //!
-//! [`install`] runs the batching at the end of every egui pass, before eframe tessellates.
-//! `RECORDBOX_MESH_BATCHING=0` turns it off for one session, to compare captures.
+//! [`install`] runs the batching at the end of every egui pass, before eframe tessellates. The
+//! pass tessellates once more than eframe alone, so it is on by default only when OpenGL
+//! (egui_glow) draws, where it saves two buffer uploads per joined mesh. egui-wgpu already
+//! uploads a frame's vertices at once. `RECORDBOX_MESH_BATCHING=1` turns it on for any
+//! renderer and `=0` turns it off, to compare captures.
 
 use eframe::egui;
 use egui::epaint::{ClippedPrimitive, ClippedShape, Mesh, Primitive, Shape};
@@ -441,27 +444,56 @@ fn state_id() -> egui::Id {
     egui::Id::new("recordbox-mesh-batching")
 }
 
-/// `RECORDBOX_MESH_BATCHING=0` (or `off`, `false`) keeps egui's own meshes for this session.
-fn enabled_by_environment() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        !std::env::var("RECORDBOX_MESH_BATCHING").is_ok_and(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "0" | "off" | "false"
-            )
-        })
-    })
+/// The painter that draws a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Painter {
+    /// egui_glow re-specifies a vertex and an index buffer for every mesh.
+    Glow,
+    /// egui-wgpu writes every vertex of a frame in one staging upload; a mesh costs a draw
+    /// call and a scissor change.
+    Wgpu,
 }
 
-/// Batch every pass of this context from now on. Calling it again changes nothing.
-pub fn install(ctx: &egui::Context) {
-    let installed = ctx.data_mut(|d| d.get_temp::<bool>(state_id()).is_some());
-    if installed {
-        return;
+impl Painter {
+    pub fn of(cc: &eframe::CreationContext<'_>) -> Self {
+        if cc.gl.is_some() {
+            Self::Glow
+        } else {
+            Self::Wgpu
+        }
     }
-    set_enabled(ctx, enabled_by_environment());
+}
+
+/// Whether to join meshes: by default only for Glow, where each mesh costs two buffer uploads.
+/// `RECORDBOX_MESH_BATCHING=1` (`on`, `true`) turns it on and `=0` (`off`, `false`) turns it
+/// off for any painter. Other values keep the default.
+fn enabled_for(painter: Painter, setting: Option<&str>) -> bool {
+    match setting.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("0" | "off" | "false") => false,
+        Some("1" | "on" | "true") => true,
+        _ => painter == Painter::Glow,
+    }
+}
+
+/// Batch the passes of this window's context from now on, if the painter and
+/// `RECORDBOX_MESH_BATCHING` call for it. Returns whether it is on. A second call on the same
+/// context changes nothing. A new renderer means a new context, which needs its own call.
+pub fn install(ctx: &egui::Context, painter: Painter) -> bool {
+    install_with(
+        ctx,
+        painter,
+        std::env::var("RECORDBOX_MESH_BATCHING").ok().as_deref(),
+    )
+}
+
+fn install_with(ctx: &egui::Context, painter: Painter, setting: Option<&str>) -> bool {
+    if let Some(on) = ctx.data_mut(|d| d.get_temp::<bool>(state_id())) {
+        return on;
+    }
+    let on = enabled_for(painter, setting);
+    set_enabled(ctx, on);
     ctx.on_end_pass("recordbox mesh batching", std::sync::Arc::new(end_pass));
+    on
 }
 
 /// Turn batching on or off for an installed context (tests and A/B captures).
@@ -821,8 +853,11 @@ mod tests {
     #[test]
     fn installed_batching_runs_at_the_end_of_each_pass() {
         let ctx = egui::Context::default();
-        install(&ctx);
-        install(&ctx);
+        assert!(install_with(&ctx, Painter::Glow, None));
+        assert!(
+            install_with(&ctx, Painter::Wgpu, Some("0")),
+            "installed once"
+        );
         let input = || egui::RawInput {
             screen_rect: Some(r(0.0, 0.0, 400.0, 300.0)),
             ..Default::default()
@@ -860,5 +895,35 @@ mod tests {
         assert!(after.meshes < 4, "{after:?}");
         assert_eq!(before.vertices, after.vertices);
         assert_eq!(before.indices, after.indices);
+    }
+
+    #[test]
+    fn mesh_joining_is_on_for_opengl_and_follows_the_environment() {
+        let cases = [
+            (Painter::Glow, None, true),
+            (Painter::Wgpu, None, false),
+            (Painter::Wgpu, Some("1"), true),
+            (Painter::Wgpu, Some(" On "), true),
+            (Painter::Wgpu, Some("true"), true),
+            (Painter::Glow, Some("0"), false),
+            (Painter::Glow, Some("OFF"), false),
+            (Painter::Wgpu, Some("false"), false),
+            (Painter::Glow, Some(""), true),
+            (Painter::Wgpu, Some("yes please"), false),
+        ];
+        for (painter, setting, on) in cases {
+            assert_eq!(enabled_for(painter, setting), on, "{painter:?} {setting:?}");
+        }
+        // A context drawn by wgpu keeps egui's meshes unless asked; a Glow one joins them.
+        for (painter, setting, on) in [
+            (Painter::Wgpu, None, false),
+            (Painter::Wgpu, Some("1"), true),
+            (Painter::Glow, None, true),
+            (Painter::Glow, Some("0"), false),
+        ] {
+            let ctx = egui::Context::default();
+            assert_eq!(install_with(&ctx, painter, setting), on);
+            assert_eq!(enabled(&ctx), on, "{painter:?} {setting:?}");
+        }
     }
 }

@@ -75,8 +75,9 @@ These settings work the same way on every system and change only recordbox.
 - Controller loops, Beat Jump, BEAT SYNC, MASTER and each deck's COLOR knob act
   when the controller message arrives, without waiting for the next screen
   frame. They keep working while the window is hidden or busy.
-- The interface joins its drawing into far fewer GPU draw calls per frame, and
-  skips redraws while nothing plays and nothing on screen changes
+- With OpenGL, the default renderer, the interface joins its drawing into far
+  fewer GPU draw calls per frame. It also skips redraws while nothing plays and
+  nothing on screen changes
   ([details](PLAYBACK-PERFORMANCE.md#fewer-meshes-per-frame-01110)).
 - CPU STEMS separation and analysis run on a limited number of lower-priority
   threads, so playback, controllers and the interface keep their share of the
@@ -290,8 +291,9 @@ unless you have measured a benefit.
 - The audio callback joins the Multimedia Class Scheduler Service (MMCSS) "Pro
   Audio" task, which gives it realtime priority. Controller (MIDI and HID)
   threads run above normal priority; analysis runs below normal, and analysis
-  and STEMS threads ask Windows for efficiency mode (EcoQoS). The recordbox
-  process itself is never put in efficiency mode.
+  and background STEMS work ask Windows for efficiency mode (EcoQoS). A STEMS
+  separation started from a deck runs below normal without efficiency mode, as
+  before 0.11.10. The recordbox process itself is never put in efficiency mode.
 - **Exclusive mode (WASAPI)** opens the device event-driven at exactly the chosen
   buffer, and falls back to shared mode with the reason on the Audio page
   ([details](PLAYBACK-PERFORMANCE.md#wasapi-exclusive-mode)). **Low-latency

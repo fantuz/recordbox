@@ -163,10 +163,13 @@ Windows Sandbox needs Windows 10/11 Pro or Enterprise with the optional feature
    play the demo track, keep the pointer still for 10 s, sweep it over the
    waveform and library for 10 s, then keep it still for 10 s. Repeat at
    **Display rate** (`play-display-d3d12.csv`). In **Performance** mode, repeat both.
-5. For each playing capture, take one more with `$env:RECORDBOX_MESH_BATCHING = '0'`
-   (names ending `-nobatch`) to compare against egui's own meshes. Remove the
-   variable afterward.
-6. If OpenGL starts in the sandbox, repeat steps 3–4 with `--renderer opengl`.
+5. For each playing capture, take one more with mesh joining switched the other
+   way. Direct3D 12 leaves it off by default: set `$env:RECORDBOX_MESH_BATCHING = '1'`
+   (names ending `-joined`). OpenGL joins by default: set it to `'0'` (names ending
+   `-nobatch`). Remove the variable afterward. The log line `graphics: mesh joining`
+   confirms the setting.
+6. If OpenGL starts in the sandbox, repeat steps 3–5 with `--renderer opengl`,
+   with `opengl` in place of `d3d12` in the file names.
    The `renderer:` lines in `C:\rb\out\data\logs\recordbox.log` name the
    adapter. It is often the sandbox's virtual GPU or Microsoft Basic Render
    Driver, not the host's GPU. The log stays in the mapped folder after the
@@ -177,7 +180,8 @@ On the host, from a Recordbox checkout:
 ```sh
 python packaging/analyze_frame_stats.py C:\rb-sandbox\out\idle-d3d12.csv --repaint-causes --max-idle-fps 2
 python packaging/analyze_frame_stats.py C:\rb-sandbox\out\play-display-d3d12.csv --repaint-causes --gap-spacing --gap-breakdown
-python packaging/analyze_frame_stats.py C:\rb-sandbox\out\play-display-d3d12.csv --baseline C:\rb-sandbox\out\play-display-d3d12-nobatch.csv --gap-spacing
+python packaging/analyze_frame_stats.py C:\rb-sandbox\out\play-display-d3d12-joined.csv --baseline C:\rb-sandbox\out\play-display-d3d12.csv --gap-spacing
+python packaging/analyze_frame_stats.py C:\rb-sandbox\out\play-display-opengl.csv --baseline C:\rb-sandbox\out\play-display-opengl-nobatch.csv --gap-spacing
 ```
 
 How to read the result:
@@ -192,8 +196,10 @@ How to read the result:
   look after the request: waiting, presenting or the driver. If another label appears
   before most gaps, that site joins the schedule at the gap, for example a timer
   or a controller wake-up. Check that label in the source of the tested commit. A
-  recurrence near 167 ms that disappears with `RECORDBOX_MESH_BATCHING` on, or
-  appears only with it off, points to the per-mesh uploads (#97).
+  recurrence near 167 ms that disappears with mesh joining on, or appears only
+  with it off, points to the per-mesh draws and uploads (#97). With Direct3D 12 a
+  difference would come from draw calls alone. Joining on costs one extra
+  tessellation per frame after the update, so compare `prev_cpu_ms` as well.
 - Report the renderer line, refresh rate, redraw setting, Performance mode,
   pointer polling rate if known, and the summary lines. Keep raw CSVs private.
   The Sandbox adapter is not the host GPU, so treat a missing recurrence there as

@@ -2531,9 +2531,6 @@ impl App {
     }
 
     pub fn new(cc: &eframe::CreationContext, screenshot: Option<String>, deck_options: crate::DeckOptions) -> App {
-        // Fewer draws and buffer uploads per frame, with the same pixels (#97, #297). Only the
-        // window's context: offscreen tests read egui's own shapes.
-        crate::frame_uploads::install(&cc.egui_ctx);
         let mut app = Self::open_library(&cc.egui_ctx, screenshot, deck_options);
         // Only AppKit installs the native menu. Other platforms dispatch its shortcuts
         // through egui, so an unused menu must not claim those keys or scan the library.
@@ -4326,7 +4323,9 @@ impl App {
         let cache_limit = self.stem.cache_limit.clone();
         let needs_vocal = self.db.vocal(id).is_none();
         let worker = std::thread::Builder::new().name("rb-stems".into()).spawn(move || {
-            lower_compute_priority();
+            // The DJ waits for this one: below normal, but no EcoQoS (and none for the shared
+            // separation workers while it runs).
+            let _deck = crate::jobs::deck_compute();
             let run = || -> anyhow::Result<std::sync::Arc<crate::stems::Stems>> {
                 let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
                 let dec = match audio {

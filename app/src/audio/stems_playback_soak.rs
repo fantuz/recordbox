@@ -167,8 +167,8 @@ fn stand_in_round(
 
 fn separate(pool: &str) -> anyhow::Result<(Duration, String)> {
     use candle_core::{Device, Tensor};
-    // As `rb-stems` does on every platform.
-    crate::jobs::lower_compute_priority();
+    // As `rb-stems` does on every platform for a deck separation.
+    let _deck = crate::jobs::deck_compute();
     if pool == "bounded" {
         // As `htdemucs::separate` does before its first segment.
         crate::jobs::lower_candle_workers_once();
