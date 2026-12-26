@@ -1852,4 +1852,15 @@ pub(crate) mod tests_support {
     pub(crate) fn scripted_device(id: &str) -> cpal::Device {
         super::tests::scripted_output(id, None, None)
     }
+
+    /// A scripted output with this id on `hardware`, which holds one open stream at a time
+    /// (a second open fails with DeviceBusy, as ALSA's `hw:` does), refusing to open with
+    /// `open_error` if given.
+    pub(crate) fn scripted_card(
+        id: &str,
+        hardware: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        open_error: Option<cpal::ErrorKind>,
+    ) -> cpal::Device {
+        super::tests::scripted_output(id, Some(hardware), open_error)
+    }
 }
