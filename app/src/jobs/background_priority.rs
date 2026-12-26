@@ -276,7 +276,10 @@ pub(super) mod tests {
     fn shared_workers_follow_the_running_deck_separations() {
         let mut running = DeckSeparations::default();
         assert_eq!(running.origin(), ComputeOrigin::Background);
-        assert!(running.begin(), "the first deck separation switches the shared workers");
+        assert!(
+            running.begin(),
+            "the first deck separation switches the shared workers"
+        );
         assert!(!running.begin(), "a second one changes nothing");
         assert_eq!(running.origin(), ComputeOrigin::Deck);
         assert!(!running.end());

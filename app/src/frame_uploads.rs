@@ -854,7 +854,10 @@ mod tests {
     fn installed_batching_runs_at_the_end_of_each_pass() {
         let ctx = egui::Context::default();
         assert!(install_with(&ctx, Painter::Glow, None));
-        assert!(install_with(&ctx, Painter::Wgpu, Some("0")), "installed once");
+        assert!(
+            install_with(&ctx, Painter::Wgpu, Some("0")),
+            "installed once"
+        );
         let input = || egui::RawInput {
             screen_rect: Some(r(0.0, 0.0, 400.0, 300.0)),
             ..Default::default()
