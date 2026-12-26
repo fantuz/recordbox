@@ -21,7 +21,10 @@ mod tests {
     fn search_finds_the_switch_on_the_audio_page_in_both_modes() {
         use crate::prefs_rb::Mode;
         for mode in [Mode::Export, Mode::Performance] {
-            assert_eq!(super::super::search_settings("power profile", mode), vec![(5, 0, super::LABEL.to_string())]);
+            assert_eq!(
+                super::super::search_settings("power profile", mode),
+                vec![(5, 0, super::LABEL.to_string())]
+            );
         }
     }
 }

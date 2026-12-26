@@ -31,8 +31,14 @@ pub(super) struct Service {
 
 /// Newer name first.
 pub(super) const SERVICES: [Service; 2] = [
-    Service { name: "org.freedesktop.UPower.PowerProfiles", path: "/org/freedesktop/UPower/PowerProfiles" },
-    Service { name: "net.hadess.PowerProfiles", path: "/net/hadess/PowerProfiles" },
+    Service {
+        name: "org.freedesktop.UPower.PowerProfiles",
+        path: "/org/freedesktop/UPower/PowerProfiles",
+    },
+    Service {
+        name: "net.hadess.PowerProfiles",
+        path: "/net/hadess/PowerProfiles",
+    },
 ];
 
 /// The daemon as the worker sees it; a fake in tests.
@@ -49,61 +55,185 @@ pub(super) trait ProfileBus {
 
 /// State shared by the interface side and the worker.
 pub(super) struct Shared {
+    /// The state last requested, so a call every frame sends only changes.
+    last: AtomicBool,
     /// Set while a hold is held or being asked for, so quitting can wait for the release.
     holding: AtomicBool,
     /// Counts requests to turn the hold on, so a quick off and on that the request channel
-    /// coalesced still starts a new session.
+    /// coalesced into one wakeup still starts a new session.
     sessions: AtomicU32,
 }
 
 impl Shared {
     pub(super) const fn new() -> Self {
-        Self { holding: AtomicBool::new(false), sessions: AtomicU32::new(0) }
+        Self {
+            last: AtomicBool::new(false),
+            holding: AtomicBool::new(false),
+            sessions: AtomicU32::new(0),
+        }
     }
 
     /// Records a requested state. False when it is the state already requested.
     fn change(&self, on: bool) -> bool {
-        let _ = on;
+        if self.last.swap(on, Ordering::SeqCst) == on {
+            return false;
+        }
+        if on {
+            self.sessions.fetch_add(1, Ordering::SeqCst);
+        }
         true
     }
 }
 
+const RELEASED: &str = "Performance mode ended: performance power profile released";
+const ENDED_ELSEWHERE: &str = "Performance mode: the performance power profile hold ended outside Recordbox (another profile was chosen or the daemon restarted); Recordbox leaves the profile alone until Performance mode or the preference turns it on again";
+
+/// Asks each name in turn; the error names every refusal.
+fn hold_first<B: ProfileBus>(bus: &mut B) -> Result<(B::Held, Service), String> {
+    let mut refused = Vec::new();
+    for service in SERVICES {
+        match bus.hold(service) {
+            Ok(held) => return Ok((held, service)),
+            Err(why) => refused.push(format!("{}: {why}", service.name)),
+        }
+    }
+    Err(refused.join("; "))
+}
+
+fn release<B: ProfileBus>(bus: &mut B, (held, _): (B::Held, Service)) -> String {
+    match bus.release(held) {
+        Ok(()) => RELEASED.into(),
+        Err(why) => format!("Performance mode ended: performance power profile release unconfirmed ({why}); the daemon drops the hold when Recordbox's bus connection closes"),
+    }
+}
+
 /// Applies the latest requested state on the worker until the interface side goes away, then
-/// releases. Only transitions are reported.
+/// releases. A session runs from a request to hold until the next request to let go: it makes
+/// one attempt and one delayed retry, and while held checks every `interval` that the daemon
+/// still lists the hold. Only transitions are reported.
 pub(super) fn serve<B: ProfileBus>(
     bus: &mut B,
     requests: &requests::Receiver,
     interval: Duration,
     shared: &Shared,
-    report: impl FnMut(String),
+    mut report: impl FnMut(String),
 ) {
-    let _ = (bus, interval, shared, report);
-    while requests.wait(None).is_ok() {}
+    let mut held: Option<(B::Held, Service)> = None;
+    let mut want = false;
+    let mut session = 0;
+    let mut attempts = 0u8;
+    let mut delay = None;
+    while let Ok(request) = requests.wait(delay) {
+        match request {
+            Some(false) => {
+                (want, attempts, delay) = (false, 0, None);
+                if let Some(kept) = held.take() {
+                    report(release(bus, kept));
+                }
+                shared.holding.store(false, Ordering::SeqCst);
+                continue;
+            }
+            Some(true) => {
+                let latest = shared.sessions.load(Ordering::SeqCst);
+                if want && latest == session {
+                    continue;
+                }
+                (want, session, attempts) = (true, latest, 2);
+                if held.is_some() {
+                    // Off and on again reached the worker as one wakeup: the hold stays.
+                    continue;
+                }
+            }
+            None => {
+                if let Some((kept, _)) = &held {
+                    // A failed check keeps the hold; the next one asks again.
+                    if bus.still_held(kept) == Ok(false) {
+                        // The daemon already dropped it, so there is nothing to release.
+                        (held, attempts, delay) = (None, 0, None);
+                        shared.holding.store(false, Ordering::SeqCst);
+                        report(ENDED_ELSEWHERE.into());
+                    }
+                    continue;
+                }
+            }
+        }
+        if attempts == 0 {
+            delay = None;
+            continue;
+        }
+        shared.holding.store(true, Ordering::SeqCst);
+        match hold_first(bus) {
+            Ok(kept) => {
+                report(format!(
+                    "Performance mode: holding the performance power profile ({})",
+                    kept.1.name
+                ));
+                held = Some(kept);
+                delay = Some(interval);
+            }
+            Err(why) => {
+                shared.holding.store(false, Ordering::SeqCst);
+                if attempts == 2 {
+                    report(format!(
+                        "Performance mode: performance power profile not held ({why})"
+                    ));
+                }
+                attempts -= 1;
+                delay = (attempts > 0).then_some(interval);
+            }
+        }
+    }
+    if let Some(kept) = held.take() {
+        report(release(bus, kept));
+    }
+    shared.holding.store(false, Ordering::SeqCst);
 }
 
 /// The interface side: a cheap call every frame that starts the worker on the first `true`.
 pub(super) struct Client {
-    last: AtomicBool,
     shared: Shared,
     worker: OnceLock<Option<requests::Sender>>,
 }
 
 impl Client {
     pub(super) const fn new() -> Self {
-        Self { last: AtomicBool::new(false), shared: Shared::new(), worker: OnceLock::new() }
+        Self {
+            shared: Shared::new(),
+            worker: OnceLock::new(),
+        }
     }
 
     /// Returns at once. `spawn` starts the worker thread (once) with the receiving end and the
     /// state it shares with this side.
-    pub(super) fn set(&'static self, on: bool, spawn: impl FnOnce(requests::Receiver, &'static Shared) -> std::io::Result<()>) {
-        let _ = (on, spawn);
+    pub(super) fn set(
+        &'static self,
+        on: bool,
+        spawn: impl FnOnce(requests::Receiver, &'static Shared) -> std::io::Result<()>,
+    ) {
+        if !self.shared.change(on) || (!on && self.worker.get().is_none()) {
+            return;
+        }
+        let worker = self.worker.get_or_init(|| {
+            let (tx, rx) = requests::channel();
+            spawn(rx, &self.shared).ok().map(|()| tx)
+        });
+        if !worker.as_ref().is_some_and(|tx| tx.send(on).is_ok()) {
+            crate::applog::try_info("Performance mode: power-profile worker unavailable".into());
+        }
     }
 
     /// At quit: asks for release and waits at most `timeout` for the worker to let go.
     /// Returns whether nothing is held any more.
     pub(super) fn release_at_exit(&'static self, timeout: Duration) -> bool {
-        let _ = (timeout, Instant::now());
-        !self.shared.holding.load(Ordering::SeqCst)
+        self.set(false, |_, _| Ok(()));
+        let deadline = Instant::now() + timeout;
+        while self.shared.holding.load(Ordering::SeqCst) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        true
     }
 }
 
@@ -119,7 +249,15 @@ pub(super) fn request(on: bool) {
     CLIENT.set(on, |rx, shared| {
         std::thread::Builder::new()
             .name("power-profile".into())
-            .spawn(move || serve(&mut system_bus::SystemBus, &rx, CHECK_EVERY, shared, crate::applog::try_info))
+            .spawn(move || {
+                serve(
+                    &mut system_bus::SystemBus,
+                    &rx,
+                    CHECK_EVERY,
+                    shared,
+                    crate::applog::try_info,
+                )
+            })
             .map(drop)
     });
 }
@@ -145,31 +283,85 @@ mod system_bus {
 
     pub(super) struct SystemBus;
 
+    const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+
     impl super::ProfileBus for SystemBus {
         type Held = (Connection, Service, u32);
 
         fn hold(&mut self, service: Service) -> Result<Self::Held, String> {
-            let _ = (service, APP_ID, PROFILE, REASON);
-            Err("not yet".into())
+            let connection = Connection::system().map_err(|e| format!("no system D-Bus: {e}"))?;
+            let reply = connection
+                .call_method(
+                    Some(service.name),
+                    service.path,
+                    Some(service.name),
+                    "HoldProfile",
+                    &(PROFILE, REASON, APP_ID),
+                )
+                .map_err(|e| e.to_string())?;
+            let cookie: u32 = reply.body().deserialize().map_err(|e| e.to_string())?;
+            Ok((connection, service, cookie))
         }
 
         fn release(&mut self, (connection, service, cookie): Self::Held) -> Result<(), String> {
-            let _ = (connection, service, cookie);
-            Ok(())
+            connection
+                .call_method(
+                    Some(service.name),
+                    service.path,
+                    Some(service.name),
+                    "ReleaseProfile",
+                    &(cookie,),
+                )
+                .map(drop)
+                .map_err(|e| e.to_string())
         }
 
         fn still_held(&mut self, (connection, service, _): &Self::Held) -> Result<bool, String> {
-            let _ = (connection, service);
-            let _: Option<OwnedValue> = None;
-            Ok(true)
+            let reply = connection
+                .call_method(
+                    Some(service.name),
+                    service.path,
+                    Some(PROPERTIES),
+                    "Get",
+                    &(service.name, "ActiveProfileHolds"),
+                )
+                .map_err(|e| e.to_string())?;
+            let holds: OwnedValue = reply.body().deserialize().map_err(|e| e.to_string())?;
+            lists_ours(&holds)
         }
     }
 
     /// Whether `ActiveProfileHolds` (`aa{sv}` with "ApplicationId", "Profile" and "Reason")
     /// lists Recordbox's hold. Any other shape is an error, so the hold is kept.
     pub(super) fn lists_ours(holds: &Value<'_>) -> Result<bool, String> {
-        let _ = holds;
-        Ok(false)
+        match holds {
+            Value::Value(inner) => lists_ours(inner),
+            Value::Array(holds) => Ok(holds.inner().iter().any(is_ours)),
+            _ => Err("unexpected ActiveProfileHolds value".into()),
+        }
+    }
+
+    fn is_ours(hold: &Value<'_>) -> bool {
+        let Value::Dict(fields) = hold else {
+            return false;
+        };
+        let field = |name: &str| {
+            fields
+                .iter()
+                .find(|(key, _)| text(key) == Some(name))
+                .and_then(|(_, value)| text(value))
+        };
+        field("ApplicationId") == Some(APP_ID)
+            && field("Profile") == Some(PROFILE)
+            && field("Reason") == Some(REASON)
+    }
+
+    fn text<'a>(value: &'a Value<'_>) -> Option<&'a str> {
+        match value {
+            Value::Str(text) => Some(text.as_str()),
+            Value::Value(inner) => text(inner),
+            _ => None,
+        }
     }
 }
 
@@ -200,13 +392,18 @@ mod tests {
         fn hold(&mut self, service: Service) -> Result<Self::Held, String> {
             self.calls.lock().push(format!("hold {}", service.name));
             if self.absent.contains(&service.name) {
-                return Err(format!("The name {} was not provided by any .service files", service.name));
+                return Err(format!(
+                    "The name {} was not provided by any .service files",
+                    service.name
+                ));
             }
             self.next += 1;
             Ok((service, self.next))
         }
         fn release(&mut self, (service, cookie): Self::Held) -> Result<(), String> {
-            self.calls.lock().push(format!("release {cookie} {}", service.name));
+            self.calls
+                .lock()
+                .push(format!("release {cookie} {}", service.name));
             if self.release_fails {
                 return Err("No reply".into());
             }
@@ -221,7 +418,12 @@ mod tests {
     impl Fake {
         /// Calls other than the periodic checks.
         fn changes(&self) -> Vec<String> {
-            self.calls.lock().iter().filter(|c| !c.starts_with("check")).cloned().collect()
+            self.calls
+                .lock()
+                .iter()
+                .filter(|c| !c.starts_with("check"))
+                .cloned()
+                .collect()
         }
         fn checked(&self) -> bool {
             self.calls.lock().iter().any(|c| c.starts_with("check"))
@@ -253,8 +455,15 @@ mod tests {
         let (report_tx, reports) = crossbeam_channel::unbounded();
         let shared: &'static Shared = Box::leak(Box::new(Shared::new()));
         let mut bus = fake.clone();
-        let thread = std::thread::spawn(move || serve(&mut bus, &rx, TICK, shared, |m| report_tx.send(m).unwrap()));
-        Worker { tx, reports, shared, thread }
+        let thread = std::thread::spawn(move || {
+            serve(&mut bus, &rx, TICK, shared, |m| report_tx.send(m).unwrap())
+        });
+        Worker {
+            tx,
+            reports,
+            shared,
+            thread,
+        }
     }
 
     impl Worker {
@@ -267,7 +476,9 @@ mod tests {
             self.shared.holding.load(Ordering::SeqCst)
         }
         fn next(&self) -> String {
-            self.reports.recv_timeout(Duration::from_secs(5)).expect("a report")
+            self.reports
+                .recv_timeout(Duration::from_secs(5))
+                .expect("a report")
         }
         fn quiet_for(&self, d: Duration) -> bool {
             self.reports.recv_timeout(d).is_err()
@@ -277,6 +488,27 @@ mod tests {
             self.thread.join().unwrap();
             self.reports.try_iter().collect()
         }
+    }
+
+    #[test]
+    fn the_hold_uses_the_daemon_names_and_arguments_of_its_interface_xml() {
+        // power-profiles-daemon 0.21: both names serve the same interface at these paths.
+        assert_eq!(
+            SERVICES.map(|s| (s.name, s.path)),
+            [
+                (
+                    "org.freedesktop.UPower.PowerProfiles",
+                    "/org/freedesktop/UPower/PowerProfiles"
+                ),
+                ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles"),
+            ]
+        );
+        // HoldProfile accepts only "performance" and "power-saver"; the id is the desktop entry's.
+        assert_eq!(
+            (PROFILE, APP_ID),
+            ("performance", "com.github.fantuz.recordbox")
+        );
+        assert!(REASON.contains("Performance mode"));
     }
 
     #[test]
@@ -293,12 +525,18 @@ mod tests {
         assert_eq!(worker.next(), RELEASED);
         assert!(!worker.holding());
         assert!(worker.stop().is_empty());
-        assert_eq!(fake.changes(), [format!("hold {NEW}"), format!("release 1 {NEW}")]);
+        assert_eq!(
+            fake.changes(),
+            [format!("hold {NEW}"), format!("release 1 {NEW}")]
+        );
     }
 
     #[test]
     fn a_refused_release_is_reported_and_the_hold_still_ends() {
-        let fake = Fake { release_fails: true, ..Default::default() };
+        let fake = Fake {
+            release_fails: true,
+            ..Default::default()
+        };
         let worker = start(&fake);
         worker.set(true);
         worker.next();
@@ -318,24 +556,47 @@ mod tests {
         worker.set(true);
         assert_eq!(worker.next(), HELD_NEW);
         worker.stop();
-        assert_eq!(both.changes(), [format!("hold {NEW}"), format!("release 1 {NEW}")]);
+        assert_eq!(
+            both.changes(),
+            [format!("hold {NEW}"), format!("release 1 {NEW}")]
+        );
 
-        let old_only = Fake { absent: vec![NEW], ..Default::default() };
+        let old_only = Fake {
+            absent: vec![NEW],
+            ..Default::default()
+        };
         let worker = start(&old_only);
         worker.set(true);
-        assert_eq!(worker.next(), format!("Performance mode: holding the performance power profile ({OLD})"));
+        assert_eq!(
+            worker.next(),
+            format!("Performance mode: holding the performance power profile ({OLD})")
+        );
         worker.set(false);
         assert_eq!(worker.next(), RELEASED);
         worker.stop();
         // The release goes to the name that granted the hold.
-        assert_eq!(old_only.changes(), [format!("hold {NEW}"), format!("hold {OLD}"), format!("release 1 {OLD}")]);
+        assert_eq!(
+            old_only.changes(),
+            [
+                format!("hold {NEW}"),
+                format!("hold {OLD}"),
+                format!("release 1 {OLD}")
+            ]
+        );
     }
 
     #[test]
     fn without_the_daemon_one_line_is_logged_and_one_retry_made() {
-        let fake = Fake { absent: vec![NEW, OLD], ..Default::default() };
+        let fake = Fake {
+            absent: vec![NEW, OLD],
+            ..Default::default()
+        };
         let worker = start(&fake);
-        let attempts = |n: usize| -> Vec<String> { (0..n).flat_map(|_| [format!("hold {NEW}"), format!("hold {OLD}")]).collect() };
+        let attempts = |n: usize| -> Vec<String> {
+            (0..n)
+                .flat_map(|_| [format!("hold {NEW}"), format!("hold {OLD}")])
+                .collect()
+        };
         worker.set(true);
         let line = worker.next();
         assert_eq!(
@@ -378,12 +639,22 @@ mod tests {
         assert_eq!(fake.changes(), [format!("hold {NEW}")]);
         fake.lost.store(false, Ordering::SeqCst);
         worker.set(true);
-        assert!(worker.quiet_for(TICK * 5), "a repeated request is not a new session");
+        assert!(
+            worker.quiet_for(TICK * 5),
+            "a repeated request is not a new session"
+        );
         worker.set(false);
         worker.set(true);
         assert_eq!(worker.next(), HELD_NEW);
         assert_eq!(worker.stop(), [RELEASED]);
-        assert_eq!(fake.changes(), [format!("hold {NEW}"), format!("hold {NEW}"), format!("release 2 {NEW}")]);
+        assert_eq!(
+            fake.changes(),
+            [
+                format!("hold {NEW}"),
+                format!("hold {NEW}"),
+                format!("release 2 {NEW}")
+            ]
+        );
     }
 
     #[test]
@@ -396,12 +667,24 @@ mod tests {
         // the end, never two.
         worker.set(false);
         worker.set(true);
-        let reports: Vec<String> = std::iter::from_fn(|| worker.reports.recv_timeout(TICK * 10).ok()).collect();
-        assert!(reports.is_empty() || reports == [RELEASED, HELD_NEW], "{reports:?}");
+        let reports: Vec<String> =
+            std::iter::from_fn(|| worker.reports.recv_timeout(TICK * 10).ok()).collect();
+        assert!(
+            reports.is_empty() || reports == [RELEASED, HELD_NEW],
+            "{reports:?}"
+        );
         assert!(worker.holding());
         assert_eq!(worker.stop(), [RELEASED]);
-        let holds = fake.changes().iter().filter(|c| c.starts_with("hold")).count();
-        let releases = fake.changes().iter().filter(|c| c.starts_with("release")).count();
+        let holds = fake
+            .changes()
+            .iter()
+            .filter(|c| c.starts_with("hold"))
+            .count();
+        let releases = fake
+            .changes()
+            .iter()
+            .filter(|c| c.starts_with("release"))
+            .count();
         assert_eq!(holds, releases);
     }
 
@@ -414,7 +697,10 @@ mod tests {
         let shared = worker.shared;
         assert_eq!(worker.stop(), [RELEASED]);
         assert!(!shared.holding.load(Ordering::SeqCst));
-        assert_eq!(fake.changes(), [format!("hold {NEW}"), format!("release 1 {NEW}")]);
+        assert_eq!(
+            fake.changes(),
+            [format!("hold {NEW}"), format!("release 1 {NEW}")]
+        );
     }
 
     type Frame = Box<dyn Fn(bool)>;
@@ -428,7 +714,9 @@ mod tests {
             let (mut bus, report_tx) = (fake.clone(), report_tx.clone());
             client.set(on, move |rx, shared| {
                 std::thread::Builder::new()
-                    .spawn(move || serve(&mut bus, &rx, TICK, shared, |m| report_tx.send(m).unwrap()))
+                    .spawn(move || {
+                        serve(&mut bus, &rx, TICK, shared, |m| report_tx.send(m).unwrap())
+                    })
                     .map(drop)
             });
         };
@@ -444,7 +732,10 @@ mod tests {
         let frame = |performance: bool, preference: bool| set(performance && preference);
         frame(false, true);
         frame(true, false);
-        assert!(reports.recv_timeout(TICK * 5).is_err(), "nothing starts while either is off");
+        assert!(
+            reports.recv_timeout(TICK * 5).is_err(),
+            "nothing starts while either is off"
+        );
         assert!(fake.calls.lock().is_empty());
         for _ in 0..3 {
             frame(true, true);
@@ -458,7 +749,12 @@ mod tests {
         assert_eq!(next(), RELEASED);
         assert_eq!(
             fake.changes(),
-            [format!("hold {NEW}"), format!("release 1 {NEW}"), format!("hold {NEW}"), format!("release 2 {NEW}")]
+            [
+                format!("hold {NEW}"),
+                format!("release 1 {NEW}"),
+                format!("hold {NEW}"),
+                format!("release 2 {NEW}")
+            ]
         );
     }
 
@@ -474,10 +770,19 @@ mod tests {
         let fake = Fake::default();
         let (client, set, reports) = client(&fake);
         set(true);
-        assert_eq!(reports.recv_timeout(Duration::from_secs(5)).unwrap(), HELD_NEW);
+        assert_eq!(
+            reports.recv_timeout(Duration::from_secs(5)).unwrap(),
+            HELD_NEW
+        );
         assert!(client.release_at_exit(Duration::from_secs(5)));
-        assert_eq!(fake.changes(), [format!("hold {NEW}"), format!("release 1 {NEW}")]);
-        assert_eq!(reports.recv_timeout(Duration::from_secs(5)).unwrap(), RELEASED);
+        assert_eq!(
+            fake.changes(),
+            [format!("hold {NEW}"), format!("release 1 {NEW}")]
+        );
+        assert_eq!(
+            reports.recv_timeout(Duration::from_secs(5)).unwrap(),
+            RELEASED
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -487,16 +792,32 @@ mod tests {
         use std::collections::HashMap;
         use zbus::zvariant::Value;
         let hold = |app: &'static str, profile: &'static str, reason: &'static str| {
-            HashMap::from([("ApplicationId", Value::from(app)), ("Profile", Value::from(profile)), ("Reason", Value::from(reason))])
+            HashMap::from([
+                ("ApplicationId", Value::from(app)),
+                ("Profile", Value::from(profile)),
+                ("Reason", Value::from(reason)),
+            ])
         };
         let ours = hold(APP_ID, PROFILE, REASON);
         let other = hold("org.gnome.Software", PROFILE, "Installing updates");
-        assert_eq!(lists_ours(&Value::from(vec![other.clone(), ours.clone()])), Ok(true));
+        assert_eq!(
+            lists_ours(&Value::from(vec![other.clone(), ours.clone()])),
+            Ok(true)
+        );
         assert_eq!(lists_ours(&Value::from(vec![other.clone()])), Ok(false));
-        assert_eq!(lists_ours(&Value::from(Vec::<HashMap<&str, Value>>::new())), Ok(false));
-        assert_eq!(lists_ours(&Value::from(vec![hold(APP_ID, "power-saver", REASON)])), Ok(false));
+        assert_eq!(
+            lists_ours(&Value::from(Vec::<HashMap<&str, Value>>::new())),
+            Ok(false)
+        );
+        assert_eq!(
+            lists_ours(&Value::from(vec![hold(APP_ID, "power-saver", REASON)])),
+            Ok(false)
+        );
         // A property read through `Get` arrives wrapped in a variant.
-        assert_eq!(lists_ours(&Value::Value(Box::new(Value::from(vec![ours])))), Ok(true));
+        assert_eq!(
+            lists_ours(&Value::Value(Box::new(Value::from(vec![ours])))),
+            Ok(true)
+        );
         assert!(lists_ours(&Value::from("performance")).is_err());
     }
 }

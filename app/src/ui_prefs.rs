@@ -194,6 +194,8 @@ const SETTINGS: &[(u8, &str, &str)] = &[
     (0, "Color", "PAD FX color"),
     (0, "Color", "SAMPLER color"),
     (5, "Configuration", "Control Device Information"),
+    #[cfg(target_os = "linux")]
+    (5, "Configuration", "Use the performance power profile in Performance mode"),
     (5, "Input/Output", "Mixer Mode"),
     (5, "Input/Output", "Input channels"),
     (5, "Input/Output", "Headphones Output"),

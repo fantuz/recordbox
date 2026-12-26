@@ -135,11 +135,10 @@ pub(crate) fn keep_awake(on: bool) {
 /// Called on the interface thread every frame; it returns at once and a worker talks to the
 /// system bus. Elsewhere, and in test builds, it does nothing.
 pub(crate) fn hold_power_profile(on: bool) {
-    if cfg!(test) {
-        return;
-    }
     #[cfg(target_os = "linux")]
-    power_profile::request(on);
+    if !cfg!(test) {
+        power_profile::request(on);
+    }
     #[cfg(not(target_os = "linux"))]
     let _ = on;
 }
@@ -147,11 +146,10 @@ pub(crate) fn hold_power_profile(on: bool) {
 /// At quit: releases a held power profile, waiting at most a quarter of a second for the
 /// daemon. Without that the daemon still drops the hold when the process ends.
 pub(crate) fn release_power_profile_at_exit() {
-    if cfg!(test) {
-        return;
-    }
     #[cfg(target_os = "linux")]
-    power_profile::release_at_exit(std::time::Duration::from_millis(250));
+    if !cfg!(test) {
+        power_profile::release_at_exit(std::time::Duration::from_millis(250));
+    }
 }
 
 /// Desktop screen-saver inhibition requests are applied in order on one worker, latest wins,
