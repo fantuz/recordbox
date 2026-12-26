@@ -742,6 +742,8 @@ fn page_view(app: &mut App, ui: &mut Ui, tab: usize) {
 // ------------------------------------------------------------------ Audio
 
 mod output_status;
+mod buffer_card;
+pub(crate) use buffer_card::{poll as poll_buffer_check, BufferCheckState};
 
 /// Switching topology can turn a cued track into a full-level line feed. Do it
 /// only with transport stopped, and discard auxiliary sounds before reopening.
@@ -865,7 +867,8 @@ fn settle_device(
     })
 }
 
-#[cfg(any(windows, test))]
+/// The timing line under Buffer size on every platform: the path, the requested and delivered
+/// sizes and the driver's latency estimate (#61, #296).
 fn output_buffer_readout(timing: Option<crate::audio::OutputTiming>) -> String {
     let Some(timing) = timing else {
         return "No active audio output.".to_string();
@@ -889,9 +892,13 @@ fn output_buffer_readout(timing: Option<crate::audio::OutputTiming>) -> String {
         format!(" · Output latency {:.1} ms (driver estimate)", latency.as_secs_f64() * 1000.0)
     });
     let host = if timing.path.host.is_empty() { String::new() } else { format!("{} · ", timing.path.host) };
+    // WASAPI exclusive mode's fallback (#61).
+    #[cfg(windows)]
     let fallback = timing.path.exclusive_fallback.as_ref().map_or_else(String::new, |reason| {
         format!("\nExclusive mode unavailable, using shared mode: {reason}")
     });
+    #[cfg(not(windows))]
+    let fallback = "";
     format!("{host}Requested {requested} · {delivered}{observed}{latency}{fallback}")
 }
 
@@ -1082,7 +1089,11 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
             }
         }
         ui.ctx().data_mut(|d| d.insert_temp(drag_id, pending));
-        resp.on_hover_text("64 to 2048 samples. A larger buffer avoids drop-outs; a smaller one reacts sooner. \"Reset to defaults\" goes back to the device's own setting.");
+        resp.on_hover_text(if cfg!(any(target_os = "linux", target_os = "macos")) {
+            "64 to 2048 samples. A larger buffer avoids drop-outs; a smaller one reacts sooner. \"Reset to defaults\" goes back to 256 samples."
+        } else {
+            "64 to 2048 samples. A larger buffer avoids drop-outs; a smaller one reacts sooner. \"Reset to defaults\" goes back to the device's own setting."
+        });
         #[cfg(windows)]
         {
             let asio = app.prefs.audio_device.as_deref().is_some_and(|name| name.starts_with("ASIO: "));
@@ -1098,7 +1109,6 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
                 "Opens the output without the Windows audio engine, at the buffer size above, for lower latency. Other applications cannot play through it meanwhile. If the output refuses, it opens in shared mode."
             });
         }
-        #[cfg(windows)]
         {
             let timing = if app.player.lost.load(std::sync::atomic::Ordering::Relaxed) {
                 None
@@ -1107,6 +1117,7 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
             };
             note(ui, &output_buffer_readout(timing));
         }
+        buffer_card::section(app, ui, caps.as_ref(), external);
     });
     kit::card_x(ui, "Metronome", vec2(-8.0, -5.0), None, |ui| {
         for (i, n) in ["Click Sound 01", "Click Sound 02", "Click Sound 03"].iter().enumerate() {
@@ -2120,8 +2131,35 @@ mod tests {
         };
         assert_eq!(output_buffer_readout(Some(timing("WASAPI exclusive", None))),
             "WASAPI exclusive · Requested 128 frames · Latest callback 144 frames at 48000 Hz (3.00 ms) · Output latency 6.2 ms (driver estimate)");
-        assert_eq!(output_buffer_readout(Some(timing("WASAPI", Some("The output is in use by another application.")))),
-            "WASAPI · Requested 128 frames · Latest callback 144 frames at 48000 Hz (3.00 ms) · Output latency 6.2 ms (driver estimate)\nExclusive mode unavailable, using shared mode: The output is in use by another application.");
+        let shared = "WASAPI · Requested 128 frames · Latest callback 144 frames at 48000 Hz (3.00 ms) · Output latency 6.2 ms (driver estimate)";
+        let readout = output_buffer_readout(Some(timing("WASAPI", Some("The output is in use by another application."))));
+        if cfg!(windows) {
+            assert_eq!(readout, format!("{shared}\nExclusive mode unavailable, using shared mode: The output is in use by another application."));
+        } else {
+            // The WASAPI fallback line belongs to Windows only.
+            assert_eq!(readout, shared);
+        }
+    }
+
+    #[test]
+    fn the_timing_readout_shows_alsa_and_coreaudio_paths_too() {
+        use crate::audio::{OutputPath, OutputTiming};
+        let timing = |host: &str, requested: Option<u32>, frames: u32, latency_us: u64| OutputTiming {
+            sample_rate_hz: 48_000,
+            requested_frames: requested,
+            callback_frames: Some(frames),
+            callback_frame_bounds: Some((frames, frames)),
+            load_pct: Some(20.0),
+            path: OutputPath { host: host.into(), exclusive_fallback: None },
+            latency: Some(std::time::Duration::from_micros(latency_us)),
+        };
+        assert_eq!(output_buffer_readout(Some(timing("ALSA", Some(256), 256, 10_667))),
+            "ALSA · Requested 256 frames · Latest callback 256 frames at 48000 Hz (5.33 ms) · Output latency 10.7 ms (driver estimate)");
+        // PipeWire's default quantum behind "device default".
+        assert_eq!(output_buffer_readout(Some(timing("ALSA", None, 1024, 42_667))),
+            "ALSA · Requested device default · Latest callback 1024 frames at 48000 Hz (21.33 ms) · Output latency 42.7 ms (driver estimate)");
+        assert_eq!(output_buffer_readout(Some(timing("CoreAudio", Some(256), 256, 8_000))),
+            "CoreAudio · Requested 256 frames · Latest callback 256 frames at 48000 Hz (5.33 ms) · Output latency 8.0 ms (driver estimate)");
     }
 
     #[test]

@@ -641,6 +641,7 @@ impl Gui {
         step!(app.poll_vocal());
         step!(app.poll_key_job());
         step!(app.poll_audio_device());
+        step!(ui_prefs::poll_buffer_check(app));
         step!(app.poll_relocate());
         step!(app.poll_rec());
         step!(backup::poll(app));

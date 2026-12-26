@@ -1249,12 +1249,9 @@ pub(crate) struct OutputTiming {
     pub(crate) callback_frames: Option<u32>,
     pub(crate) callback_frame_bounds: Option<(u32, u32)>,
     pub(crate) load_pct: Option<f32>,
-    /// How the output reaches the device (#61). Shown on the Audio page, which reads it on
-    /// Windows only.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// How the output reaches the device (#61), shown on the Audio page.
     pub(crate) path: OutputPath,
     /// The driver's own estimate of output latency, from the callback timestamps.
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) latency: Option<std::time::Duration>,
 }
 
@@ -1289,7 +1286,9 @@ fn platform_exclusive_twin() -> Option<ExclusiveTwin> {
 pub(crate) struct OutputPath {
     /// The audio system: "WASAPI", "WASAPI exclusive", "ASIO", "CoreAudio", "ALSA"…
     pub(crate) host: String,
-    /// Why exclusive mode was asked for but the output opened in shared mode.
+    /// Why exclusive mode was asked for but the output opened in shared mode. The Audio page
+    /// shows it on Windows.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) exclusive_fallback: Option<String>,
 }
 
