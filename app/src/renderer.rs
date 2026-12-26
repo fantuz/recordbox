@@ -145,6 +145,7 @@ pub(crate) fn run_windows(
 
 /// What the window's graphics device reported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(any(windows, test))]
 pub(crate) enum WindowFault {
     DeviceLost,
     OutOfMemory,
@@ -152,6 +153,7 @@ pub(crate) enum WindowFault {
     Internal,
 }
 
+#[cfg(any(windows, test))]
 impl WindowFault {
     /// Only a lost or exhausted device justifies starting with OpenGL next time: OpenGL
     /// brings back the NVIDIA memory growth of #97, and a validation or internal error is
@@ -162,6 +164,7 @@ impl WindowFault {
 }
 
 /// Record a window fault; only device-loss-class faults change the next start.
+#[cfg(any(windows, test))]
 pub(crate) fn note_window_fault(flag: &AtomicBool, fault: WindowFault) {
     if fault.needs_another_renderer() {
         flag.store(true, Relaxed);

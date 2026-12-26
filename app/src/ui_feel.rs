@@ -342,7 +342,7 @@ pub fn readout(ui: &Ui, id: Id, at: Pos2, active: bool, text: impl FnOnce() -> S
     let r = Rect::from_center_size(pos2(at.x, at.y - 8.0 - 2.0 * (1.0 - a)), vec2(g.size().x + 10.0, 15.0));
     lp.rect_filled(r.translate(vec2(0.0, 1.0)), 3.0, motion::fade(SHADOW.c(), 0.35 * a));
     lp.rect_filled(r, 3.0, motion::fade(READOUT_BG.c(), 0.96 * a));
-    lp.rect_stroke(r, 3.0, Stroke::new(1.0, motion::fade(READOUT_EDGE.c(), a)), egui::StrokeKind::Inside);
+    lp.rect_stroke(r, 3.0, Stroke::new(1.0_f32, motion::fade(READOUT_EDGE.c(), a)), egui::StrokeKind::Inside);
     lp.galley(pos2(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0), g, READOUT_TX.c());
 }
 
@@ -494,7 +494,7 @@ pub fn drop_glow(ui: &Ui, id: Id, rect: Rect, over: bool, rounding: f32) -> bool
         let lp = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::new("feel_drop")));
         let r = rect.intersect(ui.clip_rect());
         lp.rect_filled(r, rounding, motion::fade(DROP_WASH.c(), 0.16 * a));
-        lp.rect_stroke(r, rounding, Stroke::new(1.5, motion::fade(crate::theme::BLUE.c(), a)), egui::StrokeKind::Inside);
+        lp.rect_stroke(r, rounding, Stroke::new(1.5_f32, motion::fade(crate::theme::BLUE.c(), a)), egui::StrokeKind::Inside);
     }
     false
 }

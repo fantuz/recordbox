@@ -1,5 +1,19 @@
 # Recovery during a set
 
+## Returning to a previous version after the 0.11.10 upgrade
+
+Close every copy of Recordbox before upgrading. Save a separate Recordbox
+library backup and keep the dated database snapshot created alongside the
+library during the upgrade. For a schema 5 library its name follows
+`library.v5-<timestamp>.bak.db`.
+
+Older versions cannot open schema 6. To go back, preserve the upgraded
+library and its sidecar files together, then restore a compatible pre-upgrade
+backup in a separate location. A dated database snapshot is a SQLite file,
+not a Recordbox backup ZIP. Keep the original snapshot intact. Check tracks,
+playlists, cues and waveforms in the restored copy before using it. Changes
+made after the backup remain in the upgraded library only.
+
 ## Display failure (#130)
 
 On Windows, a failed window can reopen once with the other graphics API.

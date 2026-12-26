@@ -233,7 +233,7 @@ pub fn header_bar(app: &mut App, ui: &mut Ui) -> (bool, Option<f32>) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     let bg = crate::ui_feel::hl(&response, HEADER, BTN);
     p.rect_filled(window_button, 0.0, bg);
-    let outline = Stroke::new(1.3, if library_detached { BLUE } else { WHITE });
+    let outline = Stroke::new(1.3_f32, if library_detached { BLUE } else { WHITE });
     for offset in [vec2(-2.0, 2.0), vec2(2.0, -2.0)] {
         let pane = Rect::from_center_size(window_button.center() + offset, vec2(12.0, 9.0));
         p.rect(pane, 1.0, bg, outline, egui::StrokeKind::Inside);
@@ -612,10 +612,10 @@ pub fn browser(app: &mut App, panel: &mut Ui) {
     let wresp = ui.interact(wt, ui.id().with("sub_below_tile"), Sense::click());
     if app.prefs.bx.sub_horizontal {
         p.rect_filled(wt.expand(1.0), 0.0, TILE_ON);
-        p.rect_stroke(wt, 1.5, Stroke::new(1.0, WHITE), egui::StrokeKind::Inside);
+        p.rect_stroke(wt, 1.5, Stroke::new(1.0_f32, WHITE), egui::StrokeKind::Inside);
         crate::icons_src::window_split(&p, wt, WHITE.c(), TILE_ON.c());
     } else {
-        p.rect_stroke(wt, 1.5, Stroke::new(1.0, crate::ui_feel::hl(&wresp, OFF.c(), gy(0x8C8C8C))), egui::StrokeKind::Inside);
+        p.rect_stroke(wt, 1.5, Stroke::new(1.0_f32, crate::ui_feel::hl(&wresp, OFF.c(), gy(0x8C8C8C))), egui::StrokeKind::Inside);
         crate::icons_src::window_split(&p, wt, WHITE.c(), BG2.c());
     }
     let wresp = if app.prefs.tooltips { wresp.on_hover_text("Display sub-browser window.") } else { wresp };
@@ -720,7 +720,7 @@ pub fn browser(app: &mut App, panel: &mut Ui) {
             }
             for (index, (r, id)) in drop_targets.iter().enumerate() {
                 if crate::ui_feel::drop_glow(ui, ui.id().with(("feel_tgt", index, id)), *r, ui.rect_contains_pointer(*r), 2.0) {
-                    lp.rect_stroke(*r, 2.0, Stroke::new(1.5, BLUE), egui::StrokeKind::Inside);
+                    lp.rect_stroke(*r, 2.0, Stroke::new(1.5_f32, BLUE), egui::StrokeKind::Inside);
                 }
             }
         }
@@ -809,7 +809,7 @@ fn icon_strip(app: &mut App, ui: &mut Ui, r: Rect) {
         let bg = if on {
             p.rect_filled(Rect::from_min_max(pos2(r.min.x + 2.0, rr.min.y), pos2(r.min.x + 4.0, rr.max.y)), 0.0, hi);
             p.rect_filled(Rect::from_min_max(pos2(r.min.x + 6.0, rr.min.y), pos2(r.min.x + 27.0, rr.max.y)), 0.0, hi);
-            p.rect_stroke(rr, 1.5, Stroke::new(1.0, WHITE), egui::StrokeKind::Inside);
+            p.rect_stroke(rr, 1.5, Stroke::new(1.0_f32, WHITE), egui::StrokeKind::Inside);
             hi.c()
         } else {
             src::tile(p, rr, false, resp.hovered(), *tile != Tile::Off, BG2.c())
@@ -900,12 +900,12 @@ fn right_icons(app: &mut App, ui: &mut Ui, r: Rect) {
         let dim = i == 0 && !on && matches!(app.view, View::Device { .. } | View::DeviceHistory { .. });
         let bg = if on {
             ui.painter().rect_filled(rr.expand(1.0), 0.0, TILE_ON);
-            ui.painter().rect_stroke(rr, 1.5, Stroke::new(1.0, WHITE), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(rr, 1.5, Stroke::new(1.0_f32, WHITE), egui::StrokeKind::Inside);
             TILE_ON.c()
         } else {
             let fill = gy(0x212121);
             ui.painter().rect_filled(rr, 1.5, fill);
-            ui.painter().rect_stroke(rr, 1.5, Stroke::new(1.0, if dim { gy(0x2E2E2E) } else { crate::ui_feel::hl(&resp, gy(0x565656), gy(0x8C8C8C)) }), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(rr, 1.5, Stroke::new(1.0_f32, if dim { gy(0x2E2E2E) } else { crate::ui_feel::hl(&resp, gy(0x565656), gy(0x8C8C8C)) }), egui::StrokeKind::Inside);
             fill
         };
         draw(ui.painter(), rr, if dim { gy(0x4A4A4A) } else { WHITE.c() }, bg);
@@ -1095,9 +1095,9 @@ pub(crate) fn tree_pane(app: &mut App, ui: &mut Ui, drop: &mut Vec<(Rect, i64)>)
             if !filter_on {
             } else if app.ext.tree_search_open {
                 ui.painter().rect_filled(st, 1.5, TILE_ON);
-                ui.painter().rect_stroke(st, 1.5, Stroke::new(1.0, WHITE), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(st, 1.5, Stroke::new(1.0_f32, WHITE), egui::StrokeKind::Inside);
             } else {
-                ui.painter().rect_stroke(st, 1.5, Stroke::new(1.0, crate::ui_feel::hl(&sresp, OFF.c(), gy(0x8C8C8C))), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(st, 1.5, Stroke::new(1.0_f32, crate::ui_feel::hl(&sresp, OFF.c(), gy(0x8C8C8C))), egui::StrokeKind::Inside);
             }
             if filter_on {
                 crate::icons_src::playlist_search(ui.painter(), st, if app.ext.tree_search_open { WHITE.c() } else { gy(0xC7C7C7) }, if app.ext.tree_search_open { TILE_ON.c() } else { BG2.c() });
@@ -1244,11 +1244,11 @@ fn node_rows(app: &mut App, ui: &mut Ui, parent: i64, depth: usize, drop: &mut V
                     let painter = ui.painter();
                     match zone {
                         0 => {
-                            painter.rect_stroke(resp.rect.shrink(1.0), 2.0, Stroke::new(1.5, BLUE), egui::StrokeKind::Inside);
+                            painter.rect_stroke(resp.rect.shrink(1.0), 2.0, Stroke::new(1.5_f32, BLUE), egui::StrokeKind::Inside);
                         }
                         z => {
                             let y = if z < 0 { resp.rect.min.y } else { resp.rect.max.y };
-                            painter.line_segment([pos2(resp.rect.min.x + depth as f32 * 15.0, y), pos2(resp.rect.max.x, y)], Stroke::new(2.0, BLUE));
+                            painter.line_segment([pos2(resp.rect.min.x + depth as f32 * 15.0, y), pos2(resp.rect.max.x, y)], Stroke::new(2.0_f32, BLUE));
                         }
                     }
                     if ui.input(|i| i.pointer.any_released()) {
@@ -1396,7 +1396,7 @@ fn devices_tree(app: &mut App, ui: &mut Ui) {
         if (app.drag.is_some() || app.node_drag.is_some()) && ui.rect_contains_pointer(resp.interact_rect) {
             let blocker = device_drop_blocker(export_blocker.as_deref(), app.export_job.is_some());
             if blocker.is_none() {
-                ui.painter().rect_stroke(resp.rect, 2.0, Stroke::new(1.5, BLUE), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(resp.rect, 2.0, Stroke::new(1.5_f32, BLUE), egui::StrokeKind::Inside);
             }
             if ui.input(|i| i.pointer.any_released()) {
                 let (lists, tracks) = (app.node_drag.take().into_iter().collect::<Vec<i64>>(), app.drag.take().unwrap_or_default());
@@ -1866,7 +1866,7 @@ fn device_list(app: &mut App, ui: &mut Ui, root: &str, node: Option<u32>, histor
         ];
         for (dx, draw, on) in icons {
             let vr = Rect::from_center_size(pos2(bar.max.x - dx, bar.center().y), vec2(18.0, 18.0));
-            p.rect_stroke(vr, 1.5, Stroke::new(1.0, if on { hex(0x1B385B) } else { gy(0x2E2E2E) }), egui::StrokeKind::Inside);
+            p.rect_stroke(vr, 1.5, Stroke::new(1.0_f32, if on { hex(0x1B385B) } else { gy(0x2E2E2E) }), egui::StrokeKind::Inside);
             draw(&p, vr, gy(0x616161));
         }
         let wide = p.with_clip_rect(ui.ctx().screen_rect());
@@ -2213,7 +2213,7 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
         p.text(pos2(pa.min.x + 7.0, pa.center().y), Align2::LEFT_CENTER, label, rb_bold(9.75), WHITE.c());
         {
             let c = pos2(pa.max.x - 8.0, pa.center().y + 0.5);
-            p.add(egui::Shape::line(vec![c + vec2(-3.6, -1.8), c + vec2(0.0, 1.8), c + vec2(3.6, -1.8)], Stroke::new(1.0, WHITE)));
+            p.add(egui::Shape::line(vec![c + vec2(-3.6, -1.8), c + vec2(0.0, 1.8), c + vec2(3.6, -1.8)], Stroke::new(1.0_f32, WHITE)));
         }
         let tl = ui.interact(left.intersect(bar), ui.id().with("traffic_on"), Sense::click());
         let tl = if app.prefs.tooltips { tl.on_hover_text(format!("{tip_target}\n{}", crate::traffic::TIP_ENABLE)) } else { tl };
@@ -2249,7 +2249,7 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
             continue;
         }
         let resp = ui.interact(vr, ui.id().with(("viewmode", i)), if on.is_some() { Sense::click() } else { Sense::hover() });
-        p.rect_stroke(vr, 1.5, Stroke::new(1.0, if on == Some(true) { TILE_ON.c() } else { crate::ui_feel::hl(&resp, OFF.c(), gy(0x8C8C8C)) }), egui::StrokeKind::Inside);
+        p.rect_stroke(vr, 1.5, Stroke::new(1.0_f32, if on == Some(true) { TILE_ON.c() } else { crate::ui_feel::hl(&resp, OFF.c(), gy(0x8C8C8C)) }), egui::StrokeKind::Inside);
         draw(&p, vr, WHITE.c());
         let resp = if app.prefs.tooltips || on.is_none() { resp.on_hover_text(tipt) } else { resp };
         if resp.clicked() && i == 3 {
@@ -2394,7 +2394,7 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
                     let after = pp.x > cr.center().x;
                     let lx = if after { cr.max.x } else { cr.min.x };
                     let lx = crate::ui_feel::slide_x(ui.id().with("col_drop"), lx);
-                    ui.painter().line_segment([pos2(lx, cr.min.y), pos2(lx, cr.max.y + 4.0)], Stroke::new(2.0, BLUE));
+                    ui.painter().line_segment([pos2(lx, cr.min.y), pos2(lx, cr.max.y + 4.0)], Stroke::new(2.0_f32, BLUE));
                     crate::ui_feel::column_guide(ui, lx, cr.max.y, area.max.y, 1.0);
                     if ui.input(|i| i.pointer.any_released()) {
                         let cols = &mut app.prefs.columns;
@@ -2547,7 +2547,7 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
                 let loaded = app.deck.track == Some(id);
                 ui.painter().rect_filled(rr, 0.0, bg);
                 if loaded && !sel {
-                    ui.painter().rect_stroke(rr, 0.0, Stroke::new(1.0, hex(0x27567A)), egui::StrokeKind::Inside);
+                    ui.painter().rect_stroke(rr, 0.0, Stroke::new(1.0_f32, hex(0x27567A)), egui::StrokeKind::Inside);
                 }
                 let mut x = rr.min.x;
                 for c in &all_cols {
@@ -2594,7 +2594,7 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
                     // The play/stop disc can be taller than a compact row.
                     let pp = ui.painter().with_clip_rect(cell);
                     pp.circle_filled(b.center(), 6.5, Color32::from_black_alpha(190));
-                    pp.circle_stroke(b.center(), 5.8, Stroke::new(1.0, ON_ACCENT));
+                    pp.circle_stroke(b.center(), 5.8, Stroke::new(1.0_f32, ON_ACCENT));
                     if previewing {
                         pp.rect_filled(Rect::from_center_size(b.center(), vec2(4.2, 4.2)), 0.0, ON_ACCENT);
                     } else {
@@ -2706,7 +2706,7 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
                         drop_line = Some(if before { i } else { i + 1 });
                         let y = if before { rr.min.y } else { rr.max.y };
                         let y = crate::ui_feel::slide_y(ui.id().with("drop_line"), y);
-                        ui.painter().line_segment([pos2(rr.min.x, y), pos2(rr.max.x, y)], Stroke::new(2.0, BLUE));
+                        ui.painter().line_segment([pos2(rr.min.x, y), pos2(rr.max.x, y)], Stroke::new(2.0_f32, BLUE));
                     }
                 }
                 if resp.secondary_clicked() && !app.selected.contains(&id) {
@@ -2853,7 +2853,7 @@ fn column_browser(app: &mut App, ui: &mut Ui, r: Rect) {
     for (i, name) in ["Genre", "Artist", "Album"].iter().enumerate() {
         let cr = Rect::from_min_size(pos2(r.min.x + w * i as f32, r.min.y), vec2(w, r.height()));
         if i > 0 {
-            ui.painter().line_segment([pos2(cr.min.x, cr.min.y), pos2(cr.min.x, cr.max.y)], Stroke::new(1.0, BG));
+            ui.painter().line_segment([pos2(cr.min.x, cr.min.y), pos2(cr.min.x, cr.max.y)], Stroke::new(1.0_f32, BG));
         }
         let hr = Rect::from_min_size(cr.min, vec2(w, 14.0));
         ui.painter().rect_filled(hr, 0.0, BG2);
@@ -3103,7 +3103,7 @@ pub(crate) fn draw_cell(app: &mut App, ui: &mut Ui, c: Col, t: &Track, r: Rect, 
                         Some(f) => {
                             let x = x0 + f as f32 * (x1 - x0);
                             p.rect_filled(Rect::from_min_max(pos2(x0, r.min.y + 1.0), pos2(x, r.max.y - 1.0)), 0.0, Color32::from_black_alpha(110));
-                            p.line_segment([pos2(x, r.min.y), pos2(x, r.max.y)], Stroke::new(1.5, WHITE));
+                            p.line_segment([pos2(x, r.min.y), pos2(x, r.max.y)], Stroke::new(1.5_f32, WHITE));
                         }
                         None => {
                             let a = (app.ctx.input(|i| i.time) * 6.0).sin() as f32 * 0.5 + 0.5;

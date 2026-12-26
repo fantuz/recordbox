@@ -47,7 +47,7 @@ impl PendingLog {
     }
 
     fn count_loss(&self, count: u64) {
-        let _ = self.lost.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |lost| {
+        let _ = self.lost.try_update(Ordering::Relaxed, Ordering::Relaxed, |lost| {
             Some(lost.saturating_add(count))
         });
     }
@@ -55,7 +55,7 @@ impl PendingLog {
     fn send(&self, level: &'static str, message: String) {
         // Reserve before sending. A length check alone lets concurrent
         // producers all race for the last ordinary slot.
-        if level == "INFO" && self.info.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        if level == "INFO" && self.info.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
             (n < INFO_LIMIT).then_some(n + 1)
         }).is_err() {
             self.count_loss(1);

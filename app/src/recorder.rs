@@ -649,7 +649,7 @@ impl Resampler {
             let mut r = 0.0;
             if self.table_phases as u64 == self.phases {
                 let start = frac as usize * taps;
-                for (frame, w) in samples.chunks_exact(2).zip(&self.table[start..start + taps]) {
+                for (frame, w) in samples.as_chunks::<2>().0.iter().zip(&self.table[start..start + taps]) {
                     l += frame[0] * w;
                     r += frame[1] * w;
                 }
@@ -660,7 +660,7 @@ impl Resampler {
                 let start = (scaled / self.phases) as usize * taps;
                 let blend = (scaled % self.phases) as f32 / self.phases as f32;
                 let (a, b) = self.table[start..start + 2 * taps].split_at(taps);
-                for (frame, (&wa, &wb)) in samples.chunks_exact(2).zip(a.iter().zip(b)) {
+                for (frame, (&wa, &wb)) in samples.as_chunks::<2>().0.iter().zip(a.iter().zip(b)) {
                     let w = wa + blend * (wb - wa);
                     l += frame[0] * w;
                     r += frame[1] * w;
@@ -2614,7 +2614,7 @@ mod tests {
         assert_eq!(file_rate, REC_RATE);
         assert_eq!(pcm.len(), raw.len());
         assert!(pcm.iter().any(|v| v.unsigned_abs() >= 32767));
-        for frame in pcm.chunks_exact(2) {
+        for frame in pcm.as_chunks::<2>().0 {
             // Independent TPDF dither and rounding contribute at most 1.5 LSB per channel.
             assert!((i32::from(frame[0]) + 4 * i32::from(frame[1])).abs() <= 8, "{frame:?}");
         }

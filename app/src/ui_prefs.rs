@@ -318,7 +318,7 @@ pub(crate) fn side_icon_drawn(p: &egui::Painter, o: egui::Pos2, page: u8, c: Col
                 (15.005 + u * 8.27 * sign, 15.005 - sign * 5.79 * (u * std::f32::consts::FRAC_PI_2).cos().powf(0.92))
             });
             let pts: Vec<egui::Pos2> = half(1.0).chain(half(-1.0)).map(|(x, y)| at(x, y)).collect();
-            p.add(egui::Shape::closed_line(pts, egui::Stroke::new(1.29, c)));
+            p.add(egui::Shape::closed_line(pts, egui::Stroke::new(1.29_f32, c)));
             p.circle_filled(at(15.005, 15.005), 3.86, c);
         }
         // Audio: a speaker.
@@ -352,8 +352,8 @@ pub(crate) fn side_icon_drawn(p: &egui::Painter, o: egui::Pos2, page: u8, c: Col
         100 => {
             p.circle_filled(at(15.007, 15.005), 7.72, c);
             let arc = |a0: f32| (0..=10).map(|i| { let a = a0 + i as f32 / 10.0 * std::f32::consts::FRAC_PI_2; at(15.007 + 5.145 * a.cos(), 15.005 + 5.145 * a.sin()) }).collect::<Vec<_>>();
-            p.add(egui::Shape::line(arc(std::f32::consts::PI), egui::Stroke::new(2.57, bg)));
-            p.add(egui::Shape::line(arc(0.0), egui::Stroke::new(2.57, bg)));
+            p.add(egui::Shape::line(arc(std::f32::consts::PI), egui::Stroke::new(2.57_f32, bg)));
+            p.add(egui::Shape::line(arc(0.0), egui::Stroke::new(2.57_f32, bg)));
             p.circle_filled(at(15.007, 15.005), 2.57, bg);
         }
         // CLOUD: a cloud with the two sync arrows.
@@ -363,10 +363,10 @@ pub(crate) fn side_icon_drawn(p: &egui::Painter, o: egui::Pos2, page: u8, c: Col
             p.circle_filled(at(20.0, 16.6), 4.2, c);
             p.rect_filled(Rect::from_min_max(at(9.86, 16.5), at(20.15, 21.44)), 1.0, c);
             let arc = |a0: f32| (0..=8).map(|i| { let a = a0 + i as f32 / 8.0 * 2.4; at(15.004 + 3.43 * a.cos(), 15.97 + 3.43 * a.sin()) }).collect::<Vec<_>>();
-            p.add(egui::Shape::line(arc(std::f32::consts::PI), egui::Stroke::new(0.86, bg)));
-            p.add(egui::Shape::line(arc(0.0), egui::Stroke::new(0.86, bg)));
-            p.add(egui::Shape::line(vec![at(18.43, 12.11), at(18.43, 14.68), at(15.86, 14.68)], egui::Stroke::new(0.86, bg)));
-            p.add(egui::Shape::line(vec![at(11.57, 19.83), at(11.57, 17.26), at(14.15, 17.26)], egui::Stroke::new(0.86, bg)));
+            p.add(egui::Shape::line(arc(std::f32::consts::PI), egui::Stroke::new(0.86_f32, bg)));
+            p.add(egui::Shape::line(arc(0.0), egui::Stroke::new(0.86_f32, bg)));
+            p.add(egui::Shape::line(vec![at(18.43, 12.11), at(18.43, 14.68), at(15.86, 14.68)], egui::Stroke::new(0.86_f32, bg)));
+            p.add(egui::Shape::line(vec![at(11.57, 19.83), at(11.57, 17.26), at(14.15, 17.26)], egui::Stroke::new(0.86_f32, bg)));
         }
         // Controller: a box with two rings (skins/preferece_controller_off.svg).
         7 => {
@@ -522,7 +522,7 @@ fn prefs_body(app: &mut App, ui: &mut Ui, size: egui::Vec2) {
     ui.painter().rect_filled(Rect::from_min_max(o, at(160.0, height)), 0.0, BG2);
     let sr = Rect::from_min_max(at(8.0, 16.0), at(152.0, 40.0));
     ui.painter().rect_filled(sr, 0.0, BG);
-    let lens = egui::Stroke::new(1.0, gy(0x555555));
+    let lens = egui::Stroke::new(1.0_f32, gy(0x555555));
     ui.painter().circle_stroke(at(12.0 + 6.857, 20.0 + 6.857), 5.214, lens);
     ui.painter().line_segment([at(12.0 + 10.64, 20.0 + 11.075), at(12.0 + 14.07, 20.0 + 14.5)], lens);
     let field = Rect::from_min_max(pos2(sr.min.x + 24.0, sr.min.y + 3.0), pos2(sr.max.x - 2.0, sr.max.y));
@@ -1376,7 +1376,7 @@ fn order_button(ui: &mut Ui, r: Rect, up: bool, enabled: bool, tip: &str) -> boo
     ui.painter().rect_filled(r, 2.0, if !enabled { gy(0x3A3A3A) } else { crate::ui_feel::hl(&resp, gy(0x555555), gy(0x666666)) });
     let (a, b) = if up { (r.min.y + 12.0, r.min.y + 8.0) } else { (r.min.y + 8.0, r.min.y + 12.0) };
     let pts = vec![pos2(r.min.x + 6.0, a), pos2(r.min.x + 10.0, b), pos2(r.min.x + 14.0, a)];
-    ui.painter().add(egui::Shape::line(pts, egui::Stroke::new(1.0, if enabled { WHITE } else { OFF })));
+    ui.painter().add(egui::Shape::line(pts, egui::Stroke::new(1.0_f32, if enabled { WHITE } else { OFF })));
     resp.on_hover_text(tip).clicked()
 }
 

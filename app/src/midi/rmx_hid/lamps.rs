@@ -288,7 +288,12 @@ impl Feedback {
         // Joining either thread here could outlive the deadline. Each connection
         // owns its Device and Shared. The translator can only update that cache,
         // and finish_until rejects late packets before the final all-off write.
-        self.writer.take().is_none() || self.shared.finish_until(deadline)
+        // A detached writer can still be draining. Repeated stops (including
+        // Drop) only poll its completion without spending another timeout.
+        if self.writer.take().is_none() {
+            return self.shared.state.lock().finished;
+        }
+        self.shared.finish_until(deadline)
     }
 
     /// The frame the hub has set so far.
@@ -707,8 +712,15 @@ mod tests {
             waited >= DARK_WAIT && waited < DARK_WAIT + Duration::from_millis(150),
             "{waited:?}"
         );
+        assert!(
+            !feedback.stop(Duration::ZERO),
+            "a detached writer is still draining"
+        );
         // The writer finishes on its own: its report in progress, then all off.
-        wait_until("the writer finishes", || port.writes().len() == 2);
+        wait_until("the writer finishes", || {
+            feedback.shared.state.lock().finished
+        });
+        assert!(feedback.stop(Duration::ZERO));
         assert_eq!(port.reports(), [DARK_LAMPS.to_vec(), DARK_LAMPS.to_vec()]);
     }
 }
