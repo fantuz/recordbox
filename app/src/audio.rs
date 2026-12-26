@@ -4641,6 +4641,10 @@ mod resample_tests;
 mod fx_latency_bench;
 
 #[cfg(test)]
+#[path = "audio/stems_playback_soak.rs"]
+mod stems_playback_soak;
+
+#[cfg(test)]
 #[path = "audio/playback_quality.rs"]
 mod playback_quality;
 

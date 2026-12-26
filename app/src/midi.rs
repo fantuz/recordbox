@@ -1763,6 +1763,9 @@ fn read_input(port: &str, duration: Duration) -> anyhow::Result<()> {
     let dropped = Arc::new(AtomicU64::new(0));
     let overflow = dropped.clone();
     let conn = input.connect(&matches[0], "recordbox-probe-in", move |us, msg, _| {
+        // Time the probe on the same thread priority as a connected controller.
+        #[cfg(target_os = "linux")]
+        crate::live_env::raise_control_priority_once();
         if let &[status @ 0x80..=0xef, key, value] = msg {
             if tx.try_send((us, [status, key, value])).is_err() { overflow.fetch_add(1, Relaxed); }
         }
@@ -2239,6 +2242,10 @@ impl Hub {
         let mut input = midir::MidiInput::new("recordbox").map_err(|error| error.to_string())?;
         input.ignore(midir::Ignore::None);
         let conn = input.connect(port, "recordbox-in", move |t, msg, _| {
+            // midir's ALSA backend calls back on its own input thread; raise it like the
+            // `midi-in` worker, once (#297).
+            #[cfg(target_os = "linux")]
+            crate::live_env::raise_control_priority_once();
             // The driver can call back during mapping I/O. Start delivery when the
             // worker and its mapping are ready, using the same epoch as MIDI Learn.
             let Some(device_epoch) = callback_epoch.get() else { return };

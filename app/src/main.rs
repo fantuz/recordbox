@@ -1459,6 +1459,9 @@ fn create_session(
 }
 
 fn main() -> eframe::Result<()> {
+    // First, while this is the only thread: sizes Rayon's global pool for CPU STEMS, lowers its
+    // threads and sets RAYON_NUM_THREADS for Candle (#297).
+    jobs::init_compute_pool();
     let mut native_args = std::env::args_os().skip(1);
     let native_mode = native_args.next();
     if native_mode.as_deref() == Some(std::ffi::OsStr::new("--dvs-check")) {
