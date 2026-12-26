@@ -16,10 +16,16 @@
 //! `RECORDBOX_MESH_BATCHING=0` turns it off for one session, to compare captures.
 
 use eframe::egui;
-use egui::epaint::{ClippedPrimitive, ClippedShape, Mesh, Primitive, Shape, TextureId, Vertex};
-use egui::{Rect, TexturesDelta};
+use egui::epaint::{ClippedPrimitive, ClippedShape, Mesh, Primitive, Shape};
+use egui::Rect;
+#[cfg(test)]
+use egui::{
+    epaint::{TextureId, Vertex},
+    TexturesDelta,
+};
 
-/// What one frame asks the renderer to draw and upload.
+/// What one frame asks the renderer to draw and upload (the benchmark and tests).
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct UploadCounts {
     /// Draw calls with their own vertex and index upload in egui_glow.
@@ -41,6 +47,7 @@ pub struct UploadCounts {
     pub texture_frees: usize,
 }
 
+#[cfg(test)]
 impl UploadCounts {
     /// Count a tessellated frame and its texture delta.
     pub fn of(primitives: &[ClippedPrimitive], textures: &TexturesDelta) -> Self {
@@ -158,7 +165,9 @@ struct Open {
     pinned: Option<(Rect, PixelRect)>,
     /// Union of the clip rectangles of an unpinned batch. Its scissor contains every member's.
     clips: Rect,
-    mesh: Mesh,
+    /// The members in drawing order, all with one texture. They are joined only when needed:
+    /// eframe's own tessellation joins consecutive meshes with the same clip and texture.
+    meshes: Vec<Mesh>,
     bounds: PixelRect,
 }
 
@@ -168,14 +177,14 @@ impl Open {
         Self {
             pinned,
             clips: clip,
-            mesh,
+            meshes: vec![mesh],
             bounds,
         }
     }
 
     /// Take the next mesh if it draws the same pixels under the batch's scissor.
     fn join(&mut self, clip: Rect, s: PixelRect, mesh: Mesh, b: PixelRect) -> Result<(), Mesh> {
-        if self.mesh.texture_id != mesh.texture_id {
+        if self.meshes[0].texture_id != mesh.texture_id {
             return Err(mesh);
         }
         let unclipped = within(b, s);
@@ -188,7 +197,7 @@ impl Open {
             None => return Err(mesh),
         }
         self.bounds = union(self.bounds, b);
-        self.mesh.append(mesh);
+        self.meshes.push(mesh);
         Ok(())
     }
 
@@ -196,11 +205,21 @@ impl Open {
         region(self.bounds, self.pinned.map(|(_, s)| s))
     }
 
+    fn clip(&self) -> Rect {
+        self.pinned.map_or(self.clips, |(clip, _)| clip)
+    }
+
+    #[cfg(test)]
     fn close(self) -> ClippedPrimitive {
-        let clip_rect = self.pinned.map_or(self.clips, |(clip, _)| clip);
+        let clip_rect = self.clip();
+        let mut meshes = self.meshes.into_iter();
+        let mut mesh = meshes.next().expect("a batch has a mesh");
+        for next in meshes {
+            mesh.append(next);
+        }
         ClippedPrimitive {
             clip_rect,
-            primitive: Primitive::Mesh(self.mesh),
+            primitive: Primitive::Mesh(mesh),
         }
     }
 }
@@ -246,7 +265,18 @@ enum Draw {
 /// documentation), and drop meshes that cannot draw a pixel. A mesh that cannot join the
 /// previous draw may join an earlier one with its texture if it touches none of the pixels of
 /// the draws in between. Callbacks stay where they are.
+#[cfg(test)]
 pub fn batch(primitives: Vec<ClippedPrimitive>, pixels_per_point: f32) -> Vec<ClippedPrimitive> {
+    batch_draws(primitives, pixels_per_point)
+        .into_iter()
+        .map(|draw| match draw {
+            Draw::Batch(open) => open.close(),
+            Draw::Fixed(primitive) => primitive,
+        })
+        .collect()
+}
+
+fn batch_draws(primitives: Vec<ClippedPrimitive>, pixels_per_point: f32) -> Vec<Draw> {
     let mut out: Vec<Draw> = Vec::with_capacity(primitives.len());
     for ClippedPrimitive {
         clip_rect,
@@ -293,12 +323,7 @@ pub fn batch(primitives: Vec<ClippedPrimitive>, pixels_per_point: f32) -> Vec<Cl
             out.push(Draw::Batch(Open::new(clip_rect, s, mesh, b)));
         }
     }
-    out.into_iter()
-        .map(|draw| match draw {
-            Draw::Batch(open) => open.close(),
-            Draw::Fixed(primitive) => primitive,
-        })
-        .collect()
+    out
 }
 
 /// For tests: one value per pixel of a `width`×`height` framebuffer that identifies the
@@ -379,28 +404,37 @@ pub(crate) fn coverage_fingerprint(
     pixels
 }
 
-/// The batched shapes for one pass, as eframe will tessellate them again: each primitive
-/// becomes one already tessellated mesh in its own clip rectangle.
+/// The batched shapes for one pass, as eframe will tessellate them again. The members of a
+/// batch keep their own meshes and share the batch's clip rectangle, so eframe joins them with
+/// a single copy.
 pub fn batch_shapes(
     shapes: Vec<ClippedShape>,
     pixels_per_point: f32,
     tessellate: impl FnOnce(Vec<ClippedShape>) -> Vec<ClippedPrimitive>,
 ) -> Vec<ClippedShape> {
-    batch(tessellate(shapes), pixels_per_point)
-        .into_iter()
-        .map(
-            |ClippedPrimitive {
-                 clip_rect,
-                 primitive,
-             }| ClippedShape {
+    let mut out = Vec::new();
+    for draw in batch_draws(tessellate(shapes), pixels_per_point) {
+        match draw {
+            Draw::Batch(open) => {
+                let clip_rect = open.clip();
+                out.extend(open.meshes.into_iter().map(|mesh| ClippedShape {
+                    clip_rect,
+                    shape: Shape::mesh(mesh),
+                }));
+            }
+            Draw::Fixed(ClippedPrimitive {
+                clip_rect,
+                primitive,
+            }) => out.push(ClippedShape {
                 clip_rect,
                 shape: match primitive {
                     Primitive::Mesh(mesh) => Shape::mesh(mesh),
                     Primitive::Callback(callback) => Shape::Callback(callback),
                 },
-            },
-        )
-        .collect()
+            }),
+        }
+    }
+    out
 }
 
 fn state_id() -> egui::Id {
