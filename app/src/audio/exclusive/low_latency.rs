@@ -13,8 +13,9 @@
 //!   fundamental period, then kept between its minimum and maximum ([`engine_period`]);
 //!   **Device setting** asks for the minimum;
 //! - the engine runs at the period of the first stream on the endpoint, so another application
-//!   can hold it at 10 ms. The period running after opening is read back, and the Audio page
-//!   shows it next to the one asked for ([`EnginePeriod`]);
+//!   can hold it at 10 ms. The period running once the stream has started is read back
+//!   ([`Session::running_period`]), and the Audio page shows it next to the one asked for
+//!   ([`EnginePeriod`]);
 //! - anything that keeps the stream from opening (Windows before 10, a driver without small
 //!   periods, a mix format Recordbox cannot write, a rate the engine does not run at, a refused
 //!   initialization) opens the standard CPAL shared stream instead, and the reason is logged and
@@ -287,8 +288,9 @@ pub(crate) trait SharedEndpoint: Send + Sync + 'static {
     /// The engine's mix format and the periods it allows for it. Runs on the caller's thread.
     fn probe(&self) -> Result<(MixFormat, EnginePeriods), Error>;
     /// Opens a shared stream in `mix` at `period` frames. Runs on the render thread, which
-    /// then owns the session. The session's `period_frames` is the engine's period after
-    /// opening, which another application may have set.
+    /// then owns the session. The session's `period_frames` is the period it opened at (another
+    /// application's, if one locked the engine first); its `running_period` tells the engine's
+    /// period once the stream has started.
     fn open(&self, mix: MixFormat, period: u32) -> Result<Box<dyn Session>, Error>;
 }
 
@@ -472,9 +474,14 @@ impl cpal::traits::DeviceTrait for LowLatencyDevice {
         }
         let period = engine_period(config.buffer_size, self.periods);
         let endpoint = self.endpoint.clone();
+        let slot = self.report.clone();
         let stream = ExclusiveStream::spawn(
             LOW_LATENCY,
-            move || endpoint.open(mix, period),
+            move || {
+                endpoint
+                    .open(mix, period)
+                    .map(|session| Box::new(Reporting { session, slot }) as Box<dyn Session>)
+            },
             self.layout,
             mix.channels,
             mix.rate,
@@ -493,6 +500,58 @@ impl cpal::traits::DeviceTrait for LowLatencyDevice {
             rate: mix.rate,
         });
         Ok(stream)
+    }
+}
+
+/// A low-latency session that leaves the period the engine runs at, once the stream has
+/// started, where the Audio page reads it. Everything else passes straight through.
+struct Reporting {
+    session: Box<dyn Session>,
+    slot: PeriodSlot,
+}
+
+impl Session for Reporting {
+    fn period_frames(&self) -> u32 {
+        self.session.period_frames()
+    }
+
+    fn latency(&self) -> Duration {
+        self.session.latency()
+    }
+
+    fn start(&mut self) -> Result<(), Error> {
+        self.session.start()?;
+        // Not per period: once when playing starts or resumes, before the first event.
+        if let Some(running) = self.session.running_period() {
+            if let Some(report) = self.slot.lock().as_mut() {
+                report.delivered = running;
+            }
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        self.session.stop();
+    }
+
+    fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
+        self.session.wait(timeout)
+    }
+
+    fn ready_frames(&mut self) -> Result<u32, Error> {
+        self.session.ready_frames()
+    }
+
+    fn running_period(&mut self) -> Option<u32> {
+        self.session.running_period()
+    }
+
+    fn buffer(&mut self) -> Result<*mut u8, Error> {
+        self.session.buffer()
+    }
+
+    fn submit(&mut self, silent: bool) -> Result<(), Error> {
+        self.session.submit(silent)
     }
 }
 
@@ -818,8 +877,11 @@ mod tests {
     struct Engine {
         probe: Result<(MixFormat, EnginePeriods), ErrorKind>,
         open_error: Option<ErrorKind>,
-        /// The period another application holds the engine at.
+        /// The period another application holds the engine at, known when the stream opens
+        /// (Windows: `AUDCLNT_E_ENGINE_PERIODICITY_LOCKED`, then joining that period).
         held: Option<u32>,
+        /// The period the engine turns out to run at once the stream has started.
+        running: Option<u32>,
         /// Frames free after successive events, repeated; empty: a full period each time.
         free: Vec<u32>,
         log: Arc<Mutex<Vec<Step>>>,
@@ -832,6 +894,7 @@ mod tests {
 
     struct EngineSession {
         period: u32,
+        running: Option<u32>,
         pending: u32,
         free: Vec<u32>,
         events: usize,
@@ -864,10 +927,11 @@ mod tests {
             self.open.1.fetch_max(now, Ordering::AcqRel);
             Ok(Box::new(EngineSession {
                 period,
+                running: self.running,
                 pending: period,
                 free: self.free.clone(),
                 events: 0,
-                buffer: vec![0.0; period as usize * usize::from(mix.channels)],
+                buffer: vec![0.0; 2048 * usize::from(mix.channels)],
                 log: self.log.clone(),
                 open: self.open.clone(),
             }))
@@ -891,6 +955,11 @@ mod tests {
         fn wait(&mut self, _: Duration) -> Result<bool, Error> {
             std::thread::sleep(Duration::from_millis(1));
             Ok(true)
+        }
+        fn running_period(&mut self) -> Option<u32> {
+            let running = self.running?;
+            self.period = self.period.max(running);
+            Some(running)
         }
         fn ready_frames(&mut self) -> Result<u32, Error> {
             let free = if self.free.is_empty() {
@@ -920,6 +989,7 @@ mod tests {
             probe: Ok((float_mix(2, 48_000), periods)),
             open_error: None,
             held: None,
+            running: None,
             free: Vec::new(),
             log: Default::default(),
             open: Default::default(),
@@ -1074,6 +1144,20 @@ mod tests {
         assert!(period.held());
         assert_eq!(steps[0], Step::Open(128));
         assert!(steps.contains(&Step::Block(480, false)));
+
+        // The engine accepted the period but runs at another once the stream has started:
+        // the report says so, and each event takes the engine's whole period.
+        let mut late = engine(AT_48K);
+        late.running = Some(480);
+        let (period, steps) = play(late, BufferSize::Fixed(128));
+        let period = period.unwrap();
+        assert_eq!((period.asked, period.delivered), (128, 480));
+        assert!(period.held());
+        assert_eq!(
+            &steps[..3],
+            [Step::Open(128), Step::Block(128, true), Step::Start]
+        );
+        assert!(steps.contains(&Step::Block(480, false)), "{steps:?}");
     }
 
     #[test]

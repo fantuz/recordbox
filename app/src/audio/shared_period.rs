@@ -29,7 +29,7 @@ pub(crate) struct EnginePeriod {
     /// The period asked for: `requested`, rounded and kept in range
     /// (`exclusive::low_latency::engine_period`).
     pub(crate) asked: u32,
-    /// The engine's period after opening (`GetCurrentSharedModeEnginePeriod`).
+    /// The engine's period once the stream runs (`GetCurrentSharedModeEnginePeriod`).
     pub(crate) delivered: u32,
     pub(crate) periods: EnginePeriods,
     pub(crate) rate: u32,

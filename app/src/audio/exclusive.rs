@@ -282,6 +282,12 @@ pub(crate) trait Session {
     fn ready_frames(&mut self) -> Result<u32, Error> {
         Ok(self.period_frames())
     }
+    /// The period the engine runs at once the stream has started, where the session can tell:
+    /// a low-latency shared stream, whose period another application may have set. A session
+    /// that answers also takes up to that many frames per event from then on.
+    fn running_period(&mut self) -> Option<u32> {
+        None
+    }
     /// The device's buffer for the next block: `frames × channels` samples, where `frames` is
     /// the last `ready_frames` (one full period before the first event).
     fn buffer(&mut self) -> Result<*mut u8, Error>;
@@ -870,7 +876,9 @@ pub(crate) fn render_period(
     if !session.wait(wait)? {
         return Ok(false);
     }
-    let frames = session.ready_frames()?.min(negotiated.period_frames);
+    // Never more than the device buffer holds: one period for an exclusive endpoint, what fits
+    // for a shared stream (whose period the engine may raise after opening).
+    let frames = session.ready_frames()?;
     if frames == 0 {
         // A shared stream whose buffer is still full: nothing to write for this event.
         return Ok(true);

@@ -6,8 +6,9 @@
 //! - after `AUDCLNT_E_ENGINE_PERIODICITY_LOCKED` ("engine is already running at a different
 //!   period") the client is released, a new one activated, and initialized at the engine's
 //!   current period (`GetCurrentSharedModeEnginePeriod`);
-//! - after opening, `GetCurrentSharedModeEnginePeriod` tells the period actually running, which
-//!   the first stream on the endpoint decided;
+//! - once the stream has started, `GetCurrentSharedModeEnginePeriod` tells the period actually
+//!   running (`running_period`). Before the start Windows documents no answer for an engine
+//!   that is idle, so a successful initialization is taken to deliver the period asked for;
 //! - each event writes what fits (`GetBufferSize - GetCurrentPadding`), at most one period.
 //!
 //! The COM objects of a session are created and used on the render thread only. Probing uses
@@ -228,6 +229,7 @@ impl SharedEndpoint for Endpoint {
                 "the Windows audio engine changed its mix format while the output opened",
             ));
         }
+        let mut current_joined = None;
         if let Err(error) = Self::initialize(&client, period, &mix) {
             if error.code() != Audio::AUDCLNT_E_ENGINE_PERIODICITY_LOCKED {
                 return Err(failure(error));
@@ -237,8 +239,10 @@ impl SharedEndpoint for Endpoint {
             client = self.client()?;
             mix = Self::mix_format(&client)?;
             Self::initialize(&client, current, &mix).map_err(failure)?;
+            current_joined = Some(current);
         }
-        let delivered = Self::current_period(&client).unwrap_or(period);
+        // The period asked for, or the one joined after a lock; checked again once running.
+        let delivered = current_joined.unwrap_or(period);
         let rate = expected.rate;
         // SAFETY: plain COM and Win32 calls on an initialized client; the event is closed in Drop.
         unsafe {
@@ -323,6 +327,14 @@ impl Session for Shared {
                 "waiting for the low-latency shared output failed",
             ))
         }
+    }
+
+    fn running_period(&mut self) -> Option<u32> {
+        let running = Endpoint::current_period(&self.client)?;
+        // Should the engine run at a longer period than the stream asked for, every event has
+        // to take that much, as far as the buffer holds.
+        self.period = self.period.max(running).min(self.buffer_frames);
+        Some(running)
     }
 
     fn ready_frames(&mut self) -> Result<u32, Error> {
