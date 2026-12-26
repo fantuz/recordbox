@@ -34,6 +34,8 @@ pub use collection_import::DesktopImport;
 mod library_edits;
 #[cfg(test)]
 mod library_frame_tests;
+#[cfg(test)]
+mod frame_upload_tests;
 mod key_analysis;
 
 #[cfg(test)]
@@ -2529,6 +2531,9 @@ impl App {
     }
 
     pub fn new(cc: &eframe::CreationContext, screenshot: Option<String>, deck_options: crate::DeckOptions) -> App {
+        // Fewer draws and buffer uploads per frame, with the same pixels (#97, #297). Only the
+        // window's context: offscreen tests read egui's own shapes.
+        crate::frame_uploads::install(&cc.egui_ctx);
         let mut app = Self::open_library(&cc.egui_ctx, screenshot, deck_options);
         // Only AppKit installs the native menu. Other platforms dispatch its shortcuts
         // through egui, so an unused menu must not claim those keys or scan the library.

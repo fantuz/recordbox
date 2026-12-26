@@ -64,6 +64,7 @@ mod fx_echo;
 mod fx_echo_plus;
 mod feel_selftest;
 mod frame_stats;
+mod frame_uploads;
 #[cfg(windows)]
 mod win_pointer;
 #[cfg(test)]
@@ -501,6 +502,7 @@ impl Gui {
         ui_perf_layouts::clear_skin_textures();
         theme::apply(ctx);
         egui_extras::install_image_loaders(ctx);
+        frame_uploads::install(ctx);
         self.app.ctx = ctx.clone();
         if let Some(hub) = &self.app.midi.hub {
             hub.replace_display(ctx);
@@ -681,6 +683,12 @@ impl Gui {
         } else {
             Default::default()
         };
+        // Why this update runs: the repaint requests egui collected since the previous one.
+        let (mut repaint, input_events) = if capture {
+            (frame_stats::RepaintCauses::of(ctx), ctx.input(|input| input.events.len()))
+        } else {
+            Default::default()
+        };
         let benchmark = bench_on();
         let mut slowest_step: Option<(&'static str, f32)> = None;
         ui_feel::begin_frame(app, ctx);
@@ -808,6 +816,9 @@ impl Gui {
                 if let Some(request) = pending.take() {
                     request.finish(child);
                 }
+                if capture {
+                    repaint.add_library(child);
+                }
                 window_input(app, child);
                 theme::sync(child, app.prefs.rb.color_theme == 2 && !ui_edit::is_edit(app));
                 ui_feel::library_frame(app, child, |app| {
@@ -895,6 +906,8 @@ impl Gui {
                 playback_redraw_fps,
                 pointer,
                 audio_callback_frame_bounds: output.as_ref().and_then(|o| o.callback_frame_bounds),
+                input_events,
+                repaint,
             });
         }
 

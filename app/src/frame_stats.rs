@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const QUEUE_LIMIT: usize = 1024;
 const SUMMARY_LIMIT: usize = 100_000;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
-const HEADER: &str = "t_s,interval_ms,update_ms,prev_cpu_ms,slowest_step,slowest_step_ms,transport_running,performance,audio_contended,audio_timeouts,deck_timeouts,sampler_timeouts,rack_timeouts,audio_over_budget,audio_load_pct,skipped_rows,audio_requested_frames,audio_callback_frames,audio_sample_rate_hz,analysis_save_count,analysis_save_total_ms,analysis_save_max_ms,analysis_commit_max_ms,playback_redraw_fps,audio_callback_min_frames,audio_callback_max_frames,pointer_moves,raw_mouse_moves,master_nonfinite_samples";
+const HEADER: &str = "t_s,interval_ms,update_ms,prev_cpu_ms,slowest_step,slowest_step_ms,transport_running,performance,audio_contended,audio_timeouts,deck_timeouts,sampler_timeouts,rack_timeouts,audio_over_budget,audio_load_pct,skipped_rows,audio_requested_frames,audio_callback_frames,audio_sample_rate_hz,analysis_save_count,analysis_save_total_ms,analysis_save_max_ms,analysis_commit_max_ms,playback_redraw_fps,audio_callback_min_frames,audio_callback_max_frames,pointer_moves,raw_mouse_moves,master_nonfinite_samples,input_events,repaint_causes";
 
 #[derive(Default)]
 pub struct FrameStats {
@@ -42,6 +42,81 @@ pub struct Frame {
     pub playback_redraw_fps: Option<u8>,
     pub audio_callback_frame_bounds: Option<(u32, u32)>,
     pub pointer: PointerActivity,
+    /// All input events delivered to this update, pointer movement included.
+    pub input_events: usize,
+    pub repaint: RepaintCauses,
+}
+
+/// Why an update ran, as egui records it: the source locations that requested a repaint of
+/// the window since its previous update. Only `file:line` labels are kept (#297 item 4).
+///
+/// When several requests are listed, the one with the shortest delay woke the update. A frame
+/// with input events can run without any request, and so can a frame the window system asks
+/// for. `follow-up` marks egui's second update after an immediate request.
+#[derive(Default)]
+pub struct RepaintCauses {
+    /// (detached library window, file, line)
+    sites: Vec<(bool, &'static str, u32)>,
+    follow_up: bool,
+}
+
+impl RepaintCauses {
+    /// The requests that led to the current pass of `ctx`'s window.
+    pub fn of(ctx: &egui::Context) -> Self {
+        let causes = ctx.repaint_causes();
+        Self {
+            follow_up: causes.is_empty() && ctx.requested_repaint_last_pass(),
+            sites: causes.iter().map(|c| (false, c.file, c.line)).collect(),
+        }
+    }
+
+    /// The detached library is drawn inside the main window's update, and its requests wake
+    /// that update. Record them with a `library:` prefix.
+    pub fn add_library(&mut self, ctx: &egui::Context) {
+        self.sites
+            .extend(ctx.repaint_causes().iter().map(|c| (true, c.file, c.line)));
+    }
+
+    /// Sorted labels separated by `;`, with `*n` for a site that asked n times.
+    pub(crate) fn labels(&self) -> String {
+        let mut labels: Vec<String> = self
+            .sites
+            .iter()
+            .map(|&(library, file, line)| {
+                format!(
+                    "{}{}:{line}",
+                    if library { "library:" } else { "" },
+                    source_label(file)
+                )
+            })
+            .collect();
+        labels.sort_unstable();
+        let mut out = Vec::new();
+        if self.follow_up {
+            out.push("follow-up".to_owned());
+        }
+        for group in labels.chunk_by(|a, b| a == b) {
+            out.push(match group.len() {
+                1 => group[0].clone(),
+                n => format!("{}*{n}", group[0]),
+            });
+        }
+        out.join(";")
+    }
+}
+
+/// A source path without the build machine's directories: `src/ui_rec.rs` for Recordbox,
+/// `egui-0.31.1/src/context.rs` for a dependency, the file name otherwise.
+fn source_label(file: &str) -> String {
+    let path = file.replace('\\', "/");
+    if let Some(at) = path.rfind("/src/") {
+        let start = path[..at].rfind('/').map_or(0, |i| i + 1);
+        return path[start..].to_owned();
+    }
+    if path.starts_with("src/") {
+        return path;
+    }
+    path.rsplit('/').next().unwrap_or_default().to_owned()
 }
 
 /// Counts only. A timing report must not retain positions, mouse deltas or keystrokes.
@@ -308,7 +383,7 @@ impl Row {
         let (min_callback, max_callback) = self.frame.audio_callback_frame_bounds.unzip();
         writeln!(
             out,
-            "{:.4},{},{:.3},{},\"{}\",{:.3},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{:.3},{},{},{},{},{},{},{}",
+            "{:.4},{},{:.3},{},\"{}\",{:.3},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{:.3},{},{},{},{},{},{},{},{},\"{}\"",
             self.elapsed_s,
             ms(self.interval_ms),
             self.frame.update_ms,
@@ -341,6 +416,8 @@ impl Row {
             self.frame.pointer.window,
             self.frame.pointer.raw,
             self.master_nonfinite_delta,
+            self.frame.input_events,
+            self.frame.repaint.labels(),
         )
     }
 }
@@ -385,6 +462,8 @@ mod tests {
             playback_redraw_fps: Some(30),
             audio_callback_frame_bounds: Some((240, 512)),
             pointer: Default::default(),
+            input_events: 0,
+            repaint: Default::default(),
         }
     }
 
@@ -412,6 +491,14 @@ mod tests {
         let mut frame = sample();
         frame.locks = [14, 7, 4, 2, 1];
         frame.over_budget = 1;
+        frame.input_events = 5;
+        frame.repaint = RepaintCauses {
+            sites: vec![
+                (false, "src/ui_rec.rs", 1558),
+                (true, "src/ui_browser.rs", 488),
+            ],
+            follow_up: false,
+        };
         frame.master_nonfinite_samples += 3;
         frame.analysis_saves.record(Duration::from_millis(3), None);
         frame
@@ -432,7 +519,8 @@ mod tests {
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains(r#""step(a, ""b"")""#));
         assert!(
-            output.ends_with(",4,2,1,1,0,0,45.2,1,256,480,48000,3,20.000,9.000,6.000,30,240,512,0,0,3\n")
+            output.ends_with(",4,2,1,1,0,0,45.2,1,256,480,48000,3,20.000,9.000,6.000,30,240,512,0,0,3,5,\"library:src/ui_browser.rs:488;src/ui_rec.rs:1558\"\n"),
+            "{output}"
         );
     }
 
@@ -472,8 +560,13 @@ mod tests {
             egui::Event::PointerGone,
             egui::Event::MouseMoved(egui::vec2(-5.0, 3.0)),
         ]);
+        display_rate.input_events = 4;
         stats.record(at, display_rate);
         let mut idle = sample();
+        idle.repaint = RepaintCauses {
+            sites: Vec::new(),
+            follow_up: true,
+        };
         idle.transport_running = false;
         idle.playback_redraw_fps = None;
         idle.audio_callback_frame_bounds = None;
@@ -493,12 +586,61 @@ mod tests {
         let csv = std::fs::read_to_string(path).unwrap();
         let mut lines = csv.lines();
         assert_eq!(lines.next(), Some(HEADER));
-        for suffix in [",0,0.000,0.000,,0,240,512,1,2,0", ",0,0.000,0.000,,,,,0,0,0"] {
+        for suffix in [
+            ",0,0.000,0.000,,0,240,512,1,2,0,4,\"\"",
+            ",0,0.000,0.000,,,,,0,0,0,0,\"follow-up\"",
+        ] {
             assert!(
                 lines.next().unwrap().ends_with(suffix),
                 "the CSV distinguishes display rate from an inactive deck schedule"
             );
         }
         assert_eq!(lines.next(), None);
+    }
+
+    #[test]
+    fn repaint_causes_keep_sorted_source_locations_only() {
+        let causes = RepaintCauses {
+            sites: vec![
+                (false, "src/ui_rec.rs", 1558),
+                (false, "/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/egui-0.31.1/src/response.rs", 767),
+                (false, "src/ui_rec.rs", 1558),
+                (true, r"C:\Users\someone\.cargo\registry\src\index.crates.io-x\egui-0.31.1\src\context.rs", 2383),
+                (false, "/home/someone/elsewhere/build.rs", 9),
+                (false, "src/app/library_edits.rs", 298),
+            ],
+            follow_up: false,
+        };
+        assert_eq!(
+            causes.labels(),
+            "build.rs:9;egui-0.31.1/src/response.rs:767;library:egui-0.31.1/src/context.rs:2383;\
+             src/app/library_edits.rs:298;src/ui_rec.rs:1558*2"
+        );
+        assert_eq!(RepaintCauses::default().labels(), "");
+    }
+
+    fn ask(ctx: &egui::Context) -> u32 {
+        let line = line!() + 1;
+        ctx.request_repaint();
+        line
+    }
+
+    #[test]
+    fn repaint_causes_name_the_request_before_each_update() {
+        let ctx = egui::Context::default();
+        let mut seen = Vec::new();
+        let mut line = 0;
+        for pass in 0..8 {
+            let _ = ctx.run(Default::default(), |ctx| {
+                seen.push(RepaintCauses::of(ctx).labels());
+                if pass == 4 {
+                    line = ask(ctx);
+                }
+            });
+        }
+        assert_eq!(seen[5], format!("src/frame_stats.rs:{line}"));
+        // egui updates once more after an immediate request, with nothing new asking.
+        assert_eq!(seen[6], "follow-up");
+        assert_eq!(seen[7], "", "{seen:?}");
     }
 }
