@@ -952,6 +952,8 @@ fn audio_info(app: &App, ui: &Ui) -> AudioInfo {
 }
 
 mod deck_pcm;
+#[cfg(target_os = "linux")]
+mod linux_exclusive;
 
 fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
     let info = audio_info(app, ui);
@@ -1098,6 +1100,8 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
                 "Opens the output without the Windows audio engine, at the buffer size above, for lower latency. Other applications cannot play through it meanwhile. If the output refuses, it opens in shared mode."
             });
         }
+        #[cfg(target_os = "linux")]
+        linux_exclusive::toggle_block(app, ui);
         #[cfg(windows)]
         {
             let timing = if app.player.lost.load(std::sync::atomic::Ordering::Relaxed) {
