@@ -17,6 +17,7 @@ import build_cuda12
 import build_archive as package
 import db_helper_kit
 import prepare_release as release
+from test_archives import add_linux_audio_check
 
 
 class DownloadNotesTests(unittest.TestCase):
@@ -261,6 +262,7 @@ class ReleaseTests(unittest.TestCase):
         (self.source / "app/assets/fonts/README.txt").write_text("Inter font notice\n")
         shutil.copyfile(Path(package.__file__).parent / "Inter-OFL.txt", self.source / "packaging/Inter-OFL.txt")
         (self.source / "docs/releases/0.5.0.md").write_text("# Recordbox 0.5.0\n\nTested native archives.\n")
+        add_linux_audio_check(self.source)
         self.commit = "a" * 40; self.input = self.root / "input"; self.output = self.root / "staged"
         self.packages = self.input / "packages"; self.smoke = self.input / "smoke"
         self.packages.mkdir(parents=True); self.smoke.mkdir()
@@ -450,6 +452,41 @@ class ReleaseTests(unittest.TestCase):
         path.write_text(json.dumps(report | {"macos_cdhash": "a" * 40}))
         with self.assertRaisesRegex(package.PackageError, "executable digest differs"):
             release.verify_smoke(path.parent, archive, manifest, self.commit, "macos", macos_executable=archive)
+
+    def test_verify_linux_archive_binds_the_audio_check_to_the_tagged_source(self):
+        archive = self.packages / self.names["linux", "x86_64"]
+        def verify(directory, packaged=archive):
+            return release.verify_package(packaged, self.root / directory, self.source, "0.5.0",
+                                          self.commit, "linux", "x86_64")
+        verify("valid")
+        script = self.source / package.LINUX_AUDIO_CHECK
+        original = script.read_bytes()
+        script.write_bytes(original + b"# changed after the tag\n")
+        with self.assertRaisesRegex(package.PackageError, "Linux audio check"):
+            verify("changed-script")
+        script.write_bytes(original)
+        guide = self.source / package.LINUX_LATENCY_GUIDE
+        guide.write_text("changed guide\n")
+        with self.assertRaisesRegex(package.PackageError, "Linux low-latency guide"):
+            verify("changed-guide")
+        guide.unlink()
+        script.unlink()
+        verify("tag-before-the-check")  # Older tags have neither, so nothing to compare.
+        add_linux_audio_check(self.source)
+        # A copy without its executable bit is refused even when the manifest agrees.
+        bundle = self.bundles["linux", "x86_64"]
+        (bundle / "tools/recordbox-linux-audio-check.sh").chmod(0o644)
+        manifest_path = bundle / "runtime-manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        for row in manifest["files"]:
+            if row["path"] == "tools/recordbox-linux-audio-check.sh":
+                row["mode"] = "0644"
+        manifest_path.write_text(json.dumps(manifest))
+        tampered = self.root / "tampered" / archive.name
+        tampered.parent.mkdir()
+        package.archive_bundle(bundle, tampered, "linux")
+        with self.assertRaisesRegex(package.PackageError, "Linux audio check"):
+            verify("not-executable", tampered)
 
     def test_verify_linux_vulkan_archive_against_tagged_shader_and_guide(self):
         shader = self.source / "app/src/stems/vulkan/linear.wgsl"

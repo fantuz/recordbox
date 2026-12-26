@@ -463,6 +463,15 @@ libraries loaded dynamically do not appear in `ldd`: a desktop must provide
 `libxkbcommon-x11`, `libGL`/`libEGL`, or the selected Wayland client/cursor/EGL
 stack. Native file dialogs also need a working XDG Desktop Portal and backend.
 
+Every Linux archive, the CUDA 12 one included, carries the read-only
+`tools/recordbox-linux-audio-check.sh` (mode 0755, from `packaging/linux/`) and
+`LINUX-LOW-LATENCY.md` (from `docs/`). Packaging fails without them, release
+verification compares both with the tagged source, and the Debian preview
+installs them under `/usr/lib/recordbox`. The tests job runs ShellCheck on the
+script at warning level, and `packaging/test_linux_audio_check.py` runs it
+against synthetic logs and a simulated PipeWire.
+[Linux low-latency guide](LINUX-LOW-LATENCY.md)
+
 Archives carry the application-source MIT notice, Inter notice and full OFL, LAME source/rebuild notices, and any applicable Mixxx or runtime notices, including the licence and credit guide. These identify the underlying components, not a single licence for the entire archive. [Licences and credits](LICENSING-AND-CREDITS.md). The
 manifest records the caller-supplied source revision, Cargo manifest/lock hashes,
 version, target, runtime requirements, file hashes and permission modes. The

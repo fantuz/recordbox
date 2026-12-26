@@ -86,6 +86,8 @@ To add Recordbox to the **Applications menu** on Xubuntu or another Linux deskto
 
 On Linux, `./recordbox --disable-load` disables deck loading for the session. Use `./recordbox --disable-play` to browse and load tracks with audio playback and previews disabled. [Playback and analysis guide](docs/PLAYBACK-PERFORMANCE.md)
 
+For lower output latency on Linux, run `./tools/recordbox-linux-audio-check.sh` in the extracted folder. It changes nothing: it suggests a buffer size, Exclusive mode and optional system settings for your machine. [Linux low-latency guide](docs/LINUX-LOW-LATENCY.md)
+
 ### App log
 
 Open **Help → Open the App Log Folder** to find `logs/recordbox.log` under `%APPDATA%\Recordbox` on Windows, `~/Library/Application Support/Recordbox` on macOS or `~/.local/share/Recordbox` on Linux. Review panic and device details before attaching a log to a bug report.
