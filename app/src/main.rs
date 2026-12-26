@@ -502,7 +502,6 @@ impl Gui {
         ui_perf_layouts::clear_skin_textures();
         theme::apply(ctx);
         egui_extras::install_image_loaders(ctx);
-        frame_uploads::install(ctx);
         self.app.ctx = ctx.clone();
         if let Some(hub) = &self.app.midi.hub {
             hub.replace_display(ctx);
@@ -1735,6 +1734,11 @@ fn main() -> eframe::Result<()> {
                 applog::info(line);
             }
             log_wgpu_adapter(cc, attempt);
+            // Each start and renderer swap has a new context. Join meshes where it saves
+            // buffer uploads: OpenGL by default, or as RECORDBOX_MESH_BATCHING says (#297).
+            let painter = frame_uploads::Painter::of(cc);
+            let joined = frame_uploads::install(&cc.egui_ctx, painter);
+            applog::info(format!("graphics: mesh joining {} ({painter:?})", if joined { "on" } else { "off" }));
             #[cfg(windows)]
             win_pointer::configure();
             let replacing = session.is_some();

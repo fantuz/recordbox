@@ -75,8 +75,9 @@ These settings work the same way on every system and change only recordbox.
 - Controller loops, Beat Jump, BEAT SYNC, MASTER and each deck's COLOR knob act
   when the controller message arrives, without waiting for the next screen
   frame. They keep working while the window is hidden or busy.
-- The interface joins its drawing into far fewer GPU draw calls per frame, and
-  skips redraws while nothing plays and nothing on screen changes
+- With OpenGL, the default renderer, the interface joins its drawing into far
+  fewer GPU draw calls per frame. It also skips redraws while nothing plays and
+  nothing on screen changes
   ([details](PLAYBACK-PERFORMANCE.md#fewer-meshes-per-frame-01110)).
 - CPU STEMS separation and analysis run on a limited number of lower-priority
   threads, so playback, controllers and the interface keep their share of the
