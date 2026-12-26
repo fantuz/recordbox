@@ -175,7 +175,27 @@ launch or unexpected exit gets one delayed retry per session. Look for the
 result in `recordbox.log`. A running helper reports best effort. Desktop bus
 errors and the helper's status are separate. Linux closes a pipe to stop the
 inhibitor's child on each mode change, including when the app exits abruptly.
-Neither worker changes saved settings or requires elevated permissions.
+
+On Linux, **Use the performance power profile in Performance mode**
+(Preferences > Audio > Configuration, off by default) also asks
+power-profiles-daemon on the system bus to hold its `performance` profile
+while Performance mode is on. Recordbox calls `HoldProfile` on
+`org.freedesktop.UPower.PowerProfiles` first, then on the older
+`net.hadess.PowerProfiles`. A third worker keeps the bus connection and the
+hold's cookie. It calls `ReleaseProfile` on leaving Performance mode, turning
+the option off or quitting; quitting waits at most 250 ms for that. The daemon
+also drops the hold when Recordbox exits or crashes, and when you choose
+another profile. Recordbox then leaves the profile alone until Performance
+mode or the option turns it on again. The daemon's reply confirms the hold, so
+there is no startup check; while the hold lasts, the worker checks every five
+seconds that the daemon still lists it. A missing daemon, a machine without a
+performance profile or a refusal is one line in `recordbox.log`, with one
+delayed retry per session and no message on screen. The profile costs battery
+life and heat, and a hot laptop may throttle and lose the gain. Realtime
+scheduling does not change.
+
+None of these workers changes saved settings or requires elevated permissions;
+polkit lets the active local session hold a power profile.
 
 **Power state (#297).** A quarter of a second after entering Performance mode,
 a worker writes one line to `recordbox.log`, for example

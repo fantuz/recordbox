@@ -194,6 +194,8 @@ const SETTINGS: &[(u8, &str, &str)] = &[
     (0, "Color", "PAD FX color"),
     (0, "Color", "SAMPLER color"),
     (5, "Configuration", "Control Device Information"),
+    #[cfg(target_os = "linux")]
+    (5, "Configuration", "Use the performance power profile in Performance mode"),
     (5, "Input/Output", "Mixer Mode"),
     (5, "Input/Output", "Input channels"),
     (5, "Input/Output", "Headphones Output"),
@@ -959,6 +961,8 @@ fn audio_info(app: &App, ui: &Ui) -> AudioInfo {
 }
 
 mod deck_pcm;
+#[cfg(target_os = "linux")]
+mod power_profile;
 
 fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
     let info = audio_info(app, ui);
@@ -1139,6 +1143,8 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
     if mode == Mode::Performance {
         preview_and_device(app, ui);
     }
+    #[cfg(target_os = "linux")]
+    power_profile::card_ui(app, ui);
     card(ui, "Loaded deck PCM", |ui| deck_pcm::panel(ui, &app.player));
 }
 

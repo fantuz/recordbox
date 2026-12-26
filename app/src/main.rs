@@ -592,6 +592,7 @@ impl eframe::App for Gui {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         live_env::keep_awake(false);
+        live_env::release_power_profile_at_exit();
         self.frame_stats.finish_at_exit();
         // The direct controller readers outlive the window: darken their lamps now, waiting at
         // most 100 ms (#195).
