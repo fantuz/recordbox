@@ -160,32 +160,51 @@ comparison. SQLite counts trigger subprograms in each statement's execution
 counter. The test compares the batch with 32 times the count for one track
 on the same schema. It also checks playlist order and waveform bytes
 against a cache-disabled run.
-Elapsed times are diagnostic. This test leaves the v5 storage format intact.
+Elapsed times are diagnostic.
 
-Schema v5 keeps restorable waveform bytes in `trash`. SQLite copies them
-directly during removal, so the app avoids fetching them into Rust. The
-copy still costs disk writes ([#127](https://github.com/fantuz/recordbox/issues/127)).
-An isolated Windows probe with Python and SQLite 3.45.1 measured the
-following results over three fresh databases per case.
+For [#127](https://github.com/fantuz/recordbox/issues/127), schema 6 stores
+each new analysis in `wave_payloads`. Its `wave_owners` row must point to
+exactly one live track or Removed Tracks entry. Removal and restore change
+that reference inside the existing savepoint. The payload keeps its ID
+even if restore assigns the track a new one. A permanent deletion cascades
+through the owner to the payload. The browser still reads `wave_previews`
+for live tracks only.
 
-| Ten tracks in one transaction | Median time (range) | WAL bytes after commit |
-|---|---:|---:|
-| No waveform rows | 1.86 ms (1.65–2.00) | 8,272 |
-| 512 KiB waveform and 3 KiB preview per track | 103.6 ms (85.3–115.2) | 5,335,432 |
+Before upgrading, Recordbox takes its usual dated database backup. The
+upgrade transaction renames `waves.data` to `legacy_data` so that an
+already-open v5 connection's waveform save, removal and restore statements
+fail when recompiled. Older versions refuse a fresh open. Close other copies
+before upgrading. This safeguard does not support mixed-version writers.
+The upgrade leaves the existing inline bytes in place. Each old live row
+is copied once on first removal, and each old inline Removed Tracks entry
+once on first restore. Reanalysis replaces the old data outright.
+Portable backups upgrade in the restore staging directory. The original
+archive keeps its schema. Run `db::wave_storage::tests` and
+`collection_cleanup::store::tests` for the migration and recovery cases.
 
-To reproduce, use a disposable file with WAL, synchronous NORMAL, foreign
-keys enabled and automatic checkpoints disabled. Create only `tracks` with
-an integer primary key, `waves` with a cascading track key and two blobs,
-and the v5 `trash` table. Insert ten tracks and optionally one pair of
-`zeroblob(524288)` and `zeroblob(3072)` per track. Commit and truncate the
-fixture WAL. Time from BEGIN through COMMIT, running the `INSERT … SELECT`
-from `Db::trash_track_in_savepoint` with constant metadata and `{}` JSON
-followed by deletion of each track. Read the WAL size before closing.
+An isolated Windows SQL probe compared the v5 statements at `95b3cd2a`
+with [the owner transfers](../app/src/db/wave_storage.rs) using Python
+3.12.16 and SQLite 3.55.0. One warm-up and five measured fresh databases
+per case, rotating case order, gave these medians and ranges.
 
-These figures isolate the SQL copy and cascading delete. Full library and
-frame timings need a separate test. Skipping the copy would lose data on
-restore. Sharing blob ownership needs a versioned migration with backups,
-rollback, reopen, purge and restore tests, plus safeguards for older clients.
+| Ten tracks | Remove ms (range) | Restore ms (range) | Median WAL bytes, remove / restore |
+|---|---:|---:|---:|
+| v5 inline | 82.13 (72.85–95.22) | 91.05 (83.27–107.81) | 5,351,912 / 5,380,752 |
+| v6 first removal of legacy waves | 84.08 (79.44–111.34) | 2.95 (2.64–3.70) | 5,368,392 / 74,192 |
+| v6 existing references | 2.53 (2.32–94.62) | 2.44 (2.18–64.56) | 41,232 / 70,072 |
+| v6 no waveform | 1.83 (1.74–1.93) | 1.86 (1.69–1.97) | 8,272 / 8,272 |
+
+To reproduce, use disposable WAL databases with synchronous NORMAL,
+foreign keys on and automatic checkpoints off. Include an integer-key
+`tracks` table, `waves`, `trash`, the preview table and triggers, and the two
+owner and payload tables. Seed ten tracks with 512 KiB of constant detail
+and 3 KiB of constant preview each, or no waveforms for the control.
+Use one transaction for all removals and one for all restores, truncating
+the WAL immediately before each. Time BEGIN through COMMIT with constant
+metadata and `{}` JSON. Include deletion of the old rows, measure the WAL
+before closing, then verify the bytes, previews and foreign keys.
+The reference case still had a slow outlier. These SQL figures exclude the
+upgrade backup, the rest of the catalog and UI frame time.
 
 ## Audio and controller review checklist
 

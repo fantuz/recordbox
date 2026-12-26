@@ -122,6 +122,10 @@ pub(super) fn protections(db: &Db) -> Result<Protections> {
         UNION ALL SELECT track_id FROM media_stamps
         UNION ALL SELECT id FROM tracks WHERE EXISTS (
             SELECT 1 FROM settings WHERE key='phrase_edit:'||tracks.id AND value!='')")?;
+    // A read-only review can still open a pre-v6 library.
+    if db.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? >= 6 {
+        prepared.extend(id_set(db, "SELECT track_id FROM wave_owners WHERE track_id IS NOT NULL")?);
+    }
     let (linked, paths) = linked_tracks(db)?;
     prepared.extend(linked);
     native.extend(paths);
@@ -358,6 +362,16 @@ mod tests {
     }
 
     #[test]
+    fn a_waveform_alone_protects_a_local_file_without_a_cached_preview() {
+        let (_dir, _path, db) = collection();
+        let id = db.insert_local_file(&track("protected.wav")).unwrap();
+        assert!(!protections(&db).unwrap().prepared.contains(&id));
+        db.save_wave(id, &crate::model::Waveform::default(), &[9]).unwrap();
+        db.conn.execute("DELETE FROM wave_previews WHERE track_id=?1", [id]).unwrap();
+        assert!(protections(&db).unwrap().prepared.contains(&id));
+    }
+
+    #[test]
     fn direct_provenance_requires_a_new_parsed_file_and_is_revoked_after_any_edit() {
         let (_dir, _path, db) = collection();
         let source = track("same.mp3");
@@ -466,6 +480,32 @@ mod tests {
         assert!(!p.is_prepared(&db.track(unused).unwrap()));
         db.set_setting_checked("hot_cue_banks", "?").unwrap();
         assert!(protections(&db).is_err());
+    }
+
+    #[test]
+    fn restoring_a_version_five_cleanup_archive_upgrades_only_the_staged_copy() -> Result<()> {
+        let (dir, path, db) = collection();
+        let id = db.insert_local_file(&track("old.wav"))?;
+        db.conn.execute_batch(
+            "ALTER TABLE waves RENAME COLUMN legacy_data TO data;
+             DROP TABLE wave_payloads; DROP TABLE wave_owners; PRAGMA user_version=5",
+        )?;
+        db.conn.execute("INSERT INTO waves VALUES(?1,x'02',x'77')", [id])?;
+        let archive = dir.path().join("before.zip");
+        let artwork = dir.path().join("artwork");
+        write_cleanup_backup(&path, &artwork, &archive)?;
+        let stage = backup::stage_restore(
+            &archive, &dir.path().join("stage"), &artwork, false, &|_, _, _| {},
+            &AtomicBool::new(false),
+        )?;
+        let recovered = Db::open(&stage.db)?;
+        check_schema(&recovered)?;
+        assert!(recovered.wave(id).is_some());
+        assert_eq!(recovered.previews()?[&id], [0x77]);
+        assert!(protections(&recovered)?.native.contains(&id));
+        assert_eq!(backup::read_manifest(&archive)?.schema, 5);
+        assert_eq!(db.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?, 5);
+        Ok(())
     }
 
     #[test]

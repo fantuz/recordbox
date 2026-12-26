@@ -9,6 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 pub(crate) mod desktop_timings;
 mod track_ids;
+mod wave_storage;
 pub(crate) use track_ids::visit_derived_links;
 
 /// A reversible edit even when the caller already has a transaction. rusqlite's
@@ -346,8 +347,8 @@ impl Drop for WalCheckpointer {
 pub(crate) const TRACK_COLS: &str = "id,path,title,artist,album,album_artist,genre,label,remixer,original_artist,composer,lyricist,mix_name,comment,grouping,message,year,track_no,disc_no,release_date,duration,sample_rate,bitrate,bit_depth,file_size,file_type,bpm,key,rating,color,date_added,date_created,play_count,analyzed,grid_locked,autoload_hotcue,gain_db,artwork,raw_samples,key_manual,key_text";
 
 /// Library schema version (SQLite user_version). Version 0 is a library from before
-/// versioning. Version 5 indexes imported analysis paths by audio path.
-pub const SCHEMA_VERSION: i64 = 5;
+/// versioning. Version 6 can move waveform ownership without moving the blobs.
+pub const SCHEMA_VERSION: i64 = 6;
 
 enum LegacyAnalysisMap {
     Missing,
@@ -385,8 +386,7 @@ fn migrate_rb_analysis_paths(conn: &Connection) -> Result<()> {
 /// Keep each track's overview strip in wave_previews, apart from its detailed waveform.
 /// A waves row stores the strip after about half a megabyte of detail, so reading every strip
 /// from that table reads all of it: most of a large library file, on every start.
-/// The triggers copy each strip as it is stored. An earlier version, which writes only waves,
-/// therefore keeps this table current, and the schema version stays the same.
+/// Retain the triggers for legacy inline rows. New analyses maintain the same preview cache.
 fn ensure_wave_previews(conn: &Connection) -> Result<()> {
     let present: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='wave_previews')",
@@ -413,7 +413,9 @@ fn ensure_wave_previews(conn: &Connection) -> Result<()> {
         // only while foreign keys were off) is left out, so it cannot stop the library from opening.
         conn.execute(
             "INSERT OR REPLACE INTO wave_previews(track_id,preview)
-             SELECT track_id,preview FROM waves WHERE track_id IN (SELECT id FROM tracks)",
+             SELECT track_id,preview FROM waves WHERE track_id IN (SELECT id FROM tracks)
+             UNION ALL SELECT o.track_id,p.preview FROM wave_owners o
+             JOIN wave_payloads p ON p.id=o.id WHERE o.track_id IS NOT NULL",
             [],
         )?;
     }
@@ -508,7 +510,7 @@ impl Db {
                 color INTEGER DEFAULT 0, comment TEXT DEFAULT '', active_loop INTEGER DEFAULT 0);
             CREATE INDEX IF NOT EXISTS cues_track ON cues(track_id);
             CREATE TABLE IF NOT EXISTS grids(track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, json TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS waves(track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, data BLOB NOT NULL, preview BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS waves(track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, legacy_data BLOB NOT NULL, preview BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS playlists(id INTEGER PRIMARY KEY, parent INTEGER NOT NULL, name TEXT NOT NULL,
                 kind INTEGER NOT NULL, seq INTEGER NOT NULL, smart TEXT);
             CREATE TABLE IF NOT EXISTS playlist_tracks(playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
@@ -596,6 +598,7 @@ impl Db {
             if version < 5 {
                 migrate_rb_analysis_paths(&conn)?;
             }
+            wave_storage::initialize(&conn, version)?;
             ensure_wave_previews(&conn)?;
             track_ids::initialize(&conn)?;
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
@@ -1002,15 +1005,19 @@ impl Db {
             xml_extra, vocal, peak, stamp, track: track.clone(),
         };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-        // Keep waveform payloads in SQLite rather than allocating and copying
-        // both blobs through Rust on every track removal.
-        self.conn.prepare_cached(
-            "INSERT INTO trash(track_id,path,title,artist,removed_at,json,wave,preview)
-             SELECT ?1,?2,?3,?4,?5,?6,w.data,w.preview
-             FROM (SELECT ?1 AS track_id) input LEFT JOIN waves w USING (track_id)")?.execute(
+        // Adopt a legacy waveform before inserting the metadata, leaving
+        // last_insert_rowid() pointing at the trash row for Collection Cleanup.
+        wave_storage::adopt_legacy(&self.conn, id)?;
+        let inserted = self.conn.prepare_cached(
+            "INSERT INTO trash(track_id,path,title,artist,removed_at,json)
+             VALUES(?1,?2,?3,?4,?5,?6)")?.execute(
             params![id, track.path, track.display_title(), track.artist, now, serde_json::to_string(&entry)?],
         )?;
-        self.delete_track(id)
+        anyhow::ensure!(inserted == 1, "Could not save removed track {id}");
+        wave_storage::remove(&self.conn, id, self.conn.last_insert_rowid())?;
+        self.delete_track(id)?;
+        anyhow::ensure!(self.conn.changes() == 1, "Could not remove track {id}");
+        Ok(())
     }
 
     /// Trashed tracks, newest first: (trash id, title, artist, path, removed at, unix seconds).
@@ -1072,11 +1079,7 @@ impl Db {
             if let Some(st) = e.stamp {
                 self.set_media_stamp(id, st)?;
             }
-            self.conn.prepare_cached(
-                "INSERT OR REPLACE INTO waves(track_id,data,preview)
-                 SELECT ?1,wave,preview FROM trash WHERE id=?2 AND wave IS NOT NULL AND preview IS NOT NULL")?.execute(
-                params![id, trash_id],
-            )?;
+            wave_storage::restore(&self.conn, id, trash_id)?;
             for tag in &e.tags {
                 self.conn.prepare_cached("INSERT OR IGNORE INTO track_tags(track_id,tag_id) SELECT ?1, id FROM mytags WHERE id=?2")?.execute(params![id, tag])?;
             }
@@ -1113,7 +1116,8 @@ impl Db {
                     self.set_setting_checked("rb_removed_paths", &serde_json::to_string(&removed)?)?;
                 }
             }
-            self.conn.prepare_cached("DELETE FROM trash WHERE id=?1")?.execute([trash_id])?;
+            let deleted = self.conn.prepare_cached("DELETE FROM trash WHERE id=?1")?.execute([trash_id])?;
+            anyhow::ensure!(deleted == 1, "Could not finish restoring removed track {trash_id}");
             Ok(Some(id))
         })
     }
@@ -1358,15 +1362,18 @@ impl Db {
     }
     /// Check for earlier analysis without reading a track-sized waveform blob.
     pub fn has_wave(&self, track: i64) -> Result<bool> {
-        Ok(self.conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM waves WHERE track_id=?1)")?.query_row([track], |row| row.get(0))?)
+        Ok(self.conn.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM wave_owners WHERE track_id=?1
+             UNION ALL SELECT 1 FROM waves WHERE track_id=?1)")?.query_row([track], |row| row.get(0))?)
     }
     pub fn wave(&self, track: i64) -> Option<Waveform> {
-        let b: Option<Vec<u8>> = self.conn.query_row("SELECT data FROM waves WHERE track_id=?1", [track], |r| r.get(0)).optional().ok().flatten();
+        let b: Option<Vec<u8>> = self.conn.query_row(
+            "SELECT p.data FROM wave_owners o JOIN wave_payloads p ON p.id=o.id WHERE o.track_id=?1
+             UNION ALL SELECT legacy_data FROM waves WHERE track_id=?1", [track], |r| r.get(0)).optional().ok().flatten();
         b.map(|b| Waveform::from_bytes(&b))
     }
     pub fn save_wave(&self, track: i64, w: &Waveform, preview: &[u8]) -> Result<()> {
-        self.conn.prepare_cached("INSERT OR REPLACE INTO waves(track_id,data,preview) VALUES(?1,?2,?3)")?.execute(params![track, w.to_bytes(), preview])?;
-        Ok(())
+        wave_storage::save(&self.conn, track, &w.to_bytes(), preview)
     }
     /// Overview strips for the track list, read without the detailed waveforms (see
     /// ensure_wave_previews).
@@ -1750,7 +1757,7 @@ mod schema_tests {
                 db.set_analysis_status(id, 1)?;
                 db.set_media_stamp(id, (i.into(), 42))?;
                 db.save_vocal(id, &[i])?;
-                db.conn.execute("INSERT INTO waves(track_id,data,preview) VALUES(?1,?2,?3)",
+                db.conn.execute("INSERT INTO waves(track_id,legacy_data,preview) VALUES(?1,?2,?3)",
                     params![id, vec![i; 4096], vec![i; 32]])?;
                 ids.push(id);
             }
@@ -1772,7 +1779,8 @@ mod schema_tests {
             assert_eq!(db.playlist_tracks(playlist)?, ids);
             assert!(db.trash_list()?.is_empty());
             let mut stmt = db.conn.prepare(
-                "SELECT t.path,w.data,w.preview FROM tracks t JOIN waves w ON w.track_id=t.id ORDER BY t.id"
+                "SELECT t.path,p.data,p.preview FROM tracks t JOIN wave_owners o ON o.track_id=t.id
+                 JOIN wave_payloads p ON p.id=o.id ORDER BY t.id"
             )?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             Ok((rows.collect::<rusqlite::Result<Vec<_>>>()?, runs))
@@ -1890,7 +1898,7 @@ mod schema_tests {
         let live = db.insert_track(&Track { path: path.into(), ..Default::default() })?;
         let wave = vec![0x5eu8; 262_144];
         let preview = vec![0x42u8; 32_768];
-        db.conn.execute("INSERT INTO waves(track_id,data,preview) VALUES(?1,?2,?3)",
+        db.conn.execute("INSERT INTO waves(track_id,legacy_data,preview) VALUES(?1,?2,?3)",
                         params![live, wave, preview])?;
         db.conn.execute_batch("CREATE TEMP TRIGGER fail_remove BEFORE DELETE ON tracks
             BEGIN SELECT RAISE(ABORT, 'removal failed'); END;")?;
@@ -1903,7 +1911,9 @@ mod schema_tests {
         assert_eq!(db.track_by_path_checked(path)?, None);
         let trash = db.trash_list()?[0].0;
         let removed: (Vec<u8>, Vec<u8>) = db.conn.query_row(
-            "SELECT wave,preview FROM trash WHERE id=?1", [trash], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            "SELECT p.data,p.preview FROM trash t JOIN wave_owners o ON o.trash_id=t.id
+             JOIN wave_payloads p ON p.id=o.id WHERE t.id=?1 AND t.wave IS NULL AND t.preview IS NULL",
+            [trash], |r| Ok((r.get(0)?, r.get(1)?)))?;
         assert_eq!(removed, (wave.clone(), preview.clone()));
 
         db.conn.execute_batch("BEGIN; CREATE TEMP TRIGGER fail_restore BEFORE DELETE ON trash
@@ -1916,7 +1926,8 @@ mod schema_tests {
 
         let restored = db.restore_trash(trash)?.expect("restored track");
         let payload: (Vec<u8>, Vec<u8>) = db.conn.query_row(
-            "SELECT data,preview FROM waves WHERE track_id=?1", [restored], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            "SELECT p.data,p.preview FROM wave_owners o JOIN wave_payloads p ON p.id=o.id WHERE o.track_id=?1",
+            [restored], |r| Ok((r.get(0)?, r.get(1)?)))?;
         assert_eq!(payload, (wave, preview));
         assert!(db.trash_list()?.is_empty());
         Ok(())
@@ -2522,11 +2533,15 @@ mod schema_tests {
         let removed = db.trash_list()?[0].0;
         assert_eq!(db.restore_trash(removed)?, Some(b));
         assert_eq!(db.previews()?.get(&b), Some(&vec![4u8]));
-        // Changes made to a waveform row in plain SQL are followed as well.
-        db.conn.execute("UPDATE waves SET preview=x'0506' WHERE track_id=?1", [a])?;
-        assert_eq!(db.previews()?.get(&a), Some(&vec![5u8, 6]));
-        db.conn.execute("DELETE FROM waves WHERE track_id=?1", [a])?;
+        db.delete_track(a)?;
         assert_eq!(db.previews()?.get(&a), None);
+        // The preview triggers still follow changes to legacy inline rows.
+        let old = db.insert_track(&Track { path: "/old.mp3".into(), ..Default::default() })?;
+        db.conn.execute("INSERT INTO waves VALUES(?1,x'02',x'04')", [old])?;
+        db.conn.execute("UPDATE waves SET preview=x'0506' WHERE track_id=?1", [old])?;
+        assert_eq!(db.previews()?.get(&old), Some(&vec![5u8, 6]));
+        db.conn.execute("DELETE FROM waves WHERE track_id=?1", [old])?;
+        assert_eq!(db.previews()?.get(&old), None);
         // The list is read from the side table alone, never from the waveform rows.
         db.conn.execute("DELETE FROM wave_previews WHERE track_id=?1", [b])?;
         assert!(db.has_wave(b)? && db.previews()?.is_empty());
@@ -2546,7 +2561,7 @@ mod schema_tests {
             "DROP TRIGGER wave_preview_stored; DROP TRIGGER wave_preview_changed;
              DROP TRIGGER wave_preview_removed; DROP TABLE wave_previews;
              PRAGMA foreign_keys=OFF;
-             INSERT INTO waves(track_id,data,preview) VALUES(999,x'02',x'01');",
+             INSERT INTO waves(track_id,legacy_data,preview) VALUES(999,x'02',x'01');",
         )?;
         drop(db);
         let db = Db::open(&library)?;

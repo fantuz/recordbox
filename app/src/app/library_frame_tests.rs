@@ -118,7 +118,7 @@ fn exercise(dir: &Path) -> Result<()> {
     )?;
     writer.execute_batch(
         "CREATE TABLE receipts(kind TEXT);
-         CREATE TRIGGER wave_saved AFTER INSERT ON waves
+         CREATE TRIGGER wave_saved AFTER INSERT ON wave_payloads
              BEGIN INSERT INTO receipts VALUES('wave'); END;
          CREATE TRIGGER cue_saved AFTER INSERT ON cues WHEN new.comment='frame edit'
              BEGIN INSERT INTO receipts VALUES('cue'); END;

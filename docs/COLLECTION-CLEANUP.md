@@ -30,6 +30,8 @@ Recordbox looks for evidence that the reference was added by direct file import.
 
 recordbox creates a dated database backup before upgrading an older collection. Schema 5 indexes saved native ANLZ paths and still uses them to protect tracks during cleanup. If the older path data cannot be read, cleanup stops. Restoring a portable backup clears the restored tracks’ eligibility for automatic cleanup, since the backup may have come from another computer.
 
+**Before upgrading to schema 6**, close other Recordbox windows and leave room beside the library for a full backup. New analyses keep a single waveform when a track moves to Removed Tracks and back. Existing waveforms convert on their first move or restore. Cleanup protects either format even if its browser preview is missing. Older Recordbox versions cannot open the upgraded library. Retain the pre-upgrade backup if you need to return to the older version. Restore Library can still read earlier cleanup archives and upgrades the extracted copy.
+
 Cloud software can sync folders with ordinary names. Confirm that the Music folder is always local and outside any custom sync setup before requesting a content comparison or applying a selection. Start with the default review if you are unsure. A content comparison reads eligible files of matching size, up to 8 GiB per scan. Files left unverified by the scan cannot qualify based on their contents.
 
 ### Review, apply and recover
