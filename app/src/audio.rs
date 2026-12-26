@@ -1375,7 +1375,7 @@ pub(crate) struct OutputPath {
     /// "CoreAudio", "ALSA"…
     pub(crate) host: String,
     /// Why exclusive mode was asked for but the output opened in shared mode. The Audio page
-    /// shows it on Windows.
+    /// shows it on Windows, and under the exclusive-mode switch on Linux.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) exclusive_fallback: Option<String>,
     /// Why low-latency shared mode was asked for but the output opened in standard shared mode
