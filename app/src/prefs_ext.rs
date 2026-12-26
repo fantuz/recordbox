@@ -820,6 +820,8 @@ pub struct DialogsExt {
     pub backup_done: Option<(String, String)>,
     /// "Reset to defaults" waiting for confirmation: Some(page) for one page, Some(None) all.
     pub reset_ask: Option<Option<u8>>,
+    /// Audio > Buffer size: the guided buffer check (#296).
+    pub buffer_check: crate::ui_prefs::BufferCheckState,
 }
 
 /// Playlist > Sort Items: the children of a folder (0 = the top level) by name.
