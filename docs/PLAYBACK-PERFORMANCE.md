@@ -5,6 +5,9 @@ an unprepared track can also queue analysis before Play is pressed. These costs
 need separate measurements: a fast audio callback does not establish low CPU
 usage for the window, graphics driver, decoder or background jobs.
 
+For operating-system settings that keep playback glitch-free on Windows, macOS
+and Linux, see the [maximum performance checklist](PERFORMANCE-CHECKLIST.md).
+
 The waveform, library and mixer share these optimizations.
 
 - Each deck caches the overview waveform's static display data. Track loading,
@@ -163,7 +166,8 @@ applies the system and display request on the window thread. macOS combines a
 latency-critical App Nap activity with `caffeinate`. Linux asks the desktop
 screen saver and runs `systemd-inhibit` separately. The requests end on leaving
 Performance mode or quitting. Local policy can still lock the desktop or put
-the computer to sleep. Check power and lock settings before a set.
+the computer to sleep. Check power and lock settings before a set: the
+[maximum performance checklist](PERFORMANCE-CHECKLIST.md) lists them for each system.
 
 The Linux and macOS helper runs on a worker. After a 250 ms startup check,
 the worker checks every five seconds even when the window is hidden. A failed
