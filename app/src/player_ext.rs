@@ -44,6 +44,8 @@ pub struct DeckExt {
     pub phrases_edited: bool,
     /// One immutable timing table per grid edit, shared by sync and the metronome.
     pub timing_grid: Option<std::sync::Arc<Vec<f64>>>,
+    /// Each beat's BPM, in step with `timing_grid` (#117).
+    pub timing_bpm: Option<std::sync::Arc<Vec<f64>>>,
     /// Prepared static overview columns for this loaded track (not carried to another track).
     pub overview_cache: crate::ui_player::OverviewCache,
     /// A-GAIN knob drag: pointer y and the gain (dB) when it began.
@@ -783,6 +785,8 @@ impl App {
     }
 
     fn publish_deck_controls(&mut self, automatic_master: bool, mut after_deck: impl FnMut(&Self, u8)) {
+        // Presses the controller worker applied come first, MASTER included (#117).
+        crate::midi::take_worker_changes(self);
         let count = self.deck_count();
         let perf = self.performance();
         let smp_master = self.sampler_is_master();
@@ -860,7 +864,15 @@ impl App {
             let mx = &self.deck_of(master).x;
             (mx.tempo_adj, mx.key_shift)
         };
-        let master_bpm = if smp_master { self.prefs.sampler.bpm.clamp(40.0, 499.0) as f64 } else { bpms[usize::from(master)] * (1.0 + m_adj) };
+        // A controller's tempo fader can be ahead of the interface: followers take the
+        // engine's master tempo, as the controller worker does (#117).
+        let m_adj = self.midi.pending_tempo(master).filter(|_| perf).map_or(m_adj, f64::from);
+        let rules = self.sync_rules(master);
+        let master_bpm = crate::deck_actions::master_bpm(
+            &rules,
+            &crate::deck_actions::SyncDeck { bpm: bpms[usize::from(master)], tempo_adj: m_adj, ..Default::default() },
+            self.prefs.sampler.bpm.clamp(40.0, 499.0) as f64,
+        );
         let master_key = shift_key(keys_at_deck[usize::from(master)], m_shift);
         let engines = self.prepare_deck_engine(bpms, master_bpm);
         // Panel rows are VOCAL / INST / BASS / DRUMS. The separator publishes
@@ -879,22 +891,17 @@ impl App {
             if follower && !smp_master && d.x.key_sync && d.track.is_some() {
                 d.x.key_shift = key_sync_shift(own_key, master_key);
             }
-            let synced = follower && d.x.beat_sync && own_bpm > 0.0 && master_bpm > 0.0;
-            let tempo = if !two {
-                1.0
-            } else if synced {
-                crate::audio::sync_rate(master_bpm, own_bpm)
-            } else {
-                1.0 + d.x.tempo_adj
-            };
+            let sync_deck = crate::deck_actions::SyncDeck { beat_sync: d.x.beat_sync, bpm: own_bpm, tempo_adj: d.x.tempo_adj, ..Default::default() };
+            let (tempo, synced) = crate::deck_actions::deck_tempo(&rules, n, &sync_deck, master_bpm, engine.sync);
             let x = d.x.carried_all();
             let ui_bend = if two { x.bend as f64 * BEND_AMOUNT } else { 0.0 } + engine.jog_bend;
             let (ck, cc, cp) = crate::ui_fx::routed_color(self, index);
+            // A COLOR knob the controller worker applied before the interface mirrored it (#117).
+            let colour_passes = crate::ui_fx::colour_passes(self, index);
             let m = self.px.mix[index];
             // Headphones CUE: the deck's share, by the MIX and LEVEL knobs (rekordbox's law).
             let cue_gain = if m.cue { hp_cue } else { 0.0 };
             let eq_gain = if dual { x.eq_kill.map(|kill| f32::from(u8::from(!kill))) } else { [1.0; 3] };
-            let (tempo, synced) = engine.sync.map_or((tempo, synced), |(speed, follow, _)| (speed, follow));
             self.midi.with_pending_deck_controls(n, perf, m.stem_iso_on, |pending| {
                 let (faders, routed_faders) = if let Some(position) = pending.crossfader {
                     (
@@ -941,7 +948,7 @@ impl App {
                 s.key_shift = if keys { x.key_shift as f32 } else { 0.0 };
                 s.smooth = true;
                 s.cfx_kind = ck;
-                s.cfx_color = cc;
+                s.cfx_color = pending.cfx_color.map_or(cc, |p| if colour_passes { p } else { 0.5 });
                 s.cfx_param = cp;
                 s.set_gate_parity(gate_parity);
                 s.cue_gain = pending.cue_gain.unwrap_or(cue_gain);
@@ -1061,6 +1068,7 @@ impl App {
 
     /// MASTER: the active deck becomes the one BEAT SYNC and KEY SYNC follow.
     pub fn set_master(&mut self) {
+        crate::midi::take_worker_changes(self);
         self.px.master = self.px.active;
         self.px.sampler.master = false;
         self.push_deck_controls();
@@ -1069,17 +1077,15 @@ impl App {
     /// BEAT SYNC on / off for the active deck. Switched on while both decks play, the deck
     /// jumps onto the master's beat at once; from then on the audio thread holds it there.
     pub fn toggle_beat_sync(&mut self) {
-        let on = !self.deck.x.beat_sync;
+        // Act on any SYNC press the controller worker applied first (#117).
+        crate::midi::take_worker_changes(self);
+        // The tempo it was synced to stays, as on a player (shared with the controller worker).
+        let deck = crate::deck_actions::SyncDeck { beat_sync: self.deck.x.beat_sync, tempo_adj: self.deck.x.tempo_adj, ..Default::default() };
+        let (on, tempo_adj) = crate::deck_actions::sync_toggled(&deck, self.px.active == self.px.master, self.deck_speed());
         if on && self.px.active != self.px.master && self.deck.track.is_some() && self.deck.beats.len() < 2 {
             self.toast_err("Beat Sync is unavailable. The track has no beat grid information.");
         }
-        if !on && self.px.active != self.px.master {
-            // The tempo it was synced to stays, as on a player.
-            let sp = self.deck_speed();
-            if sp > 0.0 {
-                self.deck.x.tempo_adj = sp - 1.0;
-            }
-        }
+        self.deck.x.tempo_adj = tempo_adj;
         self.deck.x.beat_sync = on;
         // (A new SYNC starts on rekordbox's own rate and on the beat again.)
         self.deck.x.dk.sync_rate = None;
@@ -1105,9 +1111,8 @@ impl App {
             (t(&f), t(&m), f.grid.clone(), m.grid.clone(), f.playing && m.playing)
         };
         let (Some(pf), Some(pm), Some(gf), Some(gm), true) = (pf, pm, gf, gm, both) else { return };
-        if let Some(e) = crate::audio::phase_error(&gf, pf, &gm, pm) {
-            let len = self.beat_len();
-            self.seek(pf - e * len);
+        if let Some(t) = crate::deck_actions::sync_align(&gf, pf, &gm, pm, self.beat_len()) {
+            self.seek(t);
         }
     }
 
@@ -1447,7 +1452,7 @@ impl App {
             s.stem_on = [true; 4];
             s.search = 0.0;
             s.reset_live_pitch();
-            (s.audio.take(), s.metronome.take(), s.grid.take(), s.stems.take(), s.stem_preview.take())
+            (s.audio.take(), s.metronome.take(), s.grid.take(), s.stems.take(), s.stem_preview.take(), s.grid_bpm.take())
         };
         // Releasing the last reference to decoded audio or separated parts can free a large buffer.
         drop(previous);
@@ -1566,16 +1571,19 @@ impl App {
     // ------------------------------------------------------------------ loop buttons
     /// Exit/Reloop: leave the loop in play, or go back to the last one.
     pub fn exit_reloop(&mut self) {
-        self.deck.x.loop_adjust = 0;
-        if self.loop_active().is_some() {
-            self.loop_exit();
-        } else {
-            self.reloop();
-        }
+        // Shared with the controller worker (#117).
+        self.deck_action(crate::deck_actions::exit_reloop);
     }
 
     /// Loop In: sets the in point; during a loop it switches in-point adjust on and off.
     pub fn loop_in_pressed(&mut self) {
+        // Performance: the result the controller worker also gives (#117). It refuses only
+        // before the track's start, which `loop_in` reports.
+        if self.performance() && self.deck.audio.is_some()
+            && self.deck_action(crate::deck_actions::loop_in_pressed)
+        {
+            return;
+        }
         if self.loop_active().is_some() {
             self.deck.x.loop_adjust = if self.deck.x.loop_adjust == 1 { 0 } else { 1 };
         } else {
@@ -1585,6 +1593,11 @@ impl App {
 
     /// Loop Out: closes the loop; during a loop it switches out-point adjust on and off.
     pub fn loop_out_pressed(&mut self) {
+        if self.performance() && self.deck.audio.is_some()
+            && self.deck_action(crate::deck_actions::loop_out_pressed)
+        {
+            return;
+        }
         if self.loop_active().is_some() {
             self.deck.x.loop_adjust = if self.deck.x.loop_adjust == 2 { 0 } else { 2 };
         } else {

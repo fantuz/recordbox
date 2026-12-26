@@ -90,10 +90,10 @@ fn row(ui: &mut Ui, depth: usize, text: &str, count: Option<usize>, selected: bo
         }
         Glyph::Capture => {
             // Scissors (`samplerCapture_icon`): two blades and two rings.
-            p.line_segment([ic + vec2(-3.5, -5.0), ic + vec2(2.5, 2.5)], Stroke::new(1.3, col));
-            p.line_segment([ic + vec2(3.5, -5.0), ic + vec2(-2.5, 2.5)], Stroke::new(1.3, col));
-            p.circle_stroke(ic + vec2(-3.6, 3.6), 1.9, Stroke::new(1.2, col));
-            p.circle_stroke(ic + vec2(3.6, 3.6), 1.9, Stroke::new(1.2, col));
+            p.line_segment([ic + vec2(-3.5, -5.0), ic + vec2(2.5, 2.5)], Stroke::new(1.3_f32, col));
+            p.line_segment([ic + vec2(3.5, -5.0), ic + vec2(-2.5, 2.5)], Stroke::new(1.3_f32, col));
+            p.circle_stroke(ic + vec2(-3.6, 3.6), 1.9, Stroke::new(1.2_f32, col));
+            p.circle_stroke(ic + vec2(3.6, 3.6), 1.9, Stroke::new(1.2_f32, col));
         }
     }
     let right = if count.is_some() { rr.max.x - 62.0 } else { rr.max.x - 4.0 };
@@ -217,7 +217,7 @@ fn list_rows(app: &mut App, ui: &mut Ui, parent: i64, depth: usize, map: &mut Ve
         if !folder && app.drag.is_some() && r.interact_rect.is_positive() {
             let over = ui.rect_contains_pointer(r.interact_rect);
             if crate::ui_feel::drop_glow(ui, ui.id().with(("sampler_list_drop", l.id)), r.interact_rect, over, 2.0) {
-                ui.painter().rect_stroke(r.interact_rect, 2.0, Stroke::new(1.5, BLUE), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(r.interact_rect, 2.0, Stroke::new(1.5_f32, BLUE), egui::StrokeKind::Inside);
             }
             if released && over {
                 let ids = app.drag.clone().unwrap_or_default();
@@ -343,7 +343,7 @@ pub fn list(app: &mut App, ui: &mut Ui, id: i64) {
         } else {
             bui.painter().text(pos2(x + 5.0, hr.center().y), Align2::LEFT_CENTER, *c, FontId::proportional(11.0), WHITE.c());
         }
-        bui.painter().line_segment([pos2(x + w - 0.5, hr.min.y + 1.0), pos2(x + w - 0.5, hr.max.y - 1.0)], Stroke::new(1.0, BG));
+        bui.painter().line_segment([pos2(x + w - 0.5, hr.min.y + 1.0), pos2(x + w - 0.5, hr.max.y - 1.0)], Stroke::new(1.0_f32, BG));
         x += w;
     }
     if rows.is_empty() {
@@ -380,10 +380,10 @@ pub fn list(app: &mut App, ui: &mut Ui, id: i64) {
                     let c = cr.center();
                     match s.mode {
                         MODE_LOOP => {
-                            p.rect_stroke(Rect::from_center_size(c, vec2(11.0, 7.0)), 3.5, Stroke::new(1.2, TREE_ICON), egui::StrokeKind::Inside);
+                            p.rect_stroke(Rect::from_center_size(c, vec2(11.0, 7.0)), 3.5, Stroke::new(1.2_f32, TREE_ICON), egui::StrokeKind::Inside);
                         }
                         MODE_ONESHOT => {
-                            p.line_segment([c + vec2(-5.0, 0.0), c + vec2(2.0, 0.0)], Stroke::new(1.2, TREE_ICON));
+                            p.line_segment([c + vec2(-5.0, 0.0), c + vec2(2.0, 0.0)], Stroke::new(1.2_f32, TREE_ICON));
                             p.add(egui::Shape::convex_polygon(vec![c + vec2(1.0, -3.5), c + vec2(5.5, 0.0), c + vec2(1.0, 3.5)], TREE_ICON, Stroke::NONE));
                         }
                         _ => {}

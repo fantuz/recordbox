@@ -81,7 +81,7 @@ pub fn record(p: &Painter, c: Pos2, col: Color32) {
 /// Layout selector mark (1 Player): an 18 × 9 frame, 1.5 pt thick, with a 3 pt block at its left.
 pub fn layout(p: &Painter, c: Pos2, col: Color32) {
     let r = Rect::from_center_size(c, vec2(18.0, 9.0));
-    p.rect_stroke(r, 0.0, Stroke::new(1.5, col), egui::StrokeKind::Inside);
+    p.rect_stroke(r, 0.0, Stroke::new(1.5_f32, col), egui::StrokeKind::Inside);
     p.rect_filled(Rect::from_min_size(r.min + vec2(3.0, 3.0), vec2(3.0, 3.0)), 0.0, col);
 }
 
@@ -91,10 +91,10 @@ pub fn master_volume(p: &Painter, c: Pos2, volume: f32) {
     let sweep = 270f32.to_radians();
     let at = |angle: f32| vec2(angle.cos(), angle.sin());
     let arc = |v: f32| (0..=28).map(|i| c + at(start + sweep * v * i as f32 / 28.0) * 8.2).collect();
-    p.add(Shape::line(arc(1.0), Stroke::new(2.7, crate::theme::gy(0x323232))));
-    if volume > 0.0 { p.add(Shape::line(arc(volume), Stroke::new(2.7, crate::theme::BLUE))); }
+    p.add(Shape::line(arc(1.0), Stroke::new(2.7_f32, crate::theme::gy(0x323232))));
+    if volume > 0.0 { p.add(Shape::line(arc(volume), Stroke::new(2.7_f32, crate::theme::BLUE))); }
     let pointer = at(start + sweep * volume);
-    p.line_segment([c + pointer * 4.4, c + pointer * 9.4], Stroke::new(2.1, crate::theme::WHITE));
+    p.line_segment([c + pointer * 4.4, c + pointer * 9.4], Stroke::new(2.1_f32, crate::theme::WHITE));
 }
 
 /// Call Previous / Next Memory Cue: an 8 × 8 triangle whose tip is at `tip`.
@@ -152,7 +152,7 @@ pub fn star(p: &Painter, c: Pos2, col: Color32, filled: bool) {
             fill(p, vec![c, pts[i], pts[(i + 1) % 10]], col);
         }
     } else {
-        p.add(Shape::closed_line(pts, Stroke::new(0.8, col)));
+        p.add(Shape::closed_line(pts, Stroke::new(0.8_f32, col)));
     }
 }
 
@@ -166,14 +166,14 @@ pub fn bubble(p: &Painter, o: Pos2, col: Color32) {
 /// 2 = Dual Player, 3 = Simple Player, 4 = Full Browser), centred on `c`: 1.5 pt frames.
 pub fn layout_mark(p: &Painter, c: Pos2, kind: u8, col: Color32) {
     let frame = |r: Rect| {
-        p.rect_stroke(r, 0.0, Stroke::new(1.5, col), egui::StrokeKind::Inside);
+        p.rect_stroke(r, 0.0, Stroke::new(1.5_f32, col), egui::StrokeKind::Inside);
     };
     match kind {
         1 => {
             // Two decks one above the other, each with its block.
             for dy in [-4.25f32, 4.25] {
                 let r = Rect::from_center_size(c + vec2(0.0, dy), vec2(18.0, 7.0));
-                p.rect_stroke(r, 0.0, Stroke::new(1.0, col), egui::StrokeKind::Inside);
+                p.rect_stroke(r, 0.0, Stroke::new(1.0_f32, col), egui::StrokeKind::Inside);
                 p.rect_filled(Rect::from_min_size(r.min + vec2(2.5, 2.5), vec2(2.0, 2.0)), 0.0, col);
             }
         }
@@ -247,7 +247,7 @@ pub fn dual_control(p: &Painter, c: Pos2, on: bool) {
     let g = |x: f32, y: f32| c + vec2(x - 11.5, y - 10.5) * 1.13;
     let (a, b, col) = if on { (g(2.75, 3.75), g(7.75, 8.75), Color32::from_rgb(0x14, 0x73, 0xEB)) } else { (g(0.75, 0.75), g(9.75, 11.75), crate::theme::WHITE.c()) };
     for o in [a, b] {
-        p.rect_stroke(Rect::from_min_size(o, vec2(12.5, 8.5) * 1.13).expand(0.75), 0.0, Stroke::new(1.5, col), egui::StrokeKind::Inside);
+        p.rect_stroke(Rect::from_min_size(o, vec2(12.5, 8.5) * 1.13).expand(0.75), 0.0, Stroke::new(1.5_f32, col), egui::StrokeKind::Inside);
     }
 }
 
@@ -262,9 +262,9 @@ pub fn gain_knob(p: &Painter, c: Pos2, deg: f32, lit: bool) {
     if lit && deg.abs() > 1.0 {
         let n = (deg.abs() / 4.0).ceil().max(2.0) as usize;
         let pts: Vec<Pos2> = (0..=n).map(|i| at(deg * i as f32 / n as f32, 8.75)).collect();
-        p.add(Shape::line(pts, Stroke::new(2.5, Color32::from_rgb(0x14, 0x73, 0xEB))));
+        p.add(Shape::line(pts, Stroke::new(2.5_f32, Color32::from_rgb(0x14, 0x73, 0xEB))));
     }
-    p.line_segment([at(deg, 4.5), at(deg, 10.0)], Stroke::new(2.0, if lit { Color32::WHITE } else { Color32::from_rgb(0xC8, 0xC8, 0xC8) }));
+    p.line_segment([at(deg, 4.5), at(deg, 10.0)], Stroke::new(2.0_f32, if lit { Color32::WHITE } else { Color32::from_rgb(0xC8, 0xC8, 0xC8) }));
 }
 
 /// PHRASE EDIT's scissors-free CUT uses text; its list arrow is the pull-down chevron.

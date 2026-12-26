@@ -786,7 +786,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         let body = Rect::from_min_max(origin, (outer.max - vec2(0.0, 16.0)).max(origin));
         p.rect_filled(body, 0.0, gy(0x000000));
         for offset in [4.0, 8.0, 12.0] {
-            p.line_segment([outer.max - vec2(2.0, offset), outer.max - vec2(offset, 2.0)], Stroke::new(1.0, gy(0x888888)));
+            p.line_segment([outer.max - vec2(2.0, offset), outer.max - vec2(offset, 2.0)], Stroke::new(1.0_f32, gy(0x888888)));
         }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("midi_body"));
         child.set_clip_rect(body);

@@ -66,7 +66,7 @@ pub fn paint_button(p: &eframe::egui::Painter, left: eframe::egui::Rect, right: 
     p.rect_filled(left, lr, BTN);
     p.rect_filled(right, CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, BTN);
     if on {
-        p.rect_stroke(left, lr, Stroke::new(1.0, BLUE), StrokeKind::Inside);
+        p.rect_stroke(left, lr, Stroke::new(1.0_f32, BLUE), StrokeKind::Inside);
     }
 }
 

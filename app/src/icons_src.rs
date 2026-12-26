@@ -248,8 +248,8 @@ pub fn playlist_search(p: &Painter, r: Rect, c: Color32, bg: Color32) {
         p.rect_filled(Rect::from_min_max(q(6.0, y), q(14.0, y + 1.5)), 0.0, bg);
     }
     p.circle_filled(q(12.44, 13.44), 5.5, bg);
-    p.circle_stroke(q(12.44, 13.44), 3.9, Stroke::new(1.1, c));
-    p.line_segment([q(15.4, 16.4), q(17.6, 18.6)], Stroke::new(1.2, c));
+    p.circle_stroke(q(12.44, 13.44), 3.9, Stroke::new(1.1_f32, c));
+    p.line_segment([q(15.4, 16.4), q(17.6, 18.6)], Stroke::new(1.2_f32, c));
 }
 
 /// Sub-browser tile glyph as the references show it: a narrow pane beside a wide one.
@@ -289,7 +289,7 @@ pub fn tree_note(p: &Painter, c: Pos2, col: Color32) {
     let g = G::at(c, 11.5, 13.0);
     p.add(Shape::ellipse_filled(g.p(3.0, 10.3), vec2(3.0, 2.6), col));
     g.fill(p, 5.0, 0.0, 6.1, 10.3, col);
-    p.add(Shape::line(vec![g.p(5.6, 0.4), g.p(8.2, 2.6), g.p(10.6, 5.2), g.p(8.4, 8.4)], Stroke::new(1.15, col)));
+    p.add(Shape::line(vec![g.p(5.6, 0.4), g.p(8.2, 2.6), g.p(10.6, 5.2), g.p(8.4, 8.4)], Stroke::new(1.15_f32, col)));
 }
 
 /// Folder (12 x 10).
@@ -324,7 +324,7 @@ pub fn tree_smart(p: &Painter, c: Pos2, col: Color32, bg: Color32) {
     for k in 0..4 {
         let a = k as f32 * std::f32::consts::FRAC_PI_4;
         let d = vec2(a.sin(), -a.cos()) * 5.5;
-        p.line_segment([gc - d, gc + d], Stroke::new(1.25, col));
+        p.line_segment([gc - d, gc + d], Stroke::new(1.25_f32, col));
     }
     p.circle_filled(gc, 3.7, col);
     p.circle_filled(gc, 2.05, bg);
@@ -380,14 +380,14 @@ pub fn star(p: &Painter, c: Pos2, filled: bool, col: Color32) {
         }
     } else {
         let pts: Vec<Pos2> = (0..10).map(|i| pt(i, if i % 2 == 0 { 5.7 } else { 2.2 })).collect();
-        p.add(Shape::closed_line(pts, Stroke::new(0.75, col)));
+        p.add(Shape::closed_line(pts, Stroke::new(0.75_f32, col)));
     }
 }
 
 /// Sort arrow of a column header (skins: sortUp / sortDown), in a 12 pt box centred on `c`.
 pub fn sort_arrow(p: &Painter, c: Pos2, up: bool, col: Color32) {
     let s = if up { 1.0 } else { -1.0 };
-    let st = Stroke::new(1.2, col);
+    let st = Stroke::new(1.2_f32, col);
     p.line_segment([c + vec2(0.0, -5.0 * s), c + vec2(0.0, 5.4 * s)], st);
     p.add(Shape::line(vec![c + vec2(-3.6, -1.2 * s), c + vec2(0.0, -4.8 * s), c + vec2(3.6, -1.2 * s)], st));
 }
@@ -407,7 +407,7 @@ pub fn tile(p: &Painter, r: Rect, on: bool, hovered: bool, enabled: bool, panel:
     let blue = crate::theme::BLUE;
     if on {
         p.rect_filled(r, 1.5, blue);
-        p.rect_stroke(r, 1.5, Stroke::new(1.0, Color32::WHITE), egui::StrokeKind::Inside);
+        p.rect_stroke(r, 1.5, Stroke::new(1.0_f32, Color32::WHITE), egui::StrokeKind::Inside);
         blue.c()
     } else {
         let edge = if !enabled {
@@ -417,7 +417,7 @@ pub fn tile(p: &Painter, r: Rect, on: bool, hovered: bool, enabled: bool, panel:
         } else {
             Color32::from_rgb(0x64, 0x64, 0x64)
         };
-        p.rect_stroke(r, 1.5, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        p.rect_stroke(r, 1.5, Stroke::new(1.0_f32, edge), egui::StrokeKind::Inside);
         panel
     }
 }
@@ -495,7 +495,7 @@ pub fn sub_note(p: &Painter, r: Rect, col: Color32) {
 /// Skin subBrows_related_sort_off_btn (12 x 13): an outlined sheet with three rows.
 pub fn sub_sort(p: &Painter, c: Pos2, col: Color32) {
     let r = Rect::from_center_size(c, vec2(12.0, 13.0));
-    p.rect_stroke(r, 2.0, Stroke::new(1.0, col), egui::StrokeKind::Inside);
+    p.rect_stroke(r, 2.0, Stroke::new(1.0_f32, col), egui::StrokeKind::Inside);
     for y in [4.0, 6.0, 8.0] {
         p.rect_filled(Rect::from_min_max(r.min + vec2(3.0, y), r.min + vec2(9.0, y + 1.0)), 0.0, col);
     }
@@ -505,8 +505,8 @@ pub fn sub_sort(p: &Painter, c: Pos2, col: Color32) {
 pub fn refresh(p: &Painter, c: Pos2, col: Color32) {
     let arc = |from: f32, to: f32| -> Vec<Pos2> { (0..=14).map(|i| { let a = from + (to - from) * i as f32 / 14.0; c + vec2(4.9 * a.cos(), 4.9 * a.sin()) }).collect() };
     use std::f32::consts::PI;
-    p.add(Shape::line(arc(-0.25 * PI, 0.55 * PI), Stroke::new(1.7, col)));
-    p.add(Shape::line(arc(0.75 * PI, 1.55 * PI), Stroke::new(1.7, col)));
+    p.add(Shape::line(arc(-0.25 * PI, 0.55 * PI), Stroke::new(1.7_f32, col)));
+    p.add(Shape::line(arc(0.75 * PI, 1.55 * PI), Stroke::new(1.7_f32, col)));
     // Arrow heads: lower one points left at the bottom, upper one points right at the top.
     p.add(Shape::convex_polygon(vec![c + vec2(2.3, 2.0), c + vec2(2.3, 8.0), c + vec2(-2.2, 5.0)], col, Stroke::NONE));
     p.add(Shape::convex_polygon(vec![c + vec2(-2.3, -2.0), c + vec2(-2.3, -8.0), c + vec2(2.2, -5.0)], col, Stroke::NONE));

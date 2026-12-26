@@ -792,6 +792,9 @@ pub struct PlayState {
     pub(crate) held_slip_loop: Option<crate::midi::rx3_controls::HeldSlipLoop>,
     /// Beat times of the loaded track (seconds), for BEAT SYNC.
     pub grid: Option<Arc<Vec<f64>>>,
+    /// Each beat's BPM, in step with `grid`, for loop, jump and sync controls applied on the
+    /// controller worker (#117). The audio callback never reads it.
+    pub grid_bpm: Option<Arc<Vec<f64>>>,
     /// BEAT SYNC: this deck follows the other deck's beat phase while both play.
     pub sync_follow: bool,
     /// Speed correction the audio callback applies to hold the beat phase (BEAT SYNC).
@@ -883,6 +886,7 @@ impl Default for PlayState {
             slip_pos: None,
             held_slip_loop: None,
             grid: None,
+            grid_bpm: None,
             sync_follow: false,
             sync_bend: 0.0,
             dk: Default::default(),
@@ -1376,7 +1380,7 @@ pub(crate) struct OutputPath {
     /// "CoreAudio", "ALSA"…
     pub(crate) host: String,
     /// Why exclusive mode was asked for but the output opened in shared mode. The Audio page
-    /// shows it on Windows.
+    /// shows it on Windows, and under the exclusive-mode switch on Linux.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) exclusive_fallback: Option<String>,
     /// Why low-latency shared mode was asked for but the output opened in standard shared mode
@@ -6391,8 +6395,7 @@ mod deck_activity_tests {
         let cell = FeedbackCell::EMPTY;
         let now = activity_clock_us();
         let recent = std::time::Duration::from_secs(1);
-        let mut deck = PlayState::default();
-        deck.tempo = 1.0;
+        let mut deck = PlayState { tempo: 1.0, ..PlayState::default() };
         cell.publish(&deck, now);
         let first = cell.version.load(Relaxed);
         deck.tempo = 1.25;

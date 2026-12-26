@@ -216,7 +216,7 @@ pub fn vinyl(p: &Painter, r: Rect) {
     let rad = r.height().min(r.width()) * 0.42;
     p.circle_filled(m, rad, crate::theme::gy(0x1C1C1C));
     for k in [0.85, 0.7, 0.55] {
-        p.circle_stroke(m, rad * k, Stroke::new(1.0, crate::theme::gy(0x282828)));
+        p.circle_stroke(m, rad * k, Stroke::new(1.0_f32, crate::theme::gy(0x282828)));
     }
     p.circle_filled(m, rad * 0.18, crate::theme::gy(0x0C0C0C));
 }

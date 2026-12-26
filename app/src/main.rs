@@ -1,5 +1,8 @@
 //! Recordbox: local DJ library, track analysis, set preparation and Pioneer-compatible USB export.
 
+// Keep inferred UI widths compatible with the upcoming Rust fallback change.
+#![deny(float_literal_f32_fallback)]
+
 use eframe::egui;
 mod analysis;
 mod app;
@@ -34,6 +37,7 @@ mod disk_space;
 mod cue_tools;
 mod dvs_check;
 mod deck;
+mod deck_actions;
 mod demo;
 mod dupes;
 mod device_ext;

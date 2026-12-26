@@ -5239,6 +5239,7 @@ impl App {
             && (g != deck.grid || beats.len() != deck.beats.len());
         deck.beats = beats;
         deck.x.timing_grid = (!deck.beats.is_empty()).then(|| Arc::new(deck.beats.iter().map(|b| b.time).collect()));
+        deck.x.timing_bpm = (!deck.beats.is_empty()).then(|| Arc::new(deck.beats.iter().map(|b| b.bpm).collect()));
         deck.bpm_text = format!("{bpm:.2}");
         deck.grid = g;
         refresh_phrases
@@ -5275,6 +5276,7 @@ impl App {
     pub fn update_metronome(&mut self) {
         let grid = self.deck.x.timing_grid.as_ref();
         let next_grid = grid.filter(|times| times.len() >= 2).cloned();
+        let next_bpm = next_grid.as_ref().and(self.deck.x.timing_bpm.clone());
         let next_metronome = if self.deck.metronome { grid.cloned() } else { None };
         let volume = crate::audio::metronome_level(self.prefs.metronome_vol);
         let previous = {
@@ -5283,6 +5285,7 @@ impl App {
             (
                 std::mem::replace(&mut s.grid, next_grid),
                 std::mem::replace(&mut s.metronome, next_metronome),
+                std::mem::replace(&mut s.grid_bpm, next_bpm),
             )
         };
         drop(previous);
@@ -5747,54 +5750,27 @@ impl App {
     }
 
     pub fn beat_jump(&mut self, beats: f64) {
-        let p = self.pos();
-        let t = grid_jump(&self.deck.beats, p, beats).unwrap_or(p + beats * self.beat_len());
-        let t = t.clamp(0.0, self.deck.duration.max(0.0));
-        self.seek(t);
-        if !self.playing() {
-            self.deck.cue_point = self.pos();
+        // Shared with the controller worker (#117).
+        if let Some(cue) = self.deck_action(|v, s, _| crate::deck_actions::beat_jump(v, s, beats)) {
+            self.deck.cue_point = cue;
         }
     }
 
     pub fn auto_loop(&mut self, beats: f64) {
-        if self.deck.audio.is_none() || self.perf_auto_loop(beats) {
-            return;
-        }
-        let sr = self.deck.audio.as_ref().map(|a| a.sr).unwrap_or(44100);
         // With Q the loop starts on the nearest beat (rekordbox prepares an auto beat loop
         // with its SNAP rule; a loop ahead of the playhead begins when the playhead gets
         // there). Loops shorter than a beat start on the beat behind, so they sound at once.
-        let start = if self.prefs.quantize && !self.deck.beats.is_empty() {
-            let p = self.pos();
-            let i = self.deck.beats.partition_point(|b| b.time <= p + 0.001);
-            let behind = if i > 0 { self.deck.beats[i - 1].time } else { p };
-            if self.performance() && beats >= 1.0 && self.playing() { crate::deck::quantize_point(&self.deck.beats, p, crate::deck::QType::Snap, 1.0, false) } else { behind }
-        } else {
-            self.pos()
-        };
-        let start = crate::deck::on_frame(start, sr);
-        // The end is found on the grid (so a tempo change inside the loop is followed) and
-        // both ends are whole frames; never shorter than rekordbox's minimum loop.
-        let end = crate::deck::grid_pos(&self.deck.beats, start).and_then(|p| crate::deck::grid_time(&self.deck.beats, p + beats)).unwrap_or(start + beats * self.beat_len());
-        let end = crate::deck::on_frame(end.max(start + crate::deck::MIN_LOOP_SECS), sr);
-        self.player.state.lock().loop_range = Some((start, end));
-        self.deck.last_loop = Some((start, end));
+        // The end is found on the grid and both ends are whole frames (`deck_actions`).
+        self.deck_action(|v, s, mem| crate::deck_actions::auto_loop(v, s, mem, beats));
     }
     pub fn loop_active(&self) -> Option<(f64, f64)> {
         self.player.state.lock().loop_range
     }
     pub fn loop_exit(&mut self) {
-        let mut s = self.player.state.lock();
-        s.loop_range = None;
-        if s.dk.arm_loop.take().is_some() {
-            s.dk.warp = None;
-        }
+        crate::deck_actions::loop_exit(&mut self.player.state.lock());
     }
     pub fn reloop(&mut self) {
-        if let Some((a, b)) = self.deck.last_loop {
-            self.player.state.lock().loop_range = Some((a, b));
-            self.seek(a);
-        }
+        self.deck_action(|v, s, mem| crate::deck_actions::reloop(v, s, mem));
     }
     pub fn loop_in(&mut self) {
         if self.perf_loop_in() {
@@ -6952,23 +6928,36 @@ pub fn loop_end_on_grid(beats: &[Beat], start: f64, n: f64) -> Option<f64> {
     Some(from + (next - from) * (n - whole)).filter(|e| *e > start)
 }
 
+// The interface and the controller worker jump on the timing grid (`grid_jump_times`); the
+// beat-list form remains for its tests and older callers.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn grid_jump(beats: &[Beat], p: f64, n: f64) -> Option<f64> {
+    grid_jump_by(beats, p, n, |b| b.time)
+}
+
+/// `grid_jump` on a timing grid (beat times only), shared with the controller worker (#117).
+pub(crate) fn grid_jump_times(beats: &[f64], p: f64, n: f64) -> Option<f64> {
+    grid_jump_by(beats, p, n, |b| *b)
+}
+
+fn grid_jump_by<T>(beats: &[T], p: f64, n: f64, time: impl Fn(&T) -> f64) -> Option<f64> {
     if beats.len() < 2 || n.fract() != 0.0 {
         return None;
     }
     let len = beats.len() as i64;
-    let i = (beats.partition_point(|b| b.time <= p) as i64 - 1).clamp(0, len - 2);
-    let (a, b) = (beats[i as usize].time, beats[i as usize + 1].time);
+    let t = |k: usize| time(&beats[k]);
+    let i = (beats.partition_point(|b| time(b) <= p) as i64 - 1).clamp(0, len - 2);
+    let (a, b) = (t(i as usize), t(i as usize + 1));
     let frac = (p - a) / (b - a).max(1e-9);
     let k = i + n as i64;
     let at = |k: i64| -> f64 {
         if k < 0 {
-            beats[0].time + k as f64 * (beats[1].time - beats[0].time)
+            t(0) + k as f64 * (t(1) - t(0))
         } else if k >= len - 1 {
-            let d = beats[(len - 1) as usize].time - beats[(len - 2) as usize].time;
-            beats[(len - 1) as usize].time + (k - (len - 1)) as f64 * d
+            let d = t((len - 1) as usize) - t((len - 2) as usize);
+            t((len - 1) as usize) + (k - (len - 1)) as f64 * d
         } else {
-            beats[k as usize].time
+            t(k as usize)
         }
     };
     Some(at(k) + frac * (at(k + 1) - at(k)))

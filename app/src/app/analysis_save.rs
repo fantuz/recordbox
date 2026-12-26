@@ -711,6 +711,90 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn cancelled_replacement_preserves_the_wave_until_retry_and_restore() -> anyhow::Result<()> {
+        fn check_payload(db: &Db) -> anyhow::Result<()> {
+            let counts: (i64, i64) = db.conn.query_row(
+                "SELECT (SELECT count(*) FROM wave_owners), (SELECT count(*) FROM wave_payloads)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(counts, (1, 1));
+            assert!(!db.conn.prepare("PRAGMA foreign_key_check")?.exists([])?);
+            Ok(())
+        }
+
+        isolated(
+            concat!(
+                module_path!(),
+                "::cancelled_replacement_preserves_the_wave_until_retry_and_restore"
+            ),
+            |dir| {
+                let (mut app, id, grid) = fixture(dir)?;
+                let library = dir.join("library.db");
+                let old = Waveform {
+                    frames: vec![[19; 8]; 800],
+                };
+                let preview = vec![19; 400 * 8];
+                app.db.save_wave(id, &old, &preview)?;
+                app.previews.insert(id, preview.clone());
+
+                // Pause after the worker has deleted the old owner and written its replacement.
+                let generation = std::sync::Arc::<std::sync::atomic::AtomicUsize>::default();
+                let path = app.track(id).unwrap().path.clone();
+                let identity = crate::analysis::audio_identity(&path);
+                let (reached, ready) = crossbeam_channel::bounded(1);
+                let (resume, release) = crossbeam_channel::bounded(1);
+                let pending = app.pending_analysis_save.as_mut().unwrap();
+                let prepared = pending.result.take().unwrap().unwrap();
+                pending.result = Some(Ok(prepared.with_source(
+                    path,
+                    identity,
+                    generation.clone(),
+                    0,
+                )));
+                pending.gate = Some(super::super::analysis_writer::Gate { reached, release });
+                app.poll_analysis(None);
+                ready.recv_timeout(Duration::from_secs(10))?;
+                assert_eq!(app.db.wave(id).unwrap().frames, old.frames);
+                generation.fetch_add(1, std::sync::atomic::Ordering::Release);
+                resume.send(())?;
+                attempt(&mut app);
+                assert_eq!(app.analysis_total, 0);
+                assert_eq!(app.previews[&id], preview);
+
+                let reopened = Db::open_import_worker(&library)?;
+                check_payload(&reopened)?;
+                assert_eq!(reopened.wave(id).unwrap().frames, old.frames);
+                assert_eq!(reopened.previews()?[&id], preview);
+                assert_eq!(reopened.grid(id), Some(grid.clone()));
+                drop(reopened);
+
+                queue_fixture(&mut app, id, &grid);
+                attempt(&mut app);
+                assert_eq!(app.analysis_total, 0);
+                let measured = measured_analysis();
+                let expected: Vec<_> = measured.wave.columns(400).into_iter().flatten().collect();
+                assert_eq!(app.db.wave(id).unwrap().frames, measured.wave.frames);
+                assert_eq!(app.previews[&id], expected);
+                assert_eq!(app.db.grid(id), measured.grid);
+                check_payload(&app.db)?;
+                app.db.trash_track(id)?;
+                let trash = app.db.trash_list()?[0].0;
+                assert!(app.db.previews()?.is_empty());
+                drop(app);
+
+                let db = Db::open(&library)?;
+                check_payload(&db)?;
+                let restored = db.restore_trash(trash)?.expect("restored track");
+                assert_eq!(db.wave(restored).unwrap().frames, measured.wave.frames);
+                assert_eq!(db.previews()?[&restored], expected);
+                assert_eq!(db.grid(restored), measured.grid);
+                check_payload(&db)
+            },
+        )
+    }
+
+    #[test]
     fn changing_the_audio_before_admission_keeps_the_previous_grid() -> anyhow::Result<()> {
         isolated(concat!(module_path!(), "::changing_the_audio_before_admission_keeps_the_previous_grid"), |dir| {
             let (mut app, id, grid) = fixture(dir)?;
