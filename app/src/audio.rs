@@ -8,6 +8,8 @@ pub(crate) use control_lock::lock_for_control;
 pub(crate) mod exclusive;
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod linux_reserve;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) mod linux_reopen;
 mod flac_tail;
 pub(crate) mod live_fx_controls;
 pub(crate) mod mixer_route;
@@ -918,6 +920,9 @@ pub struct Player {
     /// `stream`, so a dropped player closes the card before it gives the reservation up.
     #[cfg(target_os = "linux")]
     card_hold: Option<linux_reserve::Hold>,
+    /// The ALSA PCM the open stream uses, to tell whether its replacement can open beside it.
+    #[cfg(target_os = "linux")]
+    output_label: Option<String>,
     /// Finds the exclusive twin of an output when exclusive mode is selected (#61).
     #[cfg(any(windows, test))]
     exclusive_twin: Option<ExclusiveTwin>,
@@ -1548,6 +1553,8 @@ impl Player {
         let mut player = Player { state, decks, lost, invalidated, stream: None, output_enabled, buffer_load: Default::default(), output_diagnostics: Default::default(), requested_buffer_frames: None, output_path: OutputPath::default(),
             #[cfg(target_os = "linux")]
             card_hold: None,
+            #[cfg(target_os = "linux")]
+            output_label: None,
             #[cfg(any(windows, test))]
             exclusive_twin: platform_exclusive_twin(),
             #[cfg(any(windows, test))]
@@ -1628,6 +1635,14 @@ impl Player {
         let card_exclusive = claim.closes_current();
         #[cfg(not(target_os = "linux"))]
         let card_exclusive = false;
+        // ALSA opens a direct card PCM once: its replacement can open only after the current
+        // stream let go, so a new buffer size or rate on `hw:` would fail as busy (#296).
+        #[cfg(target_os = "linux")]
+        let new_label = device_label(&device);
+        #[cfg(target_os = "linux")]
+        let single_open = || linux_reopen::must_close_current(self.output_label.as_deref(), new_label.as_deref());
+        #[cfg(not(target_os = "linux"))]
+        let single_open = || false;
         // An exclusive stream (WASAPI exclusive, or any ASIO driver) holds the endpoint until it
         // is dropped. Opening the replacement first would fail for both kinds while the old
         // stream kept playing, so release it first whenever the old or the new one is exclusive.
@@ -1637,7 +1652,7 @@ impl Player {
         let new_host = cpal::traits::DeviceTrait::id(&device).map(|id| id.host().name()).unwrap_or_default();
         let held = |host: &str| host == EXCLUSIVE_HOST || host == LOW_LATENCY_HOST || asio(host);
         let retired = self.stream.is_some()
-            && (held(&self.output_path.host) || twin.is_some() || shared_twin.is_some() || asio(new_host) || card_exclusive);
+            && (held(&self.output_path.host) || twin.is_some() || shared_twin.is_some() || asio(new_host) || card_exclusive || single_open());
         if retired {
             self.retire_lost_output();
         }
@@ -1672,6 +1687,7 @@ impl Player {
         self.output_path = path;
         #[cfg(target_os = "linux")]
         {
+            self.output_label = new_label;
             if let Some(line) = claim.log_line() {
                 crate::applog::try_info(line);
             }
