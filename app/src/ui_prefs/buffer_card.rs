@@ -31,6 +31,8 @@ struct Run {
     settings: AudioSettings,
     /// The end was announced and the stream options handed back.
     settled: bool,
+    /// When the frame loop last ran the check.
+    last_poll: Option<Instant>,
 }
 
 impl BufferCheckState {
@@ -38,6 +40,16 @@ impl BufferCheckState {
     fn running(&self) -> bool {
         self.run.as_ref().is_some_and(|run| !run.check.over())
     }
+}
+
+/// The longest pause between frames the check rides out. Frames run at least every 250 ms
+/// while it steps (it asks for them), so a longer pause means the window stopped drawing.
+const FRAME_GAP_LIMIT: Duration = Duration::from_secs(2);
+
+/// The check advances only from the frame loop: a minimised window, or one that stopped
+/// drawing for longer than [`FRAME_GAP_LIMIT`], would leave the output at a trial size.
+fn frames_stalled(minimized: Option<bool>, since_last_poll: Option<Duration>) -> bool {
+    minimized == Some(true) || since_last_poll.is_some_and(|gap| gap > FRAME_GAP_LIMIT)
 }
 
 /// A reopen now would cut into a recording, or into the standby that starts one.
@@ -51,7 +63,21 @@ pub(crate) fn poll(app: &mut App) {
         return;
     };
     if !run.settled {
-        step(app, &mut run, Instant::now());
+        let now = Instant::now();
+        let minimized = app.ctx.input(|i| i.viewport().minimized);
+        let gap = run
+            .last_poll
+            .map(|last| now.saturating_duration_since(last));
+        if !run.check.over() && frames_stalled(minimized, gap) {
+            // Without frames the check cannot advance or put the size back: stop now and
+            // reopen at the starting size while this frame runs.
+            run.check.window_hidden();
+            crate::applog::try_info(
+                "Buffer check cancelled: the window was minimised or stopped drawing".to_owned(),
+            );
+        }
+        run.last_poll = Some(now);
+        step(app, &mut run, now);
     }
     app.dialogs.ext.buffer_check.run = Some(run);
 }
@@ -101,6 +127,9 @@ fn step(app: &mut App, run: &mut Run, now: Instant) {
             (Some(Stopped::OutputChanged), _) => {
                 app.toast("Buffer check stopped: the audio output changed.")
             }
+            (Some(Stopped::WindowHidden), _) => app.toast(
+                "Buffer check cancelled: it needs the window open. The buffer size went back to what it was.",
+            ),
             _ => {}
         }
     } else {
@@ -164,6 +193,8 @@ fn ms(frames: u32, rate: u32) -> String {
 fn verdict(step: &Step) -> &'static str {
     if step.refused {
         "refused"
+    } else if step.undelivered() {
+        "not delivered"
     } else if step.xruns > 0 {
         "driver XRUNs"
     } else if step.over_budget > 0 {
@@ -175,11 +206,29 @@ fn verdict(step: &Step) -> &'static str {
     }
 }
 
+/// The Result column: the verdict, with the callback size of a size that did not take effect.
+fn result_text(step: &Step) -> String {
+    match step.delivered.filter(|_| step.undelivered()) {
+        Some(delivered) => format!("not delivered: {delivered}-frame callbacks"),
+        None => verdict(step).to_owned(),
+    }
+}
+
+/// Why the check stopped at a size the output did not deliver, for the result.
+fn undelivered_note(step: &Step) -> Option<String> {
+    let delivered = step.delivered.filter(|_| step.undelivered())?;
+    Some(format!(
+        "{} frames did not take effect: the output kept {delivered}-frame callbacks, because the sound server or \
+         driver sets its own period, so smaller sizes were not tried.",
+        step.frames
+    ))
+}
+
 fn step_log(step: &Step) -> String {
     format!(
         "{} frames · {} · driver XRUNs {} · over-budget callbacks {} · peak load {:.0}% · {} s",
         step.frames,
-        verdict(step),
+        result_text(step),
         step.xruns,
         step.over_budget,
         step.peak_load_pct,
@@ -346,6 +395,7 @@ fn ask(app: &mut App, ui: &mut Ui, available: Result<Start, &'static str>) {
             device: app.prefs.audio_device.clone(),
             settings: AudioSettings::of(&app.prefs),
             settled: false,
+            last_poll: None,
         });
         app.ctx.request_repaint();
     }
@@ -383,11 +433,17 @@ fn progress(app: &mut App, ui: &mut Ui) {
         match (check.stopped(), check.recommendation()) {
             (Some(Stopped::Cancelled), _) => "Check cancelled; the buffer size has not changed.".to_owned(),
             (Some(Stopped::OutputChanged), _) => "Check stopped because the audio output changed.".to_owned(),
-            (None, Some(advice)) => match advice.smallest_clean {
-                Some(smallest) if advice.frames == smallest => format!("Smallest clean size: {smallest} frames, also the largest this output accepts. Recommended: {smallest} frames ({}).", ms(smallest, rate)),
-                Some(smallest) => format!("Smallest clean size: {smallest} frames. Recommended, with one step of margin: {} frames ({}).", advice.frames, ms(advice.frames, rate)),
-                None => format!("Even the first size was not clean, so {} stays; a larger size may help.", frames_label(advice.frames)),
-            },
+            (Some(Stopped::WindowHidden), _) => "Check cancelled because the window was minimised or stopped drawing; it needs the window open. The buffer size has not changed.".to_owned(),
+            (None, Some(advice)) => {
+                let why = check.steps().last().and_then(undelivered_note).map_or_else(String::new, |note| format!("{note} "));
+                let result = match advice.smallest_clean {
+                    Some(smallest) if advice.frames == smallest => format!("Smallest clean size: {smallest} frames, also the largest this output accepts. Recommended: {smallest} frames ({}).", ms(smallest, rate)),
+                    Some(smallest) => format!("Smallest clean size: {smallest} frames. Recommended, with one step of margin: {} frames ({}).", advice.frames, ms(advice.frames, rate)),
+                    None if !why.is_empty() => format!("Recordbox cannot change the period of this output, so {} stays.", frames_label(advice.frames)),
+                    None => format!("Even the first size was not clean, so {} stays; a larger size may help.", frames_label(advice.frames)),
+                };
+                format!("{why}{result}")
+            }
             _ => String::new(),
         }
     };
@@ -461,9 +517,28 @@ fn results(ui: &mut Ui, steps: &[Step]) {
                         )
                         .color(TEXT),
                     );
-                    ui.label(kit::text(verdict(step), 11.0).color(color));
+                    ui.label(kit::text(result_text(step), 11.0).color(color));
                     ui.end_row();
                 }
             });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_minimised_or_stalled_window_stops_the_check() {
+        let ms = Duration::from_millis;
+        assert!(!frames_stalled(None, None), "the first frame of a run");
+        assert!(!frames_stalled(Some(false), Some(ms(250))));
+        assert!(!frames_stalled(None, Some(FRAME_GAP_LIMIT)));
+        assert!(frames_stalled(Some(true), Some(ms(16))), "minimised");
+        assert!(frames_stalled(Some(true), None));
+        assert!(
+            frames_stalled(Some(false), Some(FRAME_GAP_LIMIT + ms(1))),
+            "frames stopped while it ran"
+        );
+    }
 }

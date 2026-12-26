@@ -1909,7 +1909,8 @@ impl Player {
     pub(crate) fn buffer_check_reading(&self) -> Option<buffer_check::Reading> {
         let counters = self.output_counters()?;
         let peak = self.buffer_load.window_peak.swap(0, std::sync::atomic::Ordering::Relaxed);
-        Some(buffer_check::Reading { open_frames: self.requested_buffer_frames, counters, peak_load_pct: f32::from_bits(peak) })
+        let delivered = self.buffer_load.latest().map(|(frames, _)| frames);
+        Some(buffer_check::Reading { open_frames: self.requested_buffer_frames, counters, peak_load_pct: f32::from_bits(peak), delivered })
     }
 
     pub fn buffer_load_history(&self) -> (f32, u64) {

@@ -62,6 +62,8 @@ pub(crate) struct Reading {
     pub(crate) counters: Counters,
     /// The busiest callback since the previous reading, in percent of its period.
     pub(crate) peak_load_pct: f32,
+    /// The size of the latest callback the output delivered (None: none yet).
+    pub(crate) delivered: Option<u32>,
 }
 
 /// The output when the check starts.
@@ -97,11 +99,24 @@ pub(crate) struct Step {
     pub(crate) measured: Duration,
     /// The output did not open at this size.
     pub(crate) refused: bool,
+    /// The largest callback the output delivered while the step was measured.
+    pub(crate) delivered: Option<u32>,
 }
 
 impl Step {
+    /// The output ran with larger callbacks than the step's size: the sound server or driver
+    /// keeps its own period, so the size did not take effect. A step with driver XRUNs counts
+    /// as those, since ALSA can hand over a larger block while it recovers from one.
+    pub(crate) fn undelivered(&self) -> bool {
+        self.xruns == 0
+            && self
+                .delivered
+                .is_some_and(|delivered| delivered > self.frames)
+    }
+
     pub(crate) fn clean(&self) -> bool {
         !self.refused
+            && !self.undelivered()
             && self.xruns == 0
             && self.over_budget == 0
             && self.peak_load_pct < LOAD_LIMIT_PCT
@@ -115,6 +130,8 @@ pub(crate) enum Stopped {
     Cancelled,
     /// The output changed under the check: another setting, another device, a lost output.
     OutputChanged,
+    /// The window was minimised or stopped drawing frames, which the check needs to advance.
+    WindowHidden,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +180,8 @@ pub(crate) struct BufferCheck {
     index: usize,
     phase: Phase,
     peak: f32,
+    /// The largest callback delivered while the current step was measured.
+    delivered: Option<u32>,
     steps: Vec<Step>,
     /// The check has reopened the output, so it has to be put back at the end.
     reopened: bool,
@@ -209,6 +228,7 @@ impl BufferCheck {
             index: 0,
             phase,
             peak: 0.0,
+            delivered: None,
             steps: Vec::new(),
             reopened: false,
             restore_pending: false,
@@ -274,8 +294,9 @@ impl BufferCheck {
             Phase::Settling { since } => match reading {
                 Some(reading) if reading.open_frames == Some(frames) => {
                     if now.saturating_duration_since(since) >= SETTLE_TIME {
-                        // The peak and counters from settling stay out of the step.
+                        // The peak, counters and callbacks from settling stay out of the step.
                         self.peak = 0.0;
+                        self.delivered = None;
                         self.phase = Phase::Measuring {
                             since: now,
                             baseline: reading.counters,
@@ -292,6 +313,9 @@ impl BufferCheck {
                         && reading.counters.over_budget >= baseline.over_budget =>
                 {
                     self.peak = self.peak.max(reading.peak_load_pct);
+                    // Larger callbacks than the step's size mean the sound server or driver
+                    // kept its own period: the size did not take effect, so it is no result.
+                    self.delivered = self.delivered.max(reading.delivered);
                     let step = Step {
                         frames,
                         xruns: reading.counters.xruns - baseline.xruns,
@@ -299,6 +323,7 @@ impl BufferCheck {
                         peak_load_pct: self.peak,
                         measured: now.saturating_duration_since(since).min(STEP_TIME),
                         refused: false,
+                        delivered: self.delivered,
                     };
                     if !step.clean() {
                         // The first sign of trouble decides; no need to wait out the minute.
@@ -345,6 +370,7 @@ impl BufferCheck {
             peak_load_pct: 0.0,
             measured: Duration::ZERO,
             refused: true,
+            delivered: None,
         });
         self.finish();
     }
@@ -358,6 +384,14 @@ impl BufferCheck {
     pub(crate) fn cancel(&mut self) {
         if !self.over() {
             self.phase = Phase::Stopped(Stopped::Cancelled);
+            self.restore_pending = self.reopened;
+        }
+    }
+
+    /// The window was minimised or stopped drawing frames: stop, and put the output back.
+    pub(crate) fn window_hidden(&mut self) {
+        if !self.over() {
+            self.phase = Phase::Stopped(Stopped::WindowHidden);
             self.restore_pending = self.reopened;
         }
     }
@@ -481,6 +515,7 @@ mod tests {
             open_frames: Some(frames),
             counters: Counters { xruns, over_budget },
             peak_load_pct: peak,
+            delivered: Some(frames),
         })
     }
 
@@ -518,6 +553,7 @@ mod tests {
                     open_frames: Some(frames),
                     counters,
                     peak_load_pct: load,
+                    delivered: Some(frames),
                 }),
             );
             if action != Action::Wait || check.over() {
@@ -688,6 +724,7 @@ mod tests {
             peak_load_pct: 69.9,
             measured: STEP_TIME,
             refused: false,
+            delivered: Some(256),
         };
         assert!(clean.clean());
         assert!(!Step {
@@ -903,6 +940,7 @@ mod tests {
             open_frames: None,
             counters: Counters::default(),
             peak_load_pct: 5.0,
+            delivered: Some(1024),
         };
         assert_eq!(check.tick(now, Some(device_default)), Action::Open(1024));
         check.opened(now, true);
@@ -1066,5 +1104,111 @@ mod tests {
                 serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
             assert_eq!(again.audio_buffer, prefs.audio_buffer);
         }
+    }
+
+    /// A clean reading at the step's size whose latest callback had `delivered` frames.
+    fn delivering(frames: u32, delivered: u32) -> Option<Reading> {
+        Some(Reading {
+            open_frames: Some(frames),
+            counters: Counters::default(),
+            peak_load_pct: 20.0,
+            delivered: Some(delivered),
+        })
+    }
+
+    /// Settles the current step, then gives one measured reading with `delivered` frames.
+    fn settle_then(check: &mut BufferCheck, now: &mut Instant, delivered: u32) -> Action {
+        let frames = check.current().expect("a step to measure");
+        assert_eq!(
+            check.tick(*now, delivering(frames, delivered)),
+            Action::Wait
+        );
+        *now += SETTLE_TIME;
+        assert_eq!(
+            check.tick(*now, delivering(frames, delivered)),
+            Action::Wait
+        );
+        *now += S;
+        check.tick(*now, delivering(frames, delivered))
+    }
+
+    #[test]
+    fn a_size_the_output_does_not_deliver_ends_the_check_and_is_not_recommended() {
+        // PipeWire with clock.force-quantum=1024 opens every size but keeps 1024-frame
+        // callbacks: 256 frames never takes effect.
+        let mut now = Instant::now();
+        let mut check = BufferCheck::plan(fixed(512), now).unwrap();
+        let action = measure(&mut check, &mut now, 60, 30.0, None);
+        assert_eq!(open(&mut check, now, action), 256);
+        assert_eq!(settle_then(&mut check, &mut now, 1024), Action::Restore);
+        assert!(check.over());
+        let last = *check.steps().last().unwrap();
+        assert_eq!((last.frames, last.delivered), (256, Some(1024)));
+        assert!(last.undelivered() && !last.clean());
+        assert_eq!(
+            check.recommendation(),
+            Some(Recommendation {
+                frames: 1024,
+                smallest_clean: Some(512)
+            }),
+            "only delivered sizes count"
+        );
+    }
+
+    #[test]
+    fn callbacks_up_to_the_size_count_as_delivered() {
+        // Standard shared WASAPI: 480-frame engine blocks hold a 512-frame request but not a
+        // 256-frame one.
+        let mut now = Instant::now();
+        let mut check = BufferCheck::plan(fixed(512), now).unwrap();
+        let mut action = settle_then(&mut check, &mut now, 480);
+        for _ in 1..60 {
+            now += S;
+            action = check.tick(now, delivering(512, 480));
+        }
+        assert_eq!(action, Action::Open(256));
+        assert!(check.steps()[0].clean());
+        assert_eq!(check.steps()[0].delivered, Some(480));
+        check.opened(now, true);
+        assert_eq!(settle_then(&mut check, &mut now, 480), Action::Restore);
+        assert!(check.steps()[1].undelivered());
+        assert_eq!(check.recommendation().unwrap().smallest_clean, Some(512));
+    }
+
+    #[test]
+    fn an_output_held_at_a_larger_period_keeps_the_setting() {
+        // The first size is not delivered either: nothing smaller can be measured.
+        let mut now = Instant::now();
+        let mut check = BufferCheck::plan(fixed(256), now).unwrap();
+        assert_eq!(settle_then(&mut check, &mut now, 1024), Action::Wait);
+        assert!(check.over());
+        assert!(check.steps()[0].undelivered());
+        assert_eq!(
+            check.recommendation(),
+            Some(Recommendation {
+                frames: 256,
+                smallest_clean: None
+            })
+        );
+        assert!(!check.restore_pending(), "nothing was reopened");
+    }
+
+    #[test]
+    fn hiding_the_window_cancels_the_check_and_puts_the_starting_size_back() {
+        let mut now = Instant::now();
+        let mut check = BufferCheck::plan(fixed(512), now).unwrap();
+        let action = measure(&mut check, &mut now, 60, 30.0, None);
+        assert_eq!(open(&mut check, now, action), 256);
+        check.window_hidden();
+        assert_eq!(check.stopped(), Some(Stopped::WindowHidden));
+        assert!(check.restore_pending());
+        assert_eq!(check.recommendation(), None);
+        assert_eq!(check.tick(now, at(256, 0, 0, 10.0)), Action::Restore);
+        check.restored();
+        // Before anything reopened there is nothing to put back.
+        let mut check = BufferCheck::plan(fixed(512), now).unwrap();
+        check.window_hidden();
+        assert_eq!(check.stopped(), Some(Stopped::WindowHidden));
+        assert!(!check.restore_pending());
     }
 }

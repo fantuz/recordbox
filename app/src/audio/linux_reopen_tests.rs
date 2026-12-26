@@ -245,6 +245,7 @@ mod player {
                 open_frames: player.requested_buffer_frames,
                 counters: Counters::default(),
                 peak_load_pct: 20.0,
+                delivered: None,
             };
             match check.tick(now, Some(reading)) {
                 Action::Open(frames) => {
