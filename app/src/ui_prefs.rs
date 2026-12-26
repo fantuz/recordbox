@@ -894,6 +894,11 @@ fn output_buffer_readout(timing: Option<crate::audio::OutputTiming>) -> String {
         format!(" · Output latency {:.1} ms (driver estimate)", latency.as_secs_f64() * 1000.0)
     });
     let host = if timing.path.host.is_empty() { String::new() } else { format!("{} · ", timing.path.host) };
+    // The engine period of a low-latency shared output, which another application may hold (#297).
+    let engine = timing
+        .path
+        .engine_period
+        .map_or_else(String::new, |period| format!(" · {}", period.describe()));
     // WASAPI exclusive mode's fallback (#61).
     #[cfg(windows)]
     let fallback = timing.path.exclusive_fallback.as_ref().map_or_else(String::new, |reason| {
@@ -901,7 +906,14 @@ fn output_buffer_readout(timing: Option<crate::audio::OutputTiming>) -> String {
     });
     #[cfg(not(windows))]
     let fallback = "";
-    format!("{host}Requested {requested} · {delivered}{observed}{latency}{fallback}")
+    // Low-latency shared mode's fallback (#297); only Windows sets it.
+    let low_latency_fallback = match &timing.path.low_latency_fallback {
+        Some(reason) => {
+            format!("\nLow-latency shared mode unavailable, using standard shared mode: {reason}")
+        }
+        None => String::new(),
+    };
+    format!("{host}Requested {requested}{engine} · {delivered}{observed}{latency}{fallback}{low_latency_fallback}")
 }
 
 /// Audio devices and what the one in use offers. Both questions can block, so they are asked
@@ -1100,11 +1112,18 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
         });
         #[cfg(windows)]
         {
+            use crate::prefs_ext::OutputMode;
             let asio = app.prefs.audio_device.as_deref().is_some_and(|name| name.starts_with("ASIO: "));
-            let mut exclusive = app.prefs.audio_exclusive;
+            // Two switches that exclude each other (#61, #297); an ASIO driver takes neither.
+            let mode = crate::prefs_ext::output_mode(
+                app.prefs.audio_exclusive,
+                app.prefs.audio_low_latency_shared,
+                asio,
+            );
+            let mut exclusive = mode == OutputMode::Exclusive;
             let toggled = ui.add_enabled_ui(!asio, |ui| toggle(ui, &mut exclusive, "Exclusive mode (WASAPI)")).inner;
-            if toggled && exclusive != app.prefs.audio_exclusive {
-                app.prefs.audio_exclusive = exclusive;
+            if toggled && exclusive != (mode == OutputMode::Exclusive) {
+                crate::prefs_ext::set_exclusive(&mut app.prefs, exclusive);
                 apply_audio(app);
             }
             note(ui, if asio {
@@ -1112,6 +1131,19 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
             } else {
                 "Opens the output without the Windows audio engine, at the buffer size above, for lower latency. Other applications cannot play through it meanwhile. If the output refuses, it opens in shared mode."
             });
+            let mut low_latency = mode == OutputMode::LowLatencyShared;
+            let toggled = ui
+                .add_enabled_ui(!asio, |ui| {
+                    toggle(ui, &mut low_latency, "Low-latency shared mode (WASAPI)")
+                })
+                .inner;
+            if toggled && low_latency != (mode == OutputMode::LowLatencyShared) {
+                crate::prefs_ext::set_low_latency_shared(&mut app.prefs, low_latency);
+                apply_audio(app);
+            }
+            if !asio {
+                note(ui, "Lower latency while other applications keep playing; the driver decides the smallest buffer size.");
+            }
         }
         {
             let timing = if app.player.lost.load(std::sync::atomic::Ordering::Relaxed) {
@@ -2038,8 +2070,8 @@ mod tests {
     #[test]
     fn a_refused_audio_setting_restores_the_one_that_worked_instead_of_wiping_it() {
         use crate::prefs_ext::AudioSettings;
-        let working = AudioSettings { rate: 48_000, buffer: 128, channel: 2, phones: Some(4), exclusive: true };
-        let wanted = AudioSettings { rate: 96_000, buffer: 64, channel: 2, phones: Some(4), exclusive: false };
+        let working = AudioSettings { rate: 48_000, buffer: 128, channel: 2, phones: Some(4), exclusive: true, low_latency_shared: false };
+        let wanted = AudioSettings { rate: 96_000, buffer: 64, channel: 2, phones: Some(4), exclusive: false, low_latency_shared: true };
         let mut prefs = Prefs::default();
         wanted.apply_to(&mut prefs);
         let mut tried = Vec::new();
@@ -2086,7 +2118,7 @@ mod tests {
     #[test]
     fn a_refused_output_brings_the_previous_output_back() {
         use crate::prefs_ext::AudioSettings;
-        let working = AudioSettings { rate: 48_000, buffer: 128, channel: 2, phones: None, exclusive: false };
+        let working = AudioSettings { rate: 48_000, buffer: 128, channel: 2, phones: None, exclusive: false, low_latency_shared: false };
         let fresh = |device: &str| {
             let mut prefs = Prefs { audio_device: Some(device.into()), ..Prefs::default() };
             working.apply_to(&mut prefs);
@@ -2132,7 +2164,11 @@ mod tests {
             callback_frames: Some(144),
             callback_frame_bounds: Some((144, 144)),
             load_pct: None,
-            path: OutputPath { host: host.into(), exclusive_fallback: fallback.map(Into::into) },
+            path: OutputPath {
+                host: host.into(),
+                exclusive_fallback: fallback.map(Into::into),
+                ..OutputPath::default()
+            },
             latency: Some(std::time::Duration::from_micros(6_250)),
         };
         assert_eq!(output_buffer_readout(Some(timing("WASAPI exclusive", None))),
@@ -2156,7 +2192,7 @@ mod tests {
             callback_frames: Some(frames),
             callback_frame_bounds: Some((frames, frames)),
             load_pct: Some(20.0),
-            path: OutputPath { host: host.into(), exclusive_fallback: None },
+            path: OutputPath { host: host.into(), ..OutputPath::default() },
             latency: Some(std::time::Duration::from_micros(latency_us)),
         };
         assert_eq!(output_buffer_readout(Some(timing("ALSA", Some(256), 256, 10_667))),
@@ -2166,6 +2202,50 @@ mod tests {
             "ALSA · Requested device default · Latest callback 1024 frames at 48000 Hz (21.33 ms) · Output latency 42.7 ms (driver estimate)");
         assert_eq!(output_buffer_readout(Some(timing("CoreAudio", Some(256), 256, 8_000))),
             "CoreAudio · Requested 256 frames · Latest callback 256 frames at 48000 Hz (5.33 ms) · Output latency 8.0 ms (driver estimate)");
+    }
+
+    #[test]
+    fn output_readout_shows_the_engine_period_delivered_and_the_low_latency_fallback() {
+        use crate::audio::shared_period::{EnginePeriod, EnginePeriods};
+        use crate::audio::{OutputPath, OutputTiming};
+        let periods = EnginePeriods {
+            default: 480,
+            fundamental: 32,
+            min: 128,
+            max: 480,
+        };
+        let timing = |path: OutputPath, callback: u32| OutputTiming {
+            sample_rate_hz: 48_000,
+            requested_frames: Some(128),
+            callback_frames: Some(callback),
+            callback_frame_bounds: Some((callback, callback)),
+            load_pct: None,
+            path,
+            latency: None,
+        };
+        let opened = |delivered| OutputPath {
+            host: "WASAPI low-latency shared".into(),
+            engine_period: Some(EnginePeriod {
+                requested: Some(128),
+                asked: 128,
+                delivered,
+                periods,
+                rate: 48_000,
+            }),
+            ..OutputPath::default()
+        };
+        assert_eq!(output_buffer_readout(Some(timing(opened(128), 128))),
+            "WASAPI low-latency shared · Requested 128 frames · Engine period 128 frames (2.67 ms) · Latest callback 128 frames at 48000 Hz (2.67 ms)");
+        // Another application started the engine first: the period it holds, said plainly.
+        assert_eq!(output_buffer_readout(Some(timing(opened(480), 480))),
+            "WASAPI low-latency shared · Requested 128 frames · Engine period 480 frames (10.00 ms), held there by another application (asked for 128 frames); close it and reopen the output · Latest callback 480 frames at 48000 Hz (10.00 ms)");
+        let fallback = OutputPath {
+            host: "WASAPI".into(),
+            low_latency_fallback: Some("the output's driver offers no period shorter than the standard 480 frames (10.00 ms)".into()),
+            ..OutputPath::default()
+        };
+        assert_eq!(output_buffer_readout(Some(timing(fallback, 480))),
+            "WASAPI · Requested 128 frames · Latest callback 480 frames at 48000 Hz (10.00 ms)\nLow-latency shared mode unavailable, using standard shared mode: the output's driver offers no period shorter than the standard 480 frames (10.00 ms)");
     }
 
     #[test]

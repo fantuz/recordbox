@@ -48,11 +48,12 @@ pub(crate) fn device(shared: &cpal::Device) -> Result<Option<ExclusiveDevice>, E
 }
 
 /// COM for the calling thread. Uninitialized again only if this guard initialized it; a
-/// thread that already chose another apartment (the window's STA) keeps it.
-struct ComScope(bool);
+/// thread that already chose another apartment (the window's STA) keeps it. Shared with
+/// low-latency shared output (`low_latency::wasapi`).
+pub(super) struct ComScope(bool);
 
 impl ComScope {
-    fn enter() -> Self {
+    pub(super) fn enter() -> Self {
         // SAFETY: no reserved pointer; balanced by Drop when it succeeds.
         let result = unsafe { Com::CoInitializeEx(None, Com::COINIT_MULTITHREADED) };
         // RPC_E_CHANGED_MODE (another apartment already) is a failure code: nothing to undo.

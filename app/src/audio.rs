@@ -9,6 +9,7 @@ pub(crate) mod exclusive;
 mod flac_tail;
 pub(crate) mod live_fx_controls;
 pub(crate) mod mixer_route;
+pub(crate) mod shared_period;
 mod stem_fx;
 #[cfg(test)]
 mod stem_fx_rack_tests;
@@ -910,6 +911,9 @@ pub struct Player {
     /// Finds the exclusive twin of an output when exclusive mode is selected (#61).
     #[cfg(any(windows, test))]
     exclusive_twin: Option<ExclusiveTwin>,
+    /// Finds the low-latency shared twin of an output when that mode is selected (#297).
+    #[cfg(any(windows, test))]
+    shared_twin: Option<SharedTwin>,
     idle_since: Option<std::time::Instant>,
     parked: bool,
     pub device_rate: u32,
@@ -1310,15 +1314,65 @@ fn platform_exclusive_twin() -> Option<ExclusiveTwin> {
     None
 }
 
+/// The label of a low-latency shared WASAPI output on the Audio page and in the log (#297).
+const LOW_LATENCY_HOST: &str = "WASAPI low-latency shared";
+
+/// A low-latency shared device to try first, and where its stream leaves the engine period
+/// it got (#297). Windows only; tests script one.
+#[derive(Clone)]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) struct LowLatencyTwin {
+    pub(crate) device: cpal::Device,
+    pub(crate) period: shared_period::PeriodSlot,
+}
+
+/// What low-latency shared mode makes of an output (#297), shaped as [`ExclusiveChoice`]:
+/// `None` when the mode is off, `Some(Ok(None))` for an output of another host (ASIO),
+/// `Some(Ok(Some(twin)))` to try first, `Some(Err(reason))` to fall back at once.
+type SharedChoice = Option<std::result::Result<Option<LowLatencyTwin>, cpal::Error>>;
+
+#[cfg(any(windows, test))]
+type SharedTwin = Arc<dyn Fn(&cpal::Device) -> SharedChoice + Send + Sync>;
+
+#[cfg(windows)]
+fn platform_shared_twin() -> Option<SharedTwin> {
+    Some(Arc::new(|device: &cpal::Device| {
+        crate::prefs_ext::low_latency_requested().map(|rate| {
+            exclusive::low_latency::wasapi::device(device, rate).map(|twin| {
+                twin.map(|twin| LowLatencyTwin {
+                    period: twin.report(),
+                    device: cpal::Device::from(cpal::platform::CustomDevice::from_device(twin)),
+                })
+            })
+        })
+    }))
+}
+
+#[cfg(all(test, not(windows)))]
+fn platform_shared_twin() -> Option<SharedTwin> {
+    None
+}
+
+/// The reason a twin could not even be found, for the log and the Audio page.
+fn twin_refusal(error: &cpal::Error) -> String {
+    error.message().map_or_else(|| error.to_string(), str::to_owned)
+}
+
 /// How the open output reaches the device, for the Audio page and the log (#61).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct OutputPath {
-    /// The audio system: "WASAPI", "WASAPI exclusive", "ASIO", "CoreAudio", "ALSA"…
+    /// The audio system: "WASAPI", "WASAPI exclusive", "WASAPI low-latency shared", "ASIO",
+    /// "CoreAudio", "ALSA"…
     pub(crate) host: String,
     /// Why exclusive mode was asked for but the output opened in shared mode. The Audio page
     /// shows it on Windows.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) exclusive_fallback: Option<String>,
+    /// Why low-latency shared mode was asked for but the output opened in standard shared mode
+    /// (#297).
+    pub(crate) low_latency_fallback: Option<String>,
+    /// The engine period a low-latency shared output got, against the one it asked for.
+    pub(crate) engine_period: Option<shared_period::EnginePeriod>,
 }
 
 /// Prefix of ASIO drivers' names in the output list and in saved preferences (#61).
@@ -1484,6 +1538,8 @@ impl Player {
         let mut player = Player { state, decks, lost, invalidated, stream: None, output_enabled, buffer_load: Default::default(), output_diagnostics: Default::default(), requested_buffer_frames: None, output_path: OutputPath::default(),
             #[cfg(any(windows, test))]
             exclusive_twin: platform_exclusive_twin(),
+            #[cfg(any(windows, test))]
+            shared_twin: platform_shared_twin(),
             idle_since: None, parked: false, device_rate: 44100, error: None };
         if !deferred {
             if let Err(e) = player.switch_device(device) {
@@ -1544,12 +1600,24 @@ impl Player {
         let twin: ExclusiveChoice = self.exclusive_twin.as_ref().and_then(|find| find(&device));
         #[cfg(not(any(windows, test)))]
         let twin: ExclusiveChoice = None;
+        // Exclusive mode wins should both be selected; the Audio page never selects both.
+        #[cfg(any(windows, test))]
+        let shared_twin: SharedChoice = match twin {
+            Some(_) => None,
+            None => self.shared_twin.as_ref().and_then(|find| find(&device)),
+        };
+        #[cfg(not(any(windows, test)))]
+        let shared_twin: SharedChoice = None;
         // An exclusive stream (WASAPI exclusive, or any ASIO driver) holds the endpoint until it
         // is dropped. Opening the replacement first would fail for both kinds while the old
         // stream kept playing, so release it first whenever the old or the new one is exclusive.
+        // A low-latency shared stream holds the engine at its period (#297): released first,
+        // its replacement asks for its own period instead of inheriting the old one.
         let asio = |host: &str| host == "ASIO";
         let new_host = cpal::traits::DeviceTrait::id(&device).map(|id| id.host().name()).unwrap_or_default();
-        let retired = self.stream.is_some() && (self.output_path.host == EXCLUSIVE_HOST || asio(&self.output_path.host) || twin.is_some() || asio(new_host));
+        let held = |host: &str| host == EXCLUSIVE_HOST || host == LOW_LATENCY_HOST || asio(host);
+        let retired = self.stream.is_some()
+            && (held(&self.output_path.host) || twin.is_some() || shared_twin.is_some() || asio(new_host));
         if retired {
             self.retire_lost_output();
         }
@@ -1559,7 +1627,7 @@ impl Player {
         let invalidated = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let opened = Self::open_stream(
             self.decks.clone(), device, Arc::clone(&lost), Arc::clone(&invalidated),
-            Arc::clone(&buffer_load), twin,
+            Arc::clone(&buffer_load), twin, shared_twin,
         );
         let (s, rate, requested_buffer_frames, path) = match opened {
             Ok(opened) => opened,
@@ -1835,7 +1903,9 @@ impl Player {
     /// Start a resolved device. Recovery passes only the real selected route. With exclusive
     /// mode selected, a WASAPI output is first opened exclusively; if the endpoint refuses,
     /// the same output opens in shared mode and the reason is kept for the Audio page (#61).
-    fn open_stream(state: [Arc<Mutex<PlayState>>; 4], dev: cpal::Device, lost: Arc<std::sync::atomic::AtomicBool>, invalidated: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>, twin: ExclusiveChoice) -> Result<(cpal::Stream, u32, Option<u32>, OutputPath)> {
+    /// Low-latency shared mode works the same way, with its own twin (#297).
+    #[allow(clippy::too_many_arguments)]
+    fn open_stream(state: [Arc<Mutex<PlayState>>; 4], dev: cpal::Device, lost: Arc<std::sync::atomic::AtomicBool>, invalidated: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>, twin: ExclusiveChoice, shared_twin: SharedChoice) -> Result<(cpal::Stream, u32, Option<u32>, OutputPath)> {
         use cpal::traits::DeviceTrait;
         let host = dev.id().ok().map_or("unknown host", |id| id.host().name()).to_string();
         let fallback = match twin {
@@ -1843,7 +1913,7 @@ impl Player {
             None | Some(Ok(None)) => None,
             Some(Ok(Some(exclusive))) => match Self::start_stream(state.clone(), &exclusive, lost.clone(), invalidated.clone(), buffer_load.clone(), EXCLUSIVE_HOST) {
                 Ok((stream, rate, requested)) => {
-                    return Ok((stream, rate, requested, OutputPath { host: EXCLUSIVE_HOST.into(), exclusive_fallback: None }));
+                    return Ok((stream, rate, requested, OutputPath { host: EXCLUSIVE_HOST.into(), ..OutputPath::default() }));
                 }
                 Err(error) => Some(error.to_string()),
             },
@@ -1852,8 +1922,26 @@ impl Player {
         if let Some(reason) = &fallback {
             crate::applog::try_info(format!("WASAPI exclusive mode unavailable, using shared mode: {reason}"));
         }
+        let low_latency_fallback = match shared_twin {
+            // Low-latency shared mode is off, or this output belongs to another host (ASIO).
+            None | Some(Ok(None)) => None,
+            Some(Ok(Some(twin))) => match Self::start_stream(state.clone(), &twin.device, lost.clone(), invalidated.clone(), buffer_load.clone(), LOW_LATENCY_HOST) {
+                Ok((stream, rate, requested)) => {
+                    let engine_period = *twin.period.lock();
+                    if let Some(period) = engine_period {
+                        crate::applog::try_info(format!("WASAPI low-latency shared mode: {}", period.describe()));
+                    }
+                    return Ok((stream, rate, requested, OutputPath { host: LOW_LATENCY_HOST.into(), engine_period, ..OutputPath::default() }));
+                }
+                Err(error) => Some(error.to_string()),
+            },
+            Some(Err(error)) => Some(twin_refusal(&error)),
+        };
+        if let Some(reason) = &low_latency_fallback {
+            crate::applog::try_info(format!("WASAPI low-latency shared mode unavailable, using standard shared mode: {reason}"));
+        }
         let (stream, rate, requested) = Self::start_stream(state, &dev, lost, invalidated, buffer_load, &host)?;
-        Ok((stream, rate, requested, OutputPath { host, exclusive_fallback: fallback }))
+        Ok((stream, rate, requested, OutputPath { host, exclusive_fallback: fallback, low_latency_fallback, engine_period: None }))
     }
 
     fn start_stream(state: [Arc<Mutex<PlayState>>; 4], dev: &cpal::Device, lost: Arc<std::sync::atomic::AtomicBool>, invalidated: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>, host: &str) -> Result<(cpal::Stream, u32, Option<u32>)> {
