@@ -41,6 +41,9 @@ def variant_features(variant, system=None, machine=None):
 
 def targets(messages, manifest, variant):
     expected = variant_features(variant)
+    # Cargo enables the shared graphics bindings transitively through DirectML.
+    if "directml" in expected:
+        expected.add("windows-graphics")
     selected = {}
     for line in messages:
         item = json.loads(line)
