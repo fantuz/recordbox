@@ -532,24 +532,7 @@ On Windows, NVIDIA's OpenGL driver can keep memory for every frame recordbox dra
 
 The growth is process memory, not GPU memory. It follows the number of frames drawn, not playback: a paused deck grows too while the pointer moves over the window. CUDA is not involved: the standard and CUDA12 builds grew by the same amount per frame on the NVIDIA GPU, and the CUDA12 build kept nothing while Intel graphics drew its window and CUDA still loaded. A standalone WGL program using egui's pattern of buffer uploads, textures, scissoring and context switches kept nothing on the same driver.
 
-What recordbox asks of the driver each frame was counted on Linux (0.11.4, Mesa, 1280 × 960, a demo track playing): about 300 `glBufferData` calls carrying 0.9–1.0 MiB of vertices and indices, about 150 draws, and no texture uploads or new textures. egui re-specifies one vertex buffer and one index buffer for every mesh. The memory kept per frame on the NVIDIA laptop (0.11 MB with an empty library, 0.6 MB playing in PERFORMANCE) is of the same order as these uploads. NVIDIA's forum has reports of the same leak in `nvoglv64.dll` under per-frame buffer uploads on workstation GPUs, the RTX A2000 Laptop among them, from driver 572.83 on, still present on 595.97; creating a debug context or enabling debug output stops it there ([NVIDIA developer forum](https://forums.developer.nvidia.com/t/quadro-card-memory-leak-under-per-frame-vbo-churn/349313)).
-
-### Fewer meshes per frame (0.11.10)
-
-egui starts a new mesh whenever the clip rectangle or the texture changes, and Recordbox clips most widgets, list cells and waveforms to their own rectangles. From 0.11.10 Recordbox joins those meshes at the end of each egui pass, before eframe draws them (`app/src/frame_uploads.rs`, #297 item 6). A mesh joins another draw only when every pixel it can cover passes both scissor rectangles, as egui_glow and egui-wgpu round them. It moves back past earlier draws only when it cannot touch their pixels. Meshes that cannot draw a pixel are dropped. The same triangles reach each pixel in the same order, so the picture does not change. A software rasteriser test checks this on random frames at 100, 125, 150 and 200 % scale. Vertices, indices and textures stay the same; only the number of draws and buffer uploads falls.
-
-The headless benchmark `app::frame_upload_tests::four_decks_and_library_frame_uploads` draws four stopped decks with synthetic tracks and the library in Performance mode at 1512 × 921 points and 100 % scale. It counts what egui_glow would upload in each of 30 steady frames (2-core Linux VM, test profile):
-
-| Per frame | egui's own meshes | Joined |
-|---|---:|---:|
-| Meshes (draws; two buffer uploads each in egui_glow) | 837 | 149 |
-| Meshes started by a clip change / a texture change | 624 / 2 | 146 / 2 |
-| Vertices / indices | 63,398 / 150,687 | 63,398 / 150,687 |
-| Vertex and index bytes | 1.87 MB | 1.87 MB |
-| Texture updates after the first frame | 0 | 0 |
-| Tessellation time, median | 1.07 ms | 2.08 ms |
-
-The test fails above 225 joined meshes, or if a steady frame uploads a texture. Set `RECORDBOX_FRAME_UPLOADS_REPORT` to a folder to keep `frame-uploads.json` and the primitives of the last frame. Most remaining draws are list rows: a cell whose background reaches half a pixel past its clip still needs that clip. Joining costs about 1 ms per frame in the test profile, which also checks every mesh with debug assertions. This replaces about 690 draws and 1,380 `glBufferData` calls. On the NVIDIA laptop, compare the memory kept per frame with `RECORDBOX_MESH_BATCHING=0` (any session; also `off` or `false`), which turns the joining off.
+What recordbox asks of the driver each frame was counted on Linux (0.11.4, Mesa, 1280 × 960, a demo track playing): about 300 `glBufferData` calls carrying 0.9–1.0 MiB of vertices and indices, about 150 draws, and no texture uploads or new textures. egui re-specifies one vertex buffer and one index buffer for every mesh. From 0.11.10 Recordbox joins most of those meshes ([fewer meshes per frame](#fewer-meshes-per-frame-01110)). The memory kept per frame on the NVIDIA laptop (0.11 MB with an empty library, 0.6 MB playing in PERFORMANCE) is of the same order as these uploads. NVIDIA's forum has reports of the same leak in `nvoglv64.dll` under per-frame buffer uploads on workstation GPUs, the RTX A2000 Laptop among them, from driver 572.83 on, still present on 595.97; creating a debug context or enabling debug output stops it there ([NVIDIA developer forum](https://forums.developer.nvidia.com/t/quadro-card-memory-leak-under-per-frame-vbo-churn/349313)).
 
 That does not settle #97: the standalone WGL program above kept nothing, and the A2000 laptop still grew by 24 MB/s while minimised at about 4 frames a second, which per-frame uploads cannot explain.
 
@@ -635,6 +618,25 @@ The earlier measurements linked growth to the NVIDIA OpenGL renderer and the
 number of frames. The kernel crash in #93 still has no confirmed faulting
 module. [Windows crash report](https://github.com/fantuz/recordbox/issues/93) ·
 [Memory investigation](https://github.com/fantuz/recordbox/issues/97)
+
+### Fewer meshes per frame (0.11.10)
+
+egui starts a new mesh whenever the clip rectangle or the texture changes, and Recordbox clips most widgets, list cells and waveforms to their own rectangles. From 0.11.10 Recordbox joins those meshes at the end of each egui pass, before eframe draws them (`app/src/frame_uploads.rs`, #297 item 6). A mesh joins another draw only when every pixel it can cover passes both scissor rectangles, as egui_glow and egui-wgpu round them. It moves back past earlier draws only when it cannot touch their pixels. Meshes that cannot draw a pixel are dropped. The same triangles reach each pixel in the same order. A software coverage check confirms this on random frames at 100, 125, 150 and 200 % scale and on the benchmark frame below. Vertices, indices and textures stay the same; only the number of draws and buffer uploads falls.
+
+Screenshots at 1512 × 921 with Mesa llvmpipe under Xvfb, with and without `RECORDBOX_MESH_BATCHING=0`, from the same synthetic profile: the default layout matched pixel for pixel. The four-deck Performance layout with the browser matched except for three anti-aliased glyph-edge pixels, each one level of 255 apart. The coverage check rules out a change of coverage or order on the benchmark frame. The likely cause is llvmpipe's arithmetic for a mesh drawn under a different scissor, but that wasn't proven for the screenshot frame. Repeated captures with the same setting matched apart from the header clock.
+
+The headless benchmark `app::frame_upload_tests::four_decks_and_library_frame_uploads` draws four stopped decks with synthetic tracks and the library in Performance mode at 1512 × 921 points and 100 % scale. It counts what egui_glow would upload in each of 30 steady frames (2-core Linux VM, test profile):
+
+| Per frame | egui's own meshes | Joined |
+|---|---:|---:|
+| Meshes (draws; two buffer uploads each in egui_glow) | 837 | 149 |
+| Meshes started by a clip change / a texture change | 624 / 2 | 146 / 2 |
+| Vertices / indices | 63,398 / 150,687 | 63,398 / 150,687 |
+| Vertex and index bytes | 1.87 MB | 1.87 MB |
+| Texture updates after the first frame | 0 | 0 |
+| Tessellation time, median of two runs | 1.07–1.12 ms | 2.08–2.43 ms |
+
+The test fails above 225 joined meshes, or if a steady frame uploads a texture. Set `RECORDBOX_FRAME_UPLOADS_REPORT` to a folder to keep `frame-uploads.json` and the primitives of the last frame. Most remaining draws are list rows: a cell whose background reaches half a pixel past its clip still needs that clip. Joining costs about 1–1.3 ms per frame in the test profile (opt-level 2 with debug assertions, which check every mesh) on a shared 2-core VM. A release build was not measured. This replaces about 690 draws and 1,380 `glBufferData` calls. On the NVIDIA laptop, compare the memory kept per frame with `RECORDBOX_MESH_BATCHING=0` (any session; also `off` or `false`), which turns the joining off.
 
 ## Check sustained Linux process CPU
 
