@@ -154,6 +154,13 @@ What rekordbox parity switches today:
 - BACK SPIN (RELEASE FX). Off: fractional reads, averaged at high speed so the fast
   spin does not alias. On: whole-frame reads, as rekordbox's BackSpinCore does.
 
+- HELIX. Shortening TIME speeds up the recorded loop. The default live path
+  averages nearby samples to reduce high frequencies folding back into the
+  sound. This can soften the top end. Normal and slower reads stay unchanged.
+  Enable **rekordbox parity** for the original linear reads at every speed.
+  A preference change during a fast read fades over about 3.3 ms. See the
+  [speed and tone checks](FX-QUALITY-BASELINE.md#helix-at-higher-speeds).
+
 - REVERB, REVERB UP and REVERB DOWN on the live path. Off: the line reads interpolate at
   every rate. On: whole-frame reads at 44.1 and 48 kHz while the delays glide, as rekordbox
   does (other rates interpolate either way).

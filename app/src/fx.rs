@@ -3050,6 +3050,7 @@ impl Slot {
             // Ringing out after OFF (#258): nothing new goes into the loop, which falls
             // 0.7 a pass like an echo's repeats instead of being held.
             let keep = if ringing_out { helix_keep.min(0.7) } else { helix_keep };
+            self.hxc.set_anti_alias(retime_live);
             self.hxc.begin(ms, keep, helix_in, helix_v, delay_frames / 2);
         }
         // Only count quiet once the send has fully closed. A muted or
@@ -7007,6 +7008,51 @@ mod tests {
         }
         assert!(seen.iter().filter(|v| v.0 < 8.99).all(|v| v.1 == 24000.0), "{:?}", &seen[..5]);
         assert!(seen.iter().filter(|v| v.0 > 9.05).all(|v| v.1 == 23040.0 || v.2 == 23040.0), "{:?}", seen.iter().find(|v| v.0 > 9.05));
+    }
+
+    #[test]
+    fn helix_speed_filter_follows_the_live_parity_setting() {
+        let ring = Ring::new();
+        let render = |live: bool, parity: bool| {
+            let mut slot = Slot::new();
+            slot.sound.rekordbox_parity = parity;
+            let mut p = SlotParams {
+                on: true,
+                level: 1.0,
+                knob: [0.5, 0.0],
+                ..SlotParams::new(Kind::Helix)
+            };
+            let mut out = Vec::with_capacity(2 * 40 * 480);
+            for ms in [160.0, 80.0] {
+                p.time_ms = Some(ms);
+                for _ in 0..40 {
+                    let mut audio = [0.0; 480];
+                    for (i, frame) in audio.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                        let x = (i as f32 * std::f32::consts::TAU * 0.375).sin() * 0.25;
+                        *frame = [x, -x];
+                    }
+                    slot.process_with_depth(
+                        &p,
+                        120.0,
+                        &mut audio,
+                        48_000,
+                        &ring,
+                        None,
+                        false,
+                        live.then_some(LiveDepthLimit::Full),
+                    );
+                    out.extend(audio);
+                }
+            }
+            assert!(out.iter().all(|x| x.is_finite()));
+            out
+        };
+        let live = render(true, false);
+        let parity = render(true, true);
+        let change = live.len() / 2;
+        assert!(live[..change] == parity[..change], "normal speed");
+        assert!(live[change..] != parity[change..], "faster loop");
+        assert!(render(false, false) == render(false, true), "reference path");
     }
 
     #[test]
