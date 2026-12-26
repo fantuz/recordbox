@@ -27,7 +27,7 @@ Contents: [Every system](#every-system) · [Windows 11](#windows-11) ·
 
 ### Before every set
 
-- [ ] Plug a laptop into its power adapter. On battery, most laptops lower their
+- [ ] Plug a laptop into its power adapter. On battery, many laptops lower their
       clock speeds whatever the settings say.
 - [ ] Restart the computer before a gig, then start recordbox and enter
       **Performance** mode, which keeps the screen and computer awake.
@@ -47,7 +47,7 @@ Contents: [Every system](#every-system) · [Windows 11](#windows-11) ·
 
 ### Maximum performance inside recordbox
 
-These settings are the same on every system and cost nothing outside recordbox.
+These settings work the same way on every system and change only recordbox.
 
 - **Buffer size** (Preferences → Audio). A smaller buffer reacts sooner and
   gives the computer less time for each block. At 48 kHz, 128 frames gives the
@@ -90,8 +90,9 @@ These settings are the same on every system and cost nothing outside recordbox.
   matter:
   - `Audio output timing · delivered frames 256 · driver XRUNs 0 · over-budget callbacks 0`
     appears once the output delivers its first blocks, and again when the
-    counts change, at most every 10 seconds. **Driver XRUNs** are gaps the driver reported. **Over-budget
-    callbacks** took longer than one buffer period inside recordbox.
+    counts change, at most every 10 seconds. **Driver XRUNs** are gaps the
+    driver reported. **Over-budget callbacks** took longer than one buffer
+    period inside recordbox.
   - While anything plays, a `state:` line every 30 seconds lists the playing
     decks, the output's rate and buffer, and the over-budget callbacks and lock
     timeouts since the previous line.
