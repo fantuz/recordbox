@@ -5,6 +5,8 @@ mod control_lock;
 pub(crate) use control_lock::lock_for_control;
 #[cfg(any(windows, test))]
 pub(crate) mod exclusive;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) mod linux_reserve;
 mod flac_tail;
 pub(crate) mod live_fx_controls;
 pub(crate) mod mixer_route;
