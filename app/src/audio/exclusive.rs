@@ -16,6 +16,9 @@
 //! The render thread is the audio callback's thread. Per period it waits for the device
 //! event, takes the device buffer, lets the callback write directly into it and hands it back:
 //! no allocation, lock or logging (see [`render_period`]).
+//!
+//! Low-latency shared output (`low_latency`, #297) runs on the same render thread with a
+//! shared `IAudioClient3` session of its own.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
@@ -28,6 +31,7 @@ use cpal::{
     SupportedStreamConfigRange,
 };
 
+pub(crate) mod low_latency;
 #[cfg(windows)]
 pub(crate) mod wasapi;
 
@@ -272,9 +276,16 @@ pub(crate) trait Session {
     fn stop(&mut self);
     /// Waits for the device to ask for the next period. `Ok(false)` on timeout.
     fn wait(&mut self, timeout: Duration) -> Result<bool, Error>;
-    /// The device's buffer for the next period: `period_frames × channels` samples.
+    /// How many frames the device takes after an event: the following `buffer` and `submit`
+    /// are for that many. An exclusive endpoint always takes one full period; a shared stream
+    /// takes what fits in its buffer, at most one period (`low_latency`).
+    fn ready_frames(&mut self) -> Result<u32, Error> {
+        Ok(self.period_frames())
+    }
+    /// The device's buffer for the next block: `frames × channels` samples, where `frames` is
+    /// the last `ready_frames` (one full period before the first event).
     fn buffer(&mut self) -> Result<*mut u8, Error>;
-    /// Hands the period to the device. `silent` lets it ignore the buffer's content.
+    /// Hands the block to the device. `silent` lets it ignore the buffer's content.
     fn submit(&mut self, silent: bool) -> Result<(), Error>;
 }
 
@@ -531,12 +542,26 @@ const PAUSED: u8 = 0;
 const PLAYING: u8 = 1;
 const CLOSING: u8 = 2;
 
+/// What a render thread plays for: its thread name and how its messages name the mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Mode {
+    thread: &'static str,
+    name: &'static str,
+}
+
+/// An exclusive WASAPI stream (#61).
+pub(crate) const EXCLUSIVE: Mode = Mode {
+    thread: "audio-out exclusive",
+    name: "exclusive",
+};
+
 struct Control {
     state: AtomicU8,
 }
 
 /// An exclusive stream. Dropping it stops the device and joins the render thread.
 pub(crate) struct ExclusiveStream {
+    mode: Mode,
     control: Arc<Control>,
     thread: parking_lot::Mutex<Option<std::thread::JoinHandle<()>>>,
     first_play: parking_lot::Mutex<Option<crossbeam_channel::Receiver<Result<(), Error>>>>,
@@ -561,6 +586,35 @@ impl ExclusiveStream {
         D: FnMut(&mut Data, &OutputCallbackInfo) + Send + 'static,
         E: FnMut(Error) + Send + 'static,
     {
+        Self::spawn(
+            EXCLUSIVE,
+            move || endpoint.open(layout, channels, rate, period),
+            layout,
+            channels,
+            rate,
+            timeout,
+            data,
+            error,
+        )
+    }
+
+    /// Opens a session with `open` on a new render thread and waits up to `timeout` for it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn<O, D, E>(
+        mode: Mode,
+        open: O,
+        layout: Layout,
+        channels: u16,
+        rate: u32,
+        timeout: Duration,
+        data: D,
+        error: E,
+    ) -> Result<Self, Error>
+    where
+        O: FnOnce() -> Result<Box<dyn Session>, Error> + Send + 'static,
+        D: FnMut(&mut Data, &OutputCallbackInfo) + Send + 'static,
+        E: FnMut(Error) + Send + 'static,
+    {
         let control = Arc::new(Control {
             state: AtomicU8::new(PAUSED),
         });
@@ -570,11 +624,11 @@ impl ExclusiveStream {
         let (ready, first_play) = crossbeam_channel::bounded(0);
         let thread_control = control.clone();
         let thread = std::thread::Builder::new()
-            .name("audio-out exclusive".into())
+            .name(mode.thread.into())
             .spawn(move || {
                 // The session, its COM objects and the callback (with its MMCSS registration)
                 // are created, used and dropped on this thread only.
-                let session = match endpoint.open(layout, channels, rate, period) {
+                let session = match open() {
                     Ok(session) => session,
                     Err(failure) => {
                         let _ = report.send(Err(failure));
@@ -592,6 +646,7 @@ impl ExclusiveStream {
                     return;
                 }
                 run(
+                    mode,
                     session,
                     &thread_control,
                     negotiated,
@@ -618,11 +673,12 @@ impl ExclusiveStream {
                 drop(thread);
                 return Err(Error::with_message(
                     ErrorKind::DeviceNotAvailable,
-                    "the output did not open in exclusive mode in time",
+                    format!("the output did not open in {} mode in time", mode.name),
                 ));
             }
         };
         Ok(Self {
+            mode,
             control,
             thread: parking_lot::Mutex::new(Some(thread)),
             first_play: parking_lot::Mutex::new(Some(first_play)),
@@ -663,7 +719,7 @@ impl cpal::traits::StreamTrait for ExclusiveStream {
                     drop(self.thread.lock().take());
                     Err(Error::with_message(
                         ErrorKind::DeviceNotAvailable,
-                        "the exclusive output did not start in time",
+                        format!("the {} output did not start in time", self.mode.name),
                     ))
                 }
             };
@@ -709,22 +765,22 @@ fn instant_since(born: Instant) -> StreamInstant {
 }
 
 /// A failure while running: device removal stays removal; anything else rebuilds the stream,
-/// which opens exclusively again or falls back to shared mode.
-fn running_failure(failure: Error) -> Error {
+/// which opens in the same mode again or falls back to the standard shared stream.
+fn running_failure(mode: Mode, failure: Error) -> Error {
     match failure.kind() {
         ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => failure,
         _ => Error::with_message(
             ErrorKind::StreamInvalidated,
             failure
                 .message()
-                .unwrap_or("exclusive output failed")
-                .to_owned(),
+                .map_or_else(|| format!("the {} output failed", mode.name), str::to_owned),
         ),
     }
 }
 
 /// The render thread. Starts and stops the device as the stream is played and paused.
 fn run(
+    mode: Mode,
     mut session: Box<dyn Session>,
     control: &Control,
     negotiated: Negotiated,
@@ -754,7 +810,7 @@ fn run(
             _ => {}
         }
         if !started {
-            // Exclusive event-driven streams start with one period already queued.
+            // Event-driven streams start with one period already queued.
             if let Err(failure) = session
                 .buffer()
                 .and_then(|_| session.submit(true))
@@ -768,7 +824,7 @@ fn run(
                     let _ = ready.send(Err(failure));
                     return;
                 }
-                error(running_failure(failure));
+                error(running_failure(mode, failure));
                 break;
             }
             started = true;
@@ -786,13 +842,13 @@ fn run(
                 if stalled >= STALL_LIMIT {
                     error(Error::with_message(
                         ErrorKind::StreamInvalidated,
-                        "the exclusive output stopped asking for audio",
+                        format!("the {} output stopped asking for audio", mode.name),
                     ));
                     break;
                 }
             }
             Err(failure) => {
-                error(running_failure(failure));
+                error(running_failure(mode, failure));
                 break;
             }
         }
@@ -814,10 +870,15 @@ pub(crate) fn render_period(
     if !session.wait(wait)? {
         return Ok(false);
     }
+    let frames = session.ready_frames()?.min(negotiated.period_frames);
+    if frames == 0 {
+        // A shared stream whose buffer is still full: nothing to write for this event.
+        return Ok(true);
+    }
     let buffer = session.buffer()?;
-    let samples = negotiated.period_frames as usize * usize::from(negotiated.channels);
-    // SAFETY: the session hands out a device buffer of exactly `period_frames × channels`
-    // samples in the negotiated layout, valid until `submit`, which follows below.
+    let samples = frames as usize * usize::from(negotiated.channels);
+    // SAFETY: the session hands out a device buffer of exactly `frames × channels` samples in
+    // the negotiated layout (`ready_frames`), valid until `submit`, which follows below.
     let mut block = unsafe { Data::from_parts(buffer.cast(), samples, negotiated.layout.sample) };
     let callback = instant_since(born);
     let playback = callback.checked_add(negotiated.latency).unwrap_or(callback);

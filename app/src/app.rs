@@ -513,6 +513,11 @@ pub struct Prefs {
     /// Audio: open a WASAPI output in exclusive mode, bypassing the Windows audio engine's
     /// mixing and buffering, with shared mode as the fallback (#61). Windows only; off by default.
     pub audio_exclusive: bool,
+    /// Audio: open a WASAPI output in shared mode at a small engine period (`IAudioClient3`),
+    /// so other applications keep playing, with the standard shared stream as the fallback
+    /// (#297). Windows only; off by default; excludes `audio_exclusive` (exclusive wins if a
+    /// hand-edited file sets both).
+    pub audio_low_latency_shared: bool,
     /// First channel of the headphones output pair on the same device (None: no headphones
     /// output).
     pub hp_channel: Option<u16>,
@@ -762,6 +767,19 @@ mod reanalysis_tests {
 mod prefs_tests {
     fn cache_key(track: i64, model: &'static str) -> super::StemCacheKey {
         super::StemCacheKey { track, model, path: "example.stems".into() }
+    }
+
+    #[test]
+    fn low_latency_shared_mode_is_off_for_new_and_existing_preferences() {
+        assert!(!super::Prefs::default().audio_low_latency_shared);
+        // A preferences file from before 0.11.10 has no such key.
+        let saved: super::Prefs = serde_json::from_value(serde_json::json!({"audio_exclusive": true, "audio_buffer": 128})).unwrap();
+        assert!(!saved.audio_low_latency_shared);
+        assert!(saved.audio_exclusive);
+        assert_eq!(saved.audio_buffer, 128);
+        let on = super::Prefs { audio_low_latency_shared: true, ..Default::default() };
+        let back: super::Prefs = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert!(back.audio_low_latency_shared);
     }
 
     #[test]
@@ -1264,6 +1282,7 @@ impl Default for Prefs {
             audio_rate: 0,
             audio_channel: 0,
             audio_exclusive: false,
+            audio_low_latency_shared: false,
             hp_channel: None,
             device_bg_color: 0,
             delete_history_after_import: false,
