@@ -497,10 +497,21 @@ pub fn on_frame(t: f64, sr: u32) -> f64 {
 /// beats along the grid so that it stays on the grid through a tempo change; without a grid,
 /// in time. None when the result would be shorter than the minimum loop length, or when a
 /// longer loop would not end before the last sample (`CueBehavior::isValidLoopCutRatio`).
+// Loops resize on the timing grid (`loop_scaled_times`); the beat-list form remains for tests.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn loop_scaled(beats: &[Beat], l: (f64, f64), factor: f64, sr: u32, duration: f64) -> Option<(f64, f64)> {
+    loop_scaled_by(beats, l, factor, sr, duration, |b| b.time)
+}
+
+/// `loop_scaled` on a timing grid (beat times only), for the shared loop actions (#117).
+pub(crate) fn loop_scaled_times(beats: &[f64], l: (f64, f64), factor: f64, sr: u32, duration: f64) -> Option<(f64, f64)> {
+    loop_scaled_by(beats, l, factor, sr, duration, |b| *b)
+}
+
+fn loop_scaled_by<T>(beats: &[T], l: (f64, f64), factor: f64, sr: u32, duration: f64, time: impl Fn(&T) -> f64) -> Option<(f64, f64)> {
     let (a, b) = l;
-    let end = match (grid_pos(beats, a), grid_pos(beats, b)) {
-        (Some(pa), Some(pb)) => grid_time(beats, pa + (pb - pa) * factor)?,
+    let end = match (grid_pos_by(beats, a, &time), grid_pos_by(beats, b, &time)) {
+        (Some(pa), Some(pb)) => grid_time_by(beats, pa + (pb - pa) * factor, &time)?,
         _ => a + (b - a) * factor,
     };
     let end = on_frame(end, sr);
@@ -589,7 +600,7 @@ pub fn quantize_threshold(u: f64, p: f64) -> f64 {
     }
 }
 
-fn raw_threshold(kind: QType) -> f64 {
+pub(crate) fn raw_threshold(kind: QType) -> f64 {
     match kind {
         QType::Snap | QType::Reverse => 0.5,
         QType::HotCue | QType::Loop => 0.03125,
@@ -608,6 +619,22 @@ pub fn quantize_point(beats: &[Beat], t: f64, kind: QType, unit: f64, reversed: 
 /// Controller workers can use the engine's existing shared beat-time grid.
 pub(crate) fn quantize_beat_times(beats: &[f64], t: f64, kind: QType, unit: f64) -> f64 {
     quantize_point_by(beats, t, kind, unit, false, |b| *b)
+}
+
+/// `quantize_point` on a timing grid (beat times only). The interface and the controller
+/// worker share these, so both give bit-identical points for the same grid (#117).
+pub(crate) fn quantize_times(beats: &[f64], t: f64, kind: QType, unit: f64, reversed: bool) -> f64 {
+    quantize_point_by(beats, t, kind, unit, reversed, |b| *b)
+}
+
+/// `grid_pos` on a timing grid.
+pub(crate) fn grid_pos_times(beats: &[f64], t: f64) -> Option<f64> {
+    grid_pos_by(beats, t, |b| *b)
+}
+
+/// `grid_time` on a timing grid.
+pub(crate) fn grid_time_times(beats: &[f64], pos: f64) -> Option<f64> {
+    grid_time_by(beats, pos, |b| *b)
 }
 
 fn quantize_point_by<T>(beats: &[T], t: f64, kind: QType, unit: f64, reversed: bool, time: impl Fn(&T) -> f64) -> f64 {
@@ -960,20 +987,9 @@ impl App {
 
     pub fn select_loop_steps(&mut self, steps: i32, resize_active: bool) {
         if steps == 0 { return; }
-        let sizes = crate::player_ext::LOOP_SIZES;
-        let mut index = sizes.iter().position(|s| (*s - self.prefs.loop_beats).abs() < 1e-9).unwrap_or(8) as i32;
-        let target = index.saturating_add(steps).clamp(0, sizes.len() as i32 - 1);
-        while index != target {
-            let dir = (target - index).signum();
-            if let Some(l) = self.loop_active().filter(|_| resize_active) {
-                let sr = self.deck.audio.as_ref().map_or(44100, |a| a.sr);
-                let Some(n) = loop_scaled(&self.deck.beats, l, if dir > 0 { 2.0 } else { 0.5 }, sr, self.deck.duration) else { break };
-                self.player.state.lock().loop_range = Some(n);
-                self.deck.last_loop = Some(n);
-            }
-            index += dir;
-        }
-        let size = sizes[index as usize];
+        // Shared with the controller worker (#117).
+        let current = self.prefs.loop_beats;
+        let size = self.deck_action(|v, s, mem| crate::deck_actions::select_loop_steps(v, s, mem, current, steps, resize_active));
         if size != self.prefs.loop_beats {
             self.prefs.loop_beats = size;
             self.save_prefs();
@@ -1066,9 +1082,8 @@ impl App {
         if self.before_start() {
             return true;
         }
-        let t = self.quantize_action(self.pos(), QType::Snap);
-        let sr = self.deck.audio.as_ref().map(|a| a.sr).unwrap_or(44100);
-        self.deck.loop_in = Some(on_frame(t, sr));
+        // Shared with the controller worker (#117).
+        self.deck_action(|v, s, mem| crate::deck_actions::perf_loop_in(v, s, mem));
         true
     }
 
@@ -1080,62 +1095,16 @@ impl App {
         if !self.performance() || self.deck.audio.is_none() {
             return false;
         }
-        let Some(a) = self.deck.loop_in else { return true };
-        let sr = self.deck.audio.as_ref().map(|x| x.sr).unwrap_or(44100);
-        let p = self.pos();
-        let b = if self.prefs.quantize && self.deck.beats.len() >= 2 { quantize_point(&self.deck.beats, p, QType::Loop, self.quantize_unit(QType::Loop), self.deck.x.dk.reverse) } else { p };
-        let (a, b) = (on_frame(a, sr), on_frame(b, sr));
-        if b <= a + MIN_LOOP_SECS {
-            return true;
-        }
-        self.player.state.lock().loop_range = Some((a, b));
-        self.deck.last_loop = Some((a, b));
-        if b <= p {
-            self.seek(a + (p - b));
-        }
+        self.deck_action(|v, s, mem| crate::deck_actions::perf_loop_out(v, s, mem));
         true
     }
 
-    /// An auto beat loop in Performance with Q on (`QuantizedCueBehavior::doAutoBeatLoop` and
-    /// `updateAutoBeatLoopState`): the in point is the SNAP point nearest the playhead and the
-    /// out point that many beats on along the grid. When the loop lies wholly behind a playing
-    /// deck (a short loop started late in its beat), the deck enters it on the loop's own
-    /// lattice: at the next multiple of its length after the in point, where it warps to the
-    /// in point sample exact (`doShortAutoBeatLoop`). Returns false when the caller's rule
-    /// applies (outside Performance, Q off or no grid).
-    pub fn perf_auto_loop(&mut self, beats: f64) -> bool {
-        if !self.performance() || self.deck.audio.is_none() || !self.prefs.quantize || self.deck.beats.len() < 2 {
-            return false;
-        }
-        let sr = self.deck.audio.as_ref().map(|x| x.sr).unwrap_or(44100);
-        let p = self.pos();
-        let a = on_frame(quantize_point(&self.deck.beats, p, QType::Snap, self.quantize_unit(QType::Snap), false), sr);
-        let Some(pa) = grid_pos(&self.deck.beats, a) else { return false };
-        let b = on_frame(grid_time(&self.deck.beats, pa + beats).unwrap_or(a + beats * self.beat_len()).max(a + MIN_LOOP_SECS), sr);
-        self.deck.last_loop = Some((a, b));
-        let playing = self.playing();
-        let mut s = self.player.state.lock();
-        s.dk.arm_loop = None;
-        if !playing || p < b {
-            s.loop_range = Some((a, b));
-            return true;
-        }
-        // Behind the playhead: the next lattice point (the loop's own length, LOOP threshold).
-        let pp = grid_pos(&self.deck.beats, p).unwrap_or(pa);
-        let th = quantize_threshold(beats, raw_threshold(QType::Loop));
-        let k = ((pp - pa - th) / beats + 1e-9).floor() + 1.0;
-        let point = grid_time(&self.deck.beats, pa + k * beats).unwrap_or(p);
-        if point <= p {
-            s.loop_range = Some((a, b));
-            drop(s);
-            self.seek(a + (p - point));
-        } else {
-            s.loop_range = None;
-            s.dk.warp = Some(((point * sr as f64).round(), (a * sr as f64).round()));
-            s.dk.arm_loop = Some((a, b));
-        }
-        true
-    }
+    // An auto beat loop in Performance with Q on (`QuantizedCueBehavior::doAutoBeatLoop` and
+    // `updateAutoBeatLoopState`): the in point is the SNAP point nearest the playhead and the
+    // out point that many beats on along the grid. When the loop lies wholly behind a playing
+    // deck (a short loop started late in its beat), the deck enters it on the loop's own
+    // lattice: at the next multiple of its length after the in point, where it warps to the
+    // in point sample exact (`doShortAutoBeatLoop`). See `deck_actions::auto_loop`.
 
     // ------------------------------------------------------------------ per-deck settings
     /// Per-deck Q and BEAT SYNC as rekordbox keeps them (`Player%d_Quantize`, `Player%d_Sync`),
@@ -1376,13 +1345,26 @@ impl App {
 
     // ------------------------------------------------------------------ to the audio thread
     /// Prepare the engine rules before publishing the controls under the deck lock.
+    /// BEAT SYNC's deck-wide rules with `master` as the master deck (#117: the controller
+    /// worker reads the same values from the published snapshot).
+    pub(crate) fn sync_rules(&self, master: u8) -> crate::deck_actions::SyncRules {
+        crate::deck_actions::SyncRules {
+            perf: self.performance(),
+            two: self.two_players(),
+            master,
+            smp_master: self.sampler_is_master(),
+            multi: self.prefs.deck.multi_bpm_sync,
+            beat: self.prefs.deck.beat_sync,
+            limited: self.limited_sync_rate(),
+        }
+    }
+
     pub(crate) fn prepare_deck_engine(&mut self, own_bpm: [f64; 4], master_bpm: f64) -> [DeckEngineControls; 4] {
         let perf = self.performance();
         let count = self.deck_count();
         let head = headroom_gain(self.prefs.deck.headroom);
-        let smp_master = self.sampler_is_master();
         let master = self.px.master.min(count.saturating_sub(1));
-        let (multi, beat, eq_nxs) = (self.prefs.deck.multi_bpm_sync, self.prefs.deck.beat_sync, self.prefs.deck.eq_nxs);
+        let eq_nxs = self.prefs.deck.eq_nxs;
         let bpm_only = crate::mpl::bpm_sync_decks(self);
         let limited = self.limited_sync_rate();
         if eq_nxs {
@@ -1390,27 +1372,28 @@ impl App {
             let _ = nxs_table();
         }
         let mut controls = [DeckEngineControls::default(); 4];
+        let rules = self.sync_rules(master);
         for n in 0..count {
             let own = own_bpm[n as usize];
             let (brake, start) = (self.prefs.deck.vinyl_brake[(n % 2) as usize], self.prefs.deck.vinyl_start[(n % 2) as usize]);
             let assign = self.px.mix[n as usize].assign;
             let d = self.deck_of_mut(n);
-            let follower = perf && d.x.beat_sync && (n != master || smp_master) && d.track.is_some() && own > 0.0 && master_bpm > 0.0;
-            let mut speed = None;
+            // The follower rule is shared with the controller worker (#117).
+            let sync_deck = crate::deck_actions::SyncDeck {
+                beat_sync: d.x.beat_sync, track: d.track.is_some(), bpm: own, tempo_adj: d.x.tempo_adj,
+                sync_rate: d.x.dk.sync_rate, beat_lost: d.x.dk.beat_lost, bpm_only: bpm_only[n as usize],
+            };
+            let engine = crate::deck_actions::engine_sync(&rules, n, &sync_deck, master_bpm);
             let mut went_out = false;
-            if follower {
-                let rate = if !multi { 1.0 } else { d.x.dk.sync_rate.unwrap_or_else(|| sync_rate_auto(master_bpm, own)) };
-                d.x.dk.rate_now = rate;
-                speed = sync_speed_limited(master_bpm, own, rate, limited);
-                let out = speed.is_none() && master_bpm >= SYNC_MIN_BPM && own >= SYNC_MIN_BPM;
-                went_out = out && !d.x.dk.out_of_range;
-                d.x.dk.out_of_range = out;
+            d.x.dk.rate_now = engine.rate_now;
+            if engine.sync.is_some() {
+                went_out = engine.out && !d.x.dk.out_of_range;
+                d.x.dk.out_of_range = engine.out;
             } else {
-                d.x.dk.rate_now = 1.0;
                 d.x.dk.out_of_range = false;
                 d.x.dk.beat_lost = false;
             }
-            let (jog_bend, lost, tempo_adj, rate_now) = (d.x.dk.jog_bend, d.x.dk.beat_lost, d.x.tempo_adj, d.x.dk.rate_now);
+            let jog_bend = d.x.dk.jog_bend;
             if went_out {
                 // (`PlayCuePanel::updatePlayerComponent` picks the message by the limit.)
                 self.toast_err(if limited { "Out of range.BPM Sync is not available because Tempo Range exceeds +/-50%." } else { "Out of range. BPM Sync is not available because Tempo Range exceeds 100%." });
@@ -1422,10 +1405,7 @@ impl App {
                 route: if perf { assign.min(2) } else { 255 },
                 headroom: if perf { head } else { 1.0 },
                 eq_nxs,
-                sync: follower.then(|| {
-                    // The master's tempo at the rate; out of range, the deck's own tempo.
-                    (speed.unwrap_or(1.0 + tempo_adj), speed.is_some() && beat && !lost && !smp_master && !bpm_only[n as usize], rate_now)
-                }),
+                sync: engine.sync,
             };
         }
         controls

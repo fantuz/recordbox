@@ -786,6 +786,9 @@ pub struct PlayState {
     pub(crate) held_slip_loop: Option<crate::midi::rx3_controls::HeldSlipLoop>,
     /// Beat times of the loaded track (seconds), for BEAT SYNC.
     pub grid: Option<Arc<Vec<f64>>>,
+    /// Each beat's BPM, in step with `grid`, for loop, jump and sync controls applied on the
+    /// controller worker (#117). The audio callback never reads it.
+    pub grid_bpm: Option<Arc<Vec<f64>>>,
     /// BEAT SYNC: this deck follows the other deck's beat phase while both play.
     pub sync_follow: bool,
     /// Speed correction the audio callback applies to hold the beat phase (BEAT SYNC).
@@ -877,6 +880,7 @@ impl Default for PlayState {
             slip_pos: None,
             held_slip_loop: None,
             grid: None,
+            grid_bpm: None,
             sync_follow: false,
             sync_bend: 0.0,
             dk: Default::default(),

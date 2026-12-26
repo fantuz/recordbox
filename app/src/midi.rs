@@ -89,6 +89,8 @@ mod universal_tests;
 mod cdj_units_tests;
 #[cfg(test)]
 mod hidden_replay_tests;
+#[cfg(test)]
+mod worker_actions_tests;
 use routing::{JogInput, Platter, Routing};
 pub(crate) use routing::change_mode;
 
@@ -1028,11 +1030,23 @@ pub struct DeckSnap {
     /// The on-screen position of the knob a pick-up compares with (LOW, MID, HIGH).
     pub eq: [f32; 3],
     pub stem_iso: [f32; 3],
+    /// What loop, Beat Jump and sync presses read on the worker (#117).
+    pub inputs: crate::deck_actions::DeckInputs,
+    pub loops: crate::deck_actions::LoopMemory,
+    /// BEAT SYNC state. `bpm` is unused (the worker reads it at the playhead) and
+    /// `bpm_only` is MIX POINT LINK's BPM-only switch before BEAT SYNC gates it.
+    pub sync: crate::deck_actions::SyncDeck,
+    /// The deck's COLOR knob reaches its filter (Performance, not bypassed or held off).
+    pub colour_passes: bool,
 }
 
 impl Default for DeckSnap {
     fn default() -> DeckSnap {
-        DeckSnap { loaded: false, ui_preview: false, cue_point: 0.0, hot: [None; 16], hot_quantize: None, smart_cue: false, beat_jump_page: 1, range: 0.10, follower: false, stem_iso_on: false, assign: 0, eq: [0.5; 3], stem_iso: [0.5; 3] }
+        DeckSnap {
+            loaded: false, ui_preview: false, cue_point: 0.0, hot: [None; 16], hot_quantize: None, smart_cue: false, beat_jump_page: 1,
+            range: 0.10, follower: false, stem_iso_on: false, assign: 0, eq: [0.5; 3], stem_iso: [0.5; 3],
+            inputs: Default::default(), loops: Default::default(), sync: Default::default(), colour_passes: false,
+        }
     }
 }
 
@@ -1054,11 +1068,27 @@ pub struct Snapshot {
     pub velocity_curve: u8,
     pub takeover_eq_iso: bool,
     pub rpm45: bool,
+    /// BEAT SYNC's rules, with the master limited to the decks shown.
+    pub sync: crate::deck_actions::SyncRules,
+    /// MASTER as set (`px.master`, unlimited).
+    pub master: u8,
+    pub sampler_bpm: f64,
+    /// The loop size (Preferences) and AUTO BEAT LOOP's length.
+    pub loop_beats: f64,
+    pub auto_loop_beats: f64,
+    /// The newest worker change (`WorkerState`) the interface had taken over when it made
+    /// this snapshot. Newer worker changes take precedence over its values.
+    pub worker_seq: u64,
 }
 
 impl Default for Snapshot {
     fn default() -> Snapshot {
-        Snapshot { perf: true, count: 2, active: 0, decks: [DeckSnap::default(); 4], curve: 1, hardware_crossfader: None, performance_crossfader_curve: 16, bank: 0, smp_pads: 16, smp_loaded: 0, smp_plain: true, velocity_curve: 3, takeover_eq_iso: false, rpm45: false }
+        Snapshot {
+            perf: true, count: 2, active: 0, decks: [DeckSnap::default(); 4], curve: 1, hardware_crossfader: None, performance_crossfader_curve: 16,
+            bank: 0, smp_pads: 16, smp_loaded: 0, smp_plain: true, velocity_curve: 3, takeover_eq_iso: false, rpm45: false,
+            sync: crate::deck_actions::SyncRules { perf: true, two: true, master: 0, smp_master: false, multi: true, beat: true, limited: false },
+            master: 0, sampler_bpm: 120.0, loop_beats: 4.0, auto_loop_beats: 4.0, worker_seq: 0,
+        }
     }
 }
 
@@ -1070,6 +1100,8 @@ pub enum Param {
     Eq(u8),
     CrossFader,
     Tempo,
+    /// A deck channel's Sound Color FX knob (#117).
+    CfxColor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1080,6 +1112,20 @@ struct PendingParam {
     seq: u64,
     stem_iso: bool,
 }
+
+/// What a worker loop or jump press leaves for the interface besides its loop points.
+#[derive(Default)]
+struct PressEffect {
+    /// A stopped deck's new cue point.
+    cue_point: Option<f64>,
+    /// The interface saves a changed loop size (LOOP 1/2 and x2 do; BEAT LOOP does not).
+    save_loop_size: bool,
+}
+
+/// After this long without an interface frame, presses stop waiting for it (#117): an
+/// earlier interface-only press no longer holds back a worker press, the hidden-window drain
+/// runs and BEAT SYNC followers are refreshed on the worker.
+const HIDDEN_DRAIN_MS: u64 = 50;
 
 /// What reaches the interface thread.
 pub enum UiEvent {
@@ -1148,28 +1194,16 @@ fn deferred_transport_expired(expires: Option<Instant>, now: Instant) -> bool {
     expires.is_some_and(|deadline| now >= deadline)
 }
 
-fn beat_jump_page_action(act: Act) -> bool {
-    matches!(act, Act::BeatJumpPage(_) | Act::Performance(performance::Action::JumpBank(_)))
+/// Controls the worker applies whatever the row's Fast option (#117).
+fn worker_press(act: Act) -> bool {
+    matches!(act,
+        Act::LoopIn | Act::LoopOut | Act::Reloop | Act::ReTrigger | Act::AutoLoop | Act::Loop4 | Act::CdjFourBeatOrCut
+        | Act::LoopResize(_) | Act::LoopSize | Act::BeatLoop(_) | Act::BeatLoopPad(_)
+        | Act::BeatJumpPad(_) | Act::BeatJumpFixed(_) | Act::Sync | Act::Master | Act::CfxColor(_))
 }
 
-// Same phase-preserving calculation as grid_jump for whole beats, or the
-// local interval for fractional pads. Leave grid-less BPM fallbacks to the UI.
-fn playing_jump_position(grid: Option<&[f64]>, from: f64, sign: f64, beats: Option<f64>) -> Option<f64> {
-    let Some(beats) = beats else { return Some(from + sign * crate::pads::JUMP_FINE_SECS); };
-    let grid = grid.filter(|g| g.len() >= 2)?;
-    let end = grid.len() - 1;
-    let i = grid.partition_point(|&t| t <= from).saturating_sub(1).min(end - 1);
-    let interval = grid[i + 1] - grid[i];
-    if interval <= 0.0 || !interval.is_finite() { return None; }
-    if beats.fract() != 0.0 { return Some(from + sign * beats * interval); }
-    let fraction = (from - grid[i]) / interval.max(1e-9);
-    let index = i as i64 + (sign * beats) as i64;
-    let at = |j: i64| {
-        if j < 0 { grid[0] + j as f64 * (grid[1] - grid[0]) }
-        else if j >= end as i64 { grid[end] + (j - end as i64) as f64 * (grid[end] - grid[end - 1]) }
-        else { grid[j as usize] }
-    };
-    Some(at(index) + fraction * (at(index + 1) - at(index)))
+fn beat_jump_page_action(act: Act) -> bool {
+    matches!(act, Act::BeatJumpPage(_) | Act::Performance(performance::Action::JumpBank(_)))
 }
 
 #[derive(Default)]
@@ -1872,6 +1906,65 @@ pub struct Hub {
     /// thread keeps the lights that follow the engine going.
     pub ui_seen_ms: AtomicU64,
     pub born: Instant,
+    /// Interface state that loop, jump and sync presses changed on the worker (#117).
+    worker: Mutex<WorkerState>,
+    /// Held by whoever drains the interface queue: the interface, or the hidden-window drain.
+    ui_queue: Mutex<()>,
+}
+
+/// One value a worker action set for the interface, with the press's sequence number.
+type Changed<T> = Option<(T, u64)>;
+
+/// Interface-owned values that loop, Beat Jump and sync presses changed on the controller
+/// worker, until the interface takes them over (`absorb_worker_state`). Until then the
+/// worker reads its own newer values instead of the snapshot's (#117).
+#[derive(Clone, Default)]
+struct WorkerState {
+    decks: [WorkerDeck; 4],
+    /// The loop size and whether the interface saves it (as `select_loop_steps` does).
+    loop_beats: Changed<(f64, bool)>,
+    master: Changed<u8>,
+}
+
+#[derive(Clone, Default)]
+struct WorkerDeck {
+    /// The audio these changes belong to: none of them crosses a track load.
+    audio: std::sync::Weak<crate::audio::Decoded>,
+    loops: Changed<crate::deck_actions::LoopMemory>,
+    cue_point: Changed<f64>,
+    /// BEAT SYNC on, and the tempo the deck keeps.
+    sync: Changed<(bool, f64)>,
+}
+
+impl WorkerDeck {
+    /// The changes for `audio`, forgetting any made for an earlier track.
+    fn of(&mut self, audio: &Arc<crate::audio::Decoded>) -> &mut Self {
+        if !self.belongs_to(Some(audio)) {
+            *self = WorkerDeck { audio: Arc::downgrade(audio), ..Default::default() };
+        }
+        self
+    }
+
+    // The live Weak keeps its allocation, so a match is never a reused address.
+    fn belongs_to(&self, audio: Option<&Arc<crate::audio::Decoded>>) -> bool {
+        audio.is_some_and(|audio| std::ptr::eq(self.audio.as_ptr(), Arc::as_ptr(audio)))
+    }
+}
+
+impl WorkerState {
+    fn newest(&self) -> u64 {
+        let deck = |d: &WorkerDeck| [d.loops.map(|v| v.1), d.cue_point.map(|v| v.1), d.sync.map(|v| v.1)];
+        self.decks.iter().flat_map(deck).chain([self.loop_beats.map(|v| v.1), self.master.map(|v| v.1)])
+            .flatten().max().unwrap_or(0)
+    }
+}
+
+/// A worker value newer than the snapshot, else the snapshot's.
+fn newer<T: Copy>(changed: Changed<T>, snapshot: T, worker_seq: u64) -> T {
+    match changed {
+        Some((value, seq)) if seq > worker_seq => value,
+        _ => snapshot,
+    }
 }
 
 struct Preview {
@@ -1962,6 +2055,8 @@ impl Hub {
             only: Mutex::new(None),
             ui_seen_ms: AtomicU64::new(0),
             born: Instant::now(),
+            worker: Mutex::new(WorkerState::default()),
+            ui_queue: Mutex::new(()),
         };
         (Arc::new(hub), rx)
     }
@@ -2441,7 +2536,9 @@ impl Hub {
         // Factory maps do not consistently mark the monitor knobs Fast. They
         // use the same mixer gate as other controls, ahead of this dispatch.
         let monitor = func.is_some_and(|f| headphones::handle(self, f.act, ev.deck, ev.val));
-        let done = monitor || (ev.fast && func.is_some_and(|f| self.fast(route, dev, f, ev.deck, ev.val, seq)));
+        // Loop, jump, sync and COLOR controls apply on the worker with or without the row's
+        // Fast option (#117): the result is the interface's own, only sooner.
+        let done = monitor || func.is_some_and(|f| (ev.fast || worker_press(f.act)) && self.fast(route, dev, f, ev.deck, ev.val, seq));
         trace::record(|| {
             let name = registry().get(ev.tag).map(|f| f.name.as_str()).unwrap_or("unknown");
             format!("ROUTE [{}] #{seq} {name} deck {} {:?} fast={done}", dev.name, ev.deck, ev.val)
@@ -2653,36 +2750,396 @@ impl Hub {
         true
     }
 
-    /// Beat Jump changes phase on the loaded engine grid, not at the next GUI frame.
-    /// Stopped decks and loops also change UI-owned cue/memory state, so they keep
-    /// their existing ordered UI path. Only this short state edit holds a deck lock.
-    fn playing_beat_jump(&self, n: usize, action: Act) -> bool {
-        let (sign, beats) = match action {
+    // ------------------------------------------------------------------ presses without a frame (#117)
+
+    /// No interface frame has drained the queue for `HIDDEN_DRAIN_MS`: the window is hidden,
+    /// covered or stalled.
+    fn ui_absent(&self) -> bool {
+        let now = self.born.elapsed().as_millis() as u64;
+        now.saturating_sub(self.ui_seen_ms.load(Relaxed)) > HIDDEN_DRAIN_MS
+    }
+
+    /// An earlier press for deck `n` still waits for the interface. A later press keeps that
+    /// order, unless no frame has run for a while (it would then wait or expire unheard).
+    fn transport_blocked(&self, route: &Routing, n: usize) -> bool {
+        route.deferred_transport[n] > self.ui_transport_ack.load(std::sync::atomic::Ordering::Acquire) && !self.ui_absent()
+    }
+
+    /// Run a loop or Beat Jump press on deck `n` with the interface's published inputs and the
+    /// worker's own newer loop values, through the functions the interface calls. False: the
+    /// interface applies the press (outside Performance, nothing loaded, a one-beat grid the
+    /// engine does not hold, or a BPM the engine lacks when `needs_bpm`).
+    fn deck_press(
+        &self,
+        n: usize,
+        seq: u64,
+        needs_bpm: bool,
+        press: impl FnOnce(&Snapshot, &crate::deck_actions::DeckView, &mut PlayState, &mut crate::deck_actions::LoopMemory, &mut f64) -> Option<PressEffect>,
+    ) -> bool {
+        let snap = *self.snap.lock();
+        let d = snap.decks[n];
+        if !snap.perf || !d.inputs.loaded || d.inputs.beats == 1 {
+            return false;
+        }
+        let mut worker = self.worker.lock();
+        let mut s = lock_for_control(&self.decks[n]);
+        let Some(audio) = s.audio.clone() else { return false };
+        let (grid, bpm) = (s.grid.clone(), s.grid_bpm.clone());
+        let view = d.inputs.view(grid.as_deref().map_or(&[][..], Vec::as_slice), bpm.as_deref().map_or(&[][..], Vec::as_slice));
+        // The engine grid must be the interface's grid, and BPM-dependent results exact.
+        if (d.inputs.beats >= 2 && view.grid.len() != d.inputs.beats) || (needs_bpm && !view.bpm_known()) {
+            return false;
+        }
+        let ours = worker.decks[n].belongs_to(Some(&audio));
+        let loops = if ours { newer(worker.decks[n].loops, d.loops, snap.worker_seq) } else { d.loops };
+        let (size, pending_save) = newer(worker.loop_beats, (snap.loop_beats, false), snap.worker_seq);
+        let (mut loops_now, mut size_now) = (loops, size);
+        let Some(effect) = press(&snap, &view, &mut *s, &mut loops_now, &mut size_now) else { return false };
+        drop(s);
+        let deck = worker.decks[n].of(&audio);
+        if loops_now != loops {
+            deck.loops = Some((loops_now, seq));
+        }
+        if let Some(cue) = effect.cue_point {
+            deck.cue_point = Some((cue, seq));
+        }
+        if size_now != size {
+            worker.loop_beats = Some(((size_now, effect.save_loop_size || pending_save), seq));
+        }
+        drop(grid);
+        drop(bpm);
+        true
+    }
+
+    /// LOOP IN, LOOP OUT, RELOOP/EXIT, RE-TRIGGER, the auto and beat loops and loop
+    /// halve/double, as `apply_event` applies them.
+    fn loop_press(&self, n: usize, act: Act, val: Val, seq: u64) -> bool {
+        use crate::deck_actions as shared;
+        let rel = if let Val::Rel(rel) = val { rel } else { 0 };
+        // Only a beat loop compares a running loop with the beat length at the playhead.
+        let needs_bpm = matches!(act, Act::BeatLoop(_) | Act::BeatLoopPad(_));
+        self.deck_press(n, seq, needs_bpm, |snap, v, s, loops, size| {
+            let mut effect = PressEffect::default();
+            let mut step = |s: &mut PlayState, loops: &mut crate::deck_actions::LoopMemory, size: &mut f64, steps: i32| {
+                *size = shared::select_loop_steps(v, s, loops, *size, steps, true);
+                effect.save_loop_size = true;
+            };
+            match act {
+                Act::LoopIn => if !shared::loop_in_pressed(v, s, loops) { return None },
+                Act::LoopOut => if !shared::loop_out_pressed(v, s, loops) { return None },
+                Act::Reloop => shared::exit_reloop(v, s, loops),
+                Act::ReTrigger => shared::retrigger(v, s, loops),
+                Act::AutoLoop | Act::Loop4 => {
+                    if s.loop_range.is_some() {
+                        shared::loop_exit(s);
+                    } else {
+                        shared::auto_loop(v, s, loops, if act == Act::Loop4 { 4.0 } else { snap.auto_loop_beats });
+                    }
+                }
+                Act::CdjFourBeatOrCut => {
+                    if s.loop_range.is_some() { step(s, loops, size, -1) } else { shared::auto_loop(v, s, loops, 4.0) }
+                }
+                Act::LoopResize(x) => step(s, loops, size, if x > 1.0 { 1 } else { -1 }),
+                Act::LoopSize => step(s, loops, size, if rel > 0 { 1 } else { -1 }),
+                Act::BeatLoop(beats) => *size = shared::beat_loop(v, s, loops, *size, beats),
+                Act::BeatLoopPad(i) => *size = shared::beat_loop(v, s, loops, *size, crate::player_ext::LOOP_SIZES[usize::from(i).min(15)]),
+                _ => return None,
+            }
+            Some(effect)
+        })
+    }
+
+    /// A Beat Jump pad or fixed jump, playing or stopped, with or without a running loop.
+    fn jump_press(&self, n: usize, act: Act, seq: u64) -> bool {
+        use crate::deck_actions as shared;
+        let (pad, fixed) = match act {
             Act::BeatJumpPad(pad) => {
                 let page = self.snap.lock().decks[n].beat_jump_page;
                 let id = crate::pads::jump_page_first(page) + pad;
                 if id >= 24 { return true; }
-                (if crate::pads::jump_forward(id) { 1.0 } else { -1.0 }, crate::pads::jump_beats(id))
+                (Some(id), None)
             }
-            Act::BeatJumpFixed(beats) if beats.fract() == 0.0 => (beats.signum(), Some(beats.abs())),
+            Act::BeatJumpFixed(beats) => (None, Some(beats)),
             _ => return false,
         };
-        let mut s = lock_for_control(&self.decks[n]);
-        if !s.playing || s.loop_range.is_some() || s.dk.arm_loop.is_some() || s.dk.warp.is_some() {
-            return false;
+        // A part of a beat on a fixed jump is measured with the BPM, unlike a pad.
+        let needs_bpm = fixed.is_some_and(|beats| beats.fract() != 0.0);
+        self.deck_press(n, seq, needs_bpm, |_, v, s, loops, _| {
+            // A scheduled hot cue or loop entry keeps the ordered interface path.
+            if s.dk.arm_loop.is_some() || s.dk.warp.is_some() {
+                return None;
+            }
+            let cue_point = match (pad, fixed) {
+                (Some(id), _) => shared::pad_beat_jump(v, s, loops, id),
+                (None, Some(beats)) => shared::beat_jump(v, s, beats),
+                _ => return None,
+            };
+            Some(PressEffect { cue_point, ..Default::default() })
+        })
+    }
+
+    /// BEAT SYNC state of deck `k`: the snapshot's, or the worker's newer change for the same
+    /// track.
+    fn sync_state(snap: &Snapshot, worker: &WorkerState, k: usize, audio: Option<&Arc<crate::audio::Decoded>>) -> crate::deck_actions::SyncDeck {
+        let mut d = snap.decks[k].sync;
+        if worker.decks[k].belongs_to(audio) {
+            if let Some((on, tempo_adj)) = worker.decks[k].sync.filter(|c| c.1 > snap.worker_seq).map(|c| c.0) {
+                (d.beat_sync, d.tempo_adj, d.sync_rate, d.beat_lost) = (on, tempo_adj, None, false);
+            }
         }
-        let Some(audio) = s.audio.as_ref() else { return false; };
-        if audio.sr == 0 { return false; }
-        let sr = f64::from(audio.sr);
-        let position = s.pos / sr;
-        let Some(target) = playing_jump_position(s.grid.as_deref().map(Vec::as_slice), position, sign, beats) else { return false; };
-        if !target.is_finite() { return false; }
-        s.pos = target.clamp(0.0, audio.duration()) * sr;
-        if s.dk.jog_left.is_some() {
-            s.dk.jog_left = Some(0.0);
-            s.dk.jog = crate::deck::Jog::Speed(0.0);
+        d
+    }
+
+    /// Recompute the engine tempo and beat follow of `targets` as `publish_deck_controls`
+    /// would, from published state, the worker's newer changes and `master` or `changed`
+    /// overrides (#117). Followers then keep the master's tempo with no window frame. False:
+    /// a BPM the engine lacks; nothing was written.
+    fn sync_engine(&self, snap: &Snapshot, worker: &WorkerState, master: Option<u8>, changed: Option<(usize, crate::deck_actions::SyncDeck)>, targets: impl Fn(&crate::deck_actions::SyncRules, usize, &crate::deck_actions::SyncDeck) -> bool) -> bool {
+        use crate::deck_actions as shared;
+        let count = usize::from(snap.count).min(4);
+        let master_set = master.or_else(|| worker.master.filter(|c| c.1 > snap.worker_seq).map(|c| c.0));
+        let mut rules = snap.sync;
+        if let Some(m) = master_set {
+            // As `set_master`: the sampler stops being the master.
+            rules.master = m.min((count as u8).saturating_sub(1));
+            rules.smp_master = false;
+        }
+        let pending: [Option<f32>; 4] = {
+            let overlay = self.overlay.lock();
+            std::array::from_fn(|k| overlay.iter().rev().find(|e| usize::from(e.deck) == k && e.param == Param::Tempo).map(|e| e.value))
+        };
+        let mut decks = [shared::SyncDeck::default(); 4];
+        for (k, deck) in decks.iter_mut().enumerate().take(count) {
+            let s = lock_for_control(&self.decks[k]);
+            let mut d = Self::sync_state(snap, worker, k, s.audio.as_ref());
+            if let Some((_, c)) = changed.filter(|(n, _)| *n == k) {
+                d = c;
+            }
+            let grid = s.grid.as_deref().map_or(&[][..], Vec::as_slice);
+            let bpm = s.grid_bpm.as_deref().map_or(&[][..], Vec::as_slice);
+            if bpm.len() != grid.len() {
+                return false;
+            }
+            let at = s.audio.as_ref().map_or(0.0, |a| s.pos / f64::from(a.sr));
+            d.bpm = shared::beat_bpm(grid, bpm, snap.decks[k].inputs.track_bpm, at);
+            d.bpm_only &= d.beat_sync;
+            *deck = d;
+        }
+        let m = usize::from(rules.master);
+        let master_deck = shared::SyncDeck { tempo_adj: pending[m].map_or(decks[m].tempo_adj, f64::from), ..decks[m] };
+        let master_bpm = shared::master_bpm(&rules, &master_deck, snap.sampler_bpm);
+        for (k, d) in decks.iter().enumerate().take(count) {
+            if !targets(&rules, k, d) { continue; }
+            let engine = shared::engine_sync(&rules, k as u8, d, master_bpm);
+            let (tempo, follow) = shared::deck_tempo(&rules, k as u8, d, master_bpm, engine.sync);
+            let mut s = lock_for_control(&self.decks[k]);
+            s.tempo = pending[k].map_or(tempo, |value| 1.0 + f64::from(value));
+            s.sync_follow = follow;
+            if let Some((_, _, rate)) = engine.sync {
+                s.dk.sync_rate = rate;
+            }
+        }
+        if master_set.is_some() {
+            crate::audio::MASTER_DECK.store(if rules.smp_master { 255 } else { rules.master }, Relaxed);
         }
         true
+    }
+
+    /// The tempo pickup follows a deck that became or stopped being a follower, or took a new
+    /// tempo, as `refresh_tempo_pickups` does at the next frame.
+    fn rearm_follower(&self, route: &mut Routing, snap: &Snapshot, n: usize, follower: bool, tempo_adj: f64) {
+        let d = snap.decks[n];
+        if d.follower == follower && d.sync.tempo_adj == tempo_adj {
+            return;
+        }
+        let target = TempoTarget { tempo: tempo_adj, range: d.range, track: None, loaded: d.loaded, follower };
+        self.rearm_takeover_locked(route, n, target);
+    }
+
+    /// BEAT SYNC pressed on deck `n`: the switch, the follower's tempo and its jump onto the
+    /// master's beat, as `toggle_beat_sync` gives them.
+    fn sync_press(&self, route: &mut Routing, n: usize, seq: u64) -> bool {
+        use crate::deck_actions as shared;
+        let snap = *self.snap.lock();
+        let d = snap.decks[n];
+        if !snap.perf || !d.inputs.loaded || d.inputs.beats == 1 {
+            return false;
+        }
+        let mut worker = self.worker.lock();
+        let (audio, speed) = {
+            let s = lock_for_control(&self.decks[n]);
+            let Some(audio) = s.audio.clone() else { return false };
+            (audio, s.tempo)
+        };
+        let master = newer(worker.master, snap.master, snap.worker_seq);
+        // MASTER pressed on the worker also took the master role from the sampler.
+        let smp_master = snap.sync.smp_master && !worker.master.is_some_and(|c| c.1 > snap.worker_seq);
+        let before = Self::sync_state(&snap, &worker, n, Some(&audio));
+        let (on, tempo_adj) = shared::sync_toggled(&before, n as u8 == master, speed);
+        let changed = shared::SyncDeck { beat_sync: on, tempo_adj, sync_rate: None, beat_lost: false, ..before };
+        if !self.sync_engine(&snap, &worker, None, Some((n, changed)), |_, k, _| k == n) {
+            return false;
+        }
+        worker.decks[n].of(&audio).sync = Some(((on, tempo_adj), seq));
+        drop(worker);
+        let follower = snap.sync.two && on && (n as u8 != master || smp_master);
+        if on && follower && !smp_master {
+            self.align_follower(&snap, n, master);
+        }
+        self.rearm_follower(route, &snap, n, follower, tempo_adj);
+        true
+    }
+
+    /// `sync_align` without a frame: a playing follower jumps by less than a beat so that its
+    /// beats fall on the master's. Never holds two deck locks.
+    fn align_follower(&self, snap: &Snapshot, n: usize, master: u8) {
+        let (pm, gm, playing) = {
+            let m = lock_for_control(&self.decks[usize::from(master.min(3))]);
+            (m.audio.as_ref().map(|a| m.pos / f64::from(a.sr)), m.grid.clone(), m.playing)
+        };
+        let mut f = lock_for_control(&self.decks[n]);
+        let pf = f.audio.as_ref().map(|a| f.pos / f64::from(a.sr));
+        let (Some(pf), Some(pm), Some(gf), Some(gm), true) = (pf, pm, f.grid.clone(), gm, playing && f.playing) else { return };
+        let bpm = f.grid_bpm.clone();
+        let view = snap.decks[n].inputs.view(&gf, bpm.as_deref().map_or(&[][..], Vec::as_slice));
+        if let Some(t) = crate::deck_actions::sync_align(&gf, pf, &gm, pm, view.beat_len(pf)) {
+            crate::deck_actions::seek(&mut f, t, snap.decks[n].inputs.duration);
+        }
+    }
+
+    /// MASTER pressed on deck `n` (`set_master`): every deck follows its new master at once.
+    fn master_press(&self, route: &mut Routing, n: usize, seq: u64) -> bool {
+        let snap = *self.snap.lock();
+        if !snap.perf {
+            return false;
+        }
+        let mut worker = self.worker.lock();
+        if !self.sync_engine(&snap, &worker, Some(n as u8), None, |_, _, _| true) {
+            return false;
+        }
+        worker.master = Some((n as u8, seq));
+        // With MASTER on deck `n` (and not the sampler), every other synced deck follows.
+        let targets: [(bool, f64); 4] = std::array::from_fn(|k| {
+            let s = lock_for_control(&self.decks[k]);
+            let d = Self::sync_state(&snap, &worker, k, s.audio.as_ref());
+            (snap.sync.two && d.beat_sync && k != n, d.tempo_adj)
+        });
+        drop(worker);
+        for (k, (follower, tempo_adj)) in targets.into_iter().enumerate().take(usize::from(snap.count).min(4)) {
+            self.rearm_follower(route, &snap, k, follower, tempo_adj);
+        }
+        true
+    }
+
+    /// Followers take a new master tempo without a frame: after the master's tempo fader
+    /// moves, and while no frame is drawn (#117).
+    pub(crate) fn refresh_followers(&self) {
+        let snap = *self.snap.lock();
+        if !snap.perf || !snap.sync.two {
+            return;
+        }
+        let worker = self.worker.lock();
+        self.sync_engine(&snap, &worker, None, None, |rules, k, d| d.beat_sync && (k as u8 != rules.master || rules.smp_master));
+    }
+
+    /// A deck channel's COLOR knob reaches the engine at once. The interface mirrors it, and
+    /// until then publishes this value instead of its own.
+    fn colour_press(&self, ch: u8, val: Val, seq: u64) -> bool {
+        let ch = usize::from(ch);
+        let Some(p) = val.unit() else { return false };
+        if ch >= usize::from(self.snap.lock().count).min(4) {
+            return false;
+        }
+        self.set_pending_param(ch, Param::CfxColor, p, seq)
+    }
+
+    /// The interface queue while no frame drains it (#117), on the hub's own thread. In order:
+    /// a worker press that waited behind an earlier interface press for its deck is applied
+    /// here while it is still fresh, as `transport_blocked` lets a new press through once
+    /// no frame runs (it then reaches the interface as a mirror); a stale press is dropped as
+    /// the interface would drop it; superseded fader and knob positions are coalesced to the
+    /// newest. Everything else stays queued, in order, for the interface. Returns how many
+    /// events it applied, dropped or coalesced.
+    pub(crate) fn drain_hidden(&self, queue: &crossbeam_channel::Receiver<UiEvent>) -> usize {
+        if !self.ui_absent() || queue.is_empty() {
+            return 0;
+        }
+        // The interface's own drain takes `ui_queue` first, then the routing lock.
+        let _order = self.ui_queue.lock();
+        let mut route = self.routing.lock();
+        let now = Instant::now();
+        let pending = queue.len();
+        let mut kept = Vec::with_capacity(pending);
+        let mut changed = 0;
+        // Kept, unapplied presses per deck: they hold later presses once frames resume. A
+        // worker press the worker refused here also holds the deck's later worker presses.
+        let mut holds = [0u64; 4];
+        let mut refused = [false; 4];
+        for _ in 0..pending {
+            let Ok(event) = queue.try_recv() else { break };
+            let UiEvent::Control { device, tag, deck, val, fast_done, seq, rx3, expires, transport_origin, capture_at } = event else {
+                kept.push(event);
+                continue;
+            };
+            if deferred_transport_expired(expires, now) || !transport_origin.as_ref().is_none_or(TransportOrigin::current) {
+                changed += 1;
+                continue;
+            }
+            let func = registry().get(tag);
+            let held = (1..=4).contains(&deck) && refused[usize::from(deck - 1)];
+            if !fast_done && expires.is_some() && !held && func.is_some_and(|f| worker_press(f.act)) {
+                let origin = transport_origin.as_ref().and_then(|o| o.device.upgrade());
+                if let (Some(f), Some(dev)) = (func, origin) {
+                    if self.fast(&mut route, &dev, f, deck, val, seq) {
+                        changed += 1;
+                        kept.push(UiEvent::Control { device, tag, deck, val, fast_done: true, seq, rx3, expires: None, transport_origin: None, capture_at });
+                        continue;
+                    }
+                }
+                if (1..=4).contains(&deck) {
+                    refused[usize::from(deck - 1)] = true;
+                }
+            }
+            let holds_deck = !fast_done && (1..=4).contains(&deck) && func.is_some_and(|f|
+                (expires.is_some() && f.per_deck) || (beat_jump_page_action(f.act) && matches!(val, Val::On(true, _))));
+            if holds_deck {
+                holds[usize::from(deck - 1)] = seq;
+            }
+            kept.push(UiEvent::Control { device, tag, deck, val, fast_done, seq, rx3, expires, transport_origin, capture_at });
+        }
+        // Only the newest position of a continuous control matters: the mirrors of worker
+        // tempo and COLOR moves, and FX levels. A software tempo pickup needs every step.
+        let mut superseded = vec![false; kept.len()];
+        let mut newest: Vec<(u32, u8, Arc<str>)> = Vec::new();
+        for (i, event) in kept.iter().enumerate().rev() {
+            let UiEvent::Control { device, tag, deck, val: Val::Abs { .. } | Val::Raw(_), fast_done, .. } = event else { continue };
+            let coalesce = registry().get(*tag).is_some_and(|f|
+                (f.act == Act::Tempo && *fast_done) || matches!(f.act, Act::CfxColor(_) | Act::FxLevel(..)));
+            if !coalesce { continue; }
+            let key = (*tag, *deck, device.clone());
+            if newest.contains(&key) {
+                superseded[i] = true;
+            } else {
+                newest.push(key);
+            }
+        }
+        let mut index = 0;
+        kept.retain(|_| {
+            index += 1;
+            !superseded[index - 1]
+        });
+        changed += superseded.iter().filter(|s| **s).count();
+        // Keep the order guard exact: only kept, unapplied presses hold a deck.
+        route.deferred_transport = holds;
+        drop(route);
+        let notify = !kept.is_empty() && changed != 0;
+        for event in kept {
+            let _ = self.tx.send(event);
+        }
+        if notify {
+            self.ui_wake.request(wake::Priority::Fast);
+        }
+        changed
     }
 
     /// A pad is being held on deck `n` by a controller.
@@ -2742,6 +3199,8 @@ impl Hub {
                 }
             }
             Param::Tempo => lock_for_control(&self.decks[n]).tempo = 1.0 + pos as f64,
+            // A hardware COLOR knob: its own position when the channel passes it (#117).
+            Param::CfxColor => lock_for_control(&self.decks[n]).cfx_color = if snap.decks[n].colour_passes { pos } else { 0.5 },
         }
         true
     }
@@ -2790,6 +3249,10 @@ impl Hub {
         // Serialize with a fast fader move, including the engine write and its
         // queued UI mirror. A reset must win over the fader value it supersedes.
         let mut route = self.routing.lock();
+        self.rearm_takeover_locked(&mut route, n, target);
+    }
+
+    fn rearm_takeover_locked(&self, route: &mut Routing, n: usize, target: TempoTarget) {
         route.tempo_since[n] = self.seq.load(Relaxed);
         {
             let mut snap = self.snap.lock();
@@ -2877,13 +3340,35 @@ impl Hub {
                     true
                 }
             }
+            // Loops, Beat Jump, BEAT SYNC and MASTER apply here with the interface's results
+            // (#117). An earlier press for the deck that waits for a frame keeps its order.
             Act::BeatJumpPad(_) | Act::BeatJumpFixed(_) => {
                 if !press { return true; }
-                if !self.playback_enabled || route.deferred_transport[n] > self.ui_transport_ack.load(std::sync::atomic::Ordering::Acquire) {
-                    return false;
-                }
-                self.playing_beat_jump(n, f.act)
+                if self.transport_blocked(route, n) { return false; }
+                self.jump_press(n, f.act, seq)
             }
+            Act::LoopIn | Act::LoopOut | Act::Reloop | Act::ReTrigger | Act::AutoLoop | Act::Loop4 | Act::CdjFourBeatOrCut
+            | Act::LoopResize(_) | Act::BeatLoop(_) | Act::BeatLoopPad(_) => {
+                if !press { return true; }
+                if self.transport_blocked(route, n) { return false; }
+                self.loop_press(n, f.act, val, seq)
+            }
+            Act::LoopSize => {
+                if !matches!(val, Val::Rel(rel) if rel != 0) { return true; }
+                if self.transport_blocked(route, n) { return false; }
+                self.loop_press(n, f.act, val, seq)
+            }
+            Act::Sync => {
+                if !press { return true; }
+                if self.transport_blocked(route, n) { return false; }
+                self.sync_press(route, n, seq)
+            }
+            Act::Master => {
+                if !press { return true; }
+                if self.transport_blocked(route, n) { return false; }
+                self.master_press(route, n, seq)
+            }
+            Act::CfxColor(ch) => self.colour_press(ch, val, seq),
             Act::SamplerPad(pad, velocity) => {
                 if !self.playback_enabled { return true; }
                 let snap = *self.snap.lock();
@@ -2930,6 +3415,12 @@ impl Hub {
                 match self.tempo_slider(n, raw) {
                     Some(adj) => {
                         self.set_pending_param(n, Param::Tempo, adj as f32, seq);
+                        // BEAT SYNC followers take the master's new tempo now (#117).
+                        let snap = *self.snap.lock();
+                        let master = newer(self.worker.lock().master, snap.master, snap.worker_seq);
+                        if snap.sync.two && usize::from(master) == n && !snap.sync.smp_master {
+                            self.refresh_followers();
+                        }
                         true
                     }
                     // Not picked up yet (the direction LEDs show which way to go).
@@ -3310,11 +3801,13 @@ pub struct MidiState {
     sampler_tap: crate::fx::Tap,
     fx_beat_targets: [Option<usize>; 2],
     rx3: rx3_controls::State,
+    /// The newest controller worker change taken over into the decks (#117).
+    worker_seq: u64,
 }
 
 impl Default for MidiState {
     fn default() -> MidiState {
-        MidiState { numark_fx: Default::default(), flx: Default::default(), controller: Default::default(), hub: None, rx: None, _keeper: None, midi_keeper_pending: false, win: Default::default(), devices: vec![], paused_inputs: vec![], pending_double: None, opus_called_memory: [None; 4], stub_log: vec![], tempo_targets: [None; 4], last_iso: [false; 4], started: false, handled: 0, keyboard_pressed_since: [0; 4], drum_release: [false; crate::groove::DECKS], tap_held: [None; 2], sampler_tap: crate::fx::Tap::new(), fx_beat_targets: [None; 2], rx3: Default::default() }
+        MidiState { numark_fx: Default::default(), flx: Default::default(), controller: Default::default(), hub: None, rx: None, _keeper: None, midi_keeper_pending: false, win: Default::default(), devices: vec![], paused_inputs: vec![], pending_double: None, opus_called_memory: [None; 4], stub_log: vec![], tempo_targets: [None; 4], last_iso: [false; 4], started: false, handled: 0, keyboard_pressed_since: [0; 4], drum_release: [false; crate::groove::DECKS], tap_held: [None; 2], sampler_tap: crate::fx::Tap::new(), fx_beat_targets: [None; 2], rx3: Default::default(), worker_seq: 0 }
     }
 }
 
@@ -3391,6 +3884,7 @@ fn start(app: &mut App, midi_ready: bool) {
     // about 30 Hz while minimised. Avoid duplicate sends during normal redraws.
     const FEEDBACK_MS: u64 = 33;
     let w = Arc::downgrade(&hub);
+    let queue = rx.clone();
     let _ = std::thread::Builder::new().name("midi-leds".into()).spawn(move || {
         crate::live_env::raise_control_priority();
         loop {
@@ -3401,6 +3895,13 @@ fn start(app: &mut App, midi_ready: bool) {
                 // The lights keep their thread after a panic in one refresh (#128).
                 && crate::applog::catch_controller_panic(|| h.engine_outputs())
             {
+                CONTROLLER_PANICS.fetch_add(1, Relaxed);
+            }
+            // No frame: presses and BEAT SYNC followers stop waiting for one (#117).
+            if h.ui_absent() && crate::applog::catch_controller_panic(|| {
+                h.drain_hidden(&queue);
+                h.refresh_followers();
+            }) {
                 CONTROLLER_PANICS.fetch_add(1, Relaxed);
             }
         }
@@ -3454,7 +3955,18 @@ fn snapshot(app: &App) -> Snapshot {
         let q_type = crate::deck::QType::HotCue;
         let hot_quantize = (app.performance() && q).then(|| crate::prefs_bridge::quantize_kind_for(&app.prefs.rb, q_type)).flatten()
             .map(|kind| (kind, crate::deck::unit_beats(app.prefs.deck.quantize_units[q_type as usize])));
-        decks[n as usize] = DeckSnap { loaded: target.loaded, ui_preview: d.cue_preview || d.hot_preview.is_some(), cue_point: d.cue_point, hot, hot_quantize, smart_cue: app.prefs.rb.smart_cue, beat_jump_page: app.prefs.pads.beat_jump_page[n as usize], range: target.range, follower: target.follower, stem_iso_on: m.stem_iso_on, assign: m.assign, eq: m.eq, stem_iso: m.stem_iso };
+        let sync = crate::deck_actions::SyncDeck {
+            beat_sync: d.x.beat_sync, track: d.track.is_some(), bpm: 0.0, tempo_adj: d.x.tempo_adj,
+            sync_rate: d.x.dk.sync_rate, beat_lost: d.x.dk.beat_lost, bpm_only: app.mixx.mpl.bpm_sync[n as usize],
+        };
+        decks[n as usize] = DeckSnap {
+            loaded: target.loaded, ui_preview: d.cue_preview || d.hot_preview.is_some(), cue_point: d.cue_point, hot, hot_quantize,
+            smart_cue: app.prefs.rb.smart_cue, beat_jump_page: app.prefs.pads.beat_jump_page[n as usize], range: target.range,
+            follower: target.follower, stem_iso_on: m.stem_iso_on, assign: m.assign, eq: m.eq, stem_iso: m.stem_iso,
+            inputs: app.deck_inputs(n),
+            loops: crate::deck_actions::LoopMemory { loop_in: d.loop_in, last_loop: d.last_loop, adjust: d.x.loop_adjust },
+            sync, colour_passes: crate::ui_fx::colour_passes(app, n as usize),
+        };
     }
     let bank = app.prefs.sampler.bank.min(3);
     let pads = app.sampler_pads().min(16);
@@ -3464,7 +3976,16 @@ fn snapshot(app: &App) -> Snapshot {
             loaded |= 1 << p;
         }
     }
-    Snapshot { perf: app.performance(), count, active: app.px.active, decks, curve: app.prefs.ch_fader_curve, hardware_crossfader: app.px.hardware_crossfader, performance_crossfader_curve: crate::automix::curve_override(app).unwrap_or(app.prefs.deck.crossfader_curve), bank, smp_pads: pads as u8, smp_loaded: loaded, smp_plain: app.px.sampler.seq_mode == 0, velocity_curve: app.prefs.sampler.velocity_curve, takeover_eq_iso: app.prefs.midi.takeover_eq_iso, rpm45: app.prefs.midi.jog_45rpm }
+    Snapshot {
+        perf: app.performance(), count, active: app.px.active, decks, curve: app.prefs.ch_fader_curve, hardware_crossfader: app.px.hardware_crossfader,
+        performance_crossfader_curve: crate::automix::curve_override(app).unwrap_or(app.prefs.deck.crossfader_curve), bank, smp_pads: pads as u8,
+        smp_loaded: loaded, smp_plain: app.px.sampler.seq_mode == 0, velocity_curve: app.prefs.sampler.velocity_curve,
+        takeover_eq_iso: app.prefs.midi.takeover_eq_iso, rpm45: app.prefs.midi.jog_45rpm,
+        sync: app.sync_rules(app.px.master.min(count.saturating_sub(1))), master: app.px.master,
+        sampler_bpm: app.prefs.sampler.bpm.clamp(40.0, 499.0) as f64,
+        loop_beats: app.prefs.loop_beats, auto_loop_beats: crate::prefs_bridge::auto_beat_loop_beats(&app.prefs),
+        worker_seq: app.midi.worker_seq,
+    }
 }
 
 /// The first connection to the system's MIDI server takes about half a second. It is made
@@ -3582,6 +4103,7 @@ pub fn poll(app: &mut App) {
         }
         return;
     }
+    absorb_worker_state(app, &hub);
     let next = snapshot(app);
     let previous = std::mem::replace(&mut *hub.snap.lock(), next);
     if next.count < previous.count {
@@ -3619,6 +4141,9 @@ pub fn poll(app: &mut App) {
 fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
     let Some(queue) = app.midi.rx.clone() else { return };
     trace::observe_ui_backlog(|| queue.len());
+    // Never alongside the hidden-window drain, which keeps the queue's order (#117).
+    let _order = hub.ui_queue.lock();
+    hub.ui_seen_ms.store(hub.born.elapsed().as_millis() as u64, Relaxed);
     hub.ui_wake.drain(&queue, |ev| {
         match ev {
             UiEvent::Mixer => {
@@ -3666,8 +4191,64 @@ fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
 /// Publish software tempo targets before changing the engine or replaying fast controls.
 pub(crate) fn before_push(app: &mut App) {
     if let Some(hub) = app.midi.hub.clone() {
+        absorb_worker_state(app, &hub);
         refresh_tempo_pickups(app, &hub);
     }
+}
+
+/// `absorb_worker_state` for the deck control publisher, before it reads MASTER.
+pub(crate) fn take_worker_changes(app: &mut App) {
+    if let Some(hub) = app.midi.hub.clone() {
+        absorb_worker_state(app, &hub);
+    }
+}
+
+/// Take over the interface state that controller presses changed on the worker (#117):
+/// loop points, the loop size, a stopped deck's cue point, BEAT SYNC and MASTER. This runs
+/// before the interface publishes deck controls or snapshots its decks, so a window frame
+/// never puts back a value a press replaced. Each change is taken over once, and never onto
+/// a deck that has loaded another track since.
+fn absorb_worker_state(app: &mut App, hub: &Hub) {
+    let mark = app.midi.worker_seq;
+    let state = {
+        let worker = hub.worker.lock();
+        if worker.newest() <= mark { return; }
+        worker.clone()
+    };
+    let fresh = |seq: u64| seq > mark;
+    for n in 0..app.deck_count().min(4) {
+        let changes = &state.decks[usize::from(n)];
+        if !changes.belongs_to(app.deck_of(n).audio.as_ref()) { continue; }
+        let d = app.deck_of_mut(n);
+        if let Some((loops, _)) = changes.loops.filter(|c| fresh(c.1)) {
+            d.loop_in = loops.loop_in;
+            d.last_loop = loops.last_loop;
+            d.x.loop_adjust = loops.adjust;
+        }
+        if let Some((cue, _)) = changes.cue_point.filter(|c| fresh(c.1)) {
+            d.cue_point = cue;
+        }
+        if let Some(((on, tempo_adj), _)) = changes.sync.filter(|c| fresh(c.1)) {
+            // As `toggle_beat_sync`: a new SYNC starts on rekordbox's own rate and on the beat.
+            d.x.beat_sync = on;
+            d.x.tempo_adj = tempo_adj;
+            d.x.dk.sync_rate = None;
+            d.x.dk.beat_lost = false;
+            d.x.dk.out_of_range = false;
+            app.prefs.deck.player_sync[usize::from(n)] = on;
+        }
+    }
+    if let Some(((size, save), _)) = state.loop_beats.filter(|c| fresh(c.1)) {
+        if size != app.prefs.loop_beats {
+            app.prefs.loop_beats = size;
+            if save { app.save_prefs(); }
+        }
+    }
+    if let Some((master, _)) = state.master.filter(|c| fresh(c.1)) {
+        app.px.master = master;
+        app.px.sampler.master = false;
+    }
+    app.midi.worker_seq = state.newest();
 }
 
 /// Latest accepted hardware positions the UI has yet to mirror.
@@ -3679,9 +4260,18 @@ pub(crate) struct PendingDeckControls {
     pub(crate) eq: [Option<f32>; 3],
     pub(crate) crossfader: Option<f32>,
     pub(crate) tempo: Option<f32>,
+    pub(crate) cfx_color: Option<f32>,
 }
 
 impl MidiState {
+    /// The newest tempo a controller's fader gave deck `n` that the interface has yet to
+    /// mirror (#117: followers take it at once).
+    pub(crate) fn pending_tempo(&self, n: u8) -> Option<f32> {
+        let hub = self.hub.as_ref()?;
+        let pending = hub.overlay.lock();
+        pending.iter().rev().find(|entry| entry.deck == n && entry.param == Param::Tempo).map(|entry| entry.value)
+    }
+
     pub(crate) fn with_pending_deck_controls(&self, n: u8, performance: bool, stem_iso_on: bool, publish: impl FnOnce(PendingDeckControls)) {
         let mut controls = PendingDeckControls::default();
         let Some(hub) = self.hub.as_ref() else {
@@ -3702,6 +4292,7 @@ impl MidiState {
                     Param::Eq(band) if entry.stem_iso == stem_iso_on => &mut controls.eq[usize::from(band).min(2)],
                     Param::Eq(_) => continue,
                     Param::Tempo => &mut controls.tempo,
+                    Param::CfxColor => &mut controls.cfx_color,
                 };
                 target.get_or_insert(entry.value);
             }
@@ -4098,13 +4689,20 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             }
         }
         Act::TempoLed(_) => {}
+        // The worker applied these with the interface's own result and the decks have taken
+        // its changes over (`absorb_worker_state`). Only messages remain (#117).
         Act::Sync => {
-            if press {
+            if press && fast_done {
+                let d = app.deck_of(n);
+                if d.x.beat_sync && n != app.px.master && d.track.is_some() && d.beats.len() < 2 {
+                    app.toast_err("Beat Sync is unavailable. The track has no beat grid information.");
+                }
+            } else if press {
                 app.with_deck(n, |a| a.toggle_beat_sync());
             }
         }
         Act::Master => {
-            if press {
+            if press && !fast_done {
                 app.with_deck(n, |a| a.set_master());
             }
         }
@@ -4121,7 +4719,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             }
         }
         Act::AutoLoop | Act::Loop4 => {
-            if press {
+            if press && !fast_done {
                 app.with_deck(n, |a| {
                     if a.loop_active().is_some() {
                         a.loop_exit();
@@ -4133,7 +4731,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             }
         }
         Act::CdjFourBeatOrCut => {
-            if press {
+            if press && !fast_done {
                 app.with_deck(n, |a| {
                     if a.loop_active().is_some() { a.resize_loop(0.5); }
                     else { a.auto_loop(4.0); }
@@ -4141,32 +4739,32 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             }
         }
         Act::LoopResize(x) => {
-            if press {
+            if press && !fast_done {
                 app.with_deck(n, |a| a.resize_loop(x));
             }
         }
         Act::LoopSize => {
-            if rel != 0 {
+            if rel != 0 && !fast_done {
                 app.with_deck(n, |a| a.resize_loop(if rel > 0 { 2.0 } else { 0.5 }));
             }
         }
         Act::LoopIn => {
-            if press {
+            if press && !fast_done {
                 app.with_deck(n, |a| a.loop_in_pressed());
             }
         }
         Act::LoopOut => {
-            if press {
+            if press && !fast_done {
                 app.with_deck(n, |a| a.loop_out_pressed());
             }
         }
         Act::Reloop => {
-            if press {
+            if press && !fast_done {
                 app.with_deck(n, |a| a.exit_reloop());
             }
         }
         Act::ReTrigger => {
-            if press {
+            if press && !fast_done {
                 app.with_deck(n, |a| match a.loop_active() {
                     Some((s, _)) => a.seek(s),
                     None => a.reloop(),
@@ -4174,12 +4772,12 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             }
         }
         Act::BeatLoop(beats) => {
-            if press {
+            if press && !fast_done {
                 app.with_deck(n, |a| beat_loop(a, beats));
             }
         }
         Act::BeatLoopPad(i) => {
-            if press {
+            if press && !fast_done {
                 let beats = crate::player_ext::LOOP_SIZES[(i as usize).min(15)];
                 app.with_deck(n, |a| beat_loop(a, beats));
             }
@@ -4482,6 +5080,8 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
                     app.px.cfx_color[(ch as usize).min(4)] = p;
                 }
             }
+            // The deck already plays this position (#117); stop overriding the mirror.
+            if fast_done { hub.acknowledge_overlay(seq); }
         }
         Act::CfxSelect(dir) => {
             if press {
@@ -4932,13 +5532,9 @@ fn mapped_fx_assign_keeps_master_exclusive_of_the_decks() {
 }
 
 fn beat_loop(a: &mut App, beats: f64) {
-    let cur = a.loop_active().map(|(s, e)| (e - s) / a.beat_len().max(1e-9));
-    if cur.map(|c| (c / beats - 1.0).abs() < 0.02).unwrap_or(false) {
-        a.loop_exit();
-    } else {
-        a.prefs.loop_beats = beats;
-        a.auto_loop(beats);
-    }
+    // Shared with the controller worker (#117).
+    let current = a.prefs.loop_beats;
+    a.prefs.loop_beats = a.deck_action(|v, s, mem| crate::deck_actions::beat_loop(v, s, mem, current, beats));
 }
 
 /// Beat value one step up or down: of a slot, or of the unit (single mode: its effect; multi
