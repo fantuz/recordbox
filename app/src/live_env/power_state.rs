@@ -19,8 +19,10 @@ use super::requests;
 
 /// The first reading waits as long as the sleep helper's startup check, so a power profile
 /// that Performance mode has just asked for can apply first.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 const STARTUP: std::time::Duration = std::time::Duration::from_millis(250);
 /// The cadence of the sleep helper's checks.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Shown once when Performance mode starts with Low Power Mode on, or when it is turned on
@@ -61,6 +63,7 @@ pub(super) struct Snapshot {
 
 /// macOS thermal pressure (`NSProcessInfoThermalState`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) enum Thermal {
     Nominal,
     Fair,
@@ -70,6 +73,7 @@ pub(super) enum Thermal {
 
 impl Thermal {
     /// `NSProcessInfoThermalState` values 0–3; anything else is not a known state.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(super) fn from_raw(raw: isize) -> Option<Self> {
         Some(match raw {
             0 => Self::Nominal,
@@ -239,10 +243,8 @@ pub(super) static NOTICE: Notice = Notice::new();
 /// Called by `keep_awake` on the interface thread when Performance mode starts or ends.
 /// Windows changes the process's power throttling here, which is a quick system call; the
 /// reading and logging happen on the worker.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(super) fn transition(on: bool) {
-    #[cfg(windows)]
-    crate::applog::try_info(super::power_windows::set_throttling(on));
-    NOTICE.set_active(on);
     #[cfg(target_os = "linux")]
     use super::power_linux::System;
     #[cfg(target_os = "macos")]
@@ -250,6 +252,9 @@ pub(super) fn transition(on: bool) {
     #[cfg(windows)]
     use super::power_windows::System;
 
+    #[cfg(windows)]
+    crate::applog::try_info(super::power_windows::set_throttling(on));
+    NOTICE.set_active(on);
     static WORKER: std::sync::OnceLock<Option<requests::Sender>> = std::sync::OnceLock::new();
     let worker = WORKER.get_or_init(|| {
         let (tx, rx) = requests::channel();
