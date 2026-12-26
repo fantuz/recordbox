@@ -235,6 +235,14 @@ def verify_package(archive, destination, source, version, commit, platform, arch
     elif variant == "cuda12":
         build_archive.check_cuda_binary(bundle / executable, manifest["runtime"]["system_dependencies"], platform)
         require(sha256(resource / "CUDA12.md") in source_hashes(source / "docs/CUDA12.md", platform), "Wrong CUDA setup guide")
+    if platform == "linux":
+        # The read-only audio check and its guide, as tagged. Older tags have neither.
+        for packaged, (original, mode, label) in build_archive.LINUX_TOOLS.items():
+            if (source / original).is_file():
+                require((resource / packaged).is_file()
+                        and sha256(resource / packaged) in source_hashes(source / original, platform)
+                        and archive_modes.get(f"{root}/{packaged}".casefold()) == mode,
+                        f"Missing, changed or wrongly permissioned {label}: {packaged}")
     for packaged, original in (("LICENSE.txt", "LICENSE"), ("Inter-OFL.txt", "packaging/Inter-OFL.txt"), ("Inter-NOTICE.txt", "app/assets/fonts/README.txt")):
         require(sha256(resource / packaged) in source_hashes(source / original, platform), f"Missing/mismatched license notice: {packaged}")
     if mappings:

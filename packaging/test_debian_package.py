@@ -37,6 +37,8 @@ class DebianPackageTests(unittest.TestCase):
             "app/src/midi/profiles/mixxx/NOTICE.md": b"Profile fixture notice\n",
             "app/src/midi/profiles/mixxx/GPL-2.0.txt": b"Profile fixture licence\n",
             "packaging/Inter-OFL.txt": b"Inter fixture licence\n",
+            archive.LINUX_AUDIO_CHECK: b"#!/usr/bin/env bash\necho 'audio check fixture'\n",
+            archive.LINUX_LATENCY_GUIDE: b"# Linux low-latency guide fixture\n",
         }
         for name, content in files.items():
             path = self.source / name
@@ -81,6 +83,11 @@ class DebianPackageTests(unittest.TestCase):
                 path = installed / original.relative_to(self.bundle)
                 self.assertEqual(path.read_bytes(), original.read_bytes(), path.name)
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), stat.S_IMODE(original.stat().st_mode))
+        check = installed / "tools/recordbox-linux-audio-check.sh"
+        self.assertEqual(check.read_bytes(), (self.source / archive.LINUX_AUDIO_CHECK).read_bytes())
+        self.assertEqual(stat.S_IMODE(check.stat().st_mode), 0o755)
+        self.assertEqual((installed / "LINUX-LOW-LATENCY.md").read_bytes(),
+                         (self.source / archive.LINUX_LATENCY_GUIDE).read_bytes())
         launcher = staged / "usr/bin/recordbox"
         self.assertIn(b'exec /usr/lib/recordbox/recordbox "$@"', launcher.read_bytes())
         self.assertEqual(stat.S_IMODE(launcher.stat().st_mode), 0o755)
