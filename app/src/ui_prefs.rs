@@ -975,6 +975,7 @@ fn audio_info(app: &App, ui: &Ui) -> AudioInfo {
 mod deck_pcm;
 #[cfg(target_os = "linux")]
 mod linux_exclusive;
+#[cfg(target_os = "linux")]
 mod power_profile;
 
 fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
