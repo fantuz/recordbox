@@ -222,9 +222,10 @@ mod tests {
             );
         };
         assert_eq!(source(unplugged), Source::Battery(Some(54)));
-        // USB-C charging, battery held at a charge threshold. Use a synthetic
-        // directory name that works on Windows as well as real sysfs hosts.
+        // USB-C charging, battery held at a charge threshold.
         let usb_c = |root: &Path| {
+            // The kernel names it "ucsi-source-psy-USBC000:001"; Windows forbids ':' in
+            // file names, and only the `type` file decides the classification.
             supply(
                 root,
                 "ucsi-source-psy-USBC000-001",

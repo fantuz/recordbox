@@ -175,7 +175,27 @@ launch or unexpected exit gets one delayed retry per session. Look for the
 result in `recordbox.log`. A running helper reports best effort. Desktop bus
 errors and the helper's status are separate. Linux closes a pipe to stop the
 inhibitor's child on each mode change, including when the app exits abruptly.
-Neither worker changes saved settings or requires elevated permissions.
+
+On Linux, **Use the performance power profile in Performance mode**
+(Preferences > Audio > Configuration, off by default) also asks
+power-profiles-daemon on the system bus to hold its `performance` profile
+while Performance mode is on. Recordbox calls `HoldProfile` on
+`org.freedesktop.UPower.PowerProfiles` first, then on the older
+`net.hadess.PowerProfiles`. A third worker keeps the bus connection and the
+hold's cookie. It calls `ReleaseProfile` on leaving Performance mode, turning
+the option off or quitting; quitting waits at most 250 ms for that. The daemon
+also drops the hold when Recordbox exits or crashes, and when you choose
+another profile. Recordbox then leaves the profile alone until Performance
+mode or the option turns it on again. The daemon's reply confirms the hold, so
+there is no startup check; while the hold lasts, the worker checks every five
+seconds that the daemon still lists it. A missing daemon, a machine without a
+performance profile or a refusal is one line in `recordbox.log`, with one
+delayed retry per session and no message on screen. The profile costs battery
+life and heat, and a hot laptop may throttle and lose the gain. Realtime
+scheduling does not change.
+
+None of these workers changes saved settings or requires elevated permissions;
+polkit lets the active local session hold a power profile.
 
 **Power state (#297).** A quarter of a second after entering Performance mode,
 a worker writes one line to `recordbox.log`, for example
@@ -215,7 +235,7 @@ changes are only logged in Performance mode.
 
 ## Linux deck loading and playback
 
-**Realtime scheduling (#131).** On its first callback the performance output's ALSA thread asks for `SCHED_FIFO` (priority 70, or lower to stay within your rtprio limit). That works for root, for `CAP_SYS_NICE` and for users with an rtprio allowance such as the `audio` group on most distributions. Otherwise recordbox asks RealtimeKit (`rtkit-daemon`) over the system D-Bus, within its limits (usually priority 20). Only outputs that CPAL itself would promote are asked for: hardware PCMs such as `hw:` and simple conversions on top of them. A `default` that goes through PipeWire or PulseAudio (an ioplug), `null`, `plughw:`, `dmix` and other plugins stay at normal priority, because a plugin can spin or wait on a sound server; the log says why. rtkit requires a CPU-time limit for the process's realtime threads, so recordbox lowers `RLIMIT_RTTIME` to rtkit's maximum as the hard limit and half of it as the soft limit. At the soft limit the kernel sends SIGXCPU, and recordbox puts the audio thread back to normal priority (keeping the reset-on-fork flag, which only `CAP_SYS_NICE` may clear) and logs it. Without that, a sustained callback overload would reach the hard limit, where the kernel kills the whole program. recordbox only asks rtkit when SIGXCPU still had its default action at startup: an inherited "ignore" or another handler would let that kill happen, so the thread then stays at normal priority. A SIGXCPU with no realtime audio thread registered, for example from a CPU-time limit (`ulimit -t`), keeps its default action and ends the program as before. If both requests refuse, playback continues at normal priority. Controller workers ask for `nice -5` and fall back to rtkit's high-priority call. The log records the outcome once, for example `Audio thread realtime priority: SCHED_FIFO 20 through RealtimeKit`. `RECORDBOX_NO_REALTIME=1` skips the audio thread's request and the controller workers' `nice -5` and rtkit requests. In Performance mode recordbox also asks the desktop's `org.freedesktop.ScreenSaver` service (GNOME, KDE) not to blank or lock the screen, in addition to `systemd-inhibit`.
+**Realtime scheduling (#131).** On its first callback the performance output's ALSA thread asks for `SCHED_FIFO` (priority 70, or lower to stay within your rtprio limit). That works for root, for `CAP_SYS_NICE` and for users with an rtprio allowance such as the `audio` group on most distributions. Otherwise recordbox asks RealtimeKit (`rtkit-daemon`) over the system D-Bus, within its limits (usually priority 20). Only outputs that CPAL itself would promote are asked for: hardware PCMs such as `hw:` and simple conversions on top of them. A `default` that goes through PipeWire or PulseAudio (an ioplug), `null`, `plughw:`, `dmix` and other plugins stay at normal priority, because a plugin can spin or wait on a sound server; the log says why. rtkit requires a CPU-time limit for the process's realtime threads, so recordbox lowers `RLIMIT_RTTIME` to rtkit's maximum as the hard limit and half of it as the soft limit. At the soft limit the kernel sends SIGXCPU, and recordbox puts the audio thread back to normal priority (keeping the reset-on-fork flag, which only `CAP_SYS_NICE` may clear) and logs it. Without that, a sustained callback overload would reach the hard limit, where the kernel kills the whole program. recordbox only asks rtkit when SIGXCPU still had its default action at startup: an inherited "ignore" or another handler would let that kill happen, so the thread then stays at normal priority. A SIGXCPU with no realtime audio thread registered, for example from a CPU-time limit (`ulimit -t`), keeps its default action and ends the program as before. If both requests refuse, playback continues at normal priority. Controller workers ask for `nice -5` and fall back to rtkit's high-priority call. So does midir's ALSA input thread, which receives each controller message before recordbox's `midi-in` worker does: the first message on each port's thread raises it once (#297). None of these use a realtime class. The log records the outcome once, for example `Audio thread realtime priority: SCHED_FIFO 20 through RealtimeKit`. `RECORDBOX_NO_REALTIME=1` skips the audio thread's request and the controller threads' `nice -5` and rtkit requests. In Performance mode recordbox also asks the desktop's `org.freedesktop.ScreenSaver` service (GNOME, KDE) not to blank or lock the screen, in addition to `systemd-inhibit`.
 
 **Buffer size ([#296](https://github.com/fantuz/recordbox/issues/296)).** A new Linux install starts at 256 frames (5.3 ms at 48 kHz) in **Preferences → Audio → Buffer size**, as a new macOS install does ([#297](https://github.com/fantuz/recordbox/issues/297)); Windows keeps the device's own setting. Preferences saved by an earlier version keep their size, including **Device setting**; **Reset to defaults** goes to 256 frames on Linux and macOS. With CPAL 0.18 a fixed size of N frames is one ALSA period of N frames with two periods queued. Through PipeWire's ALSA plugin the period becomes the plugin's `node.latency` (N/rate, at least 64 frames at 48 kHz), so PipeWire runs that small. With **Device setting**, CPAL leaves the period to the plugin, which takes PipeWire's default quantum, usually 1024 frames (21.3 ms). When the output goes through a sound server (`default`, `pipewire`, `pulse`, `sysdefault`, or any other output that opened as an ALSA ioplug) and the size is **Device setting**, the Audio page says so in one sentence and offers **Use 256 frames**. A smaller buffer reacts sooner but leaves each callback less time. After the open output reports driver XRUNs, the Audio page suggests one size up instead, without a pop-up. To find the smallest size your computer holds, use the [guided buffer check](#check-the-buffer-size-with-your-busiest-layout).
 
@@ -317,6 +337,16 @@ In **Preferences → Analysis → Track Analysis**, **Automatic** reserves one l
 Pick one worker to limit CPU usage during a set. A single track can overlap
 waveform and loudness measurement with tempo and key detection. Key detection
 follows the beat grid. Several tracks share the same worker limit.
+
+Analysis and STEMS threads run below normal priority on every platform: below
+normal on Windows, the utility QoS class on macOS and five steps nicer than the
+interface on Linux. On Windows they also ask for EcoQoS, which places them on
+the efficiency cores of a hybrid CPU and lets Windows lower their clock, so a
+batch can take longer there, especially on battery. Windows can refuse EcoQoS
+on older builds; the lower priority still applies. Database saves and the
+recordings list keep only the lower priority, because SQLCipher encrypts pages
+on the CPU while it holds the write lock. CPU STEMS has its own bounded pool:
+[CPU threads during playback](STEMS-BENCHMARKS.md#cpu-threads-during-playback).
 
 **Add New Analysis Data** uses the CPU for collection analysis in both the
 standard Windows build and the Radeon DirectML build. DirectML accelerates
@@ -561,7 +591,7 @@ Compare the timestamps of audible gaps, long updates and audio counter changes. 
 
 In **Preferences → Audio → Buffer size** (shown on every platform), check the active stream's request and latest callback size, sample rate, and block duration. If callback sizes vary, the panel shows their observed range since opening. After reopening a stream, the readout waits for its first observed callback. The values update when the panel redraws.
 
-The Windows package uses shared-mode WASAPI unless exclusive mode is selected (below). CPAL 0.18.2 converts the fixed frame request to a buffer duration, rounded to the nearest 100 ns, at stream initialization. With the device default it passes no duration, and Windows chooses one. On each event it asks the audio engine for available frames, so the delivered block size can differ from the request and vary between callbacks. Compare the requested and observed columns in steady captures at two supported buffer settings on the same device and sample rate. The CSV samples the latest callback at each UI update. A block's duration is one part of the output path, and end-to-end latency needs a separate loopback measurement. [CPAL WASAPI stream creation](https://docs.rs/crate/cpal/0.18.2/source/src/host/wasapi/device.rs) · [CPAL WASAPI callbacks](https://docs.rs/crate/cpal/0.18.2/source/src/host/wasapi/stream.rs)
+The Windows package uses shared-mode WASAPI unless exclusive mode or low-latency shared mode is selected (below). CPAL 0.18.2 converts the fixed frame request to a buffer duration, rounded to the nearest 100 ns, at stream initialization. With the device default it passes no duration, and Windows chooses one. On each event it asks the audio engine for available frames, so the delivered block size can differ from the request and vary between callbacks. Compare the requested and observed columns in steady captures at two supported buffer settings on the same device and sample rate. The CSV samples the latest callback at each UI update. A block's duration is one part of the output path, and end-to-end latency needs a separate loopback measurement. [CPAL WASAPI stream creation](https://docs.rs/crate/cpal/0.18.2/source/src/host/wasapi/device.rs) · [CPAL WASAPI callbacks](https://docs.rs/crate/cpal/0.18.2/source/src/host/wasapi/stream.rs)
 
 `.\recordbox.exe --audio-devices` prints the outputs recordbox can open, with the names **Preferences → Audio** uses, and exits. Windows x64 downloads (from 0.10.0) also list ASIO drivers as `ASIO: <driver>`. They bypass WASAPI, so the notes above do not apply to them.
 
@@ -577,9 +607,34 @@ Changing the buffer size, rate, channel pair or output can cause a short gap. If
 
 If a named output is missing at startup, Recordbox waits for that output. When a device is unplugged during playback, Recordbox pauses playback and retries the selected output every two seconds. After a sample-rate change or driver reset, Recordbox tries to reopen the selected output.
 
-The Audio page shows the path (`WASAPI`, `WASAPI exclusive`, `ASIO`), requested buffer and delivered period. When available, **Output latency** is the difference between CPAL’s playback and callback timestamps. For WASAPI exclusive it includes the endpoint’s stream latency plus one period. Use a loopback measurement to check actual end-to-end latency. The `audio output opened` log entry records the path, sample format, requested buffer and any period reported at open.
+The Audio page shows the path (`WASAPI`, `WASAPI exclusive`, `WASAPI low-latency shared`, `ASIO`), requested buffer and delivered period. When available, **Output latency** is the difference between CPAL’s playback and callback timestamps. For WASAPI exclusive it includes the endpoint’s stream latency plus one period. Use a loopback measurement to check actual end-to-end latency. The `audio output opened` log entry records the path, sample format, requested buffer and any period reported at open.
 
 Before relying on exclusive mode, test an onboard codec and a USB interface at 44.1 and 48 kHz. Check playback, pause, switching back to shared mode, a second app holding the device, exclusive mode disabled in Windows and unplugging during playback. Compare the smallest buffer that stays free of dropouts with shared mode and ASIO on the same hardware. Measure jog-to-sound delay with the [MIDI replay tooling](studies/midi-replay/README.md).
+
+### WASAPI low-latency shared mode
+
+**Preferences → Audio → Low-latency shared mode (WASAPI)** (off by default, Windows only, from 0.11.10) keeps the output shared, so other applications stay audible, but asks the Windows audio engine for a smaller period than its usual 10 ms ([#297](https://github.com/fantuz/recordbox/issues/297), item 7). It uses `IAudioClient3`. `GetSharedModeEnginePeriod` reports the engine's default, fundamental, minimum and maximum periods for its mix format. `InitializeSharedAudioStream` then opens an event-driven stream at the buffer size chosen above, rounded up to a multiple of the fundamental period and kept between the minimum and the maximum. **Device setting** asks for the minimum. The maximum is usually the default, so buffer sizes above about 10 ms give the default period. The driver decides the smallest period: Microsoft's inbox HD Audio driver allows 128 to 480 frames at 48 kHz (2.67 to 10 ms), and drivers without small-buffer support offer 10 ms only. CPAL's shared streams call `IAudioClient::Initialize` with `AUTOCONVERTPCM` and always get the engine's default period ([CPAL WASAPI stream creation](https://docs.rs/crate/cpal/0.18.2/source/src/host/wasapi/device.rs)). [Low Latency Audio](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/low-latency-audio) · [InitializeSharedAudioStream](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient3-initializesharedaudiostream)
+
+The stream plays the engine's mix format as it is, because Windows converts nothing for it. That format is normally 32-bit float. The channel count and rate are the ones set for the device in Windows Sound settings. Each device event writes what fits in the stream's buffer, at most one period, so the callback size is the engine period. It is shorter only when the buffer is still partly full. The render thread, MMCSS "Pro Audio" registration and device-loss handling are exclusive mode's. Exclusive mode and low-latency shared mode exclude each other: turning one on turns the other off. Neither applies to ASIO drivers.
+
+Recordbox opens the standard shared stream instead, logs the reason and shows it on the Audio page (**Low-latency shared mode unavailable, using standard shared mode: …**) when:
+- Windows has no `IAudioClient3` (before Windows 10);
+- the driver offers no period shorter than the default;
+- the mix format is not 32-bit float or 16-, 24-in-32- or 32-bit PCM;
+- the sample rate chosen on the Audio page is not the engine's (choose the engine's rate or **Device setting**);
+- the stream cannot open, queue its first silent buffer or start in time.
+
+The engine runs at the period of the first stream on the endpoint, and every later stream gets that period. If another application already holds the engine at 10 ms, the stream opens at 10 ms. When Windows answers `AUDCLNT_E_ENGINE_PERIODICITY_LOCKED`, Recordbox joins the engine at its current period. Once the stream has started, Recordbox reads the period the engine actually runs at (`GetCurrentSharedModeEnginePeriod`); if it is longer than the period asked for, each event takes the engine's whole period. The Audio page shows it after the requested buffer, for example `Engine period 128 frames (2.67 ms)`. It also says what decided the period: the driver's smallest, the engine's largest, the next multiple of the fundamental period, or **held there by another application (asked for … frames)**. In that last case, close the other application and reopen the output. When the buffer size, rate, channel pair or output changes, Recordbox closes its own low-latency stream before opening the replacement, so it never holds the engine at its old period itself. **Output latency** includes the stream latency the engine reports plus one period.
+
+Qualification is manual, on a real Windows 10 or 11 machine and in Windows Sandbox, with a USB interface and an onboard Realtek device, at 44.1, 48 and 96 kHz:
+- compare the engine period shown with the buffer size chosen, at **Device setting** and at 64, 128 and 256 frames;
+- play a browser or media player through the same output and check that both stay audible;
+- start that application first, then Recordbox, and check that the readout says the period is held;
+- set a rate the engine does not run at, and an older driver if one is at hand, and check the fallback reason;
+- switch between exclusive mode, low-latency shared mode and ASIO, pause, and unplug during playback;
+- compare the smallest dropout-free buffer and the jog-to-sound delay ([MIDI replay tooling](studies/midi-replay/README.md)) with standard shared mode, exclusive mode and ASIO.
+
+In Windows Sandbox the output is the host's audio, redirected through a virtual device. A Sandbox run checks the switches, the readout and the fallback path, not the latency of the host's hardware.
 
 For frame pacing, capture steady playback at each redraw cap and at display rate. Keep the display refresh rate and workload fixed. Compare each `interval_ms` with the previous row's `playback_redraw_fps`. Use uninterrupted rows with `skipped_rows` at zero and check the nominal periods of 66.7, 33.3, and 25 ms for 15, 30, and 40 fps. Capped frames follow a fixed schedule, so their mean interval should equal the nominal period. Before 0.9.20 each period was counted from the frame before it, which added that frame's update time and the wake-up delay: a 30 fps cap measured 35.7 ms, 28.0 fps, on one Windows PC, and 33.3 ms, 30.0 fps, from 0.9.20. A cluster near 15.6 ms can also reflect redraw events, display synchronization, or scheduling under load. The pinned winit already attempts a high-resolution waitable timer for deadline waits on supported Windows versions, with a fallback when unavailable. [winit Windows event loop](https://docs.rs/crate/winit/0.30.13/source/src/platform_impl/windows/event_loop.rs)
 

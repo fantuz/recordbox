@@ -506,6 +506,8 @@ struct StreamOptions {
     external: Option<(String, [u16; 2])>,
     /// Preferences > Audio > Exclusive mode (Windows WASAPI outputs only, #61).
     exclusive: bool,
+    /// Preferences > Audio > Low-latency shared mode (Windows WASAPI outputs only, #297).
+    low_latency_shared: bool,
 }
 
 static STREAM_OPTS: std::sync::LazyLock<parking_lot::Mutex<StreamOptions>> = std::sync::LazyLock::new(Default::default);
@@ -519,6 +521,7 @@ pub fn set_stream_opts(p: &Prefs) {
             (id, p.rb.mixer_pairs)
         }),
         exclusive: p.audio_exclusive,
+        low_latency_shared: p.audio_low_latency_shared,
     };
     CLICK_SOUND.store(p.metronome_sound.min(2), std::sync::atomic::Ordering::Relaxed);
 }
@@ -531,16 +534,81 @@ pub(crate) struct AudioSettings {
     pub(crate) channel: u16,
     pub(crate) phones: Option<u16>,
     pub(crate) exclusive: bool,
+    pub(crate) low_latency_shared: bool,
 }
 
 impl AudioSettings {
     pub(crate) fn of(p: &Prefs) -> Self {
-        Self { rate: p.audio_rate, buffer: p.audio_buffer, channel: p.audio_channel, phones: p.hp_channel, exclusive: p.audio_exclusive }
+        Self {
+            rate: p.audio_rate,
+            buffer: p.audio_buffer,
+            channel: p.audio_channel,
+            phones: p.hp_channel,
+            exclusive: p.audio_exclusive,
+            low_latency_shared: p.audio_low_latency_shared,
+        }
     }
 
     pub(crate) fn apply_to(self, p: &mut Prefs) {
-        (p.audio_rate, p.audio_buffer, p.audio_channel, p.hp_channel, p.audio_exclusive) =
-            (self.rate, self.buffer, self.channel, self.phones, self.exclusive);
+        (
+            p.audio_rate,
+            p.audio_buffer,
+            p.audio_channel,
+            p.hp_channel,
+            p.audio_exclusive,
+            p.audio_low_latency_shared,
+        ) = (
+            self.rate,
+            self.buffer,
+            self.channel,
+            self.phones,
+            self.exclusive,
+            self.low_latency_shared,
+        );
+    }
+}
+
+/// How a Windows output opens (#61, #297). The Audio page offers exclusive mode and
+/// low-latency shared mode as two switches that exclude each other; an ASIO driver holds its
+/// device exclusively by nature and takes neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OutputMode {
+    /// The standard shared stream (CPAL, the engine's default period of about 10 ms).
+    Shared,
+    /// A shared stream at a small engine period, with the standard one as the fallback.
+    LowLatencyShared,
+    /// An exclusive stream, with the standard shared one as the fallback.
+    Exclusive,
+    /// An ASIO driver: neither switch applies.
+    Asio,
+}
+
+/// The mode for the two switches and the selected output. Exclusive mode wins if a
+/// hand-edited preferences file turns both on.
+pub(crate) fn output_mode(exclusive: bool, low_latency_shared: bool, asio: bool) -> OutputMode {
+    match (asio, exclusive, low_latency_shared) {
+        (true, _, _) => OutputMode::Asio,
+        (false, true, _) => OutputMode::Exclusive,
+        (false, false, true) => OutputMode::LowLatencyShared,
+        (false, false, false) => OutputMode::Shared,
+    }
+}
+
+/// Preferences > Audio > Exclusive mode. Turning it on turns low-latency shared mode off.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn set_exclusive(p: &mut Prefs, on: bool) {
+    p.audio_exclusive = on;
+    if on {
+        p.audio_low_latency_shared = false;
+    }
+}
+
+/// Preferences > Audio > Low-latency shared mode. Turning it on turns exclusive mode off.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn set_low_latency_shared(p: &mut Prefs, on: bool) {
+    p.audio_low_latency_shared = on;
+    if on {
+        p.audio_exclusive = false;
     }
 }
 
@@ -551,7 +619,14 @@ static WORKING_AUDIO: parking_lot::Mutex<Option<AudioSettings>> = parking_lot::M
 /// Called after an output opened with the current stream options.
 pub(crate) fn stream_opts_worked() {
     let o = STREAM_OPTS.lock().clone();
-    *WORKING_AUDIO.lock() = Some(AudioSettings { rate: o.rate, buffer: o.buffer, channel: o.master, phones: o.phones, exclusive: o.exclusive });
+    *WORKING_AUDIO.lock() = Some(AudioSettings {
+        rate: o.rate,
+        buffer: o.buffer,
+        channel: o.master,
+        phones: o.phones,
+        exclusive: o.exclusive,
+        low_latency_shared: o.low_latency_shared,
+    });
 }
 
 pub(crate) fn working_audio_settings() -> Option<AudioSettings> {
@@ -562,6 +637,16 @@ pub(crate) fn working_audio_settings() -> Option<AudioSettings> {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn exclusive_requested() -> bool {
     STREAM_OPTS.lock().exclusive
+}
+
+/// Whether the next output opens in low-latency shared mode where the output allows it, and
+/// the sample rate chosen on the Audio page (0: the device's), which that mode cannot convert
+/// (#297). Exclusive mode wins when both are on.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn low_latency_requested() -> Option<u32> {
+    let opts = STREAM_OPTS.lock();
+    (output_mode(opts.exclusive, opts.low_latency_shared, false) == OutputMode::LowLatencyShared)
+        .then_some(opts.rate)
 }
 
 /// Preferences > Audio > Metronome: which of the three click sounds the metronome plays
@@ -850,6 +935,41 @@ pub fn current_parent(app: &App) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exclusive_and_low_latency_shared_mode_exclude_each_other_and_asio_takes_neither() {
+        use OutputMode::*;
+        assert_eq!(output_mode(false, false, false), Shared);
+        assert_eq!(output_mode(true, false, false), Exclusive);
+        assert_eq!(output_mode(false, true, false), LowLatencyShared);
+        // A hand-edited file that turns both on: exclusive wins.
+        assert_eq!(output_mode(true, true, false), Exclusive);
+        for (on, low) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(output_mode(on, low, true), Asio);
+        }
+        let mut p = Prefs::default();
+        // Both off by default.
+        assert!(!p.audio_exclusive && !p.audio_low_latency_shared);
+        set_low_latency_shared(&mut p, true);
+        assert!(p.audio_low_latency_shared && !p.audio_exclusive);
+        set_exclusive(&mut p, true);
+        // Each turns the other off.
+        assert!(p.audio_exclusive && !p.audio_low_latency_shared);
+        set_low_latency_shared(&mut p, true);
+        assert!(p.audio_low_latency_shared && !p.audio_exclusive);
+        set_exclusive(&mut p, false);
+        // Turning one off leaves the other alone.
+        assert!(p.audio_low_latency_shared);
+        set_low_latency_shared(&mut p, false);
+        let mode = output_mode(p.audio_exclusive, p.audio_low_latency_shared, false);
+        assert_eq!(mode, Shared);
+        // The settings Preferences restores after a refusal carry the mode.
+        set_low_latency_shared(&mut p, true);
+        let working = AudioSettings::of(&p);
+        let mut restored = Prefs::default();
+        working.apply_to(&mut restored);
+        assert!(restored.audio_low_latency_shared && !restored.audio_exclusive);
+    }
 
     #[test]
     fn every_action_is_dispatched_and_defaults_are_keys() {

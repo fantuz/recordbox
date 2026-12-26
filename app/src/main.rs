@@ -595,6 +595,7 @@ impl eframe::App for Gui {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         live_env::keep_awake(false);
+        live_env::release_power_profile_at_exit();
         self.frame_stats.finish_at_exit();
         // The direct controller readers outlive the window: darken their lamps now, waiting at
         // most 100 ms (#195).
@@ -1461,6 +1462,9 @@ fn create_session(
 }
 
 fn main() -> eframe::Result<()> {
+    // First, while this is the only thread: sizes Rayon's global pool for CPU STEMS, lowers its
+    // threads and sets RAYON_NUM_THREADS for Candle (#297).
+    jobs::init_compute_pool();
     let mut native_args = std::env::args_os().skip(1);
     let native_mode = native_args.next();
     if native_mode.as_deref() == Some(std::ffi::OsStr::new("--dvs-check")) {
