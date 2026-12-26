@@ -177,6 +177,42 @@ errors and the helper's status are separate. Linux closes a pipe to stop the
 inhibitor's child on each mode change, including when the app exits abruptly.
 Neither worker changes saved settings or requires elevated permissions.
 
+**Power state (#297).** A quarter of a second after entering Performance mode,
+a worker writes one line to `recordbox.log`, for example
+`Performance mode power: battery 54% · plan Balanced · power mode balanced`.
+It starts with AC, battery (with the charge when known), `AC (no battery)`
+for a desktop, or `power source unknown`. The rest depends on the system:
+
+- **Windows:** `battery saver on` when it is on, the active power plan's name
+  and the effective power mode (the Settings power mode slider and battery
+  saver together; Windows 10 1809 and later). None of them needs administrator
+  rights.
+- **macOS:** Low Power Mode on or off (macOS 12 and later) and the thermal
+  state: nominal, fair, serious or critical. AC or battery comes from
+  `pmset -g batt`.
+- **Linux:** the computer's own supplies in `/sys/class/power_supply` (a
+  mouse or headset battery does not count) and power-profiles-daemon's active
+  profile, or `profile unavailable` without the daemon.
+
+On Windows, Performance mode also opts recordbox out of power throttling, so
+Windows 11 cannot move a minimised or hidden window's process to efficiency
+cores or ignore its timer requests. MMCSS already protects the audio callback;
+this keeps the interface and MIDI threads at full speed. Leaving Performance
+mode hands the decision back to Windows. The log records the outcome, for
+example `Performance mode: Windows power throttling off (execution speed and
+timer resolution)`. Windows 10 has no timer-resolution setting, so there it
+reads `execution speed only`.
+
+On macOS the worker reads Low Power Mode and the thermal state again every
+five seconds while Performance mode lasts. A change is logged, such as
+`macOS thermal state: serious (was fair)`, next to the
+`Audio output timing … driver XRUNs` lines, so a thermal slowdown can be told
+apart from other drop-outs. When Performance mode starts with Low Power Mode
+on, or it is turned on during the set, recordbox shows a notice once: "Low
+Power Mode is on: macOS lowers performance, and audio may drop out. Turn it off
+in System Settings → Battery." The notice does not stop anything. Thermal
+changes are only logged in Performance mode.
+
 ## Linux deck loading and playback
 
 **Realtime scheduling (#131).** On its first callback the performance output's ALSA thread asks for `SCHED_FIFO` (priority 70, or lower to stay within your rtprio limit). That works for root, for `CAP_SYS_NICE` and for users with an rtprio allowance such as the `audio` group on most distributions. Otherwise recordbox asks RealtimeKit (`rtkit-daemon`) over the system D-Bus, within its limits (usually priority 20). Only outputs that CPAL itself would promote are asked for: hardware PCMs such as `hw:` and simple conversions on top of them. A `default` that goes through PipeWire or PulseAudio (an ioplug), `null`, `plughw:`, `dmix` and other plugins stay at normal priority, because a plugin can spin or wait on a sound server; the log says why. rtkit requires a CPU-time limit for the process's realtime threads, so recordbox lowers `RLIMIT_RTTIME` to rtkit's maximum as the hard limit and half of it as the soft limit. At the soft limit the kernel sends SIGXCPU, and recordbox puts the audio thread back to normal priority (keeping the reset-on-fork flag, which only `CAP_SYS_NICE` may clear) and logs it. Without that, a sustained callback overload would reach the hard limit, where the kernel kills the whole program. recordbox only asks rtkit when SIGXCPU still had its default action at startup: an inherited "ignore" or another handler would let that kill happen, so the thread then stays at normal priority. A SIGXCPU with no realtime audio thread registered, for example from a CPU-time limit (`ulimit -t`), keeps its default action and ends the program as before. If both requests refuse, playback continues at normal priority. Controller workers ask for `nice -5` and fall back to rtkit's high-priority call. The log records the outcome once, for example `Audio thread realtime priority: SCHED_FIFO 20 through RealtimeKit`. `RECORDBOX_NO_REALTIME=1` skips the audio thread's request and the controller workers' `nice -5` and rtkit requests. In Performance mode recordbox also asks the desktop's `org.freedesktop.ScreenSaver` service (GNOME, KDE) not to blank or lock the screen, in addition to `systemd-inhibit`.

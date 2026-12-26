@@ -747,6 +747,10 @@ impl App {
             o.playing = false;
             o.search = 0.0;
         }
+        // A power notice from the Performance mode worker, such as macOS Low Power Mode (#297).
+        if let Some(notice) = crate::live_env::take_power_notice() {
+            self.toast_err(notice);
+        }
         for n in 0..count {
             if n == self.px.active {
                 continue;
