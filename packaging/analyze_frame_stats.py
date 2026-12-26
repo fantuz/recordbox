@@ -17,6 +17,11 @@ COLUMNS = ("t_s", "interval_ms", "transport_running", "performance",
 ANALYSIS_COLUMNS = ("analysis_save_count", "analysis_save_max_ms", "analysis_commit_max_ms")
 GAP_COLUMNS = ("update_ms", "prev_cpu_ms", "slowest_step", "slowest_step_ms",
                "audio_timeouts", "audio_over_budget")
+CAUSE_COLUMNS = ("input_events", "repaint_causes")
+# A source location as Recordbox writes it: `src/ui_rec.rs:1558`, `egui-0.31.1/src/context.rs:2383`,
+# optionally prefixed with `library:` for the detached library window.
+CAUSE_LABEL = re.compile(r"(?:library:)?(?:[A-Za-z0-9_.+-]+/){0,8}[A-Za-z0-9_.+-]+\.rs:[0-9]{1,9}")
+SPECIAL_CAUSES = ("follow-up",)
 MAX_ROWS = 1_000_000
 
 
@@ -228,12 +233,117 @@ class GapBreakdown:
         return {"association_not_causation": True, "groups": groups}
 
 
-def collect(stream, *, gap_spacing=None, long_gap_ms=40.0, analysis_saves=None, gap_breakdown=None):
+def cause_labels(field):
+    """Distinct published labels of one row. Anything that is not a source location is `other`."""
+    labels = set()
+    for token in field.split(";"):
+        if not token:
+            continue
+        label, star, repeat = token.partition("*")
+        valid = (label in SPECIAL_CAUSES or CAUSE_LABEL.fullmatch(label)) and \
+            not any(part.strip(".") == "" for part in label.removeprefix("library:").split("/"))
+        if not valid or (star and not (repeat.isascii() and repeat.isdecimal())):
+            label = "other"
+        labels.add(label)
+    return labels
+
+
+class RepaintCauses:
+    """Count the repaint requests listed before each update, by what the app was doing."""
+
+    ACTIVITIES = ("idle", "input", "playing")
+
+    def __init__(self, top=10):
+        self.top = top
+        self.updates = Counter()
+        self.milliseconds = defaultdict(float)
+        self.causes = defaultdict(Counter)
+        self.unattributed = Counter()
+        self.gap_causes = Counter()
+        self.gaps = 0
+        self.threshold = None
+
+    def observe(self, row, current, reason, threshold):
+        if any(row[key] is None for key in CAUSE_COLUMNS):
+            raise ValueError("incomplete repaint-cause telemetry")
+        inputs = count(row["input_events"], "input_events")
+        labels = cause_labels(row["repaint_causes"])
+        self.threshold = threshold
+        if current.interval is None or current.skipped:
+            return
+        if current.playing:
+            activity = "playing"
+        elif inputs or current.pointer != "none":
+            activity = "input"
+        else:
+            activity = "idle"
+        self.updates[activity] += 1
+        self.milliseconds[activity] += current.interval
+        self.causes[activity].update(labels)
+        if not labels and not inputs:
+            self.unattributed[activity] += 1
+        if reason is None and current.interval > threshold:
+            self.gaps += 1
+            self.gap_causes.update(labels)
+
+    def ranked(self, counts, total):
+        return [{"label": label, "updates": n, "share": n / total}
+                for label, n in sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:self.top]]
+
+    def report(self):
+        activities = []
+        for activity in self.ACTIVITIES:
+            n = self.updates[activity]
+            seconds = round(self.milliseconds[activity] / 1000, 6)
+            activities.append({
+                "activity": activity,
+                "updates": n,
+                "seconds": seconds,
+                "updates_per_second": n / seconds if seconds else None,
+                "without_request_or_input": self.unattributed[activity],
+                "top_causes": self.ranked(self.causes[activity], n) if n else [],
+            })
+        idle = activities[0]
+        return {
+            "association_not_causation": True,
+            "activities": activities,
+            "idle_updates_per_second": idle["updates_per_second"] if idle["updates"] else None,
+            "long_playback_gaps": {
+                "threshold_ms": self.threshold,
+                "gaps": self.gaps,
+                "top_causes": self.ranked(self.gap_causes, self.gaps) if self.gaps else [],
+            },
+        }
+
+
+def print_repaint_causes(label, report, output):
+    print(f"{label} repaint requests listed before each update. When several are listed, the "
+          "shortest delay woke the update; a request is not proof of cause.", file=output)
+    for row in report["activities"]:
+        if not row["updates"]:
+            print(f"{row['activity']}: no updates.", file=output)
+            continue
+        rate = row["updates_per_second"]
+        rate = f"{rate:.2f} per second" if rate is not None else "no elapsed time"
+        top = ", ".join(f"{c['label']} ({c['updates']}, {c['share']:.1%})" for c in row["top_causes"])
+        print(f"{row['activity']}: {row['updates']} updates in {row['seconds']:.2f} s ({rate}), "
+              f"{row['without_request_or_input']} without a request or input. Top: {top or 'none'}",
+              file=output)
+    gaps = report["long_playback_gaps"]
+    top = ", ".join(f"{c['label']} ({c['updates']})" for c in gaps["top_causes"])
+    print(f"Continuous playback gaps over {gaps['threshold_ms']:g} ms: {gaps['gaps']}. "
+          f"Requests before them: {top or 'none'}", file=output)
+
+
+def collect(stream, *, gap_spacing=None, long_gap_ms=40.0, analysis_saves=None, gap_breakdown=None,
+            repaint_causes=None):
     reader = csv.DictReader(stream, strict=True)
     header = reader.fieldnames or []
     required = COLUMNS + (ANALYSIS_COLUMNS if analysis_saves is not None else ())
     if gap_breakdown is not None:
         required += GAP_COLUMNS
+    if repaint_causes is not None:
+        required += CAUSE_COLUMNS
     missing = [key for key in required if key not in header]
     if missing:
         raise ValueError("missing frame-stats columns: " + ", ".join(missing))
@@ -251,6 +361,8 @@ def collect(stream, *, gap_spacing=None, long_gap_ms=40.0, analysis_saves=None, 
             reason = exclusion(prev, current)
             if gap_breakdown is not None:
                 gap_breakdown.observe(row, prev, current, reason, long_gap_ms)
+            if repaint_causes is not None:
+                repaint_causes.observe(row, current, reason, long_gap_ms)
             if analysis_saves is not None:
                 if any(row[key] is None for key in ANALYSIS_COLUMNS):
                     raise ValueError("incomplete analysis-save telemetry")
@@ -514,8 +626,17 @@ def main(argv=None):
                         help="separate the preceding app update from the rest of each long playback interval")
     parser.add_argument("--analysis-saves", action="store_true",
                         help="summarize saves and the following app-update intervals")
+    parser.add_argument("--repaint-causes", action="store_true",
+                        help="count the repaint requests before each update and the idle updates per second")
+    parser.add_argument("--max-idle-fps", type=float,
+                        help="exit with status 1 when idle updates per second exceed this limit")
     parser.add_argument("--json", action="store_true", help="print a versioned aggregate JSON report")
     args = parser.parse_args(argv)
+    if args.max_idle_fps is not None:
+        if not args.repaint_causes:
+            parser.error("--max-idle-fps requires --repaint-causes")
+        if not math.isfinite(args.max_idle_fps) or args.max_idle_fps <= 0:
+            parser.error("--max-idle-fps must be finite and positive")
     if not math.isfinite(args.long_gap_ms) or args.long_gap_ms <= 0:
         parser.error("--long-gap-ms must be finite and positive")
     if not 1 <= args.min_group_rows <= MAX_ROWS:
@@ -528,21 +649,26 @@ def main(argv=None):
     baseline_saves = AnalysisSaves() if args.analysis_saves and args.baseline else None
     gaps = GapBreakdown() if args.gap_breakdown else None
     baseline_gaps = GapBreakdown() if args.gap_breakdown and args.baseline else None
+    causes = RepaintCauses() if args.repaint_causes else None
+    baseline_causes = RepaintCauses() if args.repaint_causes and args.baseline else None
     displays = {}
     try:
         with args.capture.open(encoding="utf-8-sig", newline="") as stream:
             groups, excluded = collect(stream, gap_spacing=spacing, long_gap_ms=args.long_gap_ms,
-                                       analysis_saves=saves, gap_breakdown=gaps)
+                                       analysis_saves=saves, gap_breakdown=gaps, repaint_causes=causes)
         if args.baseline:
             with args.baseline.open(encoding="utf-8-sig", newline="") as stream:
                 baseline = collect(stream, long_gap_ms=args.long_gap_ms, analysis_saves=baseline_saves,
-                                   gap_breakdown=baseline_gaps)
+                                   gap_breakdown=baseline_gaps, repaint_causes=baseline_causes)
         for label, source in (("baseline", args.baseline_display_times), ("candidate", args.display_times)):
             if source:
                 with source.open(encoding="utf-8-sig", newline="") as stream:
                     displays[label] = display_report(stream, args.long_gap_ms)
     except (OSError, ValueError, csv.Error) as exc:
         parser.error(str(exc))
+    idle_rate = causes.report()["idle_updates_per_second"] if causes is not None else None
+    if args.max_idle_fps is not None and idle_rate is None:
+        parser.error("the capture has no idle updates to check against --max-idle-fps")
     if args.json:
         report = json_report((groups, excluded), baseline, spacing, args.long_gap_ms, args.min_group_rows)
         if displays:
@@ -556,7 +682,12 @@ def main(argv=None):
             report["candidate"]["gap_breakdown"] = gaps.report()
         if baseline_gaps is not None:
             report["baseline"]["gap_breakdown"] = baseline_gaps.report()
+        if causes is not None:
+            report["candidate"]["repaint_causes"] = causes.report()
+        if baseline_causes is not None:
+            report["baseline"]["repaint_causes"] = baseline_causes.report()
         print(json.dumps(report, indent=2, allow_nan=False))
+        check_idle_limit(idle_rate, args.max_idle_fps, sys.stderr)
         return
     if baseline is not None:
         print_comparison(baseline, (groups, excluded), args.long_gap_ms, args.min_group_rows, sys.stdout)
@@ -576,6 +707,21 @@ def main(argv=None):
         print("Display timestamps use an independent clock. No frame alignment or cause is inferred.")
         for label, row in displays.items():
             print_display_report(label.capitalize(), row, args.long_gap_ms, sys.stdout)
+    if baseline_causes is not None:
+        print_repaint_causes("Baseline", baseline_causes.report(), sys.stdout)
+    if causes is not None:
+        print_repaint_causes("Candidate", causes.report(), sys.stdout)
+    check_idle_limit(idle_rate, args.max_idle_fps, sys.stdout)
+
+
+def check_idle_limit(rate, limit, output):
+    """Keep standard output valid JSON in --json mode."""
+    if limit is None:
+        return
+    if rate > limit:
+        print(f"{rate:.2f} idle updates per second exceed the limit of {limit:g}.", file=sys.stderr)
+        sys.exit(1)
+    print(f"Idle updates {rate:.2f} per second, within the limit of {limit:g}.", file=output)
 
 
 if __name__ == "__main__":
