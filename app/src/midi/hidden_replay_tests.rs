@@ -1,0 +1,279 @@
+//! #117 acceptance in software: a controller capture replayed for 1.2 s with no interface
+//! frame (a minimised, hidden or covered window). Loops, Beat Jump, BEAT SYNC with the
+//! follower's tempo and the COLOR knob must reach the engine within the message's own
+//! handling, and nothing may be applied again when frames resume.
+
+use super::*;
+use crate::midi_csv::{Kind, Opts, Row};
+
+fn tone(secs: f64) -> Arc<crate::audio::Decoded> {
+    let n = (44100.0 * secs) as usize;
+    Arc::new(crate::audio::Decoded {
+        sr: 44100,
+        samples: vec![0.0; n * 2],
+        raw_frames: n,
+        damaged: 0,
+        truncated: false,
+    })
+}
+
+/// A two-deck test controller. Only TEMPO carries the Fast option, as in factory maps.
+pub(super) fn replay_controller() -> Arc<Device> {
+    let mut map = MidiMap::new("Replay");
+    let rows: [(&str, Kind, [Option<u16>; 5], bool); 12] = [
+        (
+            "LoopIn",
+            Kind::Button,
+            [None, Some(0x9010), Some(0x9110), None, None],
+            false,
+        ),
+        (
+            "LoopOut",
+            Kind::Button,
+            [None, Some(0x9011), Some(0x9111), None, None],
+            false,
+        ),
+        (
+            "LoopHalf",
+            Kind::Button,
+            [None, Some(0x9012), Some(0x9112), None, None],
+            false,
+        ),
+        (
+            "ReloopExit",
+            Kind::Button,
+            [None, Some(0x9013), Some(0x9113), None, None],
+            false,
+        ),
+        (
+            "BeatLoop4",
+            Kind::Button,
+            [None, Some(0x9014), Some(0x9114), None, None],
+            false,
+        ),
+        (
+            "Sync",
+            Kind::Button,
+            [None, Some(0x9058), Some(0x9158), None, None],
+            false,
+        ),
+        (
+            "Master",
+            Kind::Button,
+            [None, Some(0x9059), Some(0x9159), None, None],
+            false,
+        ),
+        (
+            "BeatJumpFixedBack1",
+            Kind::Button,
+            [None, Some(0x9020), Some(0x9120), None, None],
+            false,
+        ),
+        (
+            "SemitoneUp",
+            Kind::Button,
+            [None, Some(0x9030), Some(0x9130), None, None],
+            false,
+        ),
+        (
+            "TempoSlider",
+            Kind::KnobSlider,
+            [None, Some(0xB000), Some(0xB100), None, None],
+            true,
+        ),
+        (
+            "CFXParameterCH1",
+            Kind::KnobSlider,
+            [Some(0xB617), None, None, None, None],
+            false,
+        ),
+        (
+            "CFXParameterCH2",
+            Kind::KnobSlider,
+            [Some(0xB618), None, None, None, None],
+            false,
+        ),
+    ];
+    for (name, kind, input, fast) in rows {
+        let row = Row::new(
+            name,
+            "",
+            kind,
+            input,
+            [None; 5],
+            Opts {
+                fast,
+                ..Default::default()
+            },
+            "",
+        );
+        map.add_row(&row, true, false);
+    }
+    Device::mapped("Replay", "port".into(), map, false, None)
+}
+
+/// Deck 1 (master, 120 BPM) at 10.3 s and deck 2 (126 BPM) at 5.12 s, both playing with Q on.
+pub(super) fn two_playing_decks(app: &mut App, hub: &Arc<Hub>) -> f64 {
+    let audio = tone(30.0);
+    let sr = f64::from(audio.sr);
+    app.prefs.quantize = true;
+    app.px.parked_quantize = [true; 4];
+    app.px.master = 0;
+    for (n, bpm) in [(0u8, 120.0), (1, 126.0)] {
+        app.with_deck(n, |a| {
+            a.deck.audio = Some(audio.clone());
+            a.deck.duration = audio.duration();
+            a.deck.track = Some(9000 + i64::from(n));
+            a.set_deck_grid(crate::model::BeatGrid::constant(0.0, bpm, 1), false);
+        });
+        let mut s = hub.decks[usize::from(n)].lock();
+        s.audio = Some(audio.clone());
+        s.playing = true;
+        s.pos = if n == 0 { 10.3 * sr } else { 5.12 * sr };
+    }
+    app.push_deck_controls();
+    *hub.snap.lock() = snapshot(app);
+    sr
+}
+
+#[test]
+fn minimised_replay_applies_loops_sync_and_colour_without_a_frame_and_replays_nothing() {
+    const TEST: &str = "midi::hidden_replay_tests::minimised_replay_applies_loops_sync_and_colour_without_a_frame_and_replays_nothing";
+    let Some((mut app, hub)) = super::tests::isolated_performance(TEST) else {
+        return;
+    };
+    let sr = two_playing_decks(&mut app, &hub);
+    let dev = replay_controller();
+    // The last frame drains the queue; from here on no frame runs until the replay ends.
+    apply_pending(&mut app, &hub);
+    let start = Instant::now();
+    let mut slowest = Duration::ZERO;
+    let mut send = |at_ms: u64, msg: [u8; 3]| {
+        let due = start + Duration::from_millis(at_ms);
+        if let Some(wait) = due.checked_duration_since(Instant::now()) {
+            std::thread::sleep(wait);
+        }
+        let sent = Instant::now();
+        hub.input_message(&dev, msg, at_ms as f64, 0, 0);
+        slowest = slowest.max(sent.elapsed());
+    };
+    let press = |send: &mut dyn FnMut(u64, [u8; 3]), at_ms, status: u8, note: u8| {
+        send(at_ms, [status, note, 127]);
+        send(at_ms, [status, note, 0]);
+    };
+    let deck = |n: usize| {
+        let s = hub.decks[n].lock();
+        (
+            s.loop_range,
+            s.pos / sr,
+            s.tempo,
+            s.sync_follow,
+            s.cfx_color,
+        )
+    };
+    let close = |a: f64, b: f64, what: &str| assert!((a - b).abs() < 1e-9, "{what}: {a} != {b}");
+
+    // LOOP IN at 10.3 s takes the SNAP point, 10.5 s. LOOP OUT at 11.3 s closes the loop on
+    // the next beat, at once.
+    press(&mut send, 0, 0x90, 0x10);
+    hub.decks[0].lock().pos = 11.3 * sr;
+    press(&mut send, 100, 0x90, 0x11);
+    assert_eq!(
+        deck(0).0,
+        Some((10.5, 11.5)),
+        "LOOP OUT applied without a frame"
+    );
+
+    // An interface-only press (key shift) waits for a frame. Later presses on that deck do not.
+    press(&mut send, 200, 0x90, 0x30);
+    press(&mut send, 300, 0x90, 0x12);
+    assert_eq!(deck(0).0, Some((10.5, 11.0)), "LOOP 1/2 on the grid");
+    press(&mut send, 400, 0x90, 0x13);
+    assert_eq!(deck(0).0, None, "EXIT");
+    press(&mut send, 500, 0x90, 0x13);
+    assert_eq!(deck(0).0, Some((10.5, 11.0)), "RELOOP");
+    close(deck(0).1, 10.5, "RELOOP returns to the loop's start");
+    press(&mut send, 600, 0x90, 0x14);
+    assert_eq!(
+        deck(0).0,
+        Some((10.5, 12.5)),
+        "BEAT LOOP 4 from the SNAP point"
+    );
+
+    // BEAT SYNC on deck 2: the master's tempo and its beat, at once.
+    press(&mut send, 700, 0x91, 0x58);
+    let (_, pos2, tempo2, follow2, _) = deck(1);
+    close(tempo2, 120.0 / 126.0, "follower tempo");
+    assert_eq!(follow2, app.prefs.deck.beat_sync, "beat follow");
+    let grid = |bpm: f64| {
+        (0..60)
+            .map(|i| f64::from(i) * 60.0 / bpm)
+            .collect::<Vec<_>>()
+    };
+    let phase = crate::audio::phase_error(&grid(126.0), pos2, &grid(120.0), deck(0).1).unwrap();
+    assert!(
+        phase.abs() < 1e-6,
+        "the follower jumped onto the master's beat ({phase})"
+    );
+
+    // The master's tempo fader (picked up at its centre) carries the follower with it.
+    send(800, [0xB0, 0x00, 64]);
+    send(810, [0xB0, 0x00, 90]);
+    let master_tempo = deck(0).2;
+    assert!(
+        master_tempo > 1.0,
+        "the master's fader applied ({master_tempo})"
+    );
+    let expected = 120.0 * (1.0 + f64::from((master_tempo - 1.0) as f32)) / 126.0;
+    assert!(
+        (deck(1).2 - expected).abs() < 1e-9,
+        "follower {} != {expected}",
+        deck(1).2
+    );
+
+    // Deck 1's COLOR knob.
+    send(900, [0xB6, 0x17, 100]);
+    let colour = deck(0).4;
+    assert!(colour > 0.5, "COLOR applied without a frame ({colour})");
+
+    // A Beat Jump on stopped deck 2 moves its playhead and later its cue point.
+    hub.decks[1].lock().playing = false;
+    let before_jump = deck(1).1;
+    press(&mut send, 1000, 0x91, 0x20);
+    close(deck(1).1, before_jump - 60.0 / 126.0, "jump one beat back");
+
+    let until = start + Duration::from_millis(1200);
+    if let Some(wait) = until.checked_duration_since(Instant::now()) {
+        std::thread::sleep(wait);
+    }
+    eprintln!("slowest controller message took {slowest:?} to reach the engine");
+    let engine = (deck(0), deck(1));
+
+    // Frames resume: drain the queue and publish deck controls, as a frame does.
+    let queue = app.midi.rx.as_ref().unwrap().clone();
+    while !queue.is_empty() {
+        apply_pending(&mut app, &hub);
+    }
+    app.push_deck_controls();
+    assert_eq!(
+        (deck(0), deck(1)),
+        engine,
+        "nothing was applied twice or put back"
+    );
+    assert_eq!(
+        (app.deck.loop_in, app.deck.last_loop),
+        (Some(10.5), Some((10.5, 12.5)))
+    );
+    assert_eq!(app.prefs.loop_beats, 4.0);
+    assert!(app.deck_of(1).x.beat_sync);
+    close(
+        app.deck_of(1).cue_point,
+        engine.1 .1,
+        "the stopped deck's cue point",
+    );
+    assert_eq!(app.px.cfx_color[0], colour);
+    assert_eq!(
+        app.deck.x.key_shift, 0,
+        "the stale interface-only press expired"
+    );
+}

@@ -579,11 +579,23 @@ pub fn restore(app: &mut App, s: &FxSaved) {
 /// The Sound Color FX of a channel (0..3 = decks 1 to 4, 4 = master, 5 = sampler): effect,
 /// COLOR, PARAM. Single mode: one effect for every channel; multi mode: the channel's own,
 /// out of the path while its button is off.
+// "Apply RELEASE FX on CFX": a held RELEASE FX switches the channel's CFX off too.
+fn colour_held_off(app: &App, ch: usize) -> bool {
+    app.px.fxx.cfx_bypassed || (app.prefs.fx.effect.release_on_cfx && app.px.fx.iter().any(|f| f.params.release.is_some() && f.params.assign[ch.min(5)]))
+}
+
+/// A hardware COLOR knob on channel `ch` reaches its filter: `routed_color` gives the knob's
+/// own position when this holds, else the centre. The controller worker applies a deck's
+/// COLOR knob with it before the interface mirrors the knob (#117).
+pub(crate) fn colour_passes(app: &App, ch: usize) -> bool {
+    let x = &app.px.fxx;
+    app.performance() && !colour_held_off(app, ch) && (!x.cfx_multi || x.cfx_multi_on[ch.min(5)])
+}
+
 pub fn cfx_for(app: &App, ch: usize) -> (u8, f32, f32) {
     let x = &app.px.fxx;
     let mut color = if ch == fx::SAMPLER { app.px.sampler.cfx_color } else { app.px.cfx_color[ch.min(4)] };
-    // "Apply RELEASE FX on CFX": a held RELEASE FX switches the channel's CFX off too.
-    if x.cfx_bypassed || (app.prefs.fx.effect.release_on_cfx && app.px.fx.iter().any(|f| f.params.release.is_some() && f.params.assign[ch.min(5)])) {
+    if colour_held_off(app, ch) {
         color = 0.5;
     }
     if x.cfx_multi {

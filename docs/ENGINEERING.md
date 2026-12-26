@@ -5,7 +5,7 @@ Audio must keep playing when the window is busy. A responsive window, a responsi
 | Area | Current design | Rule for changes |
 |---|---|---|
 | Audio ([rendering](../app/src/audio.rs), [effects](../app/src/fx.rs)) | The output callback renders decks, sampler and effects. Some shared state still uses time-budgeted lock attempts, with counters and deck recovery fades. | Do not add I/O, allocations or unbounded work to the callback. Build big buffers and DSP state before use; move destruction of large state off the real-time path. Count lock misses rather than waiting longer. |
-| Controllers ([MIDI engine](../app/src/midi.rs), [mapping](../app/src/midi_map.rs)) | The worker applies selected controls directly to the engine; others still go through the UI. Some feedback also runs independently of UI drawing. | Keep transport events ordered and bounded. Coalesce values where only the latest matters, not note-on/off pairs. Treat hardware support, replay tests and physical testing as separate claims. |
+| Controllers ([MIDI engine](../app/src/midi.rs), [mapping](../app/src/midi_map.rs)) | The worker applies transport, mixer, jog, hot cue, loop, Beat Jump, BEAT SYNC, MASTER and deck COLOR controls directly to the engine ([below](#controller-presses-without-a-frame-117)); others still go through the UI. Some feedback also runs independently of UI drawing. | Keep transport events ordered and bounded. Coalesce values where only the latest matters, not note-on/off pairs. Treat hardware support, replay tests and physical testing as separate claims. |
 | Window ([frame loop](../app/src/main.rs), [frame timing](../app/src/frame_stats.rs)) | An egui frame handles graphics, some commands, and portions of library work. The UI can run late without the audio thread missing its own deadline. | Don't add synchronous disk or network work to a per-frame path. Cache expensive rendering inputs, keep pointer and keyboard interactions working, and test moving input as well as idle frames. |
 | Library ([database](../app/src/db.rs)) | SQLite uses WAL, with a background connection handling passive checkpoints. Some library reads and writes still use the UI connection. | Use a transaction or nested savepoint for coupled changes, surface failed writes, and verify rollback by reopening a fixture. Keep review, backups and I/O out of the write transaction where consistency allows. |
 
@@ -150,6 +150,57 @@ retirement, rate failures and audible color tails. `mfx::tests` checks
 sample ownership and cancellation across delayed feedback. These are
 device-free regression tests. They do not measure driver latency.
 
+### Controller presses without a frame ([#117](https://github.com/fantuz/recordbox/issues/117))
+
+The MIDI and HID workers apply these controls within the message's own handling, with or
+without the row's Fast option. They do not wait for a window frame, so they also act while
+the window is minimised, hidden, covered or stalled:
+
+| Path | Controls |
+|---|---|
+| Worker, as before | PLAY/PAUSE, CUE, STOP, hot cues, sampler pads, mixer faders and EQ, TEMPO, master level, jog, drum pads, headphones |
+| Worker, new in 0.11.10 | LOOP IN, LOOP OUT, RELOOP/EXIT, RE-TRIGGER, AUTO and 4-BEAT LOOP, BEAT LOOP buttons and pads, LOOP 1/2, x2 and the loop size rotary, Beat Jump pads and fixed jumps (playing, stopped or with a loop), BEAT SYNC with the follower's tempo and its jump onto the master's beat, MASTER, and the COLOR knob of deck channels 1–4 |
+| Interface | Beat FX on, select, beat, level, TAP and Release FX, COLOR on the master and sampler channels, CFX select, key shift and KEY SYNC, PAD FX, SLICER, memory cues, library and panel controls |
+
+One code path serves both threads. [`deck_actions`](../app/src/deck_actions.rs) holds the
+quantize, loop, jump and sync calculations that the interface's own buttons call. The
+interface publishes the inputs those calculations read in each frame's snapshot: Q, the
+quantize types and values, REVERSE, the track length and BPM, the loop points, the loop
+size, the BEAT SYNC switches and rules, MASTER and whether each deck's COLOR passes. The
+engine grid carries each beat's BPM beside its time, so BPM-dependent results are exact.
+The worker refuses, and the interface applies the press instead, outside Performance, with
+nothing loaded, with a one-beat grid or while a hot cue or loop entry is scheduled.
+
+Interface state a worker press changes, such as the loop points, the loop size, a stopped
+deck's cue point, BEAT SYNC and MASTER, waits in the hub with the press's sequence number.
+The interface takes it over exactly once before it publishes deck controls, snapshots its
+decks or applies its own loop, jump, SYNC or MASTER press (`absorb_worker_state`). Until then the worker reads its own newer values instead of
+the snapshot's, and a frame never puts back an older value. A change made for one track is
+never taken over onto a deck that has loaded another. The queued event for such a press is
+a mirror: the interface does not apply it again, and only shows messages. A deck's COLOR
+knob uses the mixer's pending-value overlay, as the faders do. While the master's TEMPO
+fader moves, followers take its new tempo on the worker, and the interface publishes the
+same pending master tempo.
+
+A press still keeps its order behind an earlier press for the same deck that waits for the
+interface, as Beat Jump already did. After 50 ms without a frame that hold no longer
+applies, so a loop or sync press is not lost behind an interface-only press. The
+`midi-leds` thread then drains the interface queue every 33 ms (`drain_hidden`). It
+applies a held-back press on the worker while that press is still within the 500 ms
+transport age, drops stale presses as the interface would, coalesces superseded tempo,
+COLOR and FX level positions, and keeps everything else in order for the interface. It also
+refreshes BEAT SYNC followers, so a master on a tempo-changing grid keeps carrying them.
+Interface-only presses still wait for a frame and expire after 500 ms. Nothing replays on
+restore.
+
+`midi::hidden_replay_tests` replays a two-deck controller capture for 1.2 s with no frame
+and checks every loop, sync, jump and COLOR result as each message returns, then that
+resuming frames changes nothing. `midi::worker_actions_tests` compares the interface and
+worker results on a grid with tempo changes, with Q on and off, playing and stopped, and
+checks the drain, its coalescing and that a mirrored press is not applied twice.
+`deck_actions::tests` covers the shared calculations. These are device-free tests. Pad to
+sound latency, lamps and real controllers need a physical check.
+
 ## Measuring waveform copies on removal
 
 The private library and collection import connections cache up to 48
@@ -212,7 +263,7 @@ upgrade backup, the rest of the catalog and UI frame time.
 - Check idle, play, seek, pause, loop wrap, and stop. Run a stepped knob sweep and reverse direction mid-sweep. Separate intentional chopping or pitch changes from unintended clicks.
 - For a realtime change, measure lock misses and callback overruns with a busy library or UI. A smooth offline render does not prove the driver and real devices keep their deadlines.
 - MIDI tests should replay raw packets, including first messages, reversals and missing messages where relevant. Check paused and playing states, both decks, and the hidden window. A saved mapping round trip and an on-device timing test prove different things.
-- For an app-wide design change, identify which thread owns each state, which channel carries it, and what happens if the producer or consumer stops. Treat engine/window lifetime separation and full UI-independent control as open work ([#130](https://github.com/fantuz/recordbox/issues/130), [#117](https://github.com/fantuz/recordbox/issues/117)), not as current guarantees.
+- For an app-wide design change, identify which thread owns each state, which channel carries it, and what happens if the producer or consumer stops. Treat engine/window lifetime separation and full UI-independent control as open work ([#130](https://github.com/fantuz/recordbox/issues/130); [#117](https://github.com/fantuz/recordbox/issues/117) covers loop, jump, sync and COLOR but not the Beat FX unit), not as current guarantees.
 
 ## Deck identity and work budgets
 

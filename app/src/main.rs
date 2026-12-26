@@ -37,6 +37,7 @@ mod disk_space;
 mod cue_tools;
 mod dvs_check;
 mod deck;
+mod deck_actions;
 mod demo;
 mod dupes;
 mod device_ext;
