@@ -91,6 +91,8 @@ mod cdj_units_tests;
 mod hidden_replay_tests;
 #[cfg(test)]
 mod worker_actions_tests;
+#[cfg(test)]
+mod hidden_order_tests;
 use routing::{JogInput, Platter, Routing};
 pub(crate) use routing::change_mode;
 
