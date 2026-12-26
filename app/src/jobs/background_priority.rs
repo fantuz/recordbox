@@ -6,6 +6,10 @@
 //!   EcoQoS (execution-speed power throttling), which places the thread on efficiency cores
 //!   of a hybrid CPU and lowers its clock. Database writers stay out of EcoQoS: SQLCipher
 //!   encrypts pages on the CPU while it holds the write lock.
+//! - A separation started from a deck is waited for by the DJ. Its thread holds
+//!   [`deck_compute`]: it and the threads it starts keep the lowered priority without EcoQoS,
+//!   as before 0.11.10, and while any deck separation runs the shared Rayon and Candle workers
+//!   leave EcoQoS too. Analysis and other background work keep EcoQoS.
 
 #[cfg(windows)]
 pub(crate) fn lower_background_priority() {
@@ -58,11 +62,117 @@ fn background_nice(main: i32, current: i32) -> Option<i32> {
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub(crate) fn lower_background_priority() {}
 
-/// Analysis and STEMS threads: [`lower_background_priority`], plus EcoQoS on Windows.
+/// Who is waiting for CPU-heavy work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ComputeOrigin {
+    /// Analysis, key and vocal detection and other work nobody watches: EcoQoS on Windows.
+    #[default]
+    Background,
+    /// A separation started from a deck: lowered priority without EcoQoS.
+    Deck,
+}
+
+impl ComputeOrigin {
+    /// Whether threads doing this work ask Windows for EcoQoS.
+    pub(crate) fn eco_qos(self) -> bool {
+        self == Self::Background
+    }
+}
+
+thread_local! {
+    static ORIGIN: std::cell::Cell<ComputeOrigin> = const { std::cell::Cell::new(ComputeOrigin::Background) };
+}
+
+/// The work the calling thread does. Threads it starts must be given this with
+/// [`enter_compute`]: thread-locals are not inherited.
+pub(crate) fn compute_origin() -> ComputeOrigin {
+    ORIGIN.with(std::cell::Cell::get)
+}
+
+/// Analysis and STEMS threads: [`lower_background_priority`], plus EcoQoS on Windows unless
+/// the calling thread works for a deck.
 pub(crate) fn lower_compute_priority() {
+    lower_compute_priority_for(compute_origin());
+}
+
+/// A thread started for work of `origin`, such as an STFT helper of a deck separation:
+/// remember the origin for the threads it starts and lower its priority accordingly.
+pub(crate) fn enter_compute(origin: ComputeOrigin) {
+    ORIGIN.with(|o| o.set(origin));
+    lower_compute_priority_for(origin);
+}
+
+pub(crate) fn lower_compute_priority_for(origin: ComputeOrigin) {
     lower_background_priority();
     #[cfg(windows)]
-    request_eco_qos();
+    set_eco_qos(origin.eco_qos());
+    #[cfg(not(windows))]
+    let _ = origin;
+}
+
+/// Deck separations running now. The shared separation threads leave EcoQoS while any runs.
+#[derive(Debug, Default)]
+pub(crate) struct DeckSeparations {
+    active: usize,
+}
+
+impl DeckSeparations {
+    /// Count one more. True when the shared threads must leave EcoQoS.
+    pub(crate) fn begin(&mut self) -> bool {
+        self.active += 1;
+        self.active == 1
+    }
+
+    /// Count one fewer. True when the shared threads can return to EcoQoS.
+    pub(crate) fn end(&mut self) -> bool {
+        let last = self.active == 1;
+        self.active = self.active.saturating_sub(1);
+        last
+    }
+
+    pub(crate) fn origin(&self) -> ComputeOrigin {
+        if self.active > 0 {
+            ComputeOrigin::Deck
+        } else {
+            ComputeOrigin::Background
+        }
+    }
+}
+
+static DECK_SEPARATIONS: parking_lot::Mutex<DeckSeparations> =
+    parking_lot::Mutex::new(DeckSeparations { active: 0 });
+
+/// The origin the shared Rayon and Candle workers serve now.
+pub(crate) fn shared_compute_origin() -> ComputeOrigin {
+    DECK_SEPARATIONS.lock().origin()
+}
+
+/// Held by the thread of a deck separation for as long as it runs.
+#[must_use = "the deck separation ends when this is dropped"]
+pub(crate) struct DeckCompute {
+    previous: ComputeOrigin,
+}
+
+/// Mark the calling thread as a deck separation and lower it without EcoQoS. The first
+/// one takes the shared workers out of EcoQoS until the last one ends.
+pub(crate) fn deck_compute() -> DeckCompute {
+    let previous = compute_origin();
+    enter_compute(ComputeOrigin::Deck);
+    let first = DECK_SEPARATIONS.lock().begin();
+    if first {
+        super::compute_pool::apply_shared_origin();
+    }
+    DeckCompute { previous }
+}
+
+impl Drop for DeckCompute {
+    fn drop(&mut self) {
+        let last = DECK_SEPARATIONS.lock().end();
+        if last {
+            super::compute_pool::apply_shared_origin();
+        }
+        ORIGIN.with(|o| o.set(self.previous));
+    }
 }
 
 /// `THREAD_POWER_THROTTLING_STATE` for EcoQoS, as plain numbers so its meaning is tested on
@@ -83,10 +193,29 @@ const ECO_QOS: PowerThrottling = PowerThrottling {
     state: 1,
 };
 
-/// EcoQoS for the calling thread (`SetThreadInformation(ThreadPowerThrottling)`). Windows
-/// may refuse it on older builds; the thread then keeps only its lowered priority.
+/// No control bits: Windows manages the thread's power throttling itself, as for any thread
+/// that never asked. This undoes [`ECO_QOS`] without asking for HighQoS.
+#[cfg(any(windows, test))]
+const SYSTEM_QOS: PowerThrottling = PowerThrottling {
+    version: 1,
+    control: 0,
+    state: 0,
+};
+
+#[cfg(any(windows, test))]
+fn power_throttling(eco: bool) -> PowerThrottling {
+    if eco {
+        ECO_QOS
+    } else {
+        SYSTEM_QOS
+    }
+}
+
+/// EcoQoS for the calling thread, or back to Windows' own choice
+/// (`SetThreadInformation(ThreadPowerThrottling)`). Windows may refuse it on older builds; the
+/// thread then keeps only its lowered priority.
 #[cfg(windows)]
-fn request_eco_qos() -> bool {
+fn set_eco_qos(eco: bool) -> bool {
     use windows_sys::Win32::System::Threading::{
         GetCurrentThread, SetThreadInformation, ThreadPowerThrottling,
         THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED,
@@ -97,10 +226,11 @@ fn request_eco_qos() -> bool {
             && ECO_QOS.control == THREAD_POWER_THROTTLING_EXECUTION_SPEED
             && ECO_QOS.state == THREAD_POWER_THROTTLING_EXECUTION_SPEED
     );
+    let wanted = power_throttling(eco);
     let state = THREAD_POWER_THROTTLING_STATE {
-        Version: ECO_QOS.version,
-        ControlMask: ECO_QOS.control,
-        StateMask: ECO_QOS.state,
+        Version: wanted.version,
+        ControlMask: wanted.control,
+        StateMask: wanted.state,
     };
     // SAFETY: the pseudo-handle of the calling thread is always valid, and `state` is a live
     // THREAD_POWER_THROTTLING_STATE whose exact size is passed.
@@ -118,9 +248,79 @@ fn request_eco_qos() -> bool {
 pub(super) mod tests {
     use super::*;
 
+    /// Tests that start deck separations share one counter: run them one at a time.
+    pub(crate) static DECK_TEST_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
     /// `THREAD_POWER_THROTTLING_EXECUTION_SPEED` and `THREAD_POWER_THROTTLING_CURRENT_VERSION`
     /// in windows-sys 0.101 (`Win32::System::Threading`).
     const EXECUTION_SPEED: u32 = 1;
+
+    #[test]
+    fn deck_separations_skip_eco_qos_and_background_work_keeps_it() {
+        assert!(ComputeOrigin::Background.eco_qos());
+        assert!(!ComputeOrigin::Deck.eco_qos());
+        assert_eq!(ComputeOrigin::default(), ComputeOrigin::Background);
+        // Leaving EcoQoS hands the thread back to Windows; it does not ask for HighQoS.
+        assert_eq!(power_throttling(true), ECO_QOS);
+        assert_eq!(
+            power_throttling(false),
+            PowerThrottling {
+                version: 1,
+                control: 0,
+                state: 0
+            }
+        );
+    }
+
+    #[test]
+    fn shared_workers_follow_the_running_deck_separations() {
+        let mut running = DeckSeparations::default();
+        assert_eq!(running.origin(), ComputeOrigin::Background);
+        assert!(running.begin(), "the first deck separation switches the shared workers");
+        assert!(!running.begin(), "a second one changes nothing");
+        assert_eq!(running.origin(), ComputeOrigin::Deck);
+        assert!(!running.end());
+        assert_eq!(running.origin(), ComputeOrigin::Deck);
+        assert!(running.end(), "the last one switches them back");
+        assert_eq!(running.origin(), ComputeOrigin::Background);
+        assert!(!running.end(), "an extra end is ignored");
+        assert_eq!(running.origin(), ComputeOrigin::Background);
+    }
+
+    /// The thread of a deck separation and the helpers it starts work for the deck until the
+    /// guard is dropped. Other threads keep their background origin.
+    #[test]
+    fn deck_compute_marks_its_thread_and_the_helpers_it_starts() {
+        let _serial = DECK_TEST_LOCK.lock();
+        let (inside, helper, shared, after) = std::thread::spawn(|| {
+            assert_eq!(compute_origin(), ComputeOrigin::Background);
+            let guard = deck_compute();
+            let inside = compute_origin();
+            let origin = compute_origin();
+            let helper = std::thread::spawn(move || {
+                enter_compute(origin);
+                compute_origin()
+            })
+            .join()
+            .unwrap();
+            let shared = shared_compute_origin();
+            drop(guard);
+            (inside, helper, shared, compute_origin())
+        })
+        .join()
+        .unwrap();
+        assert_eq!(
+            (inside, helper, shared, after),
+            (
+                ComputeOrigin::Deck,
+                ComputeOrigin::Deck,
+                ComputeOrigin::Deck,
+                ComputeOrigin::Background
+            )
+        );
+        let other = std::thread::spawn(compute_origin).join().unwrap();
+        assert_eq!(other, ComputeOrigin::Background);
+    }
 
     #[test]
     fn eco_qos_turns_execution_speed_throttling_on() {
@@ -175,6 +375,21 @@ pub(super) mod tests {
         );
     }
 
+    /// A deck separation keeps the background niceness: only EcoQoS is left out.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn deck_separations_keep_the_lowered_priority() {
+        let _serial = DECK_TEST_LOCK.lock();
+        let expected = (main_thread_nice() + 5).min(19);
+        let nice = std::thread::spawn(|| {
+            let _deck = deck_compute();
+            thread_nice()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(nice, expected);
+    }
+
     /// A worker that already runs below the target (a user-chosen `nice`) is never raised.
     #[cfg(target_os = "linux")]
     #[test]
@@ -199,7 +414,7 @@ pub(super) mod tests {
         assert_eq!(ECO_QOS.version, THREAD_POWER_THROTTLING_CURRENT_VERSION);
         assert_eq!(ECO_QOS.control, THREAD_POWER_THROTTLING_EXECUTION_SPEED);
         let (priority, eco) = std::thread::spawn(|| {
-            let eco = request_eco_qos();
+            let eco = set_eco_qos(true);
             lower_compute_priority();
             // SAFETY: the pseudo-handle of the calling thread is always valid.
             (unsafe { GetThreadPriority(GetCurrentThread()) }, eco)
@@ -209,5 +424,66 @@ pub(super) mod tests {
         // EcoQoS is best effort (older builds can refuse it); the priority must hold either way.
         println!("EcoQoS accepted: {eco}");
         assert_eq!(priority, THREAD_PRIORITY_BELOW_NORMAL);
+    }
+
+    /// The calling thread's power throttling, if Windows reports it.
+    #[cfg(windows)]
+    fn throttling() -> Option<(u32, u32)> {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, GetThreadInformation, ThreadPowerThrottling,
+            THREAD_POWER_THROTTLING_STATE,
+        };
+        let mut state = THREAD_POWER_THROTTLING_STATE {
+            Version: ECO_QOS.version,
+            ControlMask: 0,
+            StateMask: 0,
+        };
+        // SAFETY: the pseudo-handle of the calling thread is always valid, and `state` is a
+        // live THREAD_POWER_THROTTLING_STATE whose exact size is passed.
+        let ok = unsafe {
+            GetThreadInformation(
+                GetCurrentThread(),
+                ThreadPowerThrottling,
+                std::ptr::from_mut(&mut state).cast(),
+                std::mem::size_of::<THREAD_POWER_THROTTLING_STATE>() as u32,
+            )
+        } != 0;
+        ok.then_some((state.ControlMask, state.StateMask))
+    }
+
+    /// Windows CI: a deck separation runs below normal without EcoQoS, background work with it
+    /// where Windows accepts it, and a thread leaving EcoQoS has no control bits left.
+    #[cfg(windows)]
+    #[test]
+    fn deck_separations_run_below_normal_without_eco_qos() {
+        let _serial = DECK_TEST_LOCK.lock();
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+        };
+        let (deck_priority, deck, background, eco, released) = std::thread::spawn(|| {
+            lower_compute_priority();
+            let background = throttling();
+            let eco = set_eco_qos(true);
+            let guard = deck_compute();
+            // SAFETY: the pseudo-handle of the calling thread is always valid.
+            let deck_priority = unsafe { GetThreadPriority(GetCurrentThread()) };
+            let deck = throttling();
+            drop(guard);
+            let _ = set_eco_qos(false);
+            (deck_priority, deck, background, eco, throttling())
+        })
+        .join()
+        .unwrap();
+        println!("background {background:?}, deck {deck:?}, released {released:?}, EcoQoS accepted: {eco}");
+        assert_eq!(deck_priority, THREAD_PRIORITY_BELOW_NORMAL);
+        if let Some((control, _)) = deck {
+            assert_eq!(control, 0, "a deck separation must not keep EcoQoS");
+        }
+        if let (true, Some(background)) = (eco, background) {
+            assert_eq!(background, (ECO_QOS.control, ECO_QOS.state));
+        }
+        if let Some((control, _)) = released {
+            assert_eq!(control, 0);
+        }
     }
 }

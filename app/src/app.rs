@@ -4323,7 +4323,9 @@ impl App {
         let cache_limit = self.stem.cache_limit.clone();
         let needs_vocal = self.db.vocal(id).is_none();
         let worker = std::thread::Builder::new().name("rb-stems".into()).spawn(move || {
-            lower_compute_priority();
+            // The DJ waits for this one: below normal, but no EcoQoS (and none for the shared
+            // separation workers while it runs).
+            let _deck = crate::jobs::deck_compute();
             let run = || -> anyhow::Result<std::sync::Arc<crate::stems::Stems>> {
                 let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
                 let dec = match audio {

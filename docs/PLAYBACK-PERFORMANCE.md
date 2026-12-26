@@ -356,9 +356,12 @@ follows the beat grid. Several tracks share the same worker limit.
 
 Analysis and STEMS threads run below normal priority on every platform: below
 normal on Windows, the utility QoS class on macOS and five steps nicer than the
-interface on Linux. On Windows they also ask for EcoQoS, which places them on
-the efficiency cores of a hybrid CPU and lets Windows lower their clock, so a
-batch can take longer there, especially on battery. Windows can refuse EcoQoS
+interface on Linux. On Windows, analysis and background separation (key
+detection) also ask for EcoQoS, which places them on the efficiency cores of a
+hybrid CPU and lets Windows lower their clock, so a batch can take longer there,
+especially on battery. A separation started from a deck keeps the lower priority
+but not EcoQoS, and Rayon's and Candle's shared workers leave EcoQoS while it
+runs, so a DJ waiting for STEMS is not slowed by efficiency cores. Windows can refuse EcoQoS
 on older builds; the lower priority still applies. Database saves and the
 recordings list keep only the lower priority, because SQLCipher encrypts pages
 on the CPU while it holds the write lock. CPU STEMS has its own bounded pool:

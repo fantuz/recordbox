@@ -291,8 +291,9 @@ unless you have measured a benefit.
 - The audio callback joins the Multimedia Class Scheduler Service (MMCSS) "Pro
   Audio" task, which gives it realtime priority. Controller (MIDI and HID)
   threads run above normal priority; analysis runs below normal, and analysis
-  and STEMS threads ask Windows for efficiency mode (EcoQoS). The recordbox
-  process itself is never put in efficiency mode.
+  and background STEMS work ask Windows for efficiency mode (EcoQoS). A STEMS
+  separation started from a deck runs below normal without efficiency mode, as
+  before 0.11.10. The recordbox process itself is never put in efficiency mode.
 - **Exclusive mode (WASAPI)** opens the device event-driven at exactly the chosen
   buffer, and falls back to shared mode with the reason on the Audio page
   ([details](PLAYBACK-PERFORMANCE.md#wasapi-exclusive-mode)). **Low-latency

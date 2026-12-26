@@ -20,9 +20,41 @@
 //! `RAYON_NUM_THREADS` to the same size so gemm's split and the barrier pool match it.
 //! [`lower_candle_workers_once`] lowers the barrier workers before the first separation.
 //! Track analysis keeps its own pool (`rb-analysis-N`); its `rayon::join` runs there.
+//!
+//! Both kinds of worker serve whichever separation runs. They ask for EcoQoS on Windows while
+//! only background work (key detection) uses them, and leave it while a deck separation runs
+//! ([`apply_shared_origin`]).
 
-use super::background_priority::lower_compute_priority;
+use super::background_priority::{lower_compute_priority_for, shared_compute_origin};
 use std::sync::OnceLock;
+
+/// The compute priority for the origin the shared workers serve now.
+fn lower_shared_worker() {
+    lower_compute_priority_for(shared_compute_origin());
+}
+
+/// Bring the shared workers in line with [`shared_compute_origin`] after a deck separation
+/// started or ended. Each worker reads the origin when it runs the update, so updates that
+/// arrive late or out of order still leave the latest state.
+pub(crate) fn apply_shared_origin() {
+    #[cfg(test)]
+    SHARED_UPDATES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // Only Windows has a per-origin difference (EcoQoS); elsewhere the priority is the same.
+    #[cfg(windows)]
+    {
+        if compute_pool().is_some_and(|pool| pool.built) {
+            rayon::spawn_broadcast(|_| lower_shared_worker());
+        }
+        if CANDLE_LOWERED.is_completed() {
+            // Waits for an element-wise operation of another separation to finish, if any.
+            candle_core::utils::barrier_pool().execute(|_| lower_shared_worker());
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) static SHARED_UPDATES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 /// The pool as configured at startup, for `--stems-status` and the playback soak.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +96,7 @@ pub(crate) fn compute_pool_builder(threads: usize) -> rayon::ThreadPoolBuilder {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .thread_name(|i| format!("rb-compute-{i}"))
-        .start_handler(|_| lower_compute_priority())
+        .start_handler(|_| lower_shared_worker())
 }
 
 /// Configure the global pool. Call it first in `main`, before any other thread starts: it
@@ -109,21 +141,23 @@ pub(crate) fn compute_pool_summary() -> String {
     }
 }
 
-/// Run the background compute priority on every Candle barrier worker. The calling thread
-/// takes part too, so call it from a thread that is already lowered.
+/// Run the shared compute priority on every Candle barrier worker. The calling thread takes
+/// part too, so call it from a separation thread that is already lowered.
 pub(crate) fn lower_candle_workers() {
     // Every worker runs the closure once per call, and so does the calling thread.
-    candle_core::utils::barrier_pool().execute(|_| lower_compute_priority());
+    candle_core::utils::barrier_pool().execute(|_| lower_shared_worker());
 }
+
+static CANDLE_LOWERED: std::sync::Once = std::sync::Once::new();
 
 /// [`lower_candle_workers`] once per process, before the first CPU separation.
 pub(crate) fn lower_candle_workers_once() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(lower_candle_workers);
+    CANDLE_LOWERED.call_once(lower_candle_workers);
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::background_priority::{deck_compute, lower_compute_priority};
     use super::*;
 
     #[test]
@@ -229,5 +263,25 @@ mod tests {
     #[cfg(not(any(target_os = "linux", windows)))]
     fn expected_priority() -> i32 {
         0
+    }
+
+    /// The first deck separation and the end of the last one each update the shared workers
+    /// once; nested or overlapping ones do not.
+    #[test]
+    fn deck_separations_update_the_shared_workers_at_the_edges() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _serial = super::super::background_priority::tests::DECK_TEST_LOCK.lock();
+        let before = SHARED_UPDATES.load(Relaxed);
+        std::thread::spawn(move || {
+            let first = deck_compute();
+            assert_eq!(SHARED_UPDATES.load(Relaxed), before + 1);
+            let second = deck_compute();
+            drop(second);
+            assert_eq!(SHARED_UPDATES.load(Relaxed), before + 1);
+            drop(first);
+            assert_eq!(SHARED_UPDATES.load(Relaxed), before + 2);
+        })
+        .join()
+        .unwrap();
     }
 }
