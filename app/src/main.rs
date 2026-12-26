@@ -60,6 +60,7 @@ mod fx_echo;
 mod fx_echo_plus;
 mod feel_selftest;
 mod frame_stats;
+mod frame_uploads;
 #[cfg(windows)]
 mod win_pointer;
 #[cfg(test)]
@@ -497,6 +498,7 @@ impl Gui {
         ui_perf_layouts::clear_skin_textures();
         theme::apply(ctx);
         egui_extras::install_image_loaders(ctx);
+        frame_uploads::install(ctx);
         self.app.ctx = ctx.clone();
         if let Some(hub) = &self.app.midi.hub {
             hub.replace_display(ctx);

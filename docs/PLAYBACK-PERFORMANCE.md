@@ -492,6 +492,7 @@ Repeat the same actions with and without background analysis. Stop the capture a
 - `audio_requested_frames` records the fixed buffer size sent to the backend for the active stream. It is empty when the stream uses the device default, including if the selected size fell outside the device's supported range. `audio_callback_frames` records the most recent block delivered to recordbox, in frames per channel. Divide it by `audio_sample_rate_hz` to get the duration in seconds. Callback measurements are empty before the stream delivers its first block, and all three fields are empty when there is no stream.
 - `master_nonfinite_samples` is the number of individual non-finite samples replaced with silence by the master FX and pre-recorder safety checks since the previous saved row. It does not count samples already cleaned in deck, effect-internal or device stages. This column is appended in 0.10.7; older captures do not include it.
 - `audio_callback_min_frames` and `audio_callback_max_frames` show the smallest and largest blocks delivered since the active stream opened. They cover callbacks between UI updates and reset when the stream reopens.
+- `input_events` counts all input events delivered to the update. `repaint_causes` lists the source locations (`file:line`) that asked for a repaint since the previous update, with `library:` for the detached library window and `follow-up` for egui's second update after an immediate request. Both columns are appended in 0.11.10. [Find what asks for a redraw](FRAME-TIMING.md#find-what-asks-for-a-redraw) explains how to summarise them.
 
 To investigate pauses during batch analysis, run the same batch in fresh test libraries on internal storage and on the storage where you noticed the pauses. Save both timing CSVs and compare the updates with high `analysis_save_max_ms` and `analysis_commit_max_ms`. SQLite can checkpoint during a commit, so a long commit identifies where time was spent and calls for a separate checkpoint measurement. [Group the intervals after save attempts](FRAME-TIMING.md#check-frame-gaps-after-analysis-saves) with the frame analyzer.
 
@@ -532,6 +533,23 @@ On Windows, NVIDIA's OpenGL driver can keep memory for every frame recordbox dra
 The growth is process memory, not GPU memory. It follows the number of frames drawn, not playback: a paused deck grows too while the pointer moves over the window. CUDA is not involved: the standard and CUDA12 builds grew by the same amount per frame on the NVIDIA GPU, and the CUDA12 build kept nothing while Intel graphics drew its window and CUDA still loaded. A standalone WGL program using egui's pattern of buffer uploads, textures, scissoring and context switches kept nothing on the same driver.
 
 What recordbox asks of the driver each frame was counted on Linux (0.11.4, Mesa, 1280 × 960, a demo track playing): about 300 `glBufferData` calls carrying 0.9–1.0 MiB of vertices and indices, about 150 draws, and no texture uploads or new textures. egui re-specifies one vertex buffer and one index buffer for every mesh. The memory kept per frame on the NVIDIA laptop (0.11 MB with an empty library, 0.6 MB playing in PERFORMANCE) is of the same order as these uploads. NVIDIA's forum has reports of the same leak in `nvoglv64.dll` under per-frame buffer uploads on workstation GPUs, the RTX A2000 Laptop among them, from driver 572.83 on, still present on 595.97; creating a debug context or enabling debug output stops it there ([NVIDIA developer forum](https://forums.developer.nvidia.com/t/quadro-card-memory-leak-under-per-frame-vbo-churn/349313)).
+
+### Fewer meshes per frame (0.11.10)
+
+egui starts a new mesh whenever the clip rectangle or the texture changes, and Recordbox clips most widgets, list cells and waveforms to their own rectangles. From 0.11.10 Recordbox joins those meshes at the end of each egui pass, before eframe draws them (`app/src/frame_uploads.rs`, #297 item 6). A mesh joins another draw only when every pixel it can cover passes both scissor rectangles, as egui_glow and egui-wgpu round them. It moves back past earlier draws only when it cannot touch their pixels. Meshes that cannot draw a pixel are dropped. The same triangles reach each pixel in the same order, so the picture does not change. A software rasteriser test checks this on random frames at 100, 125, 150 and 200 % scale. Vertices, indices and textures stay the same; only the number of draws and buffer uploads falls.
+
+The headless benchmark `app::frame_upload_tests::four_decks_and_library_frame_uploads` draws four stopped decks with synthetic tracks and the library in Performance mode at 1512 × 921 points and 100 % scale. It counts what egui_glow would upload in each of 30 steady frames (2-core Linux VM, test profile):
+
+| Per frame | egui's own meshes | Joined |
+|---|---:|---:|
+| Meshes (draws; two buffer uploads each in egui_glow) | 837 | 149 |
+| Meshes started by a clip change / a texture change | 624 / 2 | 146 / 2 |
+| Vertices / indices | 63,398 / 150,687 | 63,398 / 150,687 |
+| Vertex and index bytes | 1.87 MB | 1.87 MB |
+| Texture updates after the first frame | 0 | 0 |
+| Tessellation time, median | 1.07 ms | 2.08 ms |
+
+The test fails above 225 joined meshes, or if a steady frame uploads a texture. Set `RECORDBOX_FRAME_UPLOADS_REPORT` to a folder to keep `frame-uploads.json` and the primitives of the last frame. Most remaining draws are list rows: a cell whose background reaches half a pixel past its clip still needs that clip. Joining costs about 1 ms per frame in the test profile, which also checks every mesh with debug assertions. This replaces about 690 draws and 1,380 `glBufferData` calls. On the NVIDIA laptop, compare the memory kept per frame with `RECORDBOX_MESH_BATCHING=0` (any session; also `off` or `false`), which turns the joining off.
 
 That does not settle #97: the standalone WGL program above kept nothing, and the A2000 laptop still grew by 24 MB/s while minimised at about 4 frames a second, which per-frame uploads cannot explain.
 

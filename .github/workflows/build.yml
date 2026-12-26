@@ -137,6 +137,7 @@ jobs:
         env:
           RECORDBOX_FX_RENDER_REPORT_DIR: ${{ github.workspace }}/reports/fx-render
           RECORDBOX_LIBRARY_REPORT_DIR: ${{ github.workspace }}/reports/library
+          RECORDBOX_FRAME_UPLOADS_REPORT: ${{ github.workspace }}/reports/frame-uploads
         run: python packaging/run_tests.py --output reports
       - name: Compare live Beat FX takes against the recorder and master controls
         run: python packaging/check_fx_level_takes.py reports/fx-render
@@ -660,7 +661,8 @@ jobs:
         shell: bash
         run: >-
           python packaging/native_checks.py test
-          frame_stats::tests:: app::track_list_cache_tests:: ui_browser::preview_mesh_cache_tests::
+          frame_stats::tests:: frame_uploads::tests:: app::frame_upload_tests::
+          app::track_list_cache_tests:: ui_browser::preview_mesh_cache_tests::
           ui_browser::explorer_cache_tests:: ui_browser::explorer_io::tests:: ui_rec::rec_io::tests:: wave_drag::tests::
           grouped_detail_layers_match_each_original_pixel_at_every_zoom_and_source
           cached_overview_mesh_matches_original_at_live_positions
