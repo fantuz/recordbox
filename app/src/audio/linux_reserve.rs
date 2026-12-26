@@ -244,10 +244,6 @@ impl Holder {
             .state
             .compare_exchange(IN_USE, IDLE, Ordering::AcqRel, Ordering::Acquire);
     }
-
-    fn released(&self) -> bool {
-        self.state.load(Ordering::Acquire) == RELEASED
-    }
 }
 
 /// A card reservation, kept with the output that uses the card. Dropping it gives the name up,
@@ -725,8 +721,24 @@ impl ZbusBus {
             .map_err(|error| format!("no session D-Bus ({error})"))
     }
 
-    fn proxy(&self) -> zbus::Result<zbus::blocking::fdo::DBusProxy<'_>> {
-        zbus::blocking::fdo::DBusProxy::new(&self.connection)
+    /// A call to the bus itself, without a proxy's property cache and signal matches.
+    fn ask_bus<R: serde::de::DeserializeOwned + zbus::zvariant::Type>(
+        &self,
+        method: &str,
+        name: &str,
+    ) -> Option<R> {
+        self.connection
+            .call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                method,
+                &(name,),
+            )
+            .ok()?
+            .body()
+            .deserialize::<R>()
+            .ok()
     }
 }
 
@@ -790,13 +802,8 @@ impl ReserveBus for ZbusBus {
         let Some(unique) = self.connection.unique_name() else {
             return false;
         };
-        let Ok(name) = zbus::names::BusName::try_from(service(device)) else {
-            return false;
-        };
-        self.proxy()
-            .ok()
-            .and_then(|proxy| proxy.get_name_owner(name).ok())
-            .is_some_and(|owner| owner.as_str() == unique.as_str())
+        self.ask_bus::<String>("GetNameOwner", &service(device))
+            .is_some_and(|owner| owner == unique.as_str())
     }
 
     fn request_release(&self, device: &str, priority: i32) -> Result<bool, BusError> {
@@ -838,13 +845,9 @@ impl ReserveBus for ZbusBus {
             .and_then(|value| String::try_from(value).ok())
             .filter(|name| !name.trim().is_empty());
         named.or_else(|| {
-            let name = zbus::names::BusName::try_from(service).ok()?;
-            let pid = self
-                .proxy()
-                .ok()?
-                .get_connection_unix_process_id(name)
-                .ok()?;
-            Some(process_name(pid))
+            Some(process_name(
+                self.ask_bus::<u32>("GetConnectionUnixProcessID", &service)?,
+            ))
         })
     }
 }
