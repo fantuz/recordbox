@@ -890,13 +890,19 @@ fn output_buffer_readout(timing: Option<crate::audio::OutputTiming>) -> String {
     });
     let host = if timing.path.host.is_empty() { String::new() } else { format!("{} · ", timing.path.host) };
     // The engine period of a low-latency shared output, which another application may hold (#297).
-    let engine = timing.path.engine_period.map_or_else(String::new, |period| format!(" · {}", period.describe()));
+    let engine = timing
+        .path
+        .engine_period
+        .map_or_else(String::new, |period| format!(" · {}", period.describe()));
     let fallback = timing.path.exclusive_fallback.as_ref().map_or_else(String::new, |reason| {
         format!("\nExclusive mode unavailable, using shared mode: {reason}")
     });
-    let low_latency_fallback = timing.path.low_latency_fallback.as_ref().map_or_else(String::new, |reason| {
-        format!("\nLow-latency shared mode unavailable, using standard shared mode: {reason}")
-    });
+    let low_latency_fallback = match &timing.path.low_latency_fallback {
+        Some(reason) => {
+            format!("\nLow-latency shared mode unavailable, using standard shared mode: {reason}")
+        }
+        None => String::new(),
+    };
     format!("{host}Requested {requested}{engine} · {delivered}{observed}{latency}{fallback}{low_latency_fallback}")
 }
 
@@ -1093,7 +1099,11 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
             use crate::prefs_ext::OutputMode;
             let asio = app.prefs.audio_device.as_deref().is_some_and(|name| name.starts_with("ASIO: "));
             // Two switches that exclude each other (#61, #297); an ASIO driver takes neither.
-            let mode = crate::prefs_ext::output_mode(app.prefs.audio_exclusive, app.prefs.audio_low_latency_shared, asio);
+            let mode = crate::prefs_ext::output_mode(
+                app.prefs.audio_exclusive,
+                app.prefs.audio_low_latency_shared,
+                asio,
+            );
             let mut exclusive = mode == OutputMode::Exclusive;
             let toggled = ui.add_enabled_ui(!asio, |ui| toggle(ui, &mut exclusive, "Exclusive mode (WASAPI)")).inner;
             if toggled && exclusive != (mode == OutputMode::Exclusive) {
@@ -1106,7 +1116,11 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
                 "Opens the output without the Windows audio engine, at the buffer size above, for lower latency. Other applications cannot play through it meanwhile. If the output refuses, it opens in shared mode."
             });
             let mut low_latency = mode == OutputMode::LowLatencyShared;
-            let toggled = ui.add_enabled_ui(!asio, |ui| toggle(ui, &mut low_latency, "Low-latency shared mode (WASAPI)")).inner;
+            let toggled = ui
+                .add_enabled_ui(!asio, |ui| {
+                    toggle(ui, &mut low_latency, "Low-latency shared mode (WASAPI)")
+                })
+                .inner;
             if toggled && low_latency != (mode == OutputMode::LowLatencyShared) {
                 crate::prefs_ext::set_low_latency_shared(&mut app.prefs, low_latency);
                 apply_audio(app);
@@ -2132,7 +2146,11 @@ mod tests {
             callback_frames: Some(144),
             callback_frame_bounds: Some((144, 144)),
             load_pct: None,
-            path: OutputPath { host: host.into(), exclusive_fallback: fallback.map(Into::into), ..OutputPath::default() },
+            path: OutputPath {
+                host: host.into(),
+                exclusive_fallback: fallback.map(Into::into),
+                ..OutputPath::default()
+            },
             latency: Some(std::time::Duration::from_micros(6_250)),
         };
         assert_eq!(output_buffer_readout(Some(timing("WASAPI exclusive", None))),
@@ -2145,7 +2163,12 @@ mod tests {
     fn output_readout_shows_the_engine_period_delivered_and_the_low_latency_fallback() {
         use crate::audio::shared_period::{EnginePeriod, EnginePeriods};
         use crate::audio::{OutputPath, OutputTiming};
-        let periods = EnginePeriods { default: 480, fundamental: 32, min: 128, max: 480 };
+        let periods = EnginePeriods {
+            default: 480,
+            fundamental: 32,
+            min: 128,
+            max: 480,
+        };
         let timing = |path: OutputPath, callback: u32| OutputTiming {
             sample_rate_hz: 48_000,
             requested_frames: Some(128),
@@ -2157,7 +2180,13 @@ mod tests {
         };
         let opened = |delivered| OutputPath {
             host: "WASAPI low-latency shared".into(),
-            engine_period: Some(EnginePeriod { requested: Some(128), asked: 128, delivered, periods, rate: 48_000 }),
+            engine_period: Some(EnginePeriod {
+                requested: Some(128),
+                asked: 128,
+                delivered,
+                periods,
+                rate: 48_000,
+            }),
             ..OutputPath::default()
         };
         assert_eq!(output_buffer_readout(Some(timing(opened(128), 128))),

@@ -539,12 +539,32 @@ pub(crate) struct AudioSettings {
 
 impl AudioSettings {
     pub(crate) fn of(p: &Prefs) -> Self {
-        Self { rate: p.audio_rate, buffer: p.audio_buffer, channel: p.audio_channel, phones: p.hp_channel, exclusive: p.audio_exclusive, low_latency_shared: p.audio_low_latency_shared }
+        Self {
+            rate: p.audio_rate,
+            buffer: p.audio_buffer,
+            channel: p.audio_channel,
+            phones: p.hp_channel,
+            exclusive: p.audio_exclusive,
+            low_latency_shared: p.audio_low_latency_shared,
+        }
     }
 
     pub(crate) fn apply_to(self, p: &mut Prefs) {
-        (p.audio_rate, p.audio_buffer, p.audio_channel, p.hp_channel, p.audio_exclusive, p.audio_low_latency_shared) =
-            (self.rate, self.buffer, self.channel, self.phones, self.exclusive, self.low_latency_shared);
+        (
+            p.audio_rate,
+            p.audio_buffer,
+            p.audio_channel,
+            p.hp_channel,
+            p.audio_exclusive,
+            p.audio_low_latency_shared,
+        ) = (
+            self.rate,
+            self.buffer,
+            self.channel,
+            self.phones,
+            self.exclusive,
+            self.low_latency_shared,
+        );
     }
 }
 
@@ -599,7 +619,14 @@ static WORKING_AUDIO: parking_lot::Mutex<Option<AudioSettings>> = parking_lot::M
 /// Called after an output opened with the current stream options.
 pub(crate) fn stream_opts_worked() {
     let o = STREAM_OPTS.lock().clone();
-    *WORKING_AUDIO.lock() = Some(AudioSettings { rate: o.rate, buffer: o.buffer, channel: o.master, phones: o.phones, exclusive: o.exclusive, low_latency_shared: o.low_latency_shared });
+    *WORKING_AUDIO.lock() = Some(AudioSettings {
+        rate: o.rate,
+        buffer: o.buffer,
+        channel: o.master,
+        phones: o.phones,
+        exclusive: o.exclusive,
+        low_latency_shared: o.low_latency_shared,
+    });
 }
 
 pub(crate) fn working_audio_settings() -> Option<AudioSettings> {
@@ -913,22 +940,27 @@ mod tests {
         assert_eq!(output_mode(false, false, false), Shared);
         assert_eq!(output_mode(true, false, false), Exclusive);
         assert_eq!(output_mode(false, true, false), LowLatencyShared);
-        assert_eq!(output_mode(true, true, false), Exclusive, "a hand-edited file: exclusive wins");
-        for (exclusive, low_latency) in [(false, false), (true, false), (false, true), (true, true)] {
-            assert_eq!(output_mode(exclusive, low_latency, true), Asio);
+        // A hand-edited file that turns both on: exclusive wins.
+        assert_eq!(output_mode(true, true, false), Exclusive);
+        for (on, low) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(output_mode(on, low, true), Asio);
         }
         let mut p = Prefs::default();
-        assert!(!p.audio_exclusive && !p.audio_low_latency_shared, "both off by default");
+        // Both off by default.
+        assert!(!p.audio_exclusive && !p.audio_low_latency_shared);
         set_low_latency_shared(&mut p, true);
         assert!(p.audio_low_latency_shared && !p.audio_exclusive);
         set_exclusive(&mut p, true);
-        assert!(p.audio_exclusive && !p.audio_low_latency_shared, "exclusive turns low latency off");
+        // Each turns the other off.
+        assert!(p.audio_exclusive && !p.audio_low_latency_shared);
         set_low_latency_shared(&mut p, true);
-        assert!(p.audio_low_latency_shared && !p.audio_exclusive, "low latency turns exclusive off");
+        assert!(p.audio_low_latency_shared && !p.audio_exclusive);
         set_exclusive(&mut p, false);
-        assert!(p.audio_low_latency_shared, "turning one off leaves the other alone");
+        // Turning one off leaves the other alone.
+        assert!(p.audio_low_latency_shared);
         set_low_latency_shared(&mut p, false);
-        assert_eq!(output_mode(p.audio_exclusive, p.audio_low_latency_shared, false), Shared);
+        let mode = output_mode(p.audio_exclusive, p.audio_low_latency_shared, false);
+        assert_eq!(mode, Shared);
         // The settings Preferences restores after a refusal carry the mode.
         set_low_latency_shared(&mut p, true);
         let working = AudioSettings::of(&p);

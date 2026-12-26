@@ -1599,7 +1599,10 @@ impl Player {
         let twin: ExclusiveChoice = None;
         // Exclusive mode wins should both be selected; the Audio page never selects both.
         #[cfg(any(windows, test))]
-        let shared_twin: SharedChoice = if twin.is_some() { None } else { self.shared_twin.as_ref().and_then(|find| find(&device)) };
+        let shared_twin: SharedChoice = match twin {
+            Some(_) => None,
+            None => self.shared_twin.as_ref().and_then(|find| find(&device)),
+        };
         #[cfg(not(any(windows, test)))]
         let shared_twin: SharedChoice = None;
         // An exclusive stream (WASAPI exclusive, or any ASIO driver) holds the endpoint until it
@@ -1610,7 +1613,8 @@ impl Player {
         let asio = |host: &str| host == "ASIO";
         let new_host = cpal::traits::DeviceTrait::id(&device).map(|id| id.host().name()).unwrap_or_default();
         let held = |host: &str| host == EXCLUSIVE_HOST || host == LOW_LATENCY_HOST || asio(host);
-        let retired = self.stream.is_some() && (held(&self.output_path.host) || twin.is_some() || shared_twin.is_some() || asio(new_host));
+        let retired = self.stream.is_some()
+            && (held(&self.output_path.host) || twin.is_some() || shared_twin.is_some() || asio(new_host));
         if retired {
             self.retire_lost_output();
         }
