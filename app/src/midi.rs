@@ -87,6 +87,8 @@ mod browser_transport_tests;
 mod universal_tests;
 #[cfg(test)]
 mod cdj_units_tests;
+#[cfg(test)]
+mod hidden_replay_tests;
 use routing::{JogInput, Platter, Routing};
 pub(crate) use routing::change_mode;
 
