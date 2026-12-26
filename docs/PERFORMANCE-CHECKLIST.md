@@ -70,8 +70,25 @@ These settings work the same way on every system and change only recordbox.
   parts. A separation running during a set competes with playback for the CPU
   or GPU.
 
+### What recordbox already does on every system
+
+- Controller loops, Beat Jump, BEAT SYNC, MASTER and each deck's COLOR knob act
+  when the controller message arrives, without waiting for the next screen
+  frame. They keep working while the window is hidden or busy.
+- The interface joins its drawing into far fewer GPU draw calls per frame, and
+  skips redraws while nothing plays and nothing on screen changes
+  ([details](PLAYBACK-PERFORMANCE.md#fewer-meshes-per-frame-01110)).
+- CPU STEMS separation and analysis run on a limited number of lower-priority
+  threads, so playback, controllers and the interface keep their share of the
+  CPU.
+- When Performance mode starts, the log records the power source and the
+  system's power settings in one `Performance mode power:` line.
+
 ### How to verify on every system
 
+- **The timing line** under Buffer size in Preferences → Audio shows the audio
+  path, the buffer you asked for, what the output delivers and the latency the
+  driver reports.
 - **The audio-load bar.** In Export and Performance, the small bar to the right
   of the master meters shows the time spent in the latest audio callback as a
   share of one buffer period. Hover it to see the latest load, the peak since
@@ -97,7 +114,8 @@ These settings work the same way on every system and change only recordbox.
     decks, the output's rate and buffer, and the over-budget callbacks and lock
     timeouts since the previous line.
 - **Frame timing.** **Ctrl+Alt+Shift+F12** (on a Mac **Cmd+Option+Shift+F12**)
-  records interface frame times to a CSV file while you play
+  records interface frame times to a CSV file while you play, with what asked
+  for each redraw
   ([how to read it](PLAYBACK-PERFORMANCE.md#capture-frame-timing-during-playback)).
 
 A clean result is zero driver XRUNs and zero over-budget callbacks across a
@@ -121,8 +139,10 @@ whole practice set at your usual number of decks and effects.
       adapter you use for Pro DJ Link.
 - [ ] **Pick the output.** In Preferences → Audio choose your interface's own
       ASIO driver (`ASIO: <driver>`) or its WASAPI output with **Exclusive mode
-      (WASAPI)** on. Leave a built-in device, not the controller, as the Windows
-      default output, so system sounds don't go to the controller.
+      (WASAPI)** on. If other applications must stay audible on the same
+      device, try **Low-latency shared mode (WASAPI)** instead. Leave a built-in
+      device, not the controller, as the Windows default output, so system
+      sounds don't go to the controller.
 
 ### Maximum performance (Windows)
 
@@ -130,7 +150,8 @@ Each setting lists what it costs and how to undo it. Several apply only to the
 shared WASAPI path; ASIO and exclusive mode bypass the Windows audio engine.
 
 - **Audio driver.** In order of preference: the interface maker's own ASIO
-  driver; recordbox's **Exclusive mode (WASAPI)**; shared WASAPI. Generic
+  driver; recordbox's **Exclusive mode (WASAPI)**; **Low-latency shared mode
+  (WASAPI)**; standard shared WASAPI. Generic
   wrappers such as ASIO4ALL and FlexASIO are third-party layers over the same
   Windows device drivers that recordbox's exclusive mode opens directly. Try one only
   if neither the maker's driver nor exclusive mode works, and compare the two
@@ -146,6 +167,17 @@ shared WASAPI path; ASIO and exclusive mode bypass the Windows audio engine.
   off, recordbox opens the device in shared mode and the Audio page says why.
   Focusrite's guide advises unticking it; that matters only for recordbox's
   exclusive mode, not for ASIO. *Cost:* none. *Undo:* untick it.
+- **Low-latency shared mode.** Preferences → Audio → **Low-latency shared mode
+  (WASAPI)** asks the Windows audio engine for a period shorter than its usual
+  10 ms while other applications keep playing on the device. It plays at the
+  device's Windows format, so set recordbox's Sample Rate to that rate or
+  **Device setting**. If another application started the engine first, the
+  stream joins it at that application's period, and the timing line says so.
+  When the driver offers nothing shorter, recordbox uses standard shared mode
+  and the Audio page says why
+  ([details](PLAYBACK-PERFORMANCE.md#wasapi-low-latency-shared-mode)).
+  *Cost:* the Windows audio engine wakes more often for every application on
+  that device, which uses a little more CPU and battery. *Undo:* turn it off.
 - **Match the default format.** In Settings → System → Sound, select your device
   and set its **Format** to the rate you use in recordbox, 44.1 or 48 kHz. In shared
   mode a different rate makes the Windows audio engine resample everything.
@@ -251,12 +283,19 @@ unless you have measured a benefit.
   `Performance mode: OS accepted Recordbox's idle-sleep inhibition request`.
   Company policy can still lock the screen
   ([details](PLAYBACK-PERFORMANCE.md#performance-mode-and-sleep)).
+- Performance mode also opts recordbox out of Windows power throttling, so
+  Windows 11 doesn't move a hidden or minimised recordbox to efficiency cores or
+  ignore its timer requests. The log says `Performance mode: Windows power
+  throttling off`. Leaving Performance mode hands the decision back to Windows.
 - The audio callback joins the Multimedia Class Scheduler Service (MMCSS) "Pro
   Audio" task, which gives it realtime priority. Controller (MIDI and HID)
-  threads run above normal priority; analysis runs below normal.
+  threads run above normal priority; analysis runs below normal, and analysis
+  and STEMS threads ask Windows for efficiency mode (EcoQoS). The recordbox
+  process itself is never put in efficiency mode.
 - **Exclusive mode (WASAPI)** opens the device event-driven at exactly the chosen
   buffer, and falls back to shared mode with the reason on the Audio page
-  ([details](PLAYBACK-PERFORMANCE.md#wasapi-exclusive-mode)). Windows x64
+  ([details](PLAYBACK-PERFORMANCE.md#wasapi-exclusive-mode)). **Low-latency
+  shared mode** falls back to standard shared mode the same way. Windows x64
   downloads list ASIO drivers as `ASIO: <driver>`.
 - While playback redraws are capped, recordbox asks Windows for 1 ms timer
   resolution so the cap stays accurate, and releases it afterwards.
@@ -268,7 +307,8 @@ unless you have measured a benefit.
 ### How to verify (Windows)
 
 - **The timing line** under Buffer size in Preferences → Audio shows the path
-  (`WASAPI`, `WASAPI exclusive` or `ASIO`), the requested buffer, the latest
+  (`WASAPI`, `WASAPI exclusive`, `WASAPI low-latency shared` or `ASIO`), the
+  requested buffer, the engine period in low-latency shared mode, the latest
   callback's size and duration, the range seen since opening and the driver's
   latency estimate
   ([details](PLAYBACK-PERFORMANCE.md#measure-windows-output-buffers-and-redraw-pacing)).
@@ -285,6 +325,9 @@ unless you have measured a benefit.
 - **Task Manager.** The Status column shows "Efficiency mode" for throttled
   processes; make sure recordbox isn't one. The Performance tab shows whether
   the CPU runs at its rated speed.
+- **The power line in the log.** `Performance mode power: …` shows AC or
+  battery, battery saver, the power plan and the power mode when Performance
+  mode started.
 - **`powercfg /requests`**, in a terminal run as administrator, lists the
   programs that keep the display and system awake; recordbox appears while in
   Performance mode.
@@ -391,6 +434,12 @@ System Settings in those versions.
 - Controller threads run at the highest (user-interactive) quality of service;
   analysis runs at the lower utility level.
 - STEMS separation uses Metal when available.
+- New installs start at a 256-frame buffer.
+- If Low Power Mode is on when Performance mode starts, or is turned on during
+  the set, recordbox shows a notice once. Changes in the thermal state during
+  Performance mode go to the log as `macOS thermal state: serious (was fair)`,
+  next to the XRUN lines, so a thermal slowdown can be told apart from other
+  drop-outs.
 
 ### How to verify (Mac)
 
@@ -399,6 +448,9 @@ System Settings in those versions.
   share of the CPU. In the Energy tab, recordbox should show App Nap **No**;
   in Performance mode, recordbox or its `caffeinate` helper shows Preventing
   Sleep **Yes**.
+- **The power lines in the log.** `Performance mode power: …` shows AC or
+  battery, Low Power Mode and the thermal state when Performance mode started;
+  `macOS thermal state:` lines show changes during the set.
 - **`pmset -g assertions`** in Terminal lists what is keeping the Mac awake.
 - **`sudo powermetrics --samplers thermal,cpu_power -i 1000`** prints the thermal
   pressure and CPU power every second; press Control-C to stop. Rising thermal
@@ -445,11 +497,17 @@ Try one at a time; each has a downside described in the guide.
 - The audio thread of a direct hardware output asks for realtime scheduling,
   through rtkit when your limits don't allow it directly, and drops back to
   normal priority instead of being stopped if a sustained overload reaches the
-  realtime CPU limit. Controller threads ask for a higher priority, and
-  analysis threads run at a lower one
+  realtime CPU limit. Controller threads ask for a higher priority, including
+  the thread that first receives controller messages, and analysis threads run
+  at a lower one
   ([details](PLAYBACK-PERFORMANCE.md#linux-deck-loading-and-playback)).
 - Performance mode runs `systemd-inhibit` and asks the desktop's screen saver
-  not to blank or lock the screen.
+  not to blank or lock the screen. With **Use the performance power profile in
+  Performance mode** on (off by default), it also holds power-profiles-daemon's
+  performance profile and releases it when you leave Performance mode or quit.
+- A direct card output (`hw:`, `plughw:`) can be open only once, so when you
+  change its buffer size or rate, or run **Check buffer size…**, recordbox
+  closes it before reopening it. You hear a short gap at each change.
 - Playback animation defaults to 30 frames per second on Linux, and new installs
   default to a 256-frame buffer.
 - Exclusive mode reserves the card through the desktop's device reservation
@@ -466,6 +524,8 @@ Try one at a time; each has a downside described in the guide.
   that counts xruns, on a shared output.
 - **`powerprofilesctl list-holds`** shows recordbox's hold on the performance
   profile, and `systemd-inhibit --list` its sleep inhibitor.
+- **The power line in the log.** `Performance mode power: …` shows AC or
+  battery and the active power profile when Performance mode started.
 
 ## Sources
 
