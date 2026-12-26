@@ -89,8 +89,8 @@ These settings are the same on every system and cost nothing outside recordbox.
   `recordbox.log` ([where it is](../README.md#app-log)). Two kinds of line
   matter:
   - `Audio output timing · delivered frames 256 · driver XRUNs 0 · over-budget callbacks 0`
-    appears when the output opens and when the counts change, at most every
-    10 seconds. **Driver XRUNs** are gaps the driver reported. **Over-budget
+    appears once the output delivers its first blocks, and again when the
+    counts change, at most every 10 seconds. **Driver XRUNs** are gaps the driver reported. **Over-budget
     callbacks** took longer than one buffer period inside recordbox.
   - While anything plays, a `state:` line every 30 seconds lists the playing
     decks, the output's rate and buffer, and the over-budget callbacks and lock
@@ -131,21 +131,22 @@ shared WASAPI path; ASIO and exclusive mode bypass the Windows audio engine.
 - **Audio driver.** In order of preference: the interface maker's own ASIO
   driver; recordbox's **Exclusive mode (WASAPI)**; shared WASAPI. Generic
   wrappers such as ASIO4ALL and FlexASIO are third-party layers over the same
-  Windows drivers that recordbox's exclusive mode opens directly. Try one only
+  Windows device drivers that recordbox's exclusive mode opens directly. Try one only
   if neither the maker's driver nor exclusive mode works, and compare the two
   with **Check buffer size…**. Install the interface's driver and firmware from
-  its maker; the generic Windows USB audio driver usually can't reach the
-  lowest buffers. *Cost:* ASIO and exclusive mode hold the device, so other
+  its maker: for the lowest latency, Microsoft's music developer blog
+  recommends the maker's ASIO driver over Windows' built-in USB audio driver.
+  *Cost:* ASIO and exclusive mode hold the device, so other
   applications and system sounds can't play through it, even while paused.
   *Undo:* choose a WASAPI output or turn exclusive mode off.
 - **Allow exclusive control.** Exclusive mode needs **Allow applications to take
   exclusive control of this device** ticked: Settings → System → Sound → More
   sound settings → Playback → your device → Properties → Advanced. If it's
   off, recordbox opens the device in shared mode and the Audio page says why.
-  Some interface makers advise unticking it when you use their ASIO driver;
-  that doesn't affect recordbox's ASIO path. *Cost:* none. *Undo:* untick it.
-- **Match the default format.** In Settings → System → Sound → your device, set
-  the output format to the rate you use in recordbox, 44.1 or 48 kHz. In shared
+  Focusrite's guide advises unticking it; that matters only for recordbox's
+  exclusive mode, not for ASIO. *Cost:* none. *Undo:* untick it.
+- **Match the default format.** In Settings → System → Sound, select your device
+  and set its **Format** to the rate you use in recordbox, 44.1 or 48 kHz. In shared
   mode a different rate makes the Windows audio engine resample everything.
   AlphaTheta warns that 96 or 192 kHz can stop playback on a busy computer.
   *Cost:* other applications also play at that rate. *Undo:* choose the
@@ -181,8 +182,8 @@ shared WASAPI path; ASIO and exclusive mode bypass the Windows audio engine.
   in Device Manager (use **Disable device**, never Uninstall).
 - **Graphics driver.** Install it from NVIDIA, AMD or Intel rather than relying
   on Windows Update. In the NVIDIA Control Panel, **Power management mode:
-  Prefer maximum performance** reduced driver delays on some PCs and made no
-  difference on others. *Cost:* heat and fan noise. *Undo:* set it back to
+  Prefer maximum performance** reduced driver delays on one PC in Microsoft's
+  music blog guide and made little difference on others. *Cost:* heat and fan noise. *Undo:* set it back to
   Normal or Optimal. On an NVIDIA PC, recordbox can also draw with
   [Direct3D 12](PLAYBACK-PERFORMANCE.md#direct3d-12-on-windows-97) instead of
   OpenGL (Preferences → View → Graphics), which avoids the
@@ -208,8 +209,8 @@ shared WASAPI path; ASIO and exclusive mode bypass the Windows audio engine.
 - **Efficiency mode for background hogs.** In Task Manager → Processes, select a
   background program that keeps using CPU and choose **Efficiency mode**. It
   lowers that program's priority and runs it on slower, power-saving cores
-  where the CPU has them. It lasts until the program restarts. Never apply it
-  to recordbox. *Undo:* select the program and choose Efficiency mode again.
+  where the CPU has them. Windows doesn't keep it after a restart. Never apply
+  it to recordbox. *Undo:* select the program and choose Efficiency mode again.
 - **Antivirus.** Keep Microsoft Defender's real-time protection on. Scheduled
   scans can be set to run when the PC isn't in use. Third-party antivirus
   products have caused audio glitches with some interface drivers; if you use
@@ -222,7 +223,8 @@ shared WASAPI path; ASIO and exclusive mode bypass the Windows audio engine.
   exclusion in Windows Security → Virus & threat protection → Manage settings
   → Exclusions.
 - **Memory integrity (core isolation).** It is on by default on new Windows 11
-  PCs and protects drivers and the kernel from injected code. Microsoft says it
+  PCs. It helps stop attackers injecting malicious code and checks that drivers
+  are signed. Microsoft says it
   can reduce performance in some gaming configurations, and that a device with
   it off may be vulnerable to threats. Recordbox has not measured any effect on
   audio. **Leave it on.** If LatencyMon and the guided check still show a
@@ -234,8 +236,8 @@ shared WASAPI path; ASIO and exclusive mode bypass the Windows audio engine.
   updating the BIOS. Ask the computer maker first: a wrong setting or an
   interrupted update can damage the computer. *Cost:* more heat and power.
 
-**Tweaks to skip.** Game Mode didn't help audio applications in Microsoft's
-tests with audio software makers. **Processor scheduling: Background services**
+**Tweaks to skip.** In limited tests reported on Microsoft's music developer
+blog, Game Mode didn't help audio workstations and often made them slower. **Processor scheduling: Background services**
 rarely helps, and recordbox's audio thread is scheduled by the multimedia
 service whichever option you choose. Don't run recordbox as administrator,
 switch off the firewall or real-time antivirus, or turn off hyper-threading
@@ -274,15 +276,17 @@ unless you have measured a benefit.
   hold the CPU. Close other programs, play in recordbox, start LatencyMon and
   let it run for at least 10 minutes. The verdict on its main page is a
   starting point; the vendor calls its thresholds arbitrary. Check:
-  - the drivers with the highest DPC and ISR execution times. Values above
-    about 1 ms are worth investigating, and smaller buffers tolerate less;
+  - the drivers with the highest DPC and ISR execution times. Native
+    Instruments treats values above 1 ms as a problem, and smaller buffers
+    tolerate less;
   - **hard pagefaults** in the Processes tab, sorted by count. They matter only
     if `recordbox.exe` is affected and you hear the dropouts when they happen.
 - **Task Manager.** The Status column shows "Efficiency mode" for throttled
   processes; make sure recordbox isn't one. The Performance tab shows whether
   the CPU runs at its rated speed.
-- **`powercfg /requests`** in a terminal lists the programs that keep the display
-  and system awake; recordbox appears while in Performance mode.
+- **`powercfg /requests`**, in a terminal run as administrator, lists the
+  programs that keep the display and system awake; recordbox appears while in
+  Performance mode.
 
 ## macOS
 
@@ -318,8 +322,9 @@ System Settings in those versions.
   separately for battery and power adapter. **Low Power Mode** lowers
   performance to save energy: keep it off during sets. **High Power Mode**, on
   some MacBook Pro, Mac mini and Mac Studio models, lets the fans run faster so
-  the Mac can sustain heavy work. *Cost:* fan noise and, for High Power on a
-  14-inch MacBook Pro, Apple recommends the 96 W adapter while charging.
+  the Mac can sustain heavy work. *Cost:* fan noise; on a 14-inch MacBook Pro
+  with M4 Pro or M5 Pro, Apple recommends the 96 W adapter for High Power Mode
+  while charging.
   *Undo:* choose **Automatic**.
 - **Sleep on the adapter.** On a laptop, System Settings → Battery → Options →
   **Prevent automatic sleeping on power adapter when the display is off** keeps
@@ -329,11 +334,11 @@ System Settings in those versions.
   the outputs you need. If you combine devices in an aggregate device, make the
   main output device the clock source and turn on **Drift Correction** only for
   the other devices. Drift correction resamples those devices to follow the
-  clock source, which costs CPU. Set every device in the aggregate to the same
+  clock source, which adds processing. Set every device in the aggregate to the same
   sample rate. *Undo:* select a single device in recordbox, and delete the
   aggregate in Audio MIDI Setup.
-- **Spotlight.** Importing a large folder of music sets Spotlight indexing it.
-  System Settings → Spotlight → **Search Privacy** can exclude your music folder
+- **Spotlight.** Spotlight indexes new files in the background, for example
+  after you copy in a large folder of music. System Settings → Spotlight → **Search Privacy** can exclude your music folder
   or drive. *Cost:* Spotlight can't find files there. *Undo:* remove it from
   the list.
 - **Time Machine.** System Settings → General → Time Machine → Options →
@@ -395,9 +400,8 @@ System Settings in those versions.
   Sleep **Yes**.
 - **`pmset -g assertions`** in Terminal lists what is keeping the Mac awake.
 - **`sudo powermetrics --samplers thermal,cpu_power -i 1000`** prints the thermal
-  pressure and CPU power every second; press Control-C to stop. A pressure
-  level other than Nominal during a set means the Mac is limiting its speed to
-  cool down.
+  pressure and CPU power every second; press Control-C to stop. Rising thermal
+  pressure during a set warns that the Mac may slow down to cool off.
 
 ## Linux
 
@@ -440,7 +444,8 @@ Try one at a time; each has a downside described in the guide.
 - The audio thread of a direct hardware output asks for realtime scheduling,
   through rtkit when your limits don't allow it directly, and drops back to
   normal priority instead of being stopped if a sustained overload reaches the
-  realtime CPU limit. Controller threads ask for a higher priority
+  realtime CPU limit. Controller threads ask for a higher priority, and
+  analysis threads run at a lower one
   ([details](PLAYBACK-PERFORMANCE.md#linux-deck-loading-and-playback)).
 - Performance mode runs `systemd-inhibit` and asks the desktop's screen saver
   not to blank or lock the screen.
