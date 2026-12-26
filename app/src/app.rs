@@ -506,6 +506,9 @@ pub struct Prefs {
     pub memory_cue_first_beat: bool,
     /// Audio: buffer size in frames (0 = the device's default), sample rate (0 = the
     /// device's default) and the first channel of the output pair (0 = channels 1/2).
+    /// New Linux and macOS installs start at 256 frames (#296, #297); preferences saved
+    /// without a buffer size ran at the device's default and keep it.
+    #[serde(default)]
     pub audio_buffer: u32,
     pub audio_rate: u32,
     pub audio_channel: u16,
@@ -1259,7 +1262,7 @@ impl Default for Prefs {
             refine_beatgrid_transients: false,
             use_installed_beatgrid_model: false,
             memory_cue_first_beat: false,
-            audio_buffer: 0,
+            audio_buffer: if cfg!(any(target_os = "linux", target_os = "macos")) { crate::audio::buffer_check::NEW_INSTALL_FRAMES } else { 0 },
             audio_rate: 0,
             audio_channel: 0,
             audio_exclusive: false,

@@ -1,6 +1,7 @@
 //! Audio decoding (symphonia) and the preview player (cpal).
 
 pub(crate) mod aiff;
+pub(crate) mod buffer_check;
 mod control_lock;
 pub(crate) use control_lock::lock_for_control;
 #[cfg(any(windows, test))]
@@ -922,6 +923,8 @@ struct CallbackTiming {
     // Only the stream's output callback writes these bounds.
     frame_bounds: AtomicU64,
     peak: std::sync::atomic::AtomicU32,
+    /// The same peak since the guided buffer check last took it (#296).
+    window_peak: std::sync::atomic::AtomicU32,
     over_budget: std::sync::atomic::AtomicU64,
     driver_xruns: AtomicU64,
     /// The driver's estimate of the time from a callback to the converter, in microseconds
@@ -1174,6 +1177,7 @@ impl CallbackTiming {
         }
         self.latest.store((u64::from(frames) << 32) | u64::from(percent), Release);
         if percent > self.peak.load(Relaxed) { self.peak.fetch_max(percent, Relaxed); }
+        if percent > self.window_peak.load(Relaxed) { self.window_peak.fetch_max(percent, Relaxed); }
         if load > 1.0 { self.over_budget.fetch_add(1, Relaxed); }
     }
 
@@ -1740,6 +1744,21 @@ impl Player {
     pub fn buffer_load_percent(&self) -> Option<f32> {
         self.stream.as_ref()?;
         Some(self.buffer_load.latest().map_or(0.0, |(_, load_pct)| load_pct))
+    }
+
+    /// Driver XRUNs and over-budget callbacks since the open output started (#296).
+    pub(crate) fn output_counters(&self) -> Option<buffer_check::Counters> {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.stream.as_ref()?;
+        Some(buffer_check::Counters { xruns: self.buffer_load.driver_xruns.load(Relaxed), over_budget: self.buffer_load.over_budget.load(Relaxed) })
+    }
+
+    /// A reading for the guided buffer check (#296). Takes the peak callback load since the
+    /// previous reading; the peak since the output opened stays as it is.
+    pub(crate) fn buffer_check_reading(&self) -> Option<buffer_check::Reading> {
+        let counters = self.output_counters()?;
+        let peak = self.buffer_load.window_peak.swap(0, std::sync::atomic::Ordering::Relaxed);
+        Some(buffer_check::Reading { open_frames: self.requested_buffer_frames, counters, peak_load_pct: f32::from_bits(peak) })
     }
 
     pub fn buffer_load_history(&self) -> (f32, u64) {

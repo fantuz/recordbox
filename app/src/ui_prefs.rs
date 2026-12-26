@@ -2155,7 +2155,7 @@ mod tests {
         p.audio_device = Some("Speakers".into());
         p.tooltips = false;
         p.wave_half = true;
-        p.audio_buffer = 256;
+        p.audio_buffer = 512;
         p.color_names[0] = "Warm up".into();
         p.usb_settings.set(SettingFile::My, 10, 0x80);
         let r = reset_prefs(&p);
@@ -2166,7 +2166,8 @@ mod tests {
         assert_eq!(r.relocate_folders, p.relocate_folders);
         assert_eq!(r.audio_device, p.audio_device);
         assert!(r.tooltips && !r.wave_half);
-        assert_eq!(r.audio_buffer, 0);
+        // 256 frames on Linux and macOS (#296, #297), the device's own size on Windows.
+        assert_eq!(r.audio_buffer, Prefs::default().audio_buffer);
         assert_eq!(r.color_names, crate::prefs_ext::default_color_names());
         assert_eq!(r.usb_settings, Default::default());
     }
