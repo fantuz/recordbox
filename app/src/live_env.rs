@@ -6,6 +6,10 @@
 //! - **Request idle-sleep inhibition in Performance mode.** Controller input does not reset the
 //!   operating system's idle timer, so a DJ working only from the controller could otherwise
 //!   see the screen lock or the computer sleep mid-set.
+//! - **Power state (#297).** On entering Performance mode a worker logs AC or battery and the
+//!   power plan, profile or Low Power Mode. Windows also opts the process out of power
+//!   throttling until Performance mode ends; macOS watches Low Power Mode and the thermal state
+//!   (`power_state.rs` and one module per OS).
 //!
 //! - **Desktop screen locks and App Nap.** On Linux the request also asks the desktop's
 //!   `org.freedesktop.ScreenSaver` service (GNOME, KDE) not to blank or lock the screen; on
@@ -18,10 +22,18 @@ use parking_lot::Mutex;
 
 #[cfg(target_os = "linux")]
 pub(crate) mod audio_rt;
+#[cfg(any(target_os = "linux", test))]
+mod power_linux;
+#[cfg(any(target_os = "macos", test))]
+mod power_macos;
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
+mod power_state;
+#[cfg(any(windows, test))]
+mod power_windows;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod helper;
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod requests;
 
 /// Raises the calling thread above normal priority, below the audio thread's. Call it at
@@ -101,6 +113,16 @@ static HOLD: Mutex<Hold> = Mutex::new(Hold {
     activity: None,
 });
 
+/// A notice the interface shows once during Performance mode, such as macOS Low Power Mode
+/// being on (#297). Called every frame; it only reads two flags.
+pub(crate) fn take_power_notice() -> Option<&'static str> {
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    if power_state::NOTICE.take() {
+        return Some(power_state::LOW_POWER_NOTICE);
+    }
+    None
+}
+
 /// Called on the interface thread. The Windows state belongs to this thread.
 /// Separate workers own Unix helper processes and desktop bus operations.
 pub(crate) fn keep_awake(on: bool) {
@@ -117,6 +139,8 @@ pub(crate) fn keep_awake(on: bool) {
         app_nap::transition(&mut hold.activity, on);
         #[cfg(target_os = "linux")]
         screensaver::request(on);
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        power_state::transition(on);
         apply(&mut hold, on)
     };
     if let Some(status) = status {
