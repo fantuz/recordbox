@@ -1026,7 +1026,7 @@ pub fn attribute_icons(app: &mut App, p: &egui::Painter, cell: egui::Rect, id: i
         Some(2) => {
             // samplerLoop.svg: a loop with an arrow, 12 x 8.
             let o = egui::pos2(x, cy - 4.0);
-            p.rect_stroke(egui::Rect::from_min_max(o + vec2(3.0, 1.5), o + vec2(10.8, 6.4)), 1.4, egui::Stroke::new(1.4, col), egui::StrokeKind::Middle);
+            p.rect_stroke(egui::Rect::from_min_max(o + vec2(3.0, 1.5), o + vec2(10.8, 6.4)), 1.4, egui::Stroke::new(1.4_f32, col), egui::StrokeKind::Middle);
             p.add(egui::Shape::convex_polygon(vec![o + vec2(3.05, 0.87), o + vec2(5.7, 4.93), o + vec2(0.4, 4.93)], col, egui::Stroke::NONE));
         }
         _ => {}

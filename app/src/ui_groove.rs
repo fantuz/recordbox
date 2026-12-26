@@ -387,7 +387,7 @@ fn slot(app: &mut App, ui: &mut Ui, r: Rect, deck: usize, idx: usize, st: groove
     let resp = ui.interact(r, ui.id().with(("slot", idx)), Sense::click());
     // The capture area dropped here: this slot captures it.
     if app.gc.drag_capture.is_some() && ui.rect_contains_pointer(r) {
-        p.rect_stroke(r, 0.0, egui::Stroke::new(2.0, hex(0x8214EB)), egui::StrokeKind::Inside);
+        p.rect_stroke(r, 0.0, egui::Stroke::new(2.0_f32, hex(0x8214EB)), egui::StrokeKind::Inside);
         if ui.input(|i| i.pointer.any_released()) {
             app.gc.drag_capture = None;
             app.groove_capture(deck, idx);

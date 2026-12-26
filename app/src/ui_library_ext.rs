@@ -19,28 +19,28 @@ pub fn icon_itunes(p: &egui::Painter, r: Rect, c: Color32) {
     let m = r.center();
     p.circle_filled(m + vec2(-3.2, 3.4), 2.1, c);
     p.circle_filled(m + vec2(3.0, 2.4), 2.1, c);
-    let s = Stroke::new(1.3, c);
+    let s = Stroke::new(1.3_f32, c);
     p.line_segment([m + vec2(-1.4, 3.4), m + vec2(-1.4, -3.6)], s);
     p.line_segment([m + vec2(4.8, 2.4), m + vec2(4.8, -4.6)], s);
-    p.line_segment([m + vec2(-1.4, -3.2), m + vec2(4.8, -4.2)], Stroke::new(2.2, c));
+    p.line_segment([m + vec2(-1.4, -3.2), m + vec2(4.8, -4.2)], Stroke::new(2.2_f32, c));
 }
 
 pub fn icon_xml(p: &egui::Painter, r: Rect, c: Color32) {
     // A sheet with a folded corner and angle brackets.
     let b = Rect::from_center_size(r.center(), vec2(10.0, 12.0));
-    let s = Stroke::new(1.2, c);
+    let s = Stroke::new(1.2_f32, c);
     let pts = vec![b.left_top(), pos2(b.right() - 3.0, b.top()), pos2(b.right(), b.top() + 3.0), b.right_bottom(), b.left_bottom()];
     p.add(egui::Shape::closed_line(pts, s));
     let m = b.center() + vec2(0.0, 1.5);
-    p.add(egui::Shape::line(vec![m + vec2(-1.2, -2.2), m + vec2(-3.2, 0.0), m + vec2(-1.2, 2.2)], Stroke::new(1.0, c)));
-    p.add(egui::Shape::line(vec![m + vec2(1.2, -2.2), m + vec2(3.2, 0.0), m + vec2(1.2, 2.2)], Stroke::new(1.0, c)));
+    p.add(egui::Shape::line(vec![m + vec2(-1.2, -2.2), m + vec2(-3.2, 0.0), m + vec2(-1.2, 2.2)], Stroke::new(1.0_f32, c)));
+    p.add(egui::Shape::line(vec![m + vec2(1.2, -2.2), m + vec2(3.2, 0.0), m + vec2(1.2, 2.2)], Stroke::new(1.0_f32, c)));
 }
 
 /// Matching: two overlapping rings (the original's `matching` glyph).
 pub fn icon_matching(p: &egui::Painter, r: Rect, c: Color32) {
     let m = r.center();
-    p.circle_stroke(m + vec2(-2.4, 1.6), 3.9, Stroke::new(1.5, c));
-    p.circle_stroke(m + vec2(2.4, -1.6), 3.9, Stroke::new(1.5, c));
+    p.circle_stroke(m + vec2(-2.4, 1.6), 3.9, Stroke::new(1.5_f32, c));
+    p.circle_stroke(m + vec2(2.4, -1.6), 3.9, Stroke::new(1.5_f32, c));
 }
 
 /// Playlist Palette: three bullet rows (the original's `playListPalette` glyph).
@@ -59,22 +59,22 @@ fn icon_tag_list(p: &egui::Painter, c: egui::Pos2, col: Color32) {
     p.rect_filled(b, 0.0, col);
     for k in 0..3 {
         let y = b.top() + 2.5 + k as f32 * 2.2;
-        p.line_segment([pos2(b.left() + 1.8, y), pos2(b.right() - 1.8, y)], Stroke::new(1.0, gy(0x000000)));
+        p.line_segment([pos2(b.left() + 1.8, y), pos2(b.right() - 1.8, y)], Stroke::new(1.0_f32, gy(0x000000)));
     }
-    p.add(egui::Shape::line(vec![c + vec2(-1.5, 2.0), c + vec2(1.2, 5.0), c + vec2(6.5, -1.0)], Stroke::new(1.8, col)));
+    p.add(egui::Shape::line(vec![c + vec2(-1.5, 2.0), c + vec2(1.2, 5.0), c + vec2(6.5, -1.0)], Stroke::new(1.8_f32, col)));
 }
 
 fn icon_missing(p: &egui::Painter, c: egui::Pos2) {
     // Warning triangle with an exclamation mark.
     let pts = vec![c + vec2(0.0, -5.5), c + vec2(6.0, 5.0), c + vec2(-6.0, 5.0)];
     p.add(egui::Shape::convex_polygon(pts, CAUTION_TX, Stroke::NONE));
-    p.line_segment([c + vec2(0.0, -2.2), c + vec2(0.0, 1.6)], Stroke::new(1.5, WHITE));
+    p.line_segment([c + vec2(0.0, -2.2), c + vec2(0.0, 1.6)], Stroke::new(1.5_f32, WHITE));
     p.circle_filled(c + vec2(0.0, 3.4), 0.9, WHITE);
 }
 
 fn icon_unsupported(p: &egui::Painter, c: egui::Pos2) {
-    p.circle_stroke(c, 5.0, Stroke::new(1.5, CAUTION_TX));
-    p.line_segment([c + vec2(-3.5, 3.5), c + vec2(3.5, -3.5)], Stroke::new(1.5, CAUTION_TX));
+    p.circle_stroke(c, 5.0, Stroke::new(1.5_f32, CAUTION_TX));
+    p.line_segment([c + vec2(-3.5, 3.5), c + vec2(3.5, -3.5)], Stroke::new(1.5_f32, CAUTION_TX));
 }
 
 fn ring(p: &egui::Painter, c: egui::Pos2, rad: f32, from: f32, sweep: f32, s: Stroke) {
@@ -88,7 +88,7 @@ fn ring(p: &egui::Painter, c: egui::Pos2, rad: f32, from: f32, sweep: f32, s: St
 
 /// The "CUE" mark of tracks with hot cues or memory cues.
 fn icon_cue(p: &egui::Painter, r: Rect, col: Color32) {
-    p.rect_stroke(r, 1.0, Stroke::new(1.0, col), egui::StrokeKind::Inside);
+    p.rect_stroke(r, 1.0, Stroke::new(1.0_f32, col), egui::StrokeKind::Inside);
     p.text(r.center() + vec2(0.0, 0.2), Align2::CENTER_CENTER, "CUE", bold(6.5), col);
 }
 
@@ -104,8 +104,8 @@ pub fn status_cell(app: &mut App, ui: &mut Ui, t: &Track, r: Rect) {
     let a = Rect::from_min_size(r.min, vec2(30.0, r.height()));
     // Three 30 pt cells: state, (rekordbox's cloud status, not used here), attributes.
     let b = Rect::from_min_max(pos2((r.max.x - 30.0).max(r.min.x + 30.0), r.min.y), r.max);
-    p.line_segment([pos2(a.max.x - 0.5, r.min.y), pos2(a.max.x - 0.5, r.max.y)], Stroke::new(1.0, BG));
-    p.line_segment([pos2(b.min.x - 0.5, r.min.y), pos2(b.min.x - 0.5, r.max.y)], Stroke::new(1.0, BG));
+    p.line_segment([pos2(a.max.x - 0.5, r.min.y), pos2(a.max.x - 0.5, r.max.y)], Stroke::new(1.0_f32, BG));
+    p.line_segment([pos2(b.min.x - 0.5, r.min.y), pos2(b.min.x - 0.5, r.max.y)], Stroke::new(1.0_f32, BG));
     let cy = r.center().y;
     let mut tips: Vec<&str> = vec![];
     let loaded = app.deck.track == Some(t.id);
@@ -141,8 +141,8 @@ pub fn status_cell(app: &mut App, ui: &mut Ui, t: &Track, r: Rect) {
                 // otherwise idle library (and GPU) awake just to rotate the arc.
                 let total = app.analysis_total.max(1) as f32;
                 let frac = (app.analysis_done as f32 / total).clamp(0.0, 1.0);
-                ring(p, ic, 4.6, 0.0, std::f32::consts::TAU, Stroke::new(1.4, gy(0x4A4A4A)));
-                ring(p, ic, 4.6, -std::f32::consts::FRAC_PI_2, std::f32::consts::TAU * (0.15 + 0.85 * frac), Stroke::new(1.6, BLUE));
+                ring(p, ic, 4.6, 0.0, std::f32::consts::TAU, Stroke::new(1.4_f32, gy(0x4A4A4A)));
+                ring(p, ic, 4.6, -std::f32::consts::FRAC_PI_2, std::f32::consts::TAU * (0.15 + 0.85 * frac), Stroke::new(1.6_f32, BLUE));
                 // The progress ring has its own left slot; the text is right-aligned inside the cell.
                 p.text(pos2(b.max.x - 1.0, cy), Align2::RIGHT_CENTER, format!("{}%", (frac * 100.0) as i32), FontId::proportional(7.0), DIM2.c());
                 tips.push("Now Analyzing");
@@ -153,7 +153,7 @@ pub fn status_cell(app: &mut App, ui: &mut Ui, t: &Track, r: Rect) {
             }
             0 => {
                 // Not analysed: an empty ring.
-                p.circle_stroke(ic, 4.6, Stroke::new(1.3, gy(0x787878)));
+                p.circle_stroke(ic, 4.6, Stroke::new(1.3_f32, gy(0x787878)));
                 p.circle_filled(ic, 1.2, gy(0x787878));
                 tips.push("Track is not analyzed");
             }
@@ -303,7 +303,7 @@ pub fn inline_editor(app: &mut App, ui: &mut Ui, r: Rect) {
     let font = list_font(app);
     ui.painter().rect_filled(r, 0.0, BG);
     let te = ui.put(r.shrink2(vec2(0.5, 0.0)), egui::TextEdit::singleline(&mut ed.text).font(font).margin(egui::Margin::symmetric(4, 0)).vertical_align(egui::Align::Center));
-    ui.painter().rect_stroke(r, 0.0, Stroke::new(1.0, BLUE), egui::StrokeKind::Inside);
+    ui.painter().rect_stroke(r, 0.0, Stroke::new(1.0_f32, BLUE), egui::StrokeKind::Inside);
     app.ext.edit_drawn = true;
     if !ed.focused {
         te.request_focus();
@@ -339,7 +339,7 @@ pub fn color_picker(app: &mut App, ctx: &egui::Context) {
                 }
                 let chip = Rect::from_center_size(pos2(rr.min.x + 12.0, rr.center().y), vec2(14.0, 9.0));
                 if i == 0 {
-                    ui.painter().rect_stroke(chip, 1.0, Stroke::new(1.0, DIM), egui::StrokeKind::Inside);
+                    ui.painter().rect_stroke(chip, 1.0, Stroke::new(1.0_f32, DIM), egui::StrokeKind::Inside);
                 } else {
                     ui.painter().rect_filled(chip, 1.0, label_color(i));
                 }
@@ -471,7 +471,7 @@ pub fn filter_bar(app: &mut App, ui: &mut Ui) {
         let on = (f.colors >> i) & 1 == 1;
         ui.painter().rect_filled(cr.shrink(2.0), 1.0, if on || f.colors == 0 { label_color(i) } else { label_color(i).gamma_multiply(0.35) });
         if on {
-            ui.painter().rect_stroke(cr, 2.0, Stroke::new(1.2, WHITE), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(cr, 2.0, Stroke::new(1.2_f32, WHITE), egui::StrokeKind::Inside);
         }
         let cresp = if tips { cresp.on_hover_text(COLOR_NAMES[i as usize]) } else { cresp };
         if cresp.clicked() {
@@ -1149,7 +1149,7 @@ pub fn palette_bar(app: &mut App, ui: &mut Ui, r: Rect, drop: &mut Vec<(Rect, i6
         // A playlist dragged from the tree lands here.
         if let Some(dragged) = app.node_drag {
             if ui.rect_contains_pointer(resp.interact_rect.intersect(r)) && app.node(dragged).map(|n| n.kind == NodeKind::Playlist).unwrap_or(false) {
-                p.rect_stroke(sr, 2.0, Stroke::new(1.5, BLUE), egui::StrokeKind::Inside);
+                p.rect_stroke(sr, 2.0, Stroke::new(1.5_f32, BLUE), egui::StrokeKind::Inside);
                 if ui.input(|i| i.pointer.any_released()) {
                     app.palette_assign(slot, dragged);
                     app.node_drag = None;
@@ -1628,7 +1628,7 @@ pub fn source_list(app: &mut App, ui: &mut Ui, kind: u8, node: &str) {
     let mut x = hr.min.x;
     for (c, w, _) in cols.iter().chain([("Location", loc_w, false)].iter()) {
         bui.painter().text(pos2(x + 5.0, hr.center().y), Align2::LEFT_CENTER, *c, FontId::proportional(11.0), WHITE.c());
-        bui.painter().line_segment([pos2(x + w - 0.5, hr.min.y + 1.0), pos2(x + w - 0.5, hr.max.y - 1.0)], Stroke::new(1.0, BG));
+        bui.painter().line_segment([pos2(x + w - 0.5, hr.min.y + 1.0), pos2(x + w - 0.5, hr.max.y - 1.0)], Stroke::new(1.0_f32, BG));
         x += w;
     }
     if rows.is_empty() {
@@ -1648,7 +1648,7 @@ pub fn source_list(app: &mut App, ui: &mut Ui, kind: u8, node: &str) {
             if have {
                 // "Track imported to the Collection": a tick.
                 let c = pos2(rr.min.x + 15.0, rr.center().y);
-                ui.painter().add(egui::Shape::line(vec![c + vec2(-4.0, 0.0), c + vec2(-1.0, 3.0), c + vec2(4.5, -3.5)], Stroke::new(1.6, WHITE)));
+                ui.painter().add(egui::Shape::line(vec![c + vec2(-4.0, 0.0), c + vec2(-1.0, 3.0), c + vec2(4.5, -3.5)], Stroke::new(1.6_f32, WHITE)));
             }
             let vals = [String::new(), t.title.clone(), t.artist.clone(), t.album.clone(), t.genre.clone(), if t.bpm > 0.0 { format!("{:.2}", t.bpm) } else { String::new() }, if t.duration > 0.0 { fmt_time(t.duration, false) } else { String::new() }, t.path.clone()];
             let mut x = rr.min.x;
@@ -1923,7 +1923,7 @@ pub fn info_panel(app: &mut App, ui: &mut Ui, r: Rect) {
                     p.circle_filled(ar.center(), 14.0, gy(0x101010));
                 }
             }
-            p.rect_stroke(ar, 0.0, Stroke::new(1.0, gy(0x4C4C4C)), egui::StrokeKind::Inside);
+            p.rect_stroke(ar, 0.0, Stroke::new(1.0_f32, gy(0x4C4C4C)), egui::StrokeKind::Inside);
             let vx = l + 174.0;
             for (i, (label, col)) in [("Track Title", Col::Title), ("Artist", Col::Artist), ("Album", Col::Album)].into_iter().enumerate() {
                 let y = t + 49.5 + 39.0 * i as f32;
@@ -2012,12 +2012,12 @@ pub fn info_panel(app: &mut App, ui: &mut Ui, r: Rect) {
                         for i in (1..=8u8).chain([0u8]) {
                             let (cr, cresp) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::click());
                             if i == 0 {
-                                ui.painter().rect_stroke(cr.shrink(2.0), 1.0, Stroke::new(1.0, DIM), egui::StrokeKind::Inside);
+                                ui.painter().rect_stroke(cr.shrink(2.0), 1.0, Stroke::new(1.0_f32, DIM), egui::StrokeKind::Inside);
                             } else {
                                 ui.painter().rect_filled(cr.shrink(2.0), 1.0, label_color(i));
                             }
                             if color == Some(i) && i > 0 {
-                                ui.painter().rect_stroke(cr, 2.0, Stroke::new(1.2, WHITE), egui::StrokeKind::Inside);
+                                ui.painter().rect_stroke(cr, 2.0, Stroke::new(1.2_f32, WHITE), egui::StrokeKind::Inside);
                             }
                             if cresp.on_hover_text(COLOR_NAMES[i as usize]).clicked() {
                                 for id in &ids {

@@ -114,12 +114,12 @@ fn tip(resp: egui::Response, app: &App, text: &str) -> egui::Response {
 /// SILENT (`mpl_silent`, 18 x 18): a ring, a small waveform and a stroke through both.
 fn silent_icon(p: &Painter, r: Rect, c: Color32) {
     let o = r.center();
-    p.circle_stroke(o, 8.3, Stroke::new(1.0, c));
+    p.circle_stroke(o, 8.3, Stroke::new(1.0_f32, c));
     for (dx, h) in [(-6.0f32, 3.0f32), (-4.0, 6.0), (-2.0, 3.0), (0.0, 8.0), (2.0, 4.0), (4.0, 9.0), (6.0, 3.0)] {
         p.rect_filled(Rect::from_center_size(o + vec2(dx, 0.5), vec2(1.0, h)), 0.0, c);
     }
     p.rect_filled(Rect::from_center_size(o + vec2(0.0, 0.5), vec2(15.0, 1.0)), 0.0, c);
-    p.line_segment([o + vec2(-6.0, -6.0), o + vec2(6.0, 6.0)], Stroke::new(1.0, c));
+    p.line_segment([o + vec2(-6.0, -6.0), o + vec2(6.0, 6.0)], Stroke::new(1.0_f32, c));
 }
 
 /// Waveform Scrolling (`mpl_move_waveform`, 16 x 8): an arrow with two heads.
@@ -179,8 +179,8 @@ fn squeezed_text(ui: &Ui, p: &Painter, pos: Pos2, text: &str, font: FontId, col:
 
 fn close_icon(p: &Painter, r: Rect, c: Color32) {
     let o = r.center();
-    p.line_segment([o + vec2(-3.5, -3.5), o + vec2(3.5, 3.5)], Stroke::new(1.3, c));
-    p.line_segment([o + vec2(-3.5, 3.5), o + vec2(3.5, -3.5)], Stroke::new(1.3, c));
+    p.line_segment([o + vec2(-3.5, -3.5), o + vec2(3.5, 3.5)], Stroke::new(1.3_f32, c));
+    p.line_segment([o + vec2(-3.5, 3.5), o + vec2(3.5, -3.5)], Stroke::new(1.3_f32, c));
 }
 
 fn mmss(ms: i64) -> String {
@@ -220,7 +220,7 @@ pub fn strip(app: &mut App, ui: &mut Ui, r: Rect) {
         p.rect_filled(br, 2.0, crate::ui_feel::hl(&resp, BTN.c(), gy(0x343434)));
         let c = br.center();
         let s = dir as f32;
-        p.add(Shape::line(vec![c + vec2(-1.6 * s - 0.5, -3.1), c + vec2(1.6 * s - 0.5, 0.0), c + vec2(-1.6 * s - 0.5, 3.1)], Stroke::new(1.4, gy(0x969696))));
+        p.add(Shape::line(vec![c + vec2(-1.6 * s - 0.5, -3.1), c + vec2(1.6 * s - 0.5, 0.0), c + vec2(-1.6 * s - 0.5, 3.1)], Stroke::new(1.4_f32, gy(0x969696))));
         map.push((if dir < 0 { "prev" } else { "next" }.into(), br));
         if tip(resp, app, TIP_SELECT).clicked() {
             app.mpl_select_cue(dir);
@@ -260,7 +260,7 @@ pub fn strip(app: &mut App, ui: &mut Ui, r: Rect) {
     if linked && !ready {
         p.rect_filled(lr, 2.0, BLUE);
     }
-    p.rect_stroke(lr, 2.0, Stroke::new(1.0, if ready { gy(0x969696) } else if linked { BLUE.c() } else { gy(0x434343) }), egui::StrokeKind::Inside);
+    p.rect_stroke(lr, 2.0, Stroke::new(1.0_f32, if ready { gy(0x969696) } else if linked { BLUE.c() } else { gy(0x434343) }), egui::StrokeKind::Inside);
     p.text(lr.center() + vec2(0.0, 0.5), Align2::CENTER_CENTER, "MIX POINT LINK", rb(11.8), if linked && !ready { Color32::BLACK } else if ready { WHITE.c() } else { gy(0x626262) });
     map.push(("link".into(), lr));
     if tip(resp, app, TIP_LINK).clicked() && ready {
@@ -308,7 +308,7 @@ pub fn strip(app: &mut App, ui: &mut Ui, r: Rect) {
         let v0 = app.mixx.mpl.ui.view[focus].clamp(0.0, longest);
         let x0 = sx(v0);
         let w = ((span / longest) as f32 * lane_w).min(lane_w - (x0 - ox)).max(4.0);
-        p.rect_stroke(Rect::from_min_size(pos2(x0, oy + 1.0), vec2(w, 16.0)), 0.0, Stroke::new(1.0, WHITE), egui::StrokeKind::Inside);
+        p.rect_stroke(Rect::from_min_size(pos2(x0, oy + 1.0), vec2(w, 16.0)), 0.0, Stroke::new(1.0_f32, WHITE), egui::StrokeKind::Inside);
         // Clicking or dragging on the overview moves the lanes there.
         let orr = Rect::from_min_size(pos2(ox, oy), vec2(lane_w, 18.0));
         let resp = ui.interact(orr, ui.id().with("mpl_overview"), Sense::click_and_drag());
@@ -355,7 +355,7 @@ pub fn strip(app: &mut App, ui: &mut Ui, r: Rect) {
         p.rect_filled(br, 0.0, if selectable[d] || sel { gy(0x323232) } else { gy(0x323232).gamma_multiply(0.4) });
         if sel {
             p.rect_filled(Rect::from_min_size(br.min, vec2(16.0, box_h)), 0.0, BLUE);
-            p.rect_stroke(br, 0.0, Stroke::new(1.0, BLUE), egui::StrokeKind::Inside);
+            p.rect_stroke(br, 0.0, Stroke::new(1.0_f32, BLUE), egui::StrokeKind::Inside);
         }
         p.text(pos2(o.x + 9.25, br.center().y + 2.0), Align2::CENTER_CENTER, format!("{}", d + 1), bold(10.5), if sel { Color32::BLACK } else { gy(0x969696) });
         map.push((format!("box{d}"), br));
