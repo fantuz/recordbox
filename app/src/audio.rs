@@ -1651,8 +1651,12 @@ impl Player {
         let asio = |host: &str| host == "ASIO";
         let new_host = cpal::traits::DeviceTrait::id(&device).map(|id| id.host().name()).unwrap_or_default();
         let held = |host: &str| host == EXCLUSIVE_HOST || host == LOW_LATENCY_HOST || asio(host);
+        // Only a usable low-latency twin holds the engine. When the driver offers no small
+        // period (or the output has another host), the standard shared stream opens beside
+        // the current one, as without the option.
+        let low_latency = matches!(shared_twin, Some(Ok(Some(_))));
         let retired = self.stream.is_some()
-            && (held(&self.output_path.host) || twin.is_some() || shared_twin.is_some() || asio(new_host) || card_exclusive || single_open());
+            && (held(&self.output_path.host) || twin.is_some() || low_latency || asio(new_host) || card_exclusive || single_open());
         if retired {
             self.retire_lost_output();
         }
@@ -1905,7 +1909,8 @@ impl Player {
     pub(crate) fn buffer_check_reading(&self) -> Option<buffer_check::Reading> {
         let counters = self.output_counters()?;
         let peak = self.buffer_load.window_peak.swap(0, std::sync::atomic::Ordering::Relaxed);
-        Some(buffer_check::Reading { open_frames: self.requested_buffer_frames, counters, peak_load_pct: f32::from_bits(peak) })
+        let delivered = self.buffer_load.latest().map(|(frames, _)| frames);
+        Some(buffer_check::Reading { open_frames: self.requested_buffer_frames, counters, peak_load_pct: f32::from_bits(peak), delivered })
     }
 
     pub fn buffer_load_history(&self) -> (f32, u64) {

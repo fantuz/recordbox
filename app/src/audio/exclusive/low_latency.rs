@@ -1389,4 +1389,48 @@ mod tests {
         drop(player);
         assert_eq!(open.0.load(Ordering::Acquire), 0);
     }
+    #[test]
+    fn an_unusable_low_latency_choice_keeps_the_standard_stream_playing_while_it_reopens() {
+        // Low latency is on but the driver offers no small period (`Some(Err(_))`), or the
+        // output belongs to another host (`Some(Ok(None))`): the standard shared stream holds
+        // nothing, so a new rate or buffer size opens its replacement first, as without the
+        // option, instead of closing it for nothing.
+        for (case, choice) in [
+            (
+                "no small period",
+                Arc::new(|_: &cpal::Device| {
+                    Some(Err(Error::with_message(
+                        ErrorKind::UnsupportedConfig,
+                        "no period shorter than the standard 480 frames",
+                    )))
+                }) as crate::audio::SharedTwin,
+            ),
+            (
+                "another host",
+                Arc::new(|_: &cpal::Device| Some(Ok(None))) as crate::audio::SharedTwin,
+            ),
+        ] {
+            let shared = super::super::tests_support::scripted_device("{unusable-low-latency}");
+            let refusing = super::super::tests_support::scripted_card(
+                "{unusable-low-latency}",
+                Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                Some(ErrorKind::UnsupportedConfig),
+            );
+            let mut player = scripted_player();
+            player.shared_twin = Some(choice);
+            player.open_resolved_output(shared).unwrap();
+            assert_ne!(
+                player.output_path.host,
+                crate::audio::LOW_LATENCY_HOST,
+                "{case}"
+            );
+            assert!(player.open_resolved_output(refusing).is_err(), "{case}");
+            assert!(
+                player.stream.is_some(),
+                "{case}: the standard stream keeps playing while its replacement is refused"
+            );
+            assert!(!player.lost.load(Ordering::Acquire), "{case}");
+            assert!(!player.invalidated.load(Ordering::Acquire), "{case}");
+        }
+    }
 }

@@ -405,8 +405,13 @@ impl BusError {
 pub(crate) enum Hold {
     /// The card is reserved on the session bus.
     Reserved(Reservation),
-    /// Exclusive mode opened the card without a reservation; why.
-    Direct { reason: String },
+    /// Exclusive mode opened the card without a reservation; why. `backoff`: the card whose
+    /// reservation is not asked for again (its holder did not answer, or it stayed busy after
+    /// a takeover) until the output changes or exclusive mode is turned off and on.
+    Direct {
+        reason: String,
+        backoff: Option<u32>,
+    },
 }
 
 /// Pause the open output's reservation when its stream closes (see [`Reservation::pause`]).
@@ -457,13 +462,32 @@ impl Claim {
                 "ALSA does not know the card of {label}, so it opens without a reservation."
             );
             return Ok(Claim {
-                next: Some(Hold::Direct { reason }),
+                next: Some(Hold::Direct {
+                    reason,
+                    backoff: None,
+                }),
                 previous: held.take(),
                 reused: false,
                 target: None,
             });
         };
         let target = Some((card, pcm.device));
+        // A holder that did not answer, or a card that stayed busy after a takeover: asking
+        // again would block the window at every reopen and recovery retry.
+        if let Some(Hold::Direct {
+            backoff: Some(backoff),
+            ..
+        }) = held.as_ref()
+        {
+            if *backoff == card {
+                return Ok(Claim {
+                    next: held.take(),
+                    previous: None,
+                    reused: true,
+                    target,
+                });
+            }
+        }
         if let Some(Hold::Reserved(current)) = held.as_ref() {
             if current.card() == card {
                 if current.resume() {
@@ -488,7 +512,26 @@ impl Claim {
             Err(Refusal::Unavailable(reason)) => {
                 let reason = format!("The card opened without a reservation, so sound servers were not asked to release it: {reason}");
                 Ok(Claim {
-                    next: Some(Hold::Direct { reason }),
+                    next: Some(Hold::Direct {
+                        reason,
+                        backoff: None,
+                    }),
+                    previous: held.take(),
+                    reused: false,
+                    target,
+                })
+            }
+            Err(Refusal::NoAnswer { card, holder }) => {
+                let reason = format!(
+                    "{} did not answer the request to release sound card {card}, so the card opened without a \
+                     reservation. Recordbox asks again when you choose another output or turn exclusive mode off and on.",
+                    holder.unwrap_or_else(|| "The application holding it".to_owned())
+                );
+                Ok(Claim {
+                    next: Some(Hold::Direct {
+                        reason,
+                        backoff: Some(card),
+                    }),
                     previous: held.take(),
                     reused: false,
                     target,
@@ -522,15 +565,36 @@ impl Claim {
         held: &mut Option<Hold>,
         user: impl FnOnce(u32, u32) -> Option<String>,
     ) -> anyhow::Error {
-        if self.reused {
+        let new_reservation = !self.reused && matches!(self.next, Some(Hold::Reserved(_)));
+        let backoff = matches!(
+            self.next,
+            Some(Hold::Direct {
+                backoff: Some(_),
+                ..
+            })
+        );
+        if self.reused || backoff {
             pause(&self.next);
             *held = self.next.take();
         }
         self.next = None;
-        match self.target.and_then(|(card, device)| Some((card, user(card, device)?))) {
-            Some((card, user)) => anyhow!("Exclusive mode: sound card {card} is still in use by {user}. Close it, or turn exclusive mode off. ({error})"),
-            None => error,
+        let Some((card, user)) = self
+            .target
+            .and_then(|(card, device)| Some((card, user(card, device)?)))
+        else {
+            return error;
+        };
+        if new_reservation {
+            // Each takeover waits for the card; don't take it over again at every retry.
+            *held = Some(Hold::Direct {
+                reason: format!(
+                    "Sound card {card} stayed in use by {user} after Recordbox reserved it, so it opens without a \
+                     reservation until you choose another output or turn exclusive mode off and on."
+                ),
+                backoff: Some(card),
+            });
         }
+        anyhow!("Exclusive mode: sound card {card} is still in use by {user}. Close it, or turn exclusive mode off. ({error})")
     }
 
     /// The new output opened: name its path and keep its hold.
@@ -540,7 +604,7 @@ impl Claim {
                 path.host = EXCLUSIVE_HOST.to_owned();
                 path.exclusive_fallback = None;
             }
-            Some(Hold::Direct { reason }) => path.exclusive_fallback = Some(reason.clone()),
+            Some(Hold::Direct { reason, .. }) => path.exclusive_fallback = Some(reason.clone()),
             None => {}
         }
         *held = self.next;
@@ -561,7 +625,7 @@ impl Claim {
                     ),
                 })
             }
-            Some(Hold::Direct { reason }) => Some(format!("Exclusive mode: {reason}")),
+            Some(Hold::Direct { reason, .. }) => Some(format!("Exclusive mode: {reason}")),
             _ => None,
         }
     }
@@ -678,17 +742,25 @@ fn acquire_within(card: u32, pcm: &str, limit: Duration) -> Result<Reservation, 
         .unwrap_or(Err(Refusal::NoAnswer { card, holder: None }))
 }
 
+/// The value in `slot`, made by `connect` when there is none yet.
+pub(crate) fn cached<T: Clone>(
+    slot: &parking_lot::Mutex<Option<T>>,
+    connect: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    if let Some(value) = slot.lock().clone() {
+        return Ok(value);
+    }
+    // Connecting can hang on a bus that does not answer: no lock is held meanwhile, so the
+    // next reservation does not queue behind it. The first connection made is the one kept.
+    let value = connect()?;
+    Ok(slot.lock().get_or_insert(value).clone())
+}
+
 /// One session-bus connection for every reservation, so its owned names stay consistent.
 #[cfg(target_os = "linux")]
 fn session_bus() -> Result<Arc<dyn ReserveBus>, String> {
     static SESSION: parking_lot::Mutex<Option<Arc<ZbusBus>>> = parking_lot::Mutex::new(None);
-    let mut session = SESSION.lock();
-    if let Some(bus) = session.as_ref() {
-        return Ok(Arc::clone(bus) as Arc<dyn ReserveBus>);
-    }
-    let bus = Arc::new(ZbusBus::session()?);
-    *session = Some(Arc::clone(&bus));
-    Ok(bus)
+    cached(&SESSION, || ZbusBus::session().map(Arc::new)).map(|bus| bus as Arc<dyn ReserveBus>)
 }
 
 /// The reservation protocol over a zbus connection.
