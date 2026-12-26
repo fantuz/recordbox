@@ -1735,7 +1735,8 @@ fn main() -> eframe::Result<()> {
             }
             log_wgpu_adapter(cc, attempt);
             // Each start and renderer swap has a new context. Join meshes where it saves
-            // buffer uploads: OpenGL by default, or as RECORDBOX_MESH_BATCHING says (#297).
+            // buffer uploads: OpenGL by default except on AMD's driver, or as
+            // RECORDBOX_MESH_BATCHING says (#297).
             let painter = frame_uploads::Painter::of(cc);
             let joined = frame_uploads::install(&cc.egui_ctx, painter);
             applog::info(format!("graphics: mesh joining {} ({painter:?})", if joined { "on" } else { "off" }));

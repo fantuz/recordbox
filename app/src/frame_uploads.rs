@@ -14,9 +14,10 @@
 //!
 //! [`install`] runs the batching at the end of every egui pass, before eframe tessellates. The
 //! pass tessellates once more than eframe alone, so it is on by default only when OpenGL
-//! (egui_glow) draws, where it saves two buffer uploads per joined mesh. egui-wgpu already
-//! uploads a frame's vertices at once. `RECORDBOX_MESH_BATCHING=1` turns it on for any
-//! renderer and `=0` turns it off, to compare captures.
+//! (egui_glow) draws, where it saves two buffer uploads per joined mesh, and not on AMD's
+//! OpenGL driver, where measurements showed it costing more than it saved (#297). egui-wgpu
+//! already uploads a frame's vertices at once. `RECORDBOX_MESH_BATCHING=1` turns it on for
+//! any renderer and `=0` turns it off, to compare captures.
 
 use eframe::egui;
 use egui::epaint::{ClippedPrimitive, ClippedShape, Mesh, Primitive, Shape};
@@ -449,22 +450,55 @@ fn state_id() -> egui::Id {
 pub enum Painter {
     /// egui_glow re-specifies a vertex and an index buffer for every mesh.
     Glow,
+    /// egui_glow on AMD's OpenGL driver. Joining cost more frame CPU than it saved on a
+    /// Radeon Vega 8, unlike Intel's and NVIDIA's drivers (#297), so it stays off by default.
+    GlowAmd,
     /// egui-wgpu writes every vertex of a frame in one staging upload; a mesh costs a draw
     /// call and a scissor change.
     Wgpu,
 }
 
+/// Whether `GL_VENDOR` and `GL_RENDERER` name AMD's OpenGL driver: "ATI Technologies Inc."
+/// on Windows and macOS, "AMD" or Mesa's radeonsi with a Radeon renderer on Linux.
+fn amd_opengl(vendor: &str, renderer: &str) -> bool {
+    let words = |s: &str| {
+        s.split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect::<Vec<_>>()
+    };
+    let (vendor, renderer) = (words(vendor), words(renderer));
+    vendor.windows(2).any(|w| w == ["ati", "technologies"])
+        || vendor.iter().any(|w| w == "amd")
+        || renderer
+            .iter()
+            .any(|w| matches!(w.as_str(), "amd" | "radeon" | "radeonsi"))
+}
+
 impl Painter {
     pub fn of(cc: &eframe::CreationContext<'_>) -> Self {
-        if cc.gl.is_some() {
-            Self::Glow
+        use eframe::glow::{self, HasContext};
+        let Some(gl) = cc.gl.as_ref() else {
+            return Self::Wgpu;
+        };
+        // SAFETY: eframe makes the context current before it creates the app, and these two
+        // queries (OpenGL 1.1) only read strings, as `log_gl_driver` and egui_glow do.
+        let (vendor, renderer) = unsafe {
+            (
+                gl.get_parameter_string(glow::VENDOR),
+                gl.get_parameter_string(glow::RENDERER),
+            )
+        };
+        if amd_opengl(&vendor, &renderer) {
+            Self::GlowAmd
         } else {
-            Self::Wgpu
+            Self::Glow
         }
     }
 }
 
-/// Whether to join meshes: by default only for Glow, where each mesh costs two buffer uploads.
+/// Whether to join meshes: by default only for Glow, where each mesh costs two buffer uploads,
+/// and not on AMD's OpenGL driver, where the extra tessellation cost more than it saved.
 /// `RECORDBOX_MESH_BATCHING=1` (`on`, `true`) turns it on and `=0` (`off`, `false`) turns it
 /// off for any painter. Other values keep the default.
 fn enabled_for(painter: Painter, setting: Option<&str>) -> bool {
@@ -895,6 +929,52 @@ mod tests {
         assert!(after.meshes < 4, "{after:?}");
         assert_eq!(before.vertices, after.vertices);
         assert_eq!(before.indices, after.indices);
+    }
+
+    #[test]
+    fn opengl_on_amd_keeps_egui_meshes_unless_asked() {
+        // GL_VENDOR and GL_RENDERER as the drivers report them.
+        for (vendor, renderer, amd) in [
+            (
+                "ATI Technologies Inc.",
+                "AMD Radeon(TM) Vega 8 Graphics",
+                true,
+            ),
+            (
+                "ATI Technologies Inc.",
+                "AMD Radeon Pro 5500M OpenGL Engine",
+                true,
+            ),
+            (
+                "AMD",
+                "AMD Radeon RX 6600 (radeonsi, navi23, LLVM 15.0.7, DRM 3.49, 6.1.0)",
+                true,
+            ),
+            (
+                "X.Org",
+                "AMD Radeon RX 580 Series (polaris10, LLVM 15.0.6, DRM 3.42)",
+                true,
+            ),
+            ("NVIDIA Corporation", "Quadro P2000/PCIe/SSE2", false),
+            ("Intel", "Intel(R) UHD Graphics 630", false),
+            ("Intel", "Mesa Intel(R) UHD Graphics 620 (KBL GT2)", false),
+            ("Mesa", "llvmpipe (LLVM 17.0.6, 256 bits)", false),
+            ("Apple", "Apple M2", false),
+            ("", "", false),
+        ] {
+            assert_eq!(amd_opengl(vendor, renderer), amd, "{vendor} | {renderer}");
+        }
+        for (setting, on) in [
+            (None, false),
+            (Some("1"), true),
+            (Some("on"), true),
+            (Some("0"), false),
+        ] {
+            assert_eq!(enabled_for(Painter::GlowAmd, setting), on, "{setting:?}");
+        }
+        let ctx = egui::Context::default();
+        assert!(!install_with(&ctx, Painter::GlowAmd, None));
+        assert!(!enabled(&ctx));
     }
 
     #[test]
