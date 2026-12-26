@@ -504,7 +504,8 @@ struct StreamOptions {
     master: u16,
     phones: Option<u16>,
     external: Option<(String, [u16; 2])>,
-    /// Preferences > Audio > Exclusive mode (Windows WASAPI outputs only, #61).
+    /// Preferences > Audio > Exclusive mode: WASAPI outputs on Windows (#61), direct card
+    /// outputs reserved over D-Bus on Linux (#296).
     exclusive: bool,
 }
 
@@ -558,8 +559,9 @@ pub(crate) fn working_audio_settings() -> Option<AudioSettings> {
     *WORKING_AUDIO.lock()
 }
 
-/// Whether the next output opens in WASAPI exclusive mode where the output allows it (#61).
-#[cfg_attr(not(windows), allow(dead_code))]
+/// Whether the next output opens in exclusive mode where the output allows it: WASAPI exclusive
+/// on Windows (#61), a reserved direct card output on Linux (#296).
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub(crate) fn exclusive_requested() -> bool {
     STREAM_OPTS.lock().exclusive
 }
