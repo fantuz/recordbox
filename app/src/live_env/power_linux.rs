@@ -222,11 +222,12 @@ mod tests {
             );
         };
         assert_eq!(source(unplugged), Source::Battery(Some(54)));
-        // USB-C charging, battery held at a charge threshold.
+        // USB-C charging, battery held at a charge threshold. Use a synthetic
+        // directory name that works on Windows as well as real sysfs hosts.
         let usb_c = |root: &Path| {
             supply(
                 root,
-                "ucsi-source-psy-USBC000:001",
+                "ucsi-source-psy-USBC000-001",
                 &[("type", "USB"), ("online", "1")],
             );
             supply(
