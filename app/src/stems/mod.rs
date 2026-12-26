@@ -430,21 +430,39 @@ fn sha_hex(path: &Path) -> Result<String> {
     Ok(format!("{:x}", h.finalize()))
 }
 
+/// Model downloads use direct HTTPS, including redirects. A slow transfer can
+/// continue for minutes while every individual read must complete within 30 s.
+fn model_agent() -> ureq::Agent {
+    use std::time::Duration;
+
+    ureq::Agent::config_builder()
+        .https_only(true)
+        // Keep the v2 direct connection and redirect limit.
+        .proxy(None)
+        .max_redirects(5)
+        .timeout_connect(Some(Duration::from_secs(20)))
+        // A checkpoint can take minutes. Bound each stalled read independently.
+        .timeout_per_read(Some(Duration::from_secs(30)))
+        .build()
+        .into()
+}
+
 /// Download any missing checkpoint of `m` into the models folder. Each file is written to a
-/// temporary name, checked against its SHA-256 prefix and only then renamed into place.
+/// temporary name, checked against its pinned SHA-256 or filename prefix, then installed.
 pub fn download(m: &ModelSpec, progress: &mut dyn FnMut(u64, u64, &str), cancel: &std::sync::atomic::AtomicBool) -> Result<()> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(20))
-        .timeout_read(std::time::Duration::from_secs(30))
-        .build();
+    let agent = model_agent();
     download_to(m, &models_dir(), progress, cancel, |file| {
         let url = format!("{ROOT_URL}{file}");
-        agent.get(&url).call().with_context(|| format!("downloading {url}"))
+        let response = agent
+            .get(url.as_str())
+            .call()
+            .with_context(|| format!("downloading {url}"))?;
+        Ok(response.into_body())
     })
 }
 
 fn download_to(m: &ModelSpec, dir: &Path, progress: &mut dyn FnMut(u64, u64, &str),
-               cancel: &std::sync::atomic::AtomicBool, fetch: impl Fn(&str) -> Result<ureq::Response>) -> Result<()> {
+               cancel: &std::sync::atomic::AtomicBool, fetch: impl Fn(&str) -> Result<ureq::Body>) -> Result<()> {
     let total = m.checkpoint_bytes * m.files.len() as u64;
     for (k, f) in m.files.iter().enumerate() {
         let previous = m.checkpoint_bytes * k as u64;
@@ -454,11 +472,11 @@ fn download_to(m: &ModelSpec, dir: &Path, progress: &mut dyn FnMut(u64, u64, &st
             progress(previous + m.checkpoint_bytes, total, f);
             continue;
         }
-        let response = fetch(f);
+        let body = fetch(f);
         if cancel.load(std::sync::atomic::Ordering::Relaxed) { anyhow::bail!("stopped"); }
-        let resp = response?;
+        // Read at most one extra decoded byte to distinguish exact length from oversize.
+        let mut reader = body?.into_reader().take(m.checkpoint_bytes.saturating_add(1));
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        let mut reader = resp.into_reader();
         let mut buf = vec![0u8; 1 << 16];
         let mut done = 0u64;
         loop {
@@ -485,6 +503,7 @@ fn download_to(m: &ModelSpec, dir: &Path, progress: &mut dyn FnMut(u64, u64, &st
         if !ok {
             return Err(anyhow!("{f} did not match its published checksum; it was not used"));
         }
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) { anyhow::bail!("stopped"); }
         tmp.persist(&dest).with_context(|| format!("Installing model {f}"))?;
     }
     Ok(())
@@ -1189,7 +1208,7 @@ mod tests {
         let mut updates = vec![];
         download_to(&m, dir.path(), &mut |done, total, _| updates.push((done, total)), &Default::default(), |name| {
             assert_ne!(name, m.files[0]);
-            Ok(ureq::Response::new(200, "OK", "abc")?)
+            Ok(ureq::Body::builder().data("abc"))
         })?;
         assert_eq!(updates, [(3, 9), (6, 9), (9, 9)]);
         Ok(())
@@ -1207,16 +1226,114 @@ mod tests {
         let cancel = Default::default();
         for (bytes, error) in [("a", "Incomplete model"), ("xyz", "checksum"), ("abcd", "exceeds")] {
             let err = download_to(&m, dir.path(), &mut |_, _, _| {}, &cancel,
-                |_| Ok(ureq::Response::new(200, "OK", bytes)?)).unwrap_err();
+                |_| Ok(ureq::Body::builder().data(bytes))).unwrap_err();
             assert!(err.to_string().contains(error), "{err}");
             assert_eq!(std::fs::read(&dest)?, b"a");
             assert_eq!(dir.path().read_dir()?.count(), 1);
         }
         download_to(&m, dir.path(), &mut |_, _, _| {}, &cancel,
-            |_| Ok(ureq::Response::new(200, "OK", "abc")?))?;
+            |_| Ok(ureq::Body::builder().data("abc")))?;
         assert!(checkpoint_ready(&dest, m.checkpoint_bytes)?);
         assert_eq!(std::fs::read(&dest)?, b"abc");
         download_to(&m, dir.path(), &mut |_, _, _| {}, &cancel, |_| panic!("already complete"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn model_download_preserves_tls_and_per_read_deadlines() {
+        use std::time::Duration;
+        use ureq::tls::{RootCerts, TlsProvider};
+
+        let agent = model_agent();
+        let config = agent.config();
+        assert_eq!(config.timeouts().connect, Some(Duration::from_secs(20)));
+        assert_eq!(config.timeout_per_read(), Some(Duration::from_secs(30)));
+        assert!(config.timeouts().recv_body.is_none());
+        assert!(config.timeouts().per_call.is_none());
+        assert!(config.timeouts().global.is_none());
+        assert!(config.http_status_as_error() && config.https_only());
+        assert!(config.proxy().is_none());
+        assert_eq!(config.max_redirects(), 5);
+        let tls = config.tls_config();
+        assert!(matches!(tls.provider(), TlsProvider::Rustls));
+        assert!(matches!(tls.root_certs(), RootCerts::WebPki));
+        assert!(!tls.disable_verification());
+    }
+
+    #[test]
+    fn model_download_cleans_up_after_a_partial_read_or_cancellation() -> Result<()> {
+        use std::io::{Error, ErrorKind};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct Timeout;
+        impl Read for Timeout {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(Error::new(ErrorKind::TimedOut, "test timeout"))
+            }
+        }
+
+        let dir = tempfile::tempdir()?;
+        let m = ModelSpec {
+            files: &["partial.th"],
+            checkpoint_bytes: 128 * 1024,
+            ..CATALOG[1]
+        };
+        let dest = dir.path().join(m.files[0]);
+        std::fs::write(&dest, b"previous")?;
+        for stop in [false, true] {
+            let cancel = AtomicBool::new(false);
+            let mut received = 0;
+            let mut progress = |done, _, _: &str| {
+                received = done;
+                cancel.store(stop, Ordering::Relaxed);
+            };
+            let error = download_to(&m, dir.path(), &mut progress, &cancel, |_| {
+                let input = std::io::repeat(0).take(64 * 1024).chain(Timeout);
+                Ok(ureq::Body::builder().reader(input))
+            })
+            .unwrap_err();
+            if stop {
+                assert_eq!(error.to_string(), "stopped");
+            } else {
+                assert_eq!(
+                    error.downcast_ref::<Error>().unwrap().kind(),
+                    ErrorKind::TimedOut
+                );
+            }
+            assert!(received > 0 && received < m.checkpoint_bytes);
+            assert_eq!(std::fs::read(&dest)?, b"previous");
+            assert_eq!(dir.path().read_dir()?.count(), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn model_download_prefers_the_pinned_checksum_over_a_matching_prefix() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut m = ModelSpec {
+            files: &["test-ba7816bf.th"],
+            checkpoint_bytes: 3,
+            sha256: &[Some(
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f2001500",
+            )],
+            ..CATALOG[1]
+        };
+        let run = |spec: &ModelSpec| {
+            download_to(
+                spec,
+                dir.path(),
+                &mut |_, _, _| {},
+                &Default::default(),
+                |_| Ok(ureq::Body::builder().data("abc")),
+            )
+        };
+        assert!(run(&m).unwrap_err().to_string().contains("checksum"));
+        assert_eq!(dir.path().read_dir()?.count(), 0);
+        m.sha256 = &[Some(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        )];
+        run(&m)?;
+        assert_eq!(std::fs::read(dir.path().join(m.files[0]))?, b"abc");
         Ok(())
     }
 
