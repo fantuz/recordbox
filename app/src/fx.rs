@@ -4715,7 +4715,7 @@ impl Rack {
                 }
                 self.sampler_cfx_period = self.period;
                 self.sampler_cfx.set_gate_parity(self.units[0].params.live_sound.rekordbox_parity);
-                self.sampler_cfx.process(k, if engaged { c } else { 0.5 }, p, buf, rate);
+                self.sampler_cfx.process_sampler(k, if engaged { c } else { 0.5 }, p, buf, rate);
             }
         }
     }
