@@ -141,7 +141,10 @@ fn dispatch_rows(inner: usize, cols: usize, group_limit: usize) -> Result<usize>
 /// GPUs do: on integrated GPUs the host im2col and copies may cost more than the GPU saves,
 /// and that is not measured yet. `RECORDBOX_VULKAN_CONV=0` keeps them on the CPU and `=1`
 /// turns them on for any adapter. Transformer projections use the GPU either way.
-pub fn convolution_policy(device_type: wgpu::DeviceType, setting: Option<&str>) -> (bool, &'static str) {
+pub fn convolution_policy(
+    device_type: wgpu::DeviceType,
+    setting: Option<&str>,
+) -> (bool, &'static str) {
     match setting.map(str::trim) {
         Some("0") => (false, "convolutions on the CPU (RECORDBOX_VULKAN_CONV=0)"),
         Some("1") => (true, "convolutions on the GPU (RECORDBOX_VULKAN_CONV=1)"),
@@ -186,7 +189,10 @@ impl Engine {
                         // The software-ICD test engine exercises the GPU convolution path.
                         (true, "convolutions on the GPU (test)")
                     } else {
-                        convolution_policy(info.device_type, std::env::var("RECORDBOX_VULKAN_CONV").ok().as_deref())
+                        convolution_policy(
+                            info.device_type,
+                            std::env::var("RECORDBOX_VULKAN_CONV").ok().as_deref(),
+                        )
                     };
                     return Ok(engine);
                 }
@@ -204,15 +210,14 @@ impl Engine {
     }
 
     fn open(adapter: wgpu::Adapter, label: String) -> Result<Self> {
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("STEMS Vulkan"),
                 required_features: wgpu::Features::empty(),
                 required_limits: wgpu::Limits::downlevel_defaults(),
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
                 ..Default::default()
-            },
-        ))?;
+            }))?;
         device.on_uncaptured_error(std::sync::Arc::new(|error| {
             hold_vulkan(format!("Vulkan compute error: {error}"));
         }));
@@ -277,7 +282,12 @@ impl Engine {
             .min(limits.max_storage_buffer_binding_size as usize)
             .min(limits.max_buffer_size as usize);
         matrix_bytes(cols, inner, limit).is_ok()
-            && dispatch_rows(inner, cols, limits.max_compute_workgroups_per_dimension as usize).is_ok()
+            && dispatch_rows(
+                inner,
+                cols,
+                limits.max_compute_workgroups_per_dimension as usize,
+            )
+            .is_ok()
     }
 
     /// Whether convolutions use this engine, and a line for the backend label.
@@ -304,7 +314,9 @@ impl Engine {
                 Ok(value) => return Ok(value),
                 Err(mpsc::TryRecvError::Empty) if Instant::now() < deadline => {}
                 Err(mpsc::TryRecvError::Empty) => {
-                    return Err(terminal("Vulkan submission did not finish: timed out".into()))
+                    return Err(terminal(
+                        "Vulkan submission did not finish: timed out".into(),
+                    ))
                 }
                 Err(err) => {
                     return Err(terminal(format!("Vulkan submission did not finish: {err}")))
@@ -486,10 +498,12 @@ mod tests {
             assert!(convolution_policy(kind, Some("1")).0, "{kind:?} forced on");
         }
         assert!(!convolution_policy(DiscreteGpu, Some("0")).0);
-        assert!(!convolution_policy(IntegratedGpu, Some("yes")).0, "only 1 forces it on");
+        assert!(
+            !convolution_policy(IntegratedGpu, Some("yes")).0,
+            "only 1 forces it on"
+        );
         assert!(convolution_policy(DiscreteGpu, Some(" 1 ")).0);
     }
-
 
     #[test]
     fn projection_limits_bound_every_submission_and_buffer() {

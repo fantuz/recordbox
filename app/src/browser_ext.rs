@@ -19,17 +19,30 @@ pub(crate) struct PlaylistTreeFilter {
 
 impl PlaylistTreeFilter {
     pub(crate) fn new(app: &App) -> Self {
-        let query = if app.ext.tree_search_open { crate::smart::fold(app.ext.tree_search.trim()) } else { String::new() };
-        let mut filter = Self { show_cue: app.prefs.tree_item("CUE Analysis Playlist"), matched: None };
+        let query = if app.ext.tree_search_open {
+            crate::smart::fold(app.ext.tree_search.trim())
+        } else {
+            String::new()
+        };
+        let mut filter = Self {
+            show_cue: app.prefs.tree_item("CUE Analysis Playlist"),
+            matched: None,
+        };
         if !query.is_empty() {
             let parents: HashMap<_, _> = app.nodes.iter().map(|n| (n.id, n.parent)).collect();
             let mut matched = HashSet::new();
-            for n in app.nodes.iter().filter(|n| filter.includes(n) && crate::smart::fold(&n.name).contains(&query)) {
+            for n in app
+                .nodes
+                .iter()
+                .filter(|n| filter.includes(n) && crate::smart::fold(&n.name).contains(&query))
+            {
                 let mut id = n.id;
                 // A matching playlist reveals the path to it. Stop at an already visited
                 // ancestor, including cycles from malformed imported playlists.
                 while id != 0 && matched.insert(id) {
-                    let Some(parent) = parents.get(&id) else { break };
+                    let Some(parent) = parents.get(&id) else {
+                        break;
+                    };
                     id = *parent;
                 }
             }
@@ -38,15 +51,24 @@ impl PlaylistTreeFilter {
         filter
     }
 
-    pub(crate) fn searching(&self) -> bool { self.matched.is_some() }
+    pub(crate) fn searching(&self) -> bool {
+        self.matched.is_some()
+    }
 
     pub(crate) fn includes(&self, node: &PlaylistNode) -> bool {
         (self.show_cue || node.kind != NodeKind::Playlist || node.name != CUE_PLAYLIST_NAME)
-            && self.matched.as_ref().is_none_or(|ids| ids.contains(&node.id))
+            && self
+                .matched
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&node.id))
     }
 
     pub(crate) fn first_child(&self, nodes: &[PlaylistNode], parent: i64) -> Option<i64> {
-        nodes.iter().filter(|n| n.parent == parent && self.includes(n)).min_by_key(|n| n.seq).map(|n| n.id)
+        nodes
+            .iter()
+            .filter(|n| n.parent == parent && self.includes(n))
+            .min_by_key(|n| n.seq)
+            .map(|n| n.id)
     }
 }
 
@@ -86,7 +108,22 @@ pub struct BrowserPrefs {
 
 impl Default for BrowserPrefs {
     fn default() -> Self {
-        BrowserPrefs { tree_w: 248.0, related_panel: false, suggest_panel: false, sub_horizontal: false, column_view: false, related_src: 1, suggest_src: 1, related_target: 0, suggest_target: 0, related_info: 0, suggest_info: 0, suggest_kind: 0, sub_head: true, cue_tendency: Default::default() }
+        BrowserPrefs {
+            tree_w: 248.0,
+            related_panel: false,
+            suggest_panel: false,
+            sub_horizontal: false,
+            column_view: false,
+            related_src: 1,
+            suggest_src: 1,
+            related_target: 0,
+            suggest_target: 0,
+            related_info: 0,
+            suggest_info: 0,
+            suggest_kind: 0,
+            sub_head: true,
+            cue_tendency: Default::default(),
+        }
     }
 }
 
@@ -105,7 +142,15 @@ impl App {
     /// Source track of a sub-window: the selected track (LIST) or the track on a player.
     pub fn panel_source(&self, src: u8) -> Option<i64> {
         match src {
-            0 => self.anchor_id.filter(|id| self.selected.contains(id)).or_else(|| self.list.iter().copied().find(|id| self.selected.contains(id))),
+            0 => self
+                .anchor_id
+                .filter(|id| self.selected.contains(id))
+                .or_else(|| {
+                    self.list
+                        .iter()
+                        .copied()
+                        .find(|id| self.selected.contains(id))
+                }),
             3 => self.deck_track(1).or(self.deck.track),
             2 => self.deck_track(0).or(self.deck.track),
             _ => self.deck.track,
@@ -125,8 +170,6 @@ impl App {
             self.tracks.iter().map(|t| t.id).collect()
         }
     }
-
-
 }
 
 // ------------------------------------------------------------------------------ column view
@@ -138,7 +181,9 @@ pub fn column_path(nodes: &[PlaylistNode], shown: Option<i64>) -> Vec<i64> {
     let mut cur = shown.unwrap_or(0);
     let mut guard = 0;
     while cur != 0 && guard < 64 {
-        let Some(n) = nodes.iter().find(|n| n.id == cur) else { return vec![] };
+        let Some(n) = nodes.iter().find(|n| n.id == cur) else {
+            return vec![];
+        };
         path.push(n.id);
         cur = n.parent;
         guard += 1;
@@ -153,7 +198,10 @@ pub fn columns_for(nodes: &[PlaylistNode], shown: Option<i64>) -> Vec<(i64, Opti
     let path = column_path(nodes, shown);
     let mut cols = vec![(0, path.first().copied())];
     for (i, id) in path.iter().enumerate() {
-        if nodes.iter().any(|n| n.id == *id && n.kind == NodeKind::Folder) {
+        if nodes
+            .iter()
+            .any(|n| n.id == *id && n.kind == NodeKind::Folder)
+        {
             cols.push((*id, path.get(i + 1).copied()));
         }
     }
@@ -215,10 +263,14 @@ pub fn learn_tendency(tracks: &[(BeatGrid, f64, Vec<Cue>)]) -> CueTendency {
         let mut any = false;
         let mut seen_mem = HashSet::new();
         for c in cues {
-            if c.start >= *dur || (c.kind == CueKind::Hot && !(0..crate::cue_tools::SLOTS).contains(&c.slot)) {
+            if c.start >= *dur
+                || (c.kind == CueKind::Hot && !(0..crate::cue_tools::SLOTS).contains(&c.slot))
+            {
                 continue;
             }
-            let Some(b) = cue_bar(c.start, &lines) else { continue };
+            let Some(b) = cue_bar(c.start, &lines) else {
+                continue;
+            };
             any = true;
             match c.kind {
                 CueKind::Hot => hot.entry(c.slot).or_default().push(b),
@@ -233,7 +285,10 @@ pub fn learn_tendency(tracks: &[(BeatGrid, f64, Vec<Cue>)]) -> CueTendency {
             used += 1;
         }
     }
-    let mut out = CueTendency { tracks: used, ..Default::default() };
+    let mut out = CueTendency {
+        tracks: used,
+        ..Default::default()
+    };
     for (slot, bars) in hot {
         let mut freq: HashMap<i32, usize> = HashMap::new();
         for b in &bars {
@@ -248,7 +303,11 @@ pub fn learn_tendency(tracks: &[(BeatGrid, f64, Vec<Cue>)]) -> CueTendency {
         }
     }
     out.hot.sort();
-    out.memory = mem.into_iter().filter(|(_, n)| *n * 2 >= used.max(1)).map(|(b, _)| b).collect();
+    out.memory = mem
+        .into_iter()
+        .filter(|(_, n)| *n * 2 >= used.max(1))
+        .map(|(b, _)| b)
+        .collect();
     out.memory.sort();
     out
 }
@@ -258,15 +317,38 @@ pub fn tendency_cues(t: &CueTendency, track: i64, grid: &BeatGrid, duration: f64
     let lines = bar_lines(grid, duration);
     let mut out = vec![];
     for (slot, b) in &t.hot {
-        if let Some(line) = lines.get(*b as usize).filter(|_| (0..crate::cue_tools::SLOTS).contains(slot)) {
+        if let Some(line) = lines
+            .get(*b as usize)
+            .filter(|_| (0..crate::cue_tools::SLOTS).contains(slot))
+        {
             let time = line.time;
-            out.push(Cue { id: 0, track_id: track, kind: CueKind::Hot, slot: *slot, start: time, end: None, color: 0, comment: format!("{}.1Bars", b + 1), active_loop: false });
+            out.push(Cue {
+                id: 0,
+                track_id: track,
+                kind: CueKind::Hot,
+                slot: *slot,
+                start: time,
+                end: None,
+                color: 0,
+                comment: format!("{}.1Bars", b + 1),
+                active_loop: false,
+            });
         }
     }
     for b in &t.memory {
         if let Some(line) = lines.get(*b as usize) {
             let time = line.time;
-            out.push(Cue { id: 0, track_id: track, kind: CueKind::Memory, slot: -1, start: time, end: None, color: 0, comment: String::new(), active_loop: false });
+            out.push(Cue {
+                id: 0,
+                track_id: track,
+                kind: CueKind::Memory,
+                slot: -1,
+                start: time,
+                end: None,
+                color: 0,
+                comment: String::new(),
+                active_loop: false,
+            });
         }
     }
     out
@@ -275,22 +357,41 @@ pub fn tendency_cues(t: &CueTendency, track: i64, grid: &BeatGrid, duration: f64
 impl App {
     /// The CUE Analysis Playlist (the first playlist of that name), if there is one.
     pub fn cue_playlist(&self) -> Option<i64> {
-        self.nodes.iter().find(|n| n.kind == NodeKind::Playlist && n.name == CUE_PLAYLIST_NAME).map(|n| n.id)
+        self.nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Playlist && n.name == CUE_PLAYLIST_NAME)
+            .map(|n| n.id)
     }
 
     /// [Start] of the CUE Analysis Playlist: analyse the playlist's tracks that still need it,
     /// then learn the personal CUE tendency from their cues. With no tracks registered the
     /// tendency is reset.
     pub fn cue_analysis_start(&mut self) {
-        let Some(pl) = self.cue_playlist() else { return };
-        let ids: Vec<i64> = self.db.playlist_tracks(pl).unwrap_or_default().into_iter().filter(|t| self.index.contains_key(t)).collect();
+        let Some(pl) = self.cue_playlist() else {
+            return;
+        };
+        let ids: Vec<i64> = self
+            .db
+            .playlist_tracks(pl)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| self.index.contains_key(t))
+            .collect();
         if ids.is_empty() {
             self.prefs.bx.cue_tendency = Default::default();
             self.save_prefs();
             self.toast("Your personal CUE Tendency Information has been reset.");
             return;
         }
-        let pending: Vec<i64> = ids.iter().copied().filter(|id| self.track(*id).map(|t| t.analyzed != 1 && !t.missing).unwrap_or(false)).collect();
+        let pending: Vec<i64> = ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.track(*id)
+                    .map(|t| t.analyzed != 1 && !t.missing)
+                    .unwrap_or(false)
+            })
+            .collect();
         if !pending.is_empty() {
             self.analyze(&pending, false);
             self.ext.cue_wait = true;
@@ -313,7 +414,10 @@ impl App {
         if t.is_empty() {
             self.toast("Add tracks to the playlist or wait until the track analysis is complete.");
         } else {
-            self.toast(format!("CUE Analysis: personal CUE Tendency Information updated from {} track(s).", t.tracks));
+            self.toast(format!(
+                "CUE Analysis: personal CUE Tendency Information updated from {} track(s).",
+                t.tracks
+            ));
         }
         self.prefs.bx.cue_tendency = t;
         self.save_prefs();
@@ -328,14 +432,26 @@ impl App {
             self.ext.cue_wait = false;
             return;
         };
-        let ids: Vec<i64> = self.db.playlist_tracks(pl).unwrap_or_default().into_iter().filter(|t| self.index.contains_key(t)).collect();
-        if ids.iter().any(|id| self.track(*id).is_some_and(|t| t.analyzed == 3)) {
+        let ids: Vec<i64> = self
+            .db
+            .playlist_tracks(pl)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| self.index.contains_key(t))
+            .collect();
+        if ids
+            .iter()
+            .any(|id| self.track(*id).is_some_and(|t| t.analyzed == 3))
+        {
             return;
         }
         self.ext.cue_wait = false;
         // A canceled job or rejected save restores its previous status. Leave the learned
         // tendency in place and let the next Start retry tracks still waiting for analysis.
-        if ids.iter().any(|id| self.track(*id).is_some_and(|t| t.analyzed == 0 && !t.missing)) {
+        if ids.iter().any(|id| {
+            self.track(*id)
+                .is_some_and(|t| t.analyzed == 0 && !t.missing)
+        }) {
             self.toast("Some tracks still need analysis. Start CUE Analysis again to retry.");
             return;
         }
@@ -349,18 +465,37 @@ mod tests {
     use crate::model::GridAnchor;
 
     fn node(id: i64, parent: i64, kind: NodeKind) -> PlaylistNode {
-        PlaylistNode { id, parent, name: format!("n{id}"), kind, seq: id, smart: None }
+        PlaylistNode {
+            id,
+            parent,
+            name: format!("n{id}"),
+            kind,
+            seq: id,
+            smart: None,
+        }
     }
 
     #[test]
     fn column_view_model() {
         // 1 folder { 2 folder { 3 playlist }, 4 playlist }, 5 playlist
-        let nodes = vec![node(1, 0, NodeKind::Folder), node(2, 1, NodeKind::Folder), node(3, 2, NodeKind::Playlist), node(4, 1, NodeKind::Playlist), node(5, 0, NodeKind::Playlist)];
+        let nodes = vec![
+            node(1, 0, NodeKind::Folder),
+            node(2, 1, NodeKind::Folder),
+            node(3, 2, NodeKind::Playlist),
+            node(4, 1, NodeKind::Playlist),
+            node(5, 0, NodeKind::Playlist),
+        ];
         assert_eq!(columns_for(&nodes, None), vec![(0, None)]);
         assert_eq!(columns_for(&nodes, Some(5)), vec![(0, Some(5))]);
         assert_eq!(columns_for(&nodes, Some(1)), vec![(0, Some(1)), (1, None)]);
-        assert_eq!(columns_for(&nodes, Some(4)), vec![(0, Some(1)), (1, Some(4))]);
-        assert_eq!(columns_for(&nodes, Some(3)), vec![(0, Some(1)), (1, Some(2)), (2, Some(3))]);
+        assert_eq!(
+            columns_for(&nodes, Some(4)),
+            vec![(0, Some(1)), (1, Some(4))]
+        );
+        assert_eq!(
+            columns_for(&nodes, Some(3)),
+            vec![(0, Some(1)), (1, Some(2)), (2, Some(3))]
+        );
         assert_eq!(column_path(&nodes, Some(3)), vec![1, 2, 3]);
         // A node that no longer exists gives the top level only.
         assert_eq!(columns_for(&nodes, Some(99)), vec![(0, None)]);
@@ -369,21 +504,42 @@ mod tests {
     #[test]
     fn playlist_cues_follow_the_measured_downbeats_and_keep_fractional_times() {
         // Three pickup beats, eight bars at 120 BPM, eight more at 100 BPM.
-        let grid = BeatGrid::from_listed((0usize..=67).map(|i| GridAnchor {
-            time: 0.131875 + 0.5 * i as f64 + 0.1 * i.saturating_sub(35) as f64,
-            bpm: if i < 35 { 120.0 } else { 100.0 },
-            beat: ((i + 1) % 4 + 1) as u8,
-        }).collect());
+        let grid = BeatGrid::from_listed(
+            (0usize..=67)
+                .map(|i| GridAnchor {
+                    time: 0.131875 + 0.5 * i as f64 + 0.1 * i.saturating_sub(35) as f64,
+                    bpm: if i < 35 { 120.0 } else { 100.0 },
+                    beat: ((i + 1) % 4 + 1) as u8,
+                })
+                .collect(),
+        );
         let last = grid.anchors[67].time;
         let cue = |slot, start| Cue {
-            id: 0, track_id: 7, kind: CueKind::Hot, slot, start,
-            end: None, color: 0, comment: String::new(), active_loop: false,
+            id: 0,
+            track_id: 7,
+            kind: CueKind::Hot,
+            slot,
+            start,
+            end: None,
+            color: 0,
+            comment: String::new(),
+            active_loop: false,
         };
-        let learned = learn_tendency(&[(grid.clone(), 50.0, vec![
-            cue(0, grid.anchors[3].time), cue(15, last + 0.29), cue(14, last + 0.31),
-            cue(16, last), cue(12, f64::NAN),
-            Cue { kind: CueKind::Memory, ..cue(-1, grid.anchors[35].time) },
-        ])]);
+        let learned = learn_tendency(&[(
+            grid.clone(),
+            50.0,
+            vec![
+                cue(0, grid.anchors[3].time),
+                cue(15, last + 0.29),
+                cue(14, last + 0.31),
+                cue(16, last),
+                cue(12, f64::NAN),
+                Cue {
+                    kind: CueKind::Memory,
+                    ..cue(-1, grid.anchors[35].time)
+                },
+            ],
+        )]);
         assert_eq!(learned.hot, [(0, 0), (15, 16)]);
         assert_eq!(learned.memory, [8]);
         let placed = tendency_cues(&learned, 9, &grid, last + 0.04);
@@ -394,17 +550,33 @@ mod tests {
         assert_eq!(placed[2].start, grid.anchors[35].time);
         assert_eq!(tendency_cues(&learned, 9, &grid, last).len(), 2);
 
-        let past_end = CueTendency { tracks: 1, hot: vec![(0, 17), (16, 0)], memory: vec![-1, 18] };
+        let past_end = CueTendency {
+            tracks: 1,
+            hot: vec![(0, 17), (16, 0)],
+            memory: vec![-1, 18],
+        };
         assert!(tendency_cues(&past_end, 9, &grid, 120.0).is_empty());
     }
 
     #[test]
     fn playlist_cues_respect_a_bar_phase_edit_between_tempo_segments() {
         let grid = BeatGrid::from_anchors(vec![
-            GridAnchor { time: 0.125, bpm: 120.0, beat: 1 },
-            GridAnchor { time: 3.125, bpm: 100.0, beat: 1 },
+            GridAnchor {
+                time: 0.125,
+                bpm: 120.0,
+                beat: 1,
+            },
+            GridAnchor {
+                time: 3.125,
+                bpm: 100.0,
+                beat: 1,
+            },
         ]);
-        let pattern = CueTendency { tracks: 1, hot: vec![(1, 2)], memory: vec![3] };
+        let pattern = CueTendency {
+            tracks: 1,
+            hot: vec![(1, 2)],
+            memory: vec![3],
+        };
         let cues = tendency_cues(&pattern, 22, &grid, 8.0);
         assert_eq!(cues.len(), 2);
         assert_eq!(cues[0].start, 3.125);
@@ -413,13 +585,54 @@ mod tests {
 
     #[test]
     fn cue_tendency() {
-        let grid = |first: f64, bpm: f64| BeatGrid::from_anchors(vec![GridAnchor { time: first, bpm, beat: 1 }]);
-        let cue = |kind: CueKind, slot: i32, start: f64| Cue { id: 0, track_id: 0, kind, slot, start, end: None, color: 0, comment: String::new(), active_loop: false };
+        let grid = |first: f64, bpm: f64| {
+            BeatGrid::from_anchors(vec![GridAnchor {
+                time: first,
+                bpm,
+                beat: 1,
+            }])
+        };
+        let cue = |kind: CueKind, slot: i32, start: f64| Cue {
+            id: 0,
+            track_id: 0,
+            kind,
+            slot,
+            start,
+            end: None,
+            color: 0,
+            comment: String::new(),
+            active_loop: false,
+        };
         // 120 BPM: a bar is 2 s. Hot A on the first downbeat, B at bar 16; memory cue at bar 32.
-        let t1 = (grid(0.5, 120.0), 300.0, vec![cue(CueKind::Hot, 0, 0.5), cue(CueKind::Hot, 1, 32.5), cue(CueKind::Memory, -1, 64.5)]);
-        let t2 = (grid(1.0, 120.0), 300.0, vec![cue(CueKind::Hot, 0, 1.0), cue(CueKind::Hot, 1, 33.0), cue(CueKind::Memory, -1, 65.0), cue(CueKind::Memory, -1, 9.0)]);
+        let t1 = (
+            grid(0.5, 120.0),
+            300.0,
+            vec![
+                cue(CueKind::Hot, 0, 0.5),
+                cue(CueKind::Hot, 1, 32.5),
+                cue(CueKind::Memory, -1, 64.5),
+            ],
+        );
+        let t2 = (
+            grid(1.0, 120.0),
+            300.0,
+            vec![
+                cue(CueKind::Hot, 0, 1.0),
+                cue(CueKind::Hot, 1, 33.0),
+                cue(CueKind::Memory, -1, 65.0),
+                cue(CueKind::Memory, -1, 9.0),
+            ],
+        );
         // Off the bar line: ignored. A different bar for B: outvoted.
-        let t3 = (grid(0.0, 120.0), 300.0, vec![cue(CueKind::Hot, 0, 0.0), cue(CueKind::Hot, 1, 16.0), cue(CueKind::Hot, 2, 7.1)]);
+        let t3 = (
+            grid(0.0, 120.0),
+            300.0,
+            vec![
+                cue(CueKind::Hot, 0, 0.0),
+                cue(CueKind::Hot, 1, 16.0),
+                cue(CueKind::Hot, 2, 7.1),
+            ],
+        );
         assert_eq!(cue_bar(32.5, &bar_lines(&t1.0, t1.1)), Some(16));
         assert_eq!(cue_bar(7.1, &bar_lines(&t3.0, t3.1)), None);
         let t = learn_tendency(&[t1, t2, t3]);
@@ -429,9 +642,15 @@ mod tests {
         // Applied to a 128 BPM track starting at 0.25 s: bar = 1.875 s.
         let cues = tendency_cues(&t, 7, &grid(0.25, 128.0), 200.0);
         assert_eq!(cues.len(), 3);
-        assert!((cues[0].start - 0.25).abs() < 1e-9 && cues[0].slot == 0 && cues[0].comment == "1.1Bars");
+        assert!(
+            (cues[0].start - 0.25).abs() < 1e-9
+                && cues[0].slot == 0
+                && cues[0].comment == "1.1Bars"
+        );
         assert!((cues[1].start - (0.25 + 16.0 * 1.875)).abs() < 1e-9 && cues[1].slot == 1);
-        assert!((cues[2].start - (0.25 + 32.0 * 1.875)).abs() < 1e-9 && cues[2].kind == CueKind::Memory);
+        assert!(
+            (cues[2].start - (0.25 + 32.0 * 1.875)).abs() < 1e-9 && cues[2].kind == CueKind::Memory
+        );
         // A short track only gets the cues that fit; an empty tendency gives none.
         assert_eq!(tendency_cues(&t, 7, &grid(0.25, 128.0), 40.0).len(), 2);
         assert!(tendency_cues(&CueTendency::default(), 7, &grid(0.0, 120.0), 200.0).is_empty());

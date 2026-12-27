@@ -5,20 +5,20 @@
 //! another attempt. SQLite reads the validated copy before Recordbox merges the result into
 //! its own collection.
 
+pub(crate) mod audit;
 #[cfg(test)]
 mod connection_bench;
+pub(crate) mod discovery;
 #[cfg(test)]
 mod grid_oracle;
-pub(crate) mod audit;
-pub(crate) mod discovery;
 pub(crate) mod media;
 pub(crate) mod merge;
 pub(crate) mod writeback;
 
+use crate::db::desktop_timings::{self, Operation, SnapshotTimings};
 use anyhow::{anyhow, Context, Result};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
-use crate::db::desktop_timings::{self, Operation, SnapshotTimings};
 
 /// SQLCipher passphrase of rekordbox 6/7's master.db. It is the same for every installation and
 /// has been public for years (pyrekordbox and other library tools use it).
@@ -39,7 +39,10 @@ pub fn default_library_dir() -> Option<PathBuf> {
 #[cfg(test)]
 pub fn library_dir() -> Option<PathBuf> {
     let found = discovery::discover();
-    found.candidates.get(found.selected?).map(|source| source.dir.clone())
+    found
+        .candidates
+        .get(found.selected?)
+        .map(|source| source.dir.clone())
 }
 
 fn stamp(path: &Path) -> std::io::Result<Option<(u64, SystemTime)>> {
@@ -54,17 +57,28 @@ fn stamp(path: &Path) -> std::io::Result<Option<(u64, SystemTime)>> {
 fn snapshot(src_dir: &Path, dest_dir: &Path) -> Result<tempfile::TempDir> {
     let src = src_dir.canonicalize()?;
     let parent = std::path::absolute(dest_dir)?;
-    let existing = parent.ancestors().find(|p| p.exists()).context("finding the snapshot directory")?;
-    anyhow::ensure!(!existing.canonicalize()?.starts_with(&src), "the snapshot directory must be outside the source library");
+    let existing = parent
+        .ancestors()
+        .find(|p| p.exists())
+        .context("finding the snapshot directory")?;
+    anyhow::ensure!(
+        !existing.canonicalize()?.starts_with(&src),
+        "the snapshot directory must be outside the source library"
+    );
     std::fs::create_dir_all(&parent)?;
-    let versions = || -> Result<_> {
-        anyhow::ensure!(!stamp(&src.join("master.db-journal"))?.is_some_and(|(len, _)| len > 0),
+    let versions =
+        || -> Result<_> {
+            anyhow::ensure!(!stamp(&src.join("master.db-journal"))?.is_some_and(|(len, _)| len > 0),
             "the source has a nonempty rollback journal; close rekordbox cleanly before syncing");
-        Ok((stamp(&src.join("master.db"))?.context("source master.db is missing")?,
-            stamp(&src.join("master.db-wal"))?))
-    };
+            Ok((
+                stamp(&src.join("master.db"))?.context("source master.db is missing")?,
+                stamp(&src.join("master.db-wal"))?,
+            ))
+        };
     for attempt in 0..5 {
-        let copy = tempfile::Builder::new().prefix("sync-").tempdir_in(&parent)?;
+        let copy = tempfile::Builder::new()
+            .prefix("sync-")
+            .tempdir_in(&parent)?;
         discovery::available(src_dir)?;
         let before = versions()?;
         let result = (|| -> std::io::Result<()> {
@@ -80,7 +94,9 @@ fn snapshot(src_dir: &Path, dest_dir: &Path) -> Result<tempfile::TempDir> {
         }
         std::thread::sleep(std::time::Duration::from_millis(200 * (attempt + 1)));
     }
-    Err(anyhow!("rekordbox kept changing its library while it was being copied; try again in a moment"))
+    Err(anyhow!(
+        "rekordbox kept changing its library while it was being copied; try again in a moment"
+    ))
 }
 
 /// Read only the private copy. Plain SQLite has a fixed signature where
@@ -88,7 +104,9 @@ fn snapshot(src_dir: &Path, dest_dir: &Path) -> Result<tempfile::TempDir> {
 fn snapshot_cipher_salt(copy: &Path) -> Result<Option<[u8; 16]>> {
     use std::io::Read;
     let mut header = [0; 16];
-    std::fs::File::open(copy)?.read_exact(&mut header).context("Reading the desktop database snapshot header")?;
+    std::fs::File::open(copy)?
+        .read_exact(&mut header)
+        .context("Reading the desktop database snapshot header")?;
     Ok((&header != b"SQLite format 3\0").then_some(header))
 }
 
@@ -106,13 +124,18 @@ fn open_checked_snapshot(
     mut timings: Option<&mut SnapshotTimings>,
 ) -> Result<rusqlite::Connection> {
     let first_read = Instant::now();
-    let c = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
-        .with_context(|| format!("opening {}", db.display()))?;
+    let c = rusqlite::Connection::open_with_flags(
+        db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("opening {}", db.display()))?;
     if encrypted {
         c.pragma_update(None, "key", MASTER_DB_KEY)?;
     }
     // Fails with "file is not a database" when the key or format does not match.
-    let n: i64 = c.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0)).context("the rekordbox library could not be read (unsupported version?)")?;
+    let n: i64 = c
+        .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+        .context("the rekordbox library could not be read (unsupported version?)")?;
     if n == 0 {
         return Err(anyhow!("the rekordbox library is empty or unreadable"));
     }
@@ -126,7 +149,8 @@ fn open_checked_snapshot(
             t.effective_cache = c.query_row("PRAGMA cache_size", [], |r| r.get(0)).ok();
         }
         let start = Instant::now();
-        let check = c.query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        let check = c
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
             .context("running the full integrity check on the private library copy")?;
         if let Some(t) = timings.as_deref_mut() {
             t.integrity = start.elapsed();
@@ -163,13 +187,66 @@ fn with_integrity_cache<T>(
 
 /// The tables and columns the importer reads by name. History tables are optional.
 const REQUIRED_SCHEMA: &[(&str, &[&str])] = &[
-    ("djmdContent", &["ID", "FolderPath", "AnalysisDataPath", "FileType", "Rating", "ColorID", "DJPlayCount", "BPM", "rb_local_deleted"]),
-    ("djmdCue", &["ContentID", "InMsec", "OutMsec", "Kind", "Color", "ActiveLoop", "Comment", "updated_at", "rb_local_deleted"]),
+    (
+        "djmdContent",
+        &[
+            "ID",
+            "FolderPath",
+            "AnalysisDataPath",
+            "FileType",
+            "Rating",
+            "ColorID",
+            "DJPlayCount",
+            "BPM",
+            "rb_local_deleted",
+        ],
+    ),
+    (
+        "djmdCue",
+        &[
+            "ContentID",
+            "InMsec",
+            "OutMsec",
+            "Kind",
+            "Color",
+            "ActiveLoop",
+            "Comment",
+            "updated_at",
+            "rb_local_deleted",
+        ],
+    ),
     ("djmdKey", &["ID", "ScaleName", "rb_local_deleted"]),
-    ("djmdMyTag", &["ID", "Name", "ParentID", "Seq", "Attribute", "rb_local_deleted"]),
-    ("djmdSongMyTag", &["ContentID", "MyTagID", "rb_local_deleted"]),
-    ("djmdPlaylist", &["ID", "Seq", "Name", "Attribute", "ParentID", "SmartList", "rb_local_deleted"]),
-    ("djmdSongPlaylist", &["PlaylistID", "ContentID", "TrackNo", "rb_local_deleted"]),
+    (
+        "djmdMyTag",
+        &[
+            "ID",
+            "Name",
+            "ParentID",
+            "Seq",
+            "Attribute",
+            "rb_local_deleted",
+        ],
+    ),
+    (
+        "djmdSongMyTag",
+        &["ContentID", "MyTagID", "rb_local_deleted"],
+    ),
+    (
+        "djmdPlaylist",
+        &[
+            "ID",
+            "Seq",
+            "Name",
+            "Attribute",
+            "ParentID",
+            "SmartList",
+            "rb_local_deleted",
+        ],
+    ),
+    (
+        "djmdSongPlaylist",
+        &["PlaylistID", "ContentID", "TrackNo", "rb_local_deleted"],
+    ),
 ];
 
 /// Check, before anything is imported, that the library has the layout the importer was
@@ -180,7 +257,10 @@ pub fn check_schema(c: &rusqlite::Connection) -> Result<()> {
     for (table, cols) in REQUIRED_SCHEMA {
         let have: Vec<String> = c
             .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
-            .and_then(|mut st| st.query_map([], |r| r.get::<_, String>(0)).map(|it| it.flatten().collect()))
+            .and_then(|mut st| {
+                st.query_map([], |r| r.get::<_, String>(0))
+                    .map(|it| it.flatten().collect())
+            })
             .unwrap_or_default();
         if have.is_empty() {
             missing.push(table.to_string());
@@ -208,9 +288,8 @@ mod snapshot_tests {
         let db = rusqlite::Connection::open_in_memory()?;
         db.execute_batch("CREATE TABLE sample (value TEXT); INSERT INTO sample VALUES ('ok');")?;
         db.pragma_update(None, "cache_size", -8_000_i64)?;
-        let size = || -> Result<i64> {
-            Ok(db.query_row("PRAGMA cache_size", [], |row| row.get(0))?)
-        };
+        let size =
+            || -> Result<i64> { Ok(db.query_row("PRAGMA cache_size", [], |row| row.get(0))?) };
         assert_eq!(with_integrity_cache(&db, false, size)?, -8_000);
         assert_eq!(with_integrity_cache(&db, true, size)?, -32_768);
         assert_eq!(size()?, -8_000);
@@ -235,13 +314,21 @@ mod snapshot_tests {
             db.execute(&format!("CREATE TABLE {table} ({})", cols.join(", ")), [])?;
         }
         for table in ["djmdArtist", "djmdAlbum", "djmdGenre", "djmdLabel"] {
-            db.execute(&format!("CREATE TABLE {table} (ID, Name, rb_local_deleted)"), [])?;
+            db.execute(
+                &format!("CREATE TABLE {table} (ID, Name, rb_local_deleted)"),
+                [],
+            )?;
         }
-        db.execute_batch("ALTER TABLE djmdContent ADD COLUMN Title; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        db.execute_batch(
+            "ALTER TABLE djmdContent ADD COLUMN Title; PRAGMA wal_checkpoint(TRUNCATE);",
+        )?;
         let song = root.path().join("fixture.wav");
         std::fs::write(&song, b"fixture")?;
         db.execute("INSERT INTO djmdContent(ID,FolderPath,Title,rb_local_deleted) VALUES('1',?1,'In the WAL',0)", [song.to_string_lossy().as_ref()])?;
-        let bytes = || ["master.db", "master.db-wal", "master.db-shm"].map(|name| std::fs::read(source.join(name)).unwrap());
+        let bytes = || {
+            ["master.db", "master.db-wal", "master.db-shm"]
+                .map(|name| std::fs::read(source.join(name)).unwrap())
+        };
         let before = bytes();
         assert!(!before[1].is_empty());
         let snapshot_root = root.path().join("copies");
@@ -249,11 +336,20 @@ mod snapshot_tests {
         let second = snapshot(&source, &snapshot_root)?;
         assert_ne!(first.path(), second.path());
         let mut timing = SnapshotTimings::default();
-        let copy = open_checked_snapshot(&first.path().join("master.db"), true, true, Some(&mut timing))?;
-        let default_copy = open_checked_snapshot(&second.path().join("master.db"), true, false, None)?;
+        let copy = open_checked_snapshot(
+            &first.path().join("master.db"),
+            true,
+            true,
+            Some(&mut timing),
+        )?;
+        let default_copy =
+            open_checked_snapshot(&second.path().join("master.db"), true, false, None)?;
         assert_eq!(timing.effective_cache, Some(-32_768));
         let default_cache: i64 = default_copy.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
-        assert_eq!(copy.query_row("PRAGMA cache_size", [], |r| r.get::<_, i64>(0))?, default_cache);
+        assert_eq!(
+            copy.query_row("PRAGMA cache_size", [], |r| r.get::<_, i64>(0))?,
+            default_cache
+        );
 
         let lib = read_library(&copy, &source.join("share"))?;
         assert_eq!(lib.tracks.len(), 1);
@@ -261,7 +357,10 @@ mod snapshot_tests {
         let baseline = read_library(&default_copy, &source.join("share"))?;
         assert_eq!(baseline.tracks.len(), lib.tracks.len());
         assert_eq!(baseline.tracks[0].rb_id, lib.tracks[0].rb_id);
-        assert_eq!(baseline.tracks[0].xt.track.title, lib.tracks[0].xt.track.title);
+        assert_eq!(
+            baseline.tracks[0].xt.track.title,
+            lib.tracks[0].xt.track.title
+        );
         assert_eq!(before, bytes());
         drop((copy, default_copy));
         drop((first, second));
@@ -278,7 +377,11 @@ mod snapshot_tests {
         let song = music.join("Sets/Track.wav");
         std::fs::write(&song, b"local audio")?;
         for encrypted in [false, true] {
-            let db_dir = dir.join(if encrypted { "Dropbox/rekordbox" } else { "Google Drive/My Drive/rekordbox" });
+            let db_dir = dir.join(if encrypted {
+                "Dropbox/rekordbox"
+            } else {
+                "Google Drive/My Drive/rekordbox"
+            });
             std::fs::create_dir_all(&db_dir)?;
             let db = rusqlite::Connection::open(db_dir.join("master.db"))?;
             if encrypted {
@@ -289,26 +392,51 @@ mod snapshot_tests {
                 db.execute(&format!("CREATE TABLE {table} ({})", cols.join(", ")), [])?;
             }
             for table in ["djmdArtist", "djmdAlbum", "djmdGenre", "djmdLabel"] {
-                db.execute(&format!("CREATE TABLE {table} (ID, Name, rb_local_deleted)"), [])?;
+                db.execute(
+                    &format!("CREATE TABLE {table} (ID, Name, rb_local_deleted)"),
+                    [],
+                )?;
             }
-            db.execute_batch("ALTER TABLE djmdContent ADD COLUMN FileSize;
+            db.execute_batch(
+                "ALTER TABLE djmdContent ADD COLUMN FileSize;
                 ALTER TABLE djmdContent ADD COLUMN OrgFolderPath;
-                PRAGMA wal_checkpoint(TRUNCATE);")?;
-            db.execute("INSERT INTO djmdContent(ID, FolderPath, OrgFolderPath, FileSize, rb_local_deleted)
-                VALUES('1','/Music/Sets/Track.wav',?1,11,0)", [r"C:\Users\Other\Dropbox\Music\Sets\Track.wav"])?;
+                PRAGMA wal_checkpoint(TRUNCATE);",
+            )?;
+            db.execute(
+                "INSERT INTO djmdContent(ID, FolderPath, OrgFolderPath, FileSize, rb_local_deleted)
+                VALUES('1','/Music/Sets/Track.wav',?1,11,0)",
+                [r"C:\Users\Other\Dropbox\Music\Sets\Track.wav"],
+            )?;
             db.execute("INSERT INTO djmdContent(ID,FolderPath,rb_local_deleted) VALUES('2','/Music/Sets/Offline.wav',0)", [])?;
             let bytes = || -> std::io::Result<_> {
-                Ok((std::fs::read(db_dir.join("master.db"))?, std::fs::read(db_dir.join("master.db-wal"))?))
+                Ok((
+                    std::fs::read(db_dir.join("master.db"))?,
+                    std::fs::read(db_dir.join("master.db-wal"))?,
+                ))
             };
             let before = bytes()?;
             assert!(!before.1.is_empty());
             let source = discovery::manual(db_dir.join("master.db"))?;
             let mapping = media::MediaMapping::new(r"C:\Users\Other\Dropbox\Music", music.clone())?;
-            let report = audit::inspect(&source.dir, &source.share, Some(&mapping), &[], &Default::default())?;
+            let report = audit::inspect(
+                &source.dir,
+                &source.share,
+                Some(&mapping),
+                &[],
+                &Default::default(),
+            )?;
             assert_eq!(report.database.encrypted, encrypted);
-            let cloud: Vec<_> = report.locations.rows.iter().filter(|r| r.class.cloud()).collect();
+            let cloud: Vec<_> = report
+                .locations
+                .rows
+                .iter()
+                .filter(|r| r.class.cloud())
+                .collect();
             assert_eq!(cloud.len(), 1);
-            assert_eq!(cloud[0].found.as_deref().map(Path::new), Some(song.as_path()));
+            assert_eq!(
+                cloud[0].found.as_deref().map(Path::new),
+                Some(song.as_path())
+            );
             assert_eq!(bytes()?, before);
             let lib = load_selected(&source, &dir.join("snapshots"), Some(&mapping))?;
             assert_eq!((lib.tracks.len(), lib.not_local, lib.remapped), (1, 1, 1));
@@ -336,7 +464,10 @@ mod snapshot_tests {
             assert!(snapshot(&src, &alias).is_err());
         }
         std::fs::write(src.join("master.db-journal"), b"pending rollback")?;
-        assert!(snapshot(&src, &root.path().join("copy")).unwrap_err().to_string().contains("rollback journal"));
+        assert!(snapshot(&src, &root.path().join("copy"))
+            .unwrap_err()
+            .to_string()
+            .contains("rollback journal"));
         assert_eq!(std::fs::read(src.join("master.db"))?, b"source bytes");
         Ok(())
     }
@@ -347,21 +478,29 @@ mod schema_tests {
     fn desktop_fixture() -> anyhow::Result<rusqlite::Connection> {
         let db = rusqlite::Connection::open_in_memory()?;
         for (table, columns) in super::REQUIRED_SCHEMA {
-            db.execute(&format!("CREATE TABLE {table} ({})", columns.join(", ")), [])?;
+            db.execute(
+                &format!("CREATE TABLE {table} ({})", columns.join(", ")),
+                [],
+            )?;
         }
         for table in ["djmdArtist", "djmdAlbum", "djmdGenre", "djmdLabel"] {
-            db.execute(&format!("CREATE TABLE {table}(ID, Name, rb_local_deleted)"), [])?;
+            db.execute(
+                &format!("CREATE TABLE {table}(ID, Name, rb_local_deleted)"),
+                [],
+            )?;
         }
         Ok(db)
     }
 
     #[test]
-    fn unset_deletion_flags_are_read_only_and_offline_counts_exclude_tombstones() -> anyhow::Result<()> {
+    fn unset_deletion_flags_are_read_only_and_offline_counts_exclude_tombstones(
+    ) -> anyhow::Result<()> {
         let db = desktop_fixture()?;
         let dir = tempfile::tempdir()?;
         let song = dir.path().join("track.mp3");
         std::fs::write(&song, b"fixture")?;
-        db.execute_batch("ALTER TABLE djmdContent ADD COLUMN ArtistID;
+        db.execute_batch(
+            "ALTER TABLE djmdContent ADD COLUMN ArtistID;
             ALTER TABLE djmdContent ADD COLUMN UUID;
             INSERT INTO djmdArtist VALUES('a','Artist',NULL);
             INSERT INTO djmdPlaylist(ID,Name,ParentID) VALUES('p','Playlist','root');
@@ -369,13 +508,19 @@ mod schema_tests {
             INSERT INTO djmdCue(ContentID,InMsec,Comment,rb_local_deleted) VALUES
                 ('explicit',100,'Visible',NULL),('explicit',200,'Deleted',1);
             INSERT INTO djmdMyTag(ID,Name,ParentID) VALUES('c','Category','root'),('t','Tag','c');
-            INSERT INTO djmdSongMyTag(ContentID,MyTagID) VALUES('track','t');")?;
+            INSERT INTO djmdSongMyTag(ContentID,MyTagID) VALUES('track','t');",
+        )?;
         for (id, flag) in [("track", None), ("explicit", Some(0)), ("deleted", Some(1))] {
-            db.execute("INSERT INTO djmdContent(ID, FolderPath, ArtistID, UUID, rb_local_deleted)
+            db.execute(
+                "INSERT INTO djmdContent(ID, FolderPath, ArtistID, UUID, rb_local_deleted)
                 VALUES(?1,?2,'a','00000000-0000-4000-a000-000000000007',?3)",
-                rusqlite::params![id, song.to_string_lossy().as_ref(), flag])?;
+                rusqlite::params![id, song.to_string_lossy().as_ref(), flag],
+            )?;
         }
-        db.execute("INSERT INTO djmdContent(ID, FolderPath) VALUES('offline',?1)", [dir.path().join("absent.mp3").to_string_lossy().as_ref()])?;
+        db.execute(
+            "INSERT INTO djmdContent(ID, FolderPath) VALUES('offline',?1)",
+            [dir.path().join("absent.mp3").to_string_lossy().as_ref()],
+        )?;
         let lib = super::read_library(&db, dir.path())?;
         assert_eq!(lib.tracks.len(), 2);
         assert_eq!(lib.not_local, 1);
@@ -396,16 +541,23 @@ mod schema_tests {
         let db = desktop_fixture()?;
         let share = std::path::Path::new(".");
         assert!(super::read_library(&db, share)?.histories.is_empty());
-        db.execute_batch("CREATE TABLE djmdHistory(ID, Seq, Name, Attribute, ParentID, rb_local_deleted);
-                          INSERT INTO djmdHistory VALUES('night', 1, 'Club', 0, 'root', 0);")?;
-        let partial = super::read_library(&db, share).err().expect("history membership table is missing");
+        db.execute_batch(
+            "CREATE TABLE djmdHistory(ID, Seq, Name, Attribute, ParentID, rb_local_deleted);
+                          INSERT INTO djmdHistory VALUES('night', 1, 'Club', 0, 'root', 0);",
+        )?;
+        let partial = super::read_library(&db, share)
+            .err()
+            .expect("history membership table is missing");
         assert!(format!("{partial:#}").contains("djmdSongHistory"));
         db.execute_batch("CREATE TABLE djmdSongHistory(HistoryID, ContentID, TrackNo, rb_local_deleted);
                           INSERT INTO djmdSongHistory VALUES('night', 'b', 2, 0), ('night', 'a', 1, 0);")?;
         let library = super::read_library(&db, share)?;
         assert_eq!(library.histories.len(), 1);
         assert_eq!(library.histories[0].track_keys, ["a", "b"]);
-        db.execute("ALTER TABLE djmdSongHistory RENAME COLUMN TrackNo TO Other", [])?;
+        db.execute(
+            "ALTER TABLE djmdSongHistory RENAME COLUMN TrackNo TO Other",
+            [],
+        )?;
         assert!(super::read_library(&db, share).is_err());
         Ok(())
     }
@@ -414,16 +566,20 @@ mod schema_tests {
     fn schema_check_names_what_is_missing() {
         let c = rusqlite::Connection::open_in_memory().unwrap();
         for (t, cols) in super::REQUIRED_SCHEMA {
-            c.execute(&format!("CREATE TABLE {t} ({})", cols.join(", ")), []).unwrap();
+            c.execute(&format!("CREATE TABLE {t} ({})", cols.join(", ")), [])
+                .unwrap();
         }
         assert!(super::check_schema(&c).is_ok());
-        c.execute("ALTER TABLE djmdCue RENAME COLUMN InMsec TO InMs", []).unwrap();
+        c.execute("ALTER TABLE djmdCue RENAME COLUMN InMsec TO InMs", [])
+            .unwrap();
         c.execute("DROP TABLE djmdKey", []).unwrap();
         let e = super::check_schema(&c).unwrap_err().to_string();
-        assert!(e.contains("djmdCue.InMsec") && e.contains("djmdKey") && !e.contains("djmdPlaylist"), "{e}");
+        assert!(
+            e.contains("djmdCue.InMsec") && e.contains("djmdKey") && !e.contains("djmdPlaylist"),
+            "{e}"
+        );
     }
 }
-
 
 use crate::importer::{XmlNode, XmlTrack};
 use crate::model::*;
@@ -479,11 +635,19 @@ pub fn tag_placeholder(cat: &str, tag: &str) -> String {
 /// Translate a rekordbox intelligent playlist (djmdPlaylist.SmartList XML: a NODE with
 /// LogicalOperator 1 = all / 2 = any and CONDITION children). None when a condition has no
 /// Recordbox equivalent, since dropping it would change what the list matches.
-pub fn translate_smartlist(xml: &str, tag_of: &HashMap<String, (String, String)>, keys: &HashMap<String, String>) -> Option<crate::smart::SmartRule> {
+pub fn translate_smartlist(
+    xml: &str,
+    tag_of: &HashMap<String, (String, String)>,
+    keys: &HashMap<String, String>,
+) -> Option<crate::smart::SmartRule> {
     use crate::smart::{Condition, Field, Op, SmartRule};
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(xml);
-    let mut rule = SmartRule { match_all: true, conditions: vec![], auto_update: true };
+    let mut rule = SmartRule {
+        match_all: true,
+        conditions: vec![],
+        auto_update: true,
+    };
     let mut saw_node = false;
     loop {
         let ev = reader.read_event().ok()?;
@@ -494,7 +658,12 @@ pub fn translate_smartlist(xml: &str, tag_of: &HashMap<String, (String, String)>
         };
         let mut a: HashMap<String, String> = HashMap::new();
         for at in e.attributes().flatten() {
-            a.insert(String::from_utf8_lossy(at.key.as_ref()).to_string(), at.unescape_value().map(|v| v.to_string()).unwrap_or_default());
+            a.insert(
+                String::from_utf8_lossy(at.key.as_ref()).to_string(),
+                at.unescape_value()
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+            );
         }
         let get = |k: &str| a.get(k).cloned().unwrap_or_default();
         match e.name().as_ref() {
@@ -576,7 +745,13 @@ pub fn translate_smartlist(xml: &str, tag_of: &HashMap<String, (String, String)>
                     }
                     _ => {}
                 }
-                rule.conditions.push(Condition { field, op, value, value2, months: get("ValueUnit") == "month" });
+                rule.conditions.push(Condition {
+                    field,
+                    op,
+                    value,
+                    value2,
+                    months: get("ValueUnit") == "month",
+                });
             }
             _ => {}
         }
@@ -618,10 +793,20 @@ fn rows(c: &rusqlite::Connection, sql: &str) -> Result<Vec<HashMap<String, Value
 }
 
 fn names(c: &rusqlite::Connection, table: &str) -> Result<HashMap<String, String>> {
-    Ok(rows(c, &format!("SELECT ID, Name FROM {table} WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)"))?
-        .into_iter()
-        .map(|mut r| (text(r.remove("ID").unwrap_or(Value::Null)), text(r.remove("Name").unwrap_or(Value::Null))))
-        .collect())
+    Ok(rows(
+        c,
+        &format!(
+            "SELECT ID, Name FROM {table} WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)"
+        ),
+    )?
+    .into_iter()
+    .map(|mut r| {
+        (
+            text(r.remove("ID").unwrap_or(Value::Null)),
+            text(r.remove("Name").unwrap_or(Value::Null)),
+        )
+    })
+    .collect())
 }
 
 /// Beat grid from the PQTZ records in ANLZxxxx.DAT. Segment anchors reproduce
@@ -649,15 +834,25 @@ pub(crate) fn parse_pqtz_grid(b: &[u8]) -> Option<BeatGrid> {
             // that boundary they can add or remove a beat and renumber every phrase.
             needs_list |= error >= interval * 0.5;
         }
-        anchors.push(GridAnchor { time: beat.time, bpm: beat.bpm, beat: beat.beat });
+        anchors.push(GridAnchor {
+            time: beat.time,
+            bpm: beat.bpm,
+            beat: beat.beat,
+        });
         origin = Some(beat);
     }
     if needs_list {
         // Allocate the complete list only for a grid that cannot be represented by segments.
-        let beats = pqtz_beats(b)?.map(|beat| {
-            let beat = beat?;
-            Some(GridAnchor { time: beat.time, bpm: beat.bpm, beat: beat.beat })
-        }).collect::<Option<Vec<_>>>()?;
+        let beats = pqtz_beats(b)?
+            .map(|beat| {
+                let beat = beat?;
+                Some(GridAnchor {
+                    time: beat.time,
+                    bpm: beat.bpm,
+                    beat: beat.beat,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
         return Some(BeatGrid::from_listed(beats));
     }
     (!anchors.is_empty()).then_some(BeatGrid::from_anchors(anchors))
@@ -669,11 +864,16 @@ const PQTZ_TIME_TOLERANCE: f64 = 0.0011;
 /// Native phrase beat numbers are positions in PQTZ, so reuse them only when the
 /// audible grid has the same source records at the same positions.
 pub fn pqtz_beat_indices_match(dat: &Path, beats: &[Beat]) -> bool {
-    std::fs::read(dat).ok().map(|b| pqtz_indices_match(&b, beats)).unwrap_or(false)
+    std::fs::read(dat)
+        .ok()
+        .map(|b| pqtz_indices_match(&b, beats))
+        .unwrap_or(false)
 }
 
 fn pqtz_indices_match(b: &[u8], beats: &[Beat]) -> bool {
-    pqtz_beats(b).and_then(|source| matching_pqtz_prefix(source, beats)).is_some()
+    pqtz_beats(b)
+        .and_then(|source| matching_pqtz_prefix(source, beats))
+        .is_some()
 }
 
 /// A source PSSI can travel with its own grid even when a positive native shift
@@ -687,16 +887,25 @@ pub(crate) fn valid_pqtz_section(section: &[u8]) -> bool {
 /// Edited/inferred phrases can refer to any local beat, including tail beats that
 /// a shorter native grid never contained. Check the exact section USB will write.
 pub(crate) fn pqtz_matches_all_beats(section: &[u8], beats: &[Beat]) -> bool {
-    pqtz_section_beats(section).and_then(|source| matching_pqtz_prefix(source, beats)) == Some(beats.len())
+    pqtz_section_beats(section).and_then(|source| matching_pqtz_prefix(source, beats))
+        == Some(beats.len())
 }
 
-fn matching_pqtz_prefix(source: impl Iterator<Item = Option<Beat>>, beats: &[Beat]) -> Option<usize> {
+fn matching_pqtz_prefix(
+    source: impl Iterator<Item = Option<Beat>>,
+    beats: &[Beat],
+) -> Option<usize> {
     let mut count = 0;
     for entry in source {
         let source = entry?;
         let local = beats.get(source.index)?;
-        if local.index != source.index || local.beat != source.beat || (local.time - source.time).abs() > PQTZ_TIME_TOLERANCE || (local.bpm - source.bpm).abs() >= 0.01
-            || !local.time.is_finite() || !local.bpm.is_finite() {
+        if local.index != source.index
+            || local.beat != source.beat
+            || (local.time - source.time).abs() > PQTZ_TIME_TOLERANCE
+            || (local.bpm - source.bpm).abs() >= 0.01
+            || !local.time.is_finite()
+            || !local.bpm.is_finite()
+        {
             return None;
         }
         count += 1;
@@ -708,7 +917,8 @@ fn pqtz_beats(b: &[u8]) -> Option<impl Iterator<Item = Option<Beat>> + '_> {
     if b.get(0..4)? != b"PMAI" {
         return None;
     }
-    let be32 = |o: usize| -> Option<u32> { Some(u32::from_be_bytes(b.get(o..o + 4)?.try_into().ok()?)) };
+    let be32 =
+        |o: usize| -> Option<u32> { Some(u32::from_be_bytes(b.get(o..o + 4)?.try_into().ok()?)) };
     let mut i = be32(4)? as usize;
     if i < 12 || i > b.len() || be32(8)? as usize != b.len() {
         return None;
@@ -729,27 +939,45 @@ fn pqtz_beats(b: &[u8]) -> Option<impl Iterator<Item = Option<Beat>> + '_> {
 }
 
 fn pqtz_section_beats(section: &[u8]) -> Option<impl Iterator<Item = Option<Beat>> + '_> {
-    if section.get(..4)? != b"PQTZ" || section.get(4..8)? != 24u32.to_be_bytes() { return None; }
+    if section.get(..4)? != b"PQTZ" || section.get(4..8)? != 24u32.to_be_bytes() {
+        return None;
+    }
     let total = u32::from_be_bytes(section.get(8..12)?.try_into().ok()?) as usize;
     let n = u32::from_be_bytes(section.get(20..24)?.try_into().ok()?) as usize;
-    if total != section.len() || n.checked_mul(8)?.checked_add(24)? != total { return None; }
+    if total != section.len() || n.checked_mul(8)?.checked_add(24)? != total {
+        return None;
+    }
     // Deck grid edits keep the original entries and store a signed millisecond
     // adjustment in the header. Negative effective times are unsupported: the
     // grid model drops preroll beats, which would change native phrase indices.
     let shift = i16::from_be_bytes([section[18], section[19]]) as i64;
     let mut previous = None;
-    Some(section[24..].chunks_exact(8).enumerate().map(move |(index, entry)| {
-        let beat = u16::from_be_bytes([entry[0], entry[1]]);
-        let tempo = u16::from_be_bytes([entry[2], entry[3]]);
-        let ms = i64::from(u32::from_be_bytes(entry[4..8].try_into().ok()?)) + shift;
-        // A fresh export must be able to materialize every edited row in
-        // PQTZ's unsigned millisecond field without clamping either endpoint.
-        if u32::try_from(ms).is_err() || tempo == 0 || !(1..=4).contains(&beat) || previous.map(|last| ms <= last).unwrap_or(false) {
-            return None;
-        }
-        previous = Some(ms);
-        Some(Beat { time: ms as f64 / 1000.0, bpm: tempo as f64 / 100.0, beat: beat as u8, index })
-    }))
+    Some(
+        section[24..]
+            .chunks_exact(8)
+            .enumerate()
+            .map(move |(index, entry)| {
+                let beat = u16::from_be_bytes([entry[0], entry[1]]);
+                let tempo = u16::from_be_bytes([entry[2], entry[3]]);
+                let ms = i64::from(u32::from_be_bytes(entry[4..8].try_into().ok()?)) + shift;
+                // A fresh export must be able to materialize every edited row in
+                // PQTZ's unsigned millisecond field without clamping either endpoint.
+                if u32::try_from(ms).is_err()
+                    || tempo == 0
+                    || !(1..=4).contains(&beat)
+                    || previous.map(|last| ms <= last).unwrap_or(false)
+                {
+                    return None;
+                }
+                previous = Some(ms);
+                Some(Beat {
+                    time: ms as f64 / 1000.0,
+                    bpm: tempo as f64 / 100.0,
+                    beat: beat as u8,
+                    index,
+                })
+            }),
+    )
 }
 
 #[cfg(test)]
@@ -787,14 +1015,24 @@ mod pqtz_tests {
             (i16::MIN, 32768, 0.0, 1.0),
             (i16::MAX, 1, 32.768, 33.768),
         ] {
-            let b = fixture(shift, &[(1, 12000, raw), (2, 12000, raw + 500), (3, 12500, raw + 1000)]);
+            let b = fixture(
+                shift,
+                &[
+                    (1, 12000, raw),
+                    (2, 12000, raw + 500),
+                    (3, 12500, raw + 1000),
+                ],
+            );
             let g = parse_pqtz_grid(&b).unwrap();
             assert_eq!(g.anchors.len(), 2);
             assert_eq!(g.anchors[0].time, first);
             assert_eq!(g.anchors[1].time, next);
             assert_eq!((g.anchors[0].bpm, g.anchors[1].bpm), (120.0, 125.0));
             assert_eq!((g.anchors[0].beat, g.anchors[1].beat), (1, 3));
-            assert_eq!(parse_pqtz_grid(&b).unwrap().anchors[0].time, g.anchors[0].time);
+            assert_eq!(
+                parse_pqtz_grid(&b).unwrap().anchors[0].time,
+                g.anchors[0].time
+            );
         }
     }
 
@@ -803,17 +1041,34 @@ mod pqtz_tests {
         // Dropping source beat 1 would make a native phrase at beat 2 refer to beat 3.
         let b = fixture(-200, &[(1, 12000, 100), (2, 12000, 600)]);
         assert!(parse_pqtz_grid(&b).is_none());
-        assert!(!pqtz_indices_match(&b, &BeatGrid::constant(0.4, 120.0, 2).beats(1.0)));
+        assert!(!pqtz_indices_match(
+            &b,
+            &BeatGrid::constant(0.4, 120.0, 2).beats(1.0)
+        ));
         // Check every record, including one that would not create a new tempo anchor.
         assert!(parse_pqtz_grid(&fixture(-200, &[(1, 12000, 400), (2, 12000, 100)])).is_none());
-        assert_eq!(parse_pqtz_grid(&fixture(-100, &[(1, 12000, 100)])).unwrap().anchors[0].time, 0.0);
+        assert_eq!(
+            parse_pqtz_grid(&fixture(-100, &[(1, 12000, 100)]))
+                .unwrap()
+                .anchors[0]
+                .time,
+            0.0
+        );
     }
 
     #[test]
     fn same_tempo_timing_and_bar_edits_keep_phrase_boundaries_on_their_native_beats() {
         // A 40 ms edit on beat 4 and a new downbeat on beat 6, all still marked 120 BPM.
-        let records = [(1, 12000, 0), (2, 12000, 500), (3, 12000, 1000), (4, 12000, 1540),
-            (1, 12000, 2040), (1, 12000, 2540), (2, 12000, 3040), (3, 12000, 3540)];
+        let records = [
+            (1, 12000, 0),
+            (2, 12000, 500),
+            (3, 12000, 1000),
+            (4, 12000, 1540),
+            (1, 12000, 2040),
+            (1, 12000, 2540),
+            (2, 12000, 3040),
+            (3, 12000, 3540),
+        ];
         let dat = fixture(17, &records);
         let grid = parse_pqtz_grid(&dat).unwrap();
         assert_eq!(grid.anchors.len(), 3);
@@ -821,31 +1076,60 @@ mod pqtz_tests {
         assert_eq!(beats.len(), records.len());
         assert!(pqtz_indices_match(&dat, &beats));
         for (beat, (bar, _, ms)) in beats.iter().zip(records) {
-            assert_eq!(((beat.time * 1000.0).round() as u32, u16::from(beat.beat)), (ms + 17, bar));
+            assert_eq!(
+                ((beat.time * 1000.0).round() as u32, u16::from(beat.beat)),
+                (ms + 17, bar)
+            );
         }
-        let s = crate::phrase::Structure { mood: 1, end_beat: 8,
-            phrases: vec![crate::phrase::Phrase { beat: 6, kind: crate::phrase::CHORUS }], rb: None };
+        let s = crate::phrase::Structure {
+            mood: 1,
+            end_beat: 8,
+            phrases: vec![crate::phrase::Phrase {
+                beat: 6,
+                kind: crate::phrase::CHORUS,
+            }],
+            rb: None,
+        };
         let mut ext = crate::phrase::pssi(&s);
         crate::phrase::mask_section(&mut ext);
         let s = crate::phrase::parse(&ext).unwrap();
-        assert_eq!(crate::phrase::cue_proposals(&s, &beats), [(2.557, "Chorus")]);
-        assert!(crate::phrase_rb::grid_input(&beats).is_none(), "the constant-clock phrase analyser cannot represent a bar reset");
+        assert_eq!(
+            crate::phrase::cue_proposals(&s, &beats),
+            [(2.557, "Chorus")]
+        );
+        assert!(
+            crate::phrase_rb::grid_input(&beats).is_none(),
+            "the constant-clock phrase analyser cannot represent a bar reset"
+        );
     }
 
     #[test]
     fn a_gap_in_the_dat_keeps_the_original_number_of_beats() {
-        let dat = fixture(0, &[(1, 12000, 100), (2, 12000, 600), (3, 12000, 2100), (4, 12000, 2600)]);
+        let dat = fixture(
+            0,
+            &[
+                (1, 12000, 100),
+                (2, 12000, 600),
+                (3, 12000, 2100),
+                (4, 12000, 2600),
+            ],
+        );
         let grid = parse_pqtz_grid(&dat).unwrap();
         assert!(grid.has_listed_beats());
         let beats = grid.beats(6.0);
-        assert_eq!(beats.iter().map(|b| b.time).collect::<Vec<_>>(), [0.1, 0.6, 2.1, 2.6]);
+        assert_eq!(
+            beats.iter().map(|b| b.time).collect::<Vec<_>>(),
+            [0.1, 0.6, 2.1, 2.6]
+        );
         assert!(pqtz_indices_match(&dat, &beats));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ANLZ0000.DAT");
         std::fs::write(&path, dat).unwrap();
         assert!(crate::export::anlz::grid_pair::matches_source(&path, &grid));
         std::fs::write(path.with_extension("EXT"), b"invalid companion").unwrap();
-        assert!(!crate::export::anlz::grid_pair::matches_source(&path, &grid));
+        assert!(!crate::export::anlz::grid_pair::matches_source(
+            &path, &grid
+        ));
     }
 
     #[test]
@@ -853,9 +1137,23 @@ mod pqtz_tests {
         let b = fixture(-166, &[(1, 12000, 178), (2, 12000, 678)]);
         let beats = parse_pqtz_grid(&b).unwrap().beats(1.1);
         assert!(pqtz_indices_match(&b, &beats));
-        let phrase = crate::phrase::Structure { mood: 1, phrases: vec![crate::phrase::Phrase { beat: 2, kind: crate::phrase::UP }], end_beat: 2, rb: None };
-        assert_eq!(crate::phrase::cue_proposals(&phrase, &beats), vec![(0.512, "Up")]);
-        assert!(!pqtz_indices_match(&b, &beats[..1]), "missing source records cannot be reused");
+        let phrase = crate::phrase::Structure {
+            mood: 1,
+            phrases: vec![crate::phrase::Phrase {
+                beat: 2,
+                kind: crate::phrase::UP,
+            }],
+            end_beat: 2,
+            rb: None,
+        };
+        assert_eq!(
+            crate::phrase::cue_proposals(&phrase, &beats),
+            vec![(0.512, "Up")]
+        );
+        assert!(
+            !pqtz_indices_match(&b, &beats[..1]),
+            "missing source records cannot be reused"
+        );
         for field in 0..4 {
             let mut changed = beats.clone();
             match field {
@@ -867,7 +1165,10 @@ mod pqtz_tests {
             assert!(!pqtz_indices_match(&b, &changed));
         }
         let rounded = fixture(-166, &[(1, 12000, 178), (2, 12000, 677)]);
-        assert!(pqtz_indices_match(&rounded, &beats), "whole-millisecond quantization is allowed");
+        assert!(
+            pqtz_indices_match(&rounded, &beats),
+            "whole-millisecond quantization is allowed"
+        );
     }
 
     #[test]
@@ -880,15 +1181,27 @@ mod pqtz_tests {
         let beats = g.beats(2.0);
         assert!(beats[0].time < 0.006);
         assert!((beats[1].time - 0.443).abs() < 1e-9);
-        assert!(!pqtz_indices_match(&b, &beats), "native phrases must be analysed on this audible grid");
+        assert!(
+            !pqtz_indices_match(&b, &beats),
+            "native phrases must be analysed on this audible grid"
+        );
     }
 
     #[test]
     fn pqtz_rejects_invalid_beat_records() {
-        for entries in [vec![(0, 12000, 100)], vec![(5, 12000, 100)], vec![(1, 0, 100)], vec![(1, 12000, 100), (2, 12000, 100)], vec![(1, 12000, 100), (2, 12000, 50)]] {
+        for entries in [
+            vec![(0, 12000, 100)],
+            vec![(5, 12000, 100)],
+            vec![(1, 0, 100)],
+            vec![(1, 12000, 100), (2, 12000, 100)],
+            vec![(1, 12000, 100), (2, 12000, 50)],
+        ] {
             let b = fixture(0, &entries);
             assert!(parse_pqtz_grid(&b).is_none());
-            assert!(!pqtz_indices_match(&b, &BeatGrid::constant(0.1, 120.0, 1).beats(1.0)));
+            assert!(!pqtz_indices_match(
+                &b,
+                &BeatGrid::constant(0.1, 120.0, 1).beats(1.0)
+            ));
         }
     }
 
@@ -897,7 +1210,8 @@ mod pqtz_tests {
         use crate::export::anlz;
         let original = fixture(0, &[(1, 12000, 200), (2, 12000, 700)]);
         let native = parse_pqtz_grid(&original).unwrap();
-        let stored: BeatGrid = serde_json::from_str(&serde_json::to_string(&native).unwrap()).unwrap();
+        let stored: BeatGrid =
+            serde_json::from_str(&serde_json::to_string(&native).unwrap()).unwrap();
         assert!(crate::app::grids_match(&native, &stored));
         let different_bpm = BeatGrid::constant(0.2, 120.003, 1);
         assert!(!crate::app::grids_match(&native, &different_bpm));
@@ -906,12 +1220,25 @@ mod pqtz_tests {
         let overrides = anlz::Overrides {
             sections: HashMap::from([
                 ("PQTZ".into(), original[28..].to_vec()),
-                ("PQT2".into(), anlz::pqt2(&[(1, 12000, 200), (2, 12000, 700)], &[0, 0])),
+                (
+                    "PQT2".into(),
+                    anlz::pqt2(&[(1, 12000, 200), (2, 12000, 700)], &[0, 0]),
+                ),
             ]),
             grid_same: crate::app::grids_match(&native, &refined),
-            pssi: None, device: Default::default(), pvdi: None,
+            pssi: None,
+            device: Default::default(),
+            pvdi: None,
         };
-        let files = anlz::build_with("/Contents/test.wav", &refined.beats(1.0), &Default::default(), &[], 44100, 44100, Some(&overrides));
+        let files = anlz::build_with(
+            "/Contents/test.wav",
+            &refined.beats(1.0),
+            &Default::default(),
+            &[],
+            44100,
+            44100,
+            Some(&overrides),
+        );
         let ext = anlz::section_list(&files.ext);
         let section = &ext.iter().find(|(tag, _)| tag == "PQT2").unwrap().1;
         assert_eq!(anlz::pqt2_fractions(section), [475, 475]);
@@ -921,31 +1248,63 @@ mod pqtz_tests {
     fn pqtz_materialized_export_applies_shift_once() {
         let original = fixture(200, &[(1, 12000, 100)]);
         let g = parse_pqtz_grid(&original).unwrap();
-        let wave = crate::model::Waveform { frames: vec![[0; 8]] };
-        let files = crate::export::anlz::build("/Contents/test.wav", &g.beats(1.0), &wave, &[], 0, 0);
+        let wave = crate::model::Waveform {
+            frames: vec![[0; 8]],
+        };
+        let files =
+            crate::export::anlz::build("/Contents/test.wav", &g.beats(1.0), &wave, &[], 0, 0);
         let imported = parse_pqtz_grid(&files.dat).unwrap();
         assert_eq!(imported.anchors.len(), 1);
         assert_eq!(imported.anchors[0].time, 0.3);
         assert_eq!(imported.anchors[0].beat, 1);
-        let emitted = crate::export::anlz::section_list(&files.dat).into_iter().find(|(tag, _)| tag == "PQTZ").unwrap().1;
+        let emitted = crate::export::anlz::section_list(&files.dat)
+            .into_iter()
+            .find(|(tag, _)| tag == "PQTZ")
+            .unwrap()
+            .1;
         assert_eq!(&emitted[18..20], &[0, 0]);
 
         // An unchanged source grid keeps its original section instead of folding the
         // already-applied adjustment into the raw entries a second time.
         let raw_pqt2 = crate::export::anlz::pqt2(&[(1, 12000, 100)], &[345]);
         let overrides = crate::export::anlz::Overrides {
-            sections: HashMap::from([("PQTZ".into(), original[28..].to_vec()), ("PQT2".into(), raw_pqt2.clone())]),
+            sections: HashMap::from([
+                ("PQTZ".into(), original[28..].to_vec()),
+                ("PQT2".into(), raw_pqt2.clone()),
+            ]),
             grid_same: true,
             pssi: None,
             device: Default::default(),
             pvdi: None,
         };
-        let preserved = crate::export::anlz::build_with("/Contents/test.wav", &g.beats(1.0), &wave, &[], 0, 0, Some(&overrides));
-        let emitted = crate::export::anlz::section_list(&preserved.dat).into_iter().find(|(tag, _)| tag == "PQTZ").unwrap().1;
+        let preserved = crate::export::anlz::build_with(
+            "/Contents/test.wav",
+            &g.beats(1.0),
+            &wave,
+            &[],
+            0,
+            0,
+            Some(&overrides),
+        );
+        let emitted = crate::export::anlz::section_list(&preserved.dat)
+            .into_iter()
+            .find(|(tag, _)| tag == "PQTZ")
+            .unwrap()
+            .1;
         assert_eq!(emitted, original[28..]);
-        assert_eq!(parse_pqtz_grid(&preserved.dat).unwrap().anchors[0].time, 0.3);
-        let emitted = crate::export::anlz::section_list(&preserved.ext).into_iter().find(|(tag, _)| tag == "PQT2").unwrap().1;
-        assert_eq!(emitted, raw_pqt2, "PQT2 anchors and fractions stay in their original section");
+        assert_eq!(
+            parse_pqtz_grid(&preserved.dat).unwrap().anchors[0].time,
+            0.3
+        );
+        let emitted = crate::export::anlz::section_list(&preserved.ext)
+            .into_iter()
+            .find(|(tag, _)| tag == "PQT2")
+            .unwrap()
+            .1;
+        assert_eq!(
+            emitted, raw_pqt2,
+            "PQT2 anchors and fractions stay in their original section"
+        );
     }
 
     #[test]
@@ -992,16 +1351,30 @@ fn cue_slot(kind: i64) -> Option<i32> {
 
 /// Modern hot cues store a pad palette index separately. A memory cue's native
 /// colors 0..7 map to the eight nonzero color rows used by Recordbox.
-fn desktop_cue_color(slot: Option<i32>, looped: bool, color: Option<i64>, palette: Option<i64>, modern: bool) -> u8 {
+fn desktop_cue_color(
+    slot: Option<i32>,
+    looped: bool,
+    color: Option<i64>,
+    palette: Option<i64>,
+    modern: bool,
+) -> u8 {
     if let Some(slot) = slot {
         let index = if modern { palette } else { color };
         return index.filter(|n| (1..=64).contains(n)).map_or_else(
-            || if modern { imported_hotcue_fallback(looped) } else { hotcue_default_color(slot, looped) },
+            || {
+                if modern {
+                    imported_hotcue_fallback(looped)
+                } else {
+                    hotcue_default_color(slot, looped)
+                }
+            },
             |n| n as u8,
         );
     }
     if modern {
-        color.filter(|n| (0..=7).contains(n)).map_or(0, |n| (n + 1) as u8)
+        color
+            .filter(|n| (0..=7).contains(n))
+            .map_or(0, |n| (n + 1) as u8)
     } else {
         color.filter(|n| (1..=8).contains(n)).unwrap_or(0) as u8
     }
@@ -1016,15 +1389,24 @@ pub fn read_library(c: &rusqlite::Connection, share_dir: &Path) -> Result<RbLibr
 fn catalog_asset(share: &Path, recorded: &str) -> Option<PathBuf> {
     // Rekordbox prefixes share-relative names with one slash, even on Windows.
     let relative = recorded.strip_prefix('/').unwrap_or(recorded);
-    if relative.is_empty() || relative.contains(['\\', ':']) || relative.chars().any(char::is_control)
-        || relative.split('/').any(|part| matches!(part, "" | "." | "..")) {
+    if relative.is_empty()
+        || relative.contains(['\\', ':'])
+        || relative.chars().any(char::is_control)
+        || relative
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".."))
+    {
         return None;
     }
     let path = share.join(relative);
     discovery::cloud::is_local_file(&path).then_some(path)
 }
 
-fn read_mapped_library(c: &rusqlite::Connection, share_dir: &Path, mapping: Option<&media::MediaMapping>) -> Result<RbLibrary> {
+fn read_mapped_library(
+    c: &rusqlite::Connection,
+    share_dir: &Path,
+    mapping: Option<&media::MediaMapping>,
+) -> Result<RbLibrary> {
     let artists = names(c, "djmdArtist")?;
     let albums = names(c, "djmdAlbum")?;
     let genres = names(c, "djmdGenre")?;
@@ -1033,14 +1415,26 @@ fn read_mapped_library(c: &rusqlite::Connection, share_dir: &Path, mapping: Opti
         .into_iter()
         .map(|mut r| (text(r.remove("ID").unwrap_or(Value::Null)), text(r.remove("ScaleName").unwrap_or(Value::Null))))
         .collect();
-    let lookup = |m: &HashMap<String, String>, v: Option<&Value>| v.map(|v| text(v.clone())).and_then(|id| m.get(&id).cloned()).unwrap_or_default();
+    let lookup = |m: &HashMap<String, String>, v: Option<&Value>| {
+        v.map(|v| text(v.clone()))
+            .and_then(|id| m.get(&id).cloned())
+            .unwrap_or_default()
+    };
 
     // Cues per track, with their newest change time for the fingerprint.
     let mut cues: HashMap<String, Vec<Cue>> = HashMap::new();
     let mut cue_stamp: HashMap<String, String> = HashMap::new();
     let mut unconfirmed_cue_flags = HashSet::new();
-    let modern_colors: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('djmdCue') WHERE name = 'ColorTableIndex')", [], |r| r.get(0))?;
-    let palette = if modern_colors { "ColorTableIndex" } else { "NULL" };
+    let modern_colors: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('djmdCue') WHERE name = 'ColorTableIndex')",
+        [],
+        |r| r.get(0),
+    )?;
+    let palette = if modern_colors {
+        "ColorTableIndex"
+    } else {
+        "NULL"
+    };
     for r in rows(c, &format!("SELECT ContentID, InMsec, OutMsec, Kind, Color, {palette} AS palette, ActiveLoop, Comment, updated_at, rb_local_deleted FROM djmdCue WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL) ORDER BY InMsec"))? {
         let cid = text(r["ContentID"].clone());
         if matches!(r["rb_local_deleted"], Value::Null) {
@@ -1069,10 +1463,16 @@ fn read_mapped_library(c: &rusqlite::Connection, share_dir: &Path, mapping: Opti
     let tag_rows = rows(c, "SELECT ID, Name, ParentID, Seq, Attribute FROM djmdMyTag WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL) ORDER BY Seq")?;
     let mut tag_categories: Vec<(String, String, Vec<String>)> = vec![];
     let mut tag_of: HashMap<String, (String, String)> = HashMap::new();
-    for r in tag_rows.iter().filter(|r| text(r["ParentID"].clone()) == "root") {
+    for r in tag_rows
+        .iter()
+        .filter(|r| text(r["ParentID"].clone()) == "root")
+    {
         tag_categories.push((text(r["ID"].clone()), text(r["Name"].clone()), vec![]));
     }
-    for r in tag_rows.iter().filter(|r| text(r["ParentID"].clone()) != "root") {
+    for r in tag_rows
+        .iter()
+        .filter(|r| text(r["ParentID"].clone()) != "root")
+    {
         let parent = text(r["ParentID"].clone());
         if let Some(cat) = tag_categories.iter_mut().find(|c| c.0 == parent) {
             let name = text(r["Name"].clone());
@@ -1093,22 +1493,35 @@ fn read_mapped_library(c: &rusqlite::Connection, share_dir: &Path, mapping: Opti
     let mut not_local = 0;
     let mut remapped = 0;
     let mut missing_examples = Vec::new();
-    for r in rows(c, "SELECT * FROM djmdContent WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)")? {
+    for r in rows(
+        c,
+        "SELECT * FROM djmdContent WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)",
+    )? {
         let rb_id = text(r["ID"].clone());
         let recorded = text(r["FolderPath"].clone());
         let original = r.get("OrgFolderPath").cloned().map(text);
-        let expected_bytes = r.get("FileSize").and_then(|v| u64::try_from(int(v)).ok()).unwrap_or(0);
-        let Some(audio) = media::resolve(&recorded, original.as_deref(), expected_bytes, mapping) else {
+        let expected_bytes = r
+            .get("FileSize")
+            .and_then(|v| u64::try_from(int(v)).ok())
+            .unwrap_or(0);
+        let Some(audio) = media::resolve(&recorded, original.as_deref(), expected_bytes, mapping)
+        else {
             not_local += 1;
             if missing_examples.len() < 3 {
                 let path_label = |path: &str| {
-                    let absolute = path.starts_with('/') || path.starts_with(r"\\")
-                        || (path.as_bytes().get(1) == Some(&b':') && matches!(path.as_bytes().get(2), Some(b'/' | b'\\')));
+                    let absolute = path.starts_with('/')
+                        || path.starts_with(r"\\")
+                        || (path.as_bytes().get(1) == Some(&b':')
+                            && matches!(path.as_bytes().get(2), Some(b'/' | b'\\')));
                     (absolute && !path.contains("://") && !path.chars().any(char::is_control))
                         .then(|| path.chars().take(260).collect::<String>())
                 };
                 if let Some(mut example) = path_label(&recorded) {
-                    if let Some(old) = original.as_deref().filter(|p| *p != recorded).and_then(path_label) {
+                    if let Some(old) = original
+                        .as_deref()
+                        .filter(|p| *p != recorded)
+                        .and_then(path_label)
+                    {
                         example.push_str(&format!(" (original: {old})"));
                     }
                     if !missing_examples.contains(&example) {
@@ -1122,9 +1535,15 @@ fn read_mapped_library(c: &rusqlite::Connection, share_dir: &Path, mapping: Opti
         let path = audio.path.to_string_lossy().into_owned();
         let g = |k: &str| r.get(k).cloned().map(text).unwrap_or_default();
         let n = |k: &str| r.get(k).map(int).unwrap_or(0);
-        let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let ext = Path::new(&path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let image = g("ImagePath");
-        let artwork = catalog_asset(share_dir, &image).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let artwork = catalog_asset(share_dir, &image)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let t = Track {
             path: path.clone(),
             title: g("Title"),
@@ -1165,22 +1584,56 @@ fn read_mapped_library(c: &rusqlite::Connection, share_dir: &Path, mapping: Opti
         let dat = catalog_asset(share_dir, &anlz);
         let grid_bytes = dat.as_ref().and_then(|p| std::fs::read(p).ok());
         let grid = grid_bytes.as_deref().and_then(parse_pqtz_grid);
-        let cue_identity = cue_identities.as_mut().map(|ids| ids.remove(&rb_id)
-            .unwrap_or_else(writeback::empty_cue_identity));
+        let cue_identity = cue_identities.as_mut().map(|ids| {
+            ids.remove(&rb_id)
+                .unwrap_or_else(writeback::empty_cue_identity)
+        });
         // Library Workbench reads NULL deletion flags as active. The native
         // writer requires explicit active flags to identify the same records.
-        let native = if audio.remapped || matches!(r["rb_local_deleted"], Value::Null) || unconfirmed_cue_flags.contains(&rb_id) {
+        let native = if audio.remapped
+            || matches!(r["rb_local_deleted"], Value::Null)
+            || unconfirmed_cue_flags.contains(&rb_id)
+        {
             None
         } else {
-            writeback::ImportTrack::from_row(&r, cue_identity, &anlz, grid_bytes.as_deref().filter(|_| grid.is_some()))
+            writeback::ImportTrack::from_row(
+                &r,
+                cue_identity,
+                &anlz,
+                grid_bytes.as_deref().filter(|_| grid.is_some()),
+            )
         };
-        let anlz_base = dat.filter(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("DAT"))).map(|p| p.with_extension(""));
+        let anlz_base = dat
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("DAT"))
+            })
+            .map(|p| p.with_extension(""));
         let tags = song_tags.remove(&rb_id).unwrap_or_default();
         let mut tag_names: Vec<String> = tags.iter().map(|(c, t)| format!("{c}/{t}")).collect();
         tag_names.sort();
-        let fingerprint = format!("{}|{}|{}|{}", g("updated_at"), cue_stamp.get(&rb_id).cloned().unwrap_or_default(), g("AnalysisUpdated"), tag_names.join(","));
-        let xt = XmlTrack { xml_id: rb_id.clone(), track: t, grid, cues: cues.remove(&rb_id).unwrap_or_default(), extra: Default::default() };
-        tracks.push(RbTrack { rb_id, native, fingerprint, xt, tags, anlz_base });
+        let fingerprint = format!(
+            "{}|{}|{}|{}",
+            g("updated_at"),
+            cue_stamp.get(&rb_id).cloned().unwrap_or_default(),
+            g("AnalysisUpdated"),
+            tag_names.join(",")
+        );
+        let xt = XmlTrack {
+            xml_id: rb_id.clone(),
+            track: t,
+            grid,
+            cues: cues.remove(&rb_id).unwrap_or_default(),
+            extra: Default::default(),
+        };
+        tracks.push(RbTrack {
+            rb_id,
+            native,
+            fingerprint,
+            xt,
+            tags,
+            anlz_base,
+        });
     }
 
     // Playlist tree.
@@ -1195,12 +1648,25 @@ fn read_mapped_library(c: &rusqlite::Connection, share_dir: &Path, mapping: Opti
         keys: &'a HashMap<String, String>,
         smart: usize,
     }
-    fn build(parent: &str, pl: &[HashMap<String, Value>], members: &mut HashMap<String, Vec<(i64, String)>>, cx: &mut Ctx) -> Vec<XmlNode> {
+    fn build(
+        parent: &str,
+        pl: &[HashMap<String, Value>],
+        members: &mut HashMap<String, Vec<(i64, String)>>,
+        cx: &mut Ctx,
+    ) -> Vec<XmlNode> {
         let mut out = vec![];
-        for r in pl.iter().filter(|r| r.get("ParentID").map(|v| text(v.clone())).unwrap_or_default() == parent) {
+        for r in pl.iter().filter(|r| {
+            r.get("ParentID")
+                .map(|v| text(v.clone()))
+                .unwrap_or_default()
+                == parent
+        }) {
             let id = text(r["ID"].clone());
             let folder = int(&r["Attribute"]) == 1;
-            let smart_xml = r.get("SmartList").map(|v| text(v.clone())).unwrap_or_default();
+            let smart_xml = r
+                .get("SmartList")
+                .map(|v| text(v.clone()))
+                .unwrap_or_default();
             let smart = if smart_xml.is_empty() {
                 None
             } else {
@@ -1214,11 +1680,26 @@ fn read_mapped_library(c: &rusqlite::Connection, share_dir: &Path, mapping: Opti
             };
             let mut keys = members.remove(&id).unwrap_or_default();
             keys.sort_by_key(|k| k.0);
-            out.push(XmlNode { name: text(r["Name"].clone()), folder, children: if folder { build(&id, pl, members, cx) } else { vec![] }, track_keys: keys.into_iter().map(|k| k.1).collect(), by_location: false, smart });
+            out.push(XmlNode {
+                name: text(r["Name"].clone()),
+                folder,
+                children: if folder {
+                    build(&id, pl, members, cx)
+                } else {
+                    vec![]
+                },
+                track_keys: keys.into_iter().map(|k| k.1).collect(),
+                by_location: false,
+                smart,
+            });
         }
         out
     }
-    let mut cx = Ctx { tag_of: &tag_of, keys: &keys, smart: 0 };
+    let mut cx = Ctx {
+        tag_of: &tag_of,
+        keys: &keys,
+        smart: 0,
+    };
     let playlists = build("root", &pl, &mut members, &mut cx);
     // Histories: the same tree shape (year and month folders, one list per day).
     let has_history: bool = c.query_row(
@@ -1265,7 +1746,11 @@ pub fn load_installed(dest_dir: &Path) -> Result<Option<RbLibrary>> {
 }
 
 #[cfg(test)]
-pub(crate) fn load_selected(source: &discovery::Candidate, dest_dir: &Path, mapping: Option<&media::MediaMapping>) -> Result<RbLibrary> {
+pub(crate) fn load_selected(
+    source: &discovery::Candidate,
+    dest_dir: &Path,
+    mapping: Option<&media::MediaMapping>,
+) -> Result<RbLibrary> {
     load_selected_into(source, dest_dir, mapping, None)
 }
 
@@ -1275,7 +1760,14 @@ pub(crate) fn load_selected_into(
     mapping: Option<&media::MediaMapping>,
     local: Option<&Path>,
 ) -> Result<RbLibrary> {
-    read_source(&source.dir, &source.share, dest_dir, mapping, local, desktop_timings::enabled())
+    read_source(
+        &source.dir,
+        &source.share,
+        dest_dir,
+        mapping,
+        local,
+        desktop_timings::enabled(),
+    )
 }
 
 #[cfg(test)]
@@ -1284,11 +1776,18 @@ pub(super) fn load_from(src: &Path, dest_dir: &Path) -> Result<RbLibrary> {
 }
 
 fn read_source(
-    src: &Path, share: &Path, dest_dir: &Path, mapping: Option<&media::MediaMapping>,
-    local: Option<&Path>, collect_timings: bool,
+    src: &Path,
+    share: &Path,
+    dest_dir: &Path,
+    mapping: Option<&media::MediaMapping>,
+    local: Option<&Path>,
+    collect_timings: bool,
 ) -> Result<RbLibrary> {
     let whole_read = Instant::now();
-    anyhow::ensure!(!writeback::pending(src)?, "Recover the interrupted native write before importing this library");
+    anyhow::ensure!(
+        !writeback::pending(src)?,
+        "Recover the interrupted native write before importing this library"
+    );
     let mut timings = collect_timings.then(SnapshotTimings::default);
     let started = Instant::now();
     let db = snapshot(src, dest_dir)?;
@@ -1312,13 +1811,21 @@ fn read_source(
         database: src.join("master.db").canonicalize()?,
         cipher_salt,
     });
-    anyhow::ensure!(!writeback::pending(src)?, "Native recovery became pending during import; try again after recovery");
+    anyhow::ensure!(
+        !writeback::pending(src)?,
+        "Native recovery became pending during import; try again after recovery"
+    );
     if encrypted && share == src.join("share") {
         library.source = writeback::Source::read(&c, src).ok();
     }
     if let Some(t) = timings {
-        t.record(local, &src.join("master.db"), Operation::ImportRead,
-            library.tracks.len() + library.not_local, whole_read.elapsed());
+        t.record(
+            local,
+            &src.join("master.db"),
+            Operation::ImportRead,
+            library.tracks.len() + library.not_local,
+            whole_read.elapsed(),
+        );
     }
     Ok(library)
 }
@@ -1332,16 +1839,28 @@ mod tests {
         for slot in [0, 7, 15] {
             for raw_color in [None, Some(-1), Some(5), Some(49), Some(255)] {
                 for palette in [None, Some(0), Some(-1), Some(65), Some(i64::MAX)] {
-                    assert_eq!(desktop_cue_color(Some(slot), false, raw_color, palette, true), 22);
-                    assert_eq!(desktop_cue_color(Some(slot), true, raw_color, palette, true), 36);
+                    assert_eq!(
+                        desktop_cue_color(Some(slot), false, raw_color, palette, true),
+                        22
+                    );
+                    assert_eq!(
+                        desktop_cue_color(Some(slot), true, raw_color, palette, true),
+                        36
+                    );
                 }
                 for index in [48, 49, 63, 64] {
-                    assert_eq!(desktop_cue_color(Some(slot), false, raw_color, Some(index), true), index as u8);
+                    assert_eq!(
+                        desktop_cue_color(Some(slot), false, raw_color, Some(index), true),
+                        index as u8
+                    );
                 }
             }
         }
         assert_eq!(desktop_cue_color(Some(0), false, Some(48), None, false), 48);
-        assert_eq!(desktop_cue_color(Some(0), false, Some(255), None, false), hotcue_default_color(0, false));
+        assert_eq!(
+            desktop_cue_color(Some(0), false, Some(255), None, false),
+            hotcue_default_color(0, false)
+        );
         assert_eq!(desktop_cue_color(None, false, Some(0), Some(49), true), 1);
         assert_eq!(desktop_cue_color(None, true, Some(255), Some(49), true), 0);
     }
@@ -1351,37 +1870,83 @@ mod tests {
     #[ignore]
     fn reads_local_library_snapshot() {
         let Some(src) = library_dir() else { return };
-        let dest = std::env::temp_dir().join(format!("recordbox_rb_snapshot_{}", std::process::id()));
+        let dest =
+            std::env::temp_dir().join(format!("recordbox_rb_snapshot_{}", std::process::id()));
         let before = stamp(&src.join("master.db")).unwrap();
         let db = snapshot(&src, &dest).unwrap();
         let c = open_snapshot(&db.path().join("master.db")).unwrap();
-        for t in ["djmdContent", "djmdPlaylist", "djmdSongPlaylist", "djmdCue", "djmdMyTag"] {
-            let n: i64 = c.query_row(&format!("SELECT count(*) FROM {t} WHERE rb_local_deleted = 0"), [], |r| r.get(0)).unwrap();
+        for t in [
+            "djmdContent",
+            "djmdPlaylist",
+            "djmdSongPlaylist",
+            "djmdCue",
+            "djmdMyTag",
+        ] {
+            let n: i64 = c
+                .query_row(
+                    &format!("SELECT count(*) FROM {t} WHERE rb_local_deleted = 0"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
             println!("{t}: {n}");
         }
         let lib = read_library(&c, &src.join("share")).unwrap();
         for t in lib.tracks.iter().take(6) {
-            println!("key {:?} -> {} :: {}", t.xt.track.key_text, t.xt.track.key, t.xt.track.title);
+            println!(
+                "key {:?} -> {} :: {}",
+                t.xt.track.key_text, t.xt.track.key, t.xt.track.title
+            );
         }
         let with_grid = lib.tracks.iter().filter(|t| t.xt.grid.is_some()).count();
-        let hot = lib.tracks.iter().map(|t| t.xt.cues.iter().filter(|c| c.kind == CueKind::Hot).count()).sum::<usize>();
+        let hot = lib
+            .tracks
+            .iter()
+            .map(|t| t.xt.cues.iter().filter(|c| c.kind == CueKind::Hot).count())
+            .sum::<usize>();
         println!("local tracks {}, not local {}, with grid {}, hot cues {}, playlists {}, smart {}, tag categories {}", lib.tracks.len(), lib.not_local, with_grid, hot, lib.playlists.len(), lib.smart_lists, lib.tag_categories.len());
         fn walk(n: &[XmlNode], d: usize) {
             for x in n {
-                println!("{}history node {:?} folder={} tracks={}", "  ".repeat(d), x.name, x.folder, x.track_keys.len());
+                println!(
+                    "{}history node {:?} folder={} tracks={}",
+                    "  ".repeat(d),
+                    x.name,
+                    x.folder,
+                    x.track_keys.len()
+                );
                 walk(&x.children, d + 1);
             }
         }
         walk(&lib.histories, 0);
-        assert_eq!(before, stamp(&src.join("master.db")).unwrap(), "the original must not change");
+        assert_eq!(
+            before,
+            stamp(&src.join("master.db")).unwrap(),
+            "the original must not change"
+        );
         let mut st = c.prepare("SELECT Name, SmartList FROM djmdPlaylist WHERE rb_local_deleted=0 AND SmartList IS NOT NULL AND SmartList != ''").unwrap();
-        for r in st.query_map([], |r| Ok(format!("{} => {}", r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap().flatten() {
+        for r in st
+            .query_map([], |r| {
+                Ok(format!(
+                    "{} => {}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?
+                ))
+            })
+            .unwrap()
+            .flatten()
+        {
             println!("smartlist: {r}");
         }
         for t in ["djmdHistory", "djmdSongHistory"] {
             if let Ok(mut st) = c.prepare(&format!("PRAGMA table_info({t})")) {
-                let cols: Vec<String> = st.query_map([], |r| r.get::<_, String>(1)).unwrap().flatten().collect();
-                let n: i64 = c.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0)).unwrap_or(-1);
+                let cols: Vec<String> = st
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .unwrap()
+                    .flatten()
+                    .collect();
+                let n: i64 = c
+                    .query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))
+                    .unwrap_or(-1);
                 println!("{t} ({n} rows): {}", cols.join(","));
             }
         }
@@ -1401,14 +1966,30 @@ mod smartlist_tests {
 
     #[test]
     fn translates_rekordbox_smartlists() {
-        let tags = HashMap::from([("3937219461".to_string(), ("Mood".to_string(), "Dark".to_string()))]);
+        let tags = HashMap::from([(
+            "3937219461".to_string(),
+            ("Mood".to_string(), "Dark".to_string()),
+        )]);
         let keys = HashMap::from([("5".to_string(), "Am".to_string())]);
         let xml = r#"<NODE Id="-12345" LogicalOperator="2" AutomaticUpdate="1"><CONDITION PropertyName="genre" Operator="8" ValueUnit="" ValueLeft="Techno &amp; House" ValueRight=""/><CONDITION PropertyName="bpm" Operator="5" ValueUnit="" ValueLeft="12000" ValueRight="128"/><CONDITION PropertyName="myTag" Operator="8" ValueUnit="" ValueLeft="-357747835" ValueRight=""/><CONDITION PropertyName="stockDate" Operator="6" ValueUnit="month" ValueLeft="3" ValueRight=""/><CONDITION PropertyName="key" Operator="1" ValueUnit="" ValueLeft="5" ValueRight=""/><CONDITION PropertyName="grouping" Operator="1" ValueUnit="" ValueLeft="2" ValueRight=""/></NODE>"#;
         let r = translate_smartlist(xml, &tags, &keys).unwrap();
         assert!(!r.match_all);
         assert_eq!(r.conditions.len(), 6);
-        assert_eq!((r.conditions[0].field, r.conditions[0].op, r.conditions[0].value.as_str()), (Field::Genre, Op::Contains, "Techno & House"));
-        assert_eq!((r.conditions[1].value.as_str(), r.conditions[1].value2.as_str()), ("120", "128"));
+        assert_eq!(
+            (
+                r.conditions[0].field,
+                r.conditions[0].op,
+                r.conditions[0].value.as_str()
+            ),
+            (Field::Genre, Op::Contains, "Techno & House")
+        );
+        assert_eq!(
+            (
+                r.conditions[1].value.as_str(),
+                r.conditions[1].value2.as_str()
+            ),
+            ("120", "128")
+        );
         assert_eq!(r.conditions[2].value, tag_placeholder("Mood", "Dark"));
         assert!(r.conditions[3].months && r.conditions[3].op == Op::InLast);
         assert_eq!(r.conditions[4].value, "Am");
@@ -1424,37 +2005,117 @@ mod schema_dump {
     #[test]
     #[ignore]
     fn dump_columns() {
-        let Some(src) = super::library_dir() else { return };
+        let Some(src) = super::library_dir() else {
+            return;
+        };
         let dest = std::env::temp_dir().join(format!("recordbox_rb_schema_{}", std::process::id()));
         let snapshot = super::snapshot(&src, &dest).unwrap();
         let c = super::open_snapshot(&snapshot.path().join("master.db")).unwrap();
-        for t in ["djmdContent", "djmdCue", "djmdPlaylist", "djmdSongPlaylist", "djmdKey", "djmdArtist", "djmdAlbum", "djmdGenre", "djmdLabel", "djmdColor", "djmdMyTag", "djmdSongMyTag"] {
+        for t in [
+            "djmdContent",
+            "djmdCue",
+            "djmdPlaylist",
+            "djmdSongPlaylist",
+            "djmdKey",
+            "djmdArtist",
+            "djmdAlbum",
+            "djmdGenre",
+            "djmdLabel",
+            "djmdColor",
+            "djmdMyTag",
+            "djmdSongMyTag",
+        ] {
             let mut st = c.prepare(&format!("PRAGMA table_info({t})")).unwrap();
-            let cols: Vec<String> = st.query_map([], |r| r.get::<_, String>(1)).unwrap().flatten().collect();
+            let cols: Vec<String> = st
+                .query_map([], |r| r.get::<_, String>(1))
+                .unwrap()
+                .flatten()
+                .collect();
             println!("{t}: {}", cols.join(","));
         }
         let mut st = c.prepare("SELECT Kind, count(*), min(InMsec), max(OutMsec), min(Color), max(Color), min(ColorTableIndex), max(ColorTableIndex), sum(ActiveLoop) FROM djmdCue WHERE rb_local_deleted=0 GROUP BY Kind").unwrap();
-        for r in st.query_map([], |r| Ok((0..9).map(|i| r.get::<_, rusqlite::types::Value>(i).map(|v| format!("{v:?}")).unwrap_or_default()).collect::<Vec<_>>().join(" "))).unwrap().flatten() {
+        for r in st
+            .query_map([], |r| {
+                Ok((0..9)
+                    .map(|i| {
+                        r.get::<_, rusqlite::types::Value>(i)
+                            .map(|v| format!("{v:?}"))
+                            .unwrap_or_default()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" "))
+            })
+            .unwrap()
+            .flatten()
+        {
             println!("cue kind: {r}");
         }
         let mut st = c.prepare("SELECT ScaleName FROM djmdKey LIMIT 30").unwrap();
-        println!("keys: {:?}", st.query_map([], |r| r.get::<_, String>(0)).unwrap().flatten().collect::<Vec<_>>());
+        println!(
+            "keys: {:?}",
+            st.query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .flatten()
+                .collect::<Vec<_>>()
+        );
         let mut st = c.prepare("SELECT AnalysisDataPath, FolderPath, FileType, Rating, ColorID, DJPlayCount, BPM FROM djmdContent LIMIT 2").unwrap();
-        for r in st.query_map([], |r| Ok((0..7).map(|i| r.get::<_, rusqlite::types::Value>(i).map(|v| format!("{v:?}")).unwrap_or_default()).collect::<Vec<_>>().join(" | "))).unwrap().flatten() {
+        for r in st
+            .query_map([], |r| {
+                Ok((0..7)
+                    .map(|i| {
+                        r.get::<_, rusqlite::types::Value>(i)
+                            .map(|v| format!("{v:?}"))
+                            .unwrap_or_default()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" | "))
+            })
+            .unwrap()
+            .flatten()
+        {
             println!("content sample: {r}");
         }
         let mut st = c.prepare("SELECT ID, Seq, Name, Attribute, ParentID, SmartList IS NOT NULL AND SmartList != '' FROM djmdPlaylist WHERE rb_local_deleted=0").unwrap();
-        for r in st.query_map([], |r| Ok((0..6).map(|i| r.get::<_, rusqlite::types::Value>(i).map(|v| format!("{v:?}")).unwrap_or_default()).collect::<Vec<_>>().join(" | "))).unwrap().flatten() {
+        for r in st
+            .query_map([], |r| {
+                Ok((0..6)
+                    .map(|i| {
+                        r.get::<_, rusqlite::types::Value>(i)
+                            .map(|v| format!("{v:?}"))
+                            .unwrap_or_default()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" | "))
+            })
+            .unwrap()
+            .flatten()
+        {
             println!("playlist: {r}");
         }
         let mut st = c.prepare("SELECT Name, SmartList FROM djmdPlaylist WHERE rb_local_deleted=0 AND SmartList IS NOT NULL AND SmartList != ''").unwrap();
-        for r in st.query_map([], |r| Ok(format!("{} => {}", r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap().flatten() {
+        for r in st
+            .query_map([], |r| {
+                Ok(format!(
+                    "{} => {}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?
+                ))
+            })
+            .unwrap()
+            .flatten()
+        {
             println!("smartlist: {r}");
         }
         for t in ["djmdHistory", "djmdSongHistory"] {
             if let Ok(mut st) = c.prepare(&format!("PRAGMA table_info({t})")) {
-                let cols: Vec<String> = st.query_map([], |r| r.get::<_, String>(1)).unwrap().flatten().collect();
-                let n: i64 = c.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0)).unwrap_or(-1);
+                let cols: Vec<String> = st
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .unwrap()
+                    .flatten()
+                    .collect();
+                let n: i64 = c
+                    .query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))
+                    .unwrap_or(-1);
                 println!("{t} ({n} rows): {}", cols.join(","));
             }
         }
@@ -1474,32 +2135,102 @@ mod onelibrary_probe {
     #[ignore]
     fn probe_key() {
         let p = std::env::var("PREPDECK_ONELIB").unwrap();
-        let c = rusqlite::Connection::open_with_flags(&p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        let key = std::env::var("PREPDECK_ONELIB_KEY_FILE").ok().map(|f| std::fs::read_to_string(f).unwrap()).unwrap_or_else(|| super::MASTER_DB_KEY.to_string());
+        let c =
+            rusqlite::Connection::open_with_flags(&p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        let key = std::env::var("PREPDECK_ONELIB_KEY_FILE")
+            .ok()
+            .map(|f| std::fs::read_to_string(f).unwrap())
+            .unwrap_or_else(|| super::MASTER_DB_KEY.to_string());
         c.pragma_update(None, "key", key.trim()).unwrap();
-        match c.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)) {
+        match c.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+            r.get::<_, i64>(0)
+        }) {
             Ok(n) => {
                 println!("opened: {n} objects");
-                let mut st = c.prepare("SELECT name FROM sqlite_master WHERE type='table'").unwrap();
-                println!("{:?}", st.query_map([], |r| r.get::<_, String>(0)).unwrap().flatten().collect::<Vec<_>>());
-                if let Ok(out) = std::env::var("PREPDECK_ONELIB_DDL") { let out = out.as_str();
+                let mut st = c
+                    .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+                    .unwrap();
+                println!(
+                    "{:?}",
+                    st.query_map([], |r| r.get::<_, String>(0))
+                        .unwrap()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                );
+                if let Ok(out) = std::env::var("PREPDECK_ONELIB_DDL") {
+                    let out = out.as_str();
                     let mut st = c.prepare("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid").unwrap();
-                    let ddl: Vec<String> = st.query_map([], |r| Ok(format!("-- {} {}\n{};", r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).unwrap().flatten().collect();
+                    let ddl: Vec<String> = st
+                        .query_map([], |r| {
+                            Ok(format!(
+                                "-- {} {}\n{};",
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?
+                            ))
+                        })
+                        .unwrap()
+                        .flatten()
+                        .collect();
                     std::fs::write(out, ddl.join("\n\n")).unwrap();
                     let mut rows = String::new();
-                    for t in ["menuItem", "category", "sort", "property", "color", "key", "myTag", "image"] {
+                    for t in [
+                        "menuItem", "category", "sort", "property", "color", "key", "myTag",
+                        "image",
+                    ] {
                         let mut st = c.prepare(&format!("SELECT * FROM {t}")).unwrap();
                         let n = st.column_count();
-                        for r in st.query_map([], |r| Ok((0..n).map(|i| format!("{:?}", r.get::<_, rusqlite::types::Value>(i).unwrap())).collect::<Vec<_>>().join(", "))).unwrap().flatten() {
+                        for r in st
+                            .query_map([], |r| {
+                                Ok((0..n)
+                                    .map(|i| {
+                                        format!(
+                                            "{:?}",
+                                            r.get::<_, rusqlite::types::Value>(i).unwrap()
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(", "))
+                            })
+                            .unwrap()
+                            .flatten()
+                        {
                             rows.push_str(&format!("{t}: {r}\n"));
                         }
                     }
                     std::fs::write(format!("{out}.rows"), rows).unwrap();
-                    for pr in ["journal_mode", "page_size", "cipher_version", "kdf_iter", "cipher_page_size", "cipher_hmac_algorithm", "cipher_kdf_algorithm", "user_version", "encoding"] {
-                        println!("{pr}: {:?}", c.query_row(&format!("PRAGMA {pr}"), [], |r| r.get::<_, rusqlite::types::Value>(0)));
+                    for pr in [
+                        "journal_mode",
+                        "page_size",
+                        "cipher_version",
+                        "kdf_iter",
+                        "cipher_page_size",
+                        "cipher_hmac_algorithm",
+                        "cipher_kdf_algorithm",
+                        "user_version",
+                        "encoding",
+                    ] {
+                        println!(
+                            "{pr}: {:?}",
+                            c.query_row(&format!("PRAGMA {pr}"), [], |r| r
+                                .get::<_, rusqlite::types::Value>(0))
+                        );
                     }
                 }
-                println!("property: {:?}", c.query_row("SELECT deviceName, dbVersion, numberOfContents, createdDate FROM property", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?))));
+                println!(
+                    "property: {:?}",
+                    c.query_row(
+                        "SELECT deviceName, dbVersion, numberOfContents, createdDate FROM property",
+                        [],
+                        |r| Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, i64>(2)?,
+                            r.get::<_, String>(3)?
+                        ))
+                    )
+                );
             }
             Err(e) => println!("not opened: {e}"),
         }
@@ -1512,12 +2243,28 @@ mod cue_origin_probe {
     #[test]
     #[ignore]
     fn cue_creation_times() {
-        let Some(src) = super::library_dir() else { return };
-        let dest = std::env::temp_dir().join(format!("recordbox_cue_origin_{}", std::process::id()));
+        let Some(src) = super::library_dir() else {
+            return;
+        };
+        let dest =
+            std::env::temp_dir().join(format!("recordbox_cue_origin_{}", std::process::id()));
         let snapshot = super::snapshot(&src, &dest).unwrap();
         let c = super::open_snapshot(&snapshot.path().join("master.db")).unwrap();
         let mut st = c.prepare("SELECT k.Kind, k.Comment, k.ColorTableIndex, k.created_at, c.created_at, c.updated_at, c.AnalysisUpdated FROM djmdCue k JOIN djmdContent c ON c.ID = k.ContentID WHERE k.rb_local_deleted = 0 LIMIT 12").unwrap();
-        for r in st.query_map([], |r| Ok((0..7).map(|i| r.get::<_, rusqlite::types::Value>(i).map(|v| format!("{v:?}")).unwrap_or_default()).collect::<Vec<_>>().join(" | "))).unwrap().flatten() {
+        for r in st
+            .query_map([], |r| {
+                Ok((0..7)
+                    .map(|i| {
+                        r.get::<_, rusqlite::types::Value>(i)
+                            .map(|v| format!("{v:?}"))
+                            .unwrap_or_default()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" | "))
+            })
+            .unwrap()
+            .flatten()
+        {
             println!("cue: {r}");
         }
         for q in ["SELECT Analysed, count(*) FROM djmdContent WHERE rb_local_deleted = 0 GROUP BY 1", "SELECT group_concat(name, ' ') FROM pragma_table_info('djmdContent')", "SELECT Analysed, AnalysisDataPath IS NOT NULL, count(*) FROM djmdContent WHERE rb_local_deleted = 0 GROUP BY 1,2", "SELECT DBID FROM djmdProperty", "SELECT ID, MasterDBID, MasterSongID, ContentLink, ModifiedByRBM, SearchStr, DateCreated, StockDate, CueUpdated, AnalysisUpdated, TrackInfoUpdated, DeliveryControl, HotCueAutoLoad, Analysed FROM djmdContent WHERE rb_local_deleted = 0 LIMIT 6"] {

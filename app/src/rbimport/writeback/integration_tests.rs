@@ -113,7 +113,11 @@ fn equivalent_key_relabel_and_cue_revision_are_noise_but_review_is_pinned() -> R
     assert!(preview(&f.local, &f.source)?.rows.is_empty());
     f.edit()?;
     let plan = preview(&f.local, &f.source)?;
-    let key = plan.rows.iter().position(|r| r.field == Field::Key).unwrap();
+    let key = plan
+        .rows
+        .iter()
+        .position(|r| r.field == Field::Key)
+        .unwrap();
     assert_eq!(plan.rows[key].reason, None);
     native(&master)?.execute("UPDATE djmdContent SET KeyID='1'", [])?;
     assert!(apply(&f.local, &f.source, &plan, &[key]).is_err());
@@ -137,7 +141,8 @@ fn preview_shows_owner_twin_and_only_allowlisted_sync_evidence() -> Result<()> {
     f.edit()?;
     let master = f.source.join("master.db");
     let db = native(&master)?;
-    db.execute_batch("
+    db.execute_batch(
+        "
         ALTER TABLE djmdContent ADD COLUMN DeviceID;
         ALTER TABLE djmdContent ADD COLUMN MasterDBID;
         ALTER TABLE djmdContent ADD COLUMN OrgFolderPath;
@@ -153,7 +158,8 @@ fn preview_shows_owner_twin_and_only_allowlisted_sync_evidence() -> Result<()> {
         INSERT INTO agentRegistry(registry_id,int_1,date_1) VALUES
             ('lastSyncTime',NULL,'2026-12-13'),('lastUpdateCount',250,NULL),
             ('agentCredentials',98392,'fixture-value-never-display');
-    ")?;
+    ",
+    )?;
     drop(db);
     let before = std::fs::read(&master)?;
     let plan = preview(&f.local, &f.source)?;
@@ -177,37 +183,52 @@ fn desktop_read_and_confirmed_write_timings_stay_in_recordbox_only() -> Result<(
     let before_state = f.state(&master)?;
     let schema = || -> Result<Vec<(String, String)>> {
         let db = native(&master)?;
-        let mut stmt = db.prepare("SELECT name, COALESCE(sql,'') FROM sqlite_schema ORDER BY name")?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut stmt =
+            db.prepare("SELECT name, COALESCE(sql,'') FROM sqlite_schema ORDER BY name")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
         Ok(rows)
     };
     let before_schema = schema()?;
     let local = Db::open(&f.local)?;
-    let count = || local.conn.query_row("SELECT COUNT(*) FROM desktop_db_timings", [], |r| r.get::<_, i64>(0));
-    assert_eq!(count()?, 0, "the unprofiled fixture import must not record timing");
+    let count = || {
+        local
+            .conn
+            .query_row("SELECT COUNT(*) FROM desktop_db_timings", [], |r| {
+                r.get::<_, i64>(0)
+            })
+    };
+    assert_eq!(
+        count()?,
+        0,
+        "the unprofiled fixture import must not record timing"
+    );
     let observed = rbimport::read_source(
-        &f.source, &f.source.join("share"), f.local.parent().unwrap(),
-        None, Some(&f.local), true,
+        &f.source,
+        &f.source.join("share"),
+        f.local.parent().unwrap(),
+        None,
+        Some(&f.local),
+        true,
     )?;
     assert_eq!(observed.tracks.len(), 1);
     assert_eq!(count()?, 1);
-    assert_eq!(before_file, std::fs::read(&master)?, "profiled reads may not change native bytes");
+    assert_eq!(
+        before_file,
+        std::fs::read(&master)?,
+        "profiled reads may not change native bytes"
+    );
     f.edit()?;
     let plan = preview_with_timings(&f.local, &f.source, true)?;
-    let rating = plan.rows.iter().position(|row| row.field == Field::Rating && row.reason.is_none()).unwrap();
+    let rating = plan
+        .rows
+        .iter()
+        .position(|row| row.field == Field::Rating && row.reason.is_none())
+        .unwrap();
     assert_eq!(f.state(&master)?, before_state, "review remains read-only");
     assert_eq!(count()?, 2);
-    assert!(apply_with_timings(
-        &f.local,
-        &f.source,
-        &plan,
-        &[],
-        true,
-        false,
-        false,
-        true
-    )
-    .is_err());
+    assert!(apply_with_timings(&f.local, &f.source, &plan, &[], true, false, false, true).is_err());
     assert_eq!(count()?, 2, "a rejected write has no successful timing row");
 
     let receipt = apply_with_timings(
@@ -222,27 +243,67 @@ fn desktop_read_and_confirmed_write_timings_stay_in_recordbox_only() -> Result<(
     )?;
     assert_eq!(receipt.applied, 1);
     let after = f.state(&master)?;
-    assert_eq!(after, (4, before_state.1, before_state.2, before_state.3, before_state.4 + 1));
-    assert_eq!(schema()?, before_schema, "only the reviewed native value and its existing counters may change");
+    assert_eq!(
+        after,
+        (
+            4,
+            before_state.1,
+            before_state.2,
+            before_state.3,
+            before_state.4 + 1
+        )
+    );
+    assert_eq!(
+        schema()?,
+        before_schema,
+        "only the reviewed native value and its existing counters may change"
+    );
     let mut st = local.conn.prepare(
-        "SELECT operation,item_count,elapsed_us,phases_json FROM desktop_db_timings ORDER BY id"
+        "SELECT operation,item_count,elapsed_us,phases_json FROM desktop_db_timings ORDER BY id",
     )?;
-    let entries = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))?
+    let entries = st
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    assert_eq!(entries.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["import_read", "write_review", "write_back"]);
+    assert_eq!(
+        entries.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+        ["import_read", "write_review", "write_back"]
+    );
     for (op, count, total, phases) in entries {
         assert_eq!(count, 1);
         assert!(!phases.contains(&f.audio) && !phases.contains("Original"));
         let phases: serde_json::Value = serde_json::from_str(&phases)?;
         let fields: &[&str] = if op == "write_back" {
             assert_eq!(phases["retained_backup"], true);
-            &["guarded_apply_us", "native_mutations_us", "native_commit_us", "local_acknowledge_us"]
+            &[
+                "guarded_apply_us",
+                "native_mutations_us",
+                "native_commit_us",
+                "local_acknowledge_us",
+            ]
         } else {
             assert!(phases["integrity_cache_size"].is_i64());
-            &["copy_us", "first_read_us", "integrity_us", "schema_us", "extract_us"]
+            &[
+                "copy_us",
+                "first_read_us",
+                "integrity_us",
+                "schema_us",
+                "extract_us",
+            ]
         };
         for field in fields {
-            assert!(phases[*field].as_i64().is_some_and(|v| (0..=total).contains(&v)), "{op} {field}");
+            assert!(
+                phases[*field]
+                    .as_i64()
+                    .is_some_and(|v| (0..=total).contains(&v)),
+                "{op} {field}"
+            );
         }
     }
     Ok(())
@@ -253,11 +314,15 @@ fn timing_sink_failure_does_not_turn_a_confirmed_write_into_an_error() -> Result
     let f = Libraries::new()?;
     f.edit()?;
     let plan = preview_with_timings(&f.local, &f.source, false)?;
-    let rating = plan.rows.iter().position(|row| row.field == Field::Rating && row.reason.is_none()).unwrap();
+    let rating = plan
+        .rows
+        .iter()
+        .position(|row| row.field == Field::Rating && row.reason.is_none())
+        .unwrap();
     let local = Db::open(&f.local)?;
     local.conn.execute_batch(
         "CREATE TRIGGER block_timing_row BEFORE INSERT ON desktop_db_timings
-         BEGIN SELECT RAISE(ABORT,'diagnostics unavailable'); END;"
+         BEGIN SELECT RAISE(ABORT,'diagnostics unavailable'); END;",
     )?;
     let receipt = apply_with_timings(
         &f.local,
@@ -271,7 +336,13 @@ fn timing_sink_failure_does_not_turn_a_confirmed_write_into_an_error() -> Result
     )?;
     assert_eq!(receipt.applied, 1);
     assert_eq!(f.state(&f.source.join("master.db"))?.0, 4);
-    assert_eq!(local.conn.query_row("SELECT COUNT(*) FROM desktop_db_timings", [], |r| r.get::<_, i64>(0))?, 0);
+    assert_eq!(
+        local
+            .conn
+            .query_row("SELECT COUNT(*) FROM desktop_db_timings", [], |r| r
+                .get::<_, i64>(0))?,
+        0
+    );
     Ok(())
 }
 
@@ -280,23 +351,35 @@ fn native_catalog_only_opt_out_applies_reviewed_delta_without_a_recovery_copy() 
     let f = Libraries::new()?;
     f.edit()?;
     let plan = preview(&f.local, &f.source)?;
-    let row = plan.rows.iter().position(|r| r.reason.is_none() && r.field == Field::Rating).unwrap();
+    let row = plan
+        .rows
+        .iter()
+        .position(|r| r.reason.is_none() && r.field == Field::Rating)
+        .unwrap();
     let receipt = apply_with_backup(&f.local, &f.source, &plan, &[row], false, false, false)?;
     assert_eq!(receipt.applied, 1);
     assert!(receipt.backup.is_none() && !backup_root(&f.local)?.exists());
     assert_eq!(f.state(&f.source.join("master.db"))?.0, 4);
     assert_eq!(std::fs::read(&f.audio)?, b"opaque audio content");
     let next = preview(&f.local, &f.source)?;
-    assert!(!next.rows.iter().any(|r| r.field == Field::Rating && r.reason.is_none()));
+    assert!(!next
+        .rows
+        .iter()
+        .any(|r| r.field == Field::Rating && r.reason.is_none()));
     Ok(())
 }
 
 #[test]
-fn local_write_contention_is_reported_before_native_backup_and_preserves_other_edits() -> Result<()> {
+fn local_write_contention_is_reported_before_native_backup_and_preserves_other_edits() -> Result<()>
+{
     let f = Libraries::new()?;
     f.edit()?;
     let plan = preview(&f.local, &f.source)?;
-    let row = plan.rows.iter().position(|r| r.reason.is_none() && r.field == Field::Rating).unwrap();
+    let row = plan
+        .rows
+        .iter()
+        .position(|r| r.reason.is_none() && r.field == Field::Rating)
+        .unwrap();
     let master = f.source.join("master.db");
     let before = f.state(&master)?;
 
@@ -315,7 +398,11 @@ fn local_write_contention_is_reported_before_native_backup_and_preserves_other_e
     locked.commit()?;
 
     let refreshed = preview(&f.local, &f.source)?;
-    let row = refreshed.rows.iter().position(|r| r.reason.is_none() && r.field == Field::Rating).unwrap();
+    let row = refreshed
+        .rows
+        .iter()
+        .position(|r| r.reason.is_none() && r.field == Field::Rating)
+        .unwrap();
     let receipt = apply_with_backup(&f.local, &f.source, &refreshed, &[row], true, false, false)?;
     assert_eq!(receipt.applied, 1);
     assert_eq!(f.state(&master)?.0, 4);
@@ -350,7 +437,16 @@ fn import_preview_and_write_selected_native_fields_once() -> Result<()> {
     );
     let receipt = apply(&f.local, &f.source, &plan, &selected)?;
     assert_eq!(receipt.applied, 3);
-    assert_eq!(f.state(&receipt.backup.as_ref().expect("retained by default").join("master.db"))?, before);
+    assert_eq!(
+        f.state(
+            &receipt
+                .backup
+                .as_ref()
+                .expect("retained by default")
+                .join("master.db")
+        )?,
+        before
+    );
     let (rating, bpm, key, title, usn) = f.state(&master)?;
     assert_eq!(
         (rating, bpm, key.as_str(), title.as_str()),
@@ -448,7 +544,10 @@ fn registered_grid_nudge_rechecks_ownership_and_backs_up_both_tables() -> Result
     }
     rb.save_grid(id, &grid)?;
     // A valid persisted JSON representation can differ from its reserialization.
-    rb.conn.execute("UPDATE native_edit_baseline SET value=' '||value WHERE track_id=? AND field='Beat grid'", [id])?;
+    rb.conn.execute(
+        "UPDATE native_edit_baseline SET value=' '||value WHERE track_id=? AND field='Beat grid'",
+        [id],
+    )?;
     drop(rb);
     let plan = preview(&f.local, &f.source)?;
     let i = plan
@@ -464,15 +563,29 @@ fn registered_grid_nudge_rechecks_ownership_and_backs_up_both_tables() -> Result
     let held = preview(&f.local, &f.source)?;
     let held_grid = held.rows.iter().find(|r| r.field == Field::Grid).unwrap();
     let reason = held_grid.reason.as_deref().expect("the grid must be held");
-    assert!(reason.contains("ANLZ0000.2EX") && reason.contains("rb_in_progress=1"), "{reason}");
-    let error = apply(&f.local, &f.source, &plan, &[i]).err().expect("stale review must be refused");
-    assert!(format!("{error:#}").contains("rb_in_progress=1"), "{error:#}");
-    assert!(crate::app::grids_match(&Db::open(&f.local)?.grid_checked(id)?.unwrap(), &grid));
+    assert!(
+        reason.contains("ANLZ0000.2EX") && reason.contains("rb_in_progress=1"),
+        "{reason}"
+    );
+    let error = apply(&f.local, &f.source, &plan, &[i])
+        .err()
+        .expect("stale review must be refused");
+    assert!(
+        format!("{error:#}").contains("rb_in_progress=1"),
+        "{error:#}"
+    );
+    assert!(crate::app::grids_match(
+        &Db::open(&f.local)?.grid_checked(id)?.unwrap(),
+        &grid
+    ));
     for (ext, original) in &siblings {
         assert_eq!(&std::fs::read(dat.with_extension(ext))?, original);
     }
     native(&master)?.execute("UPDATE contentFile SET rb_in_progress=0 WHERE ID='2EX'", [])?;
-    assert!(preview(&f.local, &f.source)?.rows.iter().any(|r| r.field == Field::Grid && r.reason.is_none()));
+    assert!(preview(&f.local, &f.source)?
+        .rows
+        .iter()
+        .any(|r| r.field == Field::Grid && r.reason.is_none()));
 
     // Another owner claiming the unassigned embedding between review and apply
     // invalidates the selected changes, even when its bytes still match.
@@ -489,11 +602,29 @@ fn registered_grid_nudge_rechecks_ownership_and_backs_up_both_tables() -> Result
     let receipt = apply(&f.local, &f.source, &plan, &[i])?;
     assert_eq!(receipt.applied, 1);
     let backups = [
-        std::fs::read(receipt.backup.as_ref().expect("retained by default").join("0.original"))?,
-        std::fs::read(receipt.backup.as_ref().expect("retained by default").join("1.original"))?,
+        std::fs::read(
+            receipt
+                .backup
+                .as_ref()
+                .expect("retained by default")
+                .join("0.original"),
+        )?,
+        std::fs::read(
+            receipt
+                .backup
+                .as_ref()
+                .expect("retained by default")
+                .join("1.original"),
+        )?,
     ];
     let current = native(&master)?;
-    let old = native(&receipt.backup.as_ref().expect("retained by default").join("master.db"))?;
+    let old = native(
+        &receipt
+            .backup
+            .as_ref()
+            .expect("retained by default")
+            .join("master.db"),
+    )?;
     for (ext, original) in &siblings {
         let actual = std::fs::read(dat.with_extension(ext))?;
         let registered = |c: &Connection| {
@@ -638,10 +769,23 @@ fn published_v6_catalog_keeps_native_anlz_registrations_in_sync() -> Result<()> 
     assert_eq!(chosen.len(), 2, "{:#?}", reviewed.rows);
     // The public catalog records sync or more than one device, so the preflight
     // asks for the linked-computer confirmation before it writes (#212).
-    assert!(reviewed.preflight.needs_confirmation(), "{:?}", reviewed.preflight);
-    let refused = apply(&dest, &source, &reviewed, &chosen).err().context("an unconfirmed write must stop")?;
-    assert!(format!("{refused:#}").contains("Confirm that AlphaTheta Rekordbox is closed"), "{refused:#}");
-    assert_eq!(native(&active)?.query_row("SELECT Rating FROM djmdContent WHERE ID=?", [&owner], |r| r.get::<_, i64>(0))?, 0);
+    assert!(
+        reviewed.preflight.needs_confirmation(),
+        "{:?}",
+        reviewed.preflight
+    );
+    let refused = apply(&dest, &source, &reviewed, &chosen)
+        .err()
+        .context("an unconfirmed write must stop")?;
+    assert!(
+        format!("{refused:#}").contains("Confirm that AlphaTheta Rekordbox is closed"),
+        "{refused:#}"
+    );
+    assert_eq!(
+        native(&active)?.query_row("SELECT Rating FROM djmdContent WHERE ID=?", [&owner], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
     let receipt = apply_with_backup(&dest, &source, &reviewed, &chosen, true, true, false)?;
     assert_eq!(receipt.applied, 2);
     assert!(crate::app::grids_match(
@@ -649,7 +793,13 @@ fn published_v6_catalog_keeps_native_anlz_registrations_in_sync() -> Result<()> 
         &desired
     ));
     let db = native(&active)?;
-    let old = native(&receipt.backup.as_ref().expect("retained by default").join("master.db"))?;
+    let old = native(
+        &receipt
+            .backup
+            .as_ref()
+            .expect("retained by default")
+            .join("master.db"),
+    )?;
     assert_eq!(
         db.query_row("SELECT Rating FROM djmdContent WHERE ID=?", [&owner], |r| r
             .get::<_, i64>(0))?,
@@ -684,40 +834,76 @@ fn accept_reviewed_audio_stars(f: &Libraries, rb: &Db, native_baseline: bool) ->
     ratings::tests::waveform(audio)?;
     ratings::tests::write_popm(audio, 204)?;
     let track = rb.track_at_path(&f.audio)?.unwrap();
-    assert_eq!(ratings::has_native_rating_baseline(&rb.conn, track.id, &track.path)?, native_baseline);
+    assert_eq!(
+        ratings::has_native_rating_baseline(&rb.conn, track.id, &track.path)?,
+        native_baseline
+    );
     let proposed = ratings::scan(ratings::Target {
         id: track.id,
         path: track.path,
         title: track.title,
         before: track.rating,
         native_baseline,
-    }).map_err(|(_, e)| anyhow::anyhow!("{e}"))?;
+    })
+    .map_err(|(_, e)| anyhow::anyhow!("{e}"))?;
     ratings::apply(&rb.conn, &ratings::validate(vec![proposed])?)?;
     Ok(track.id)
 }
 
 #[test]
-fn reviewed_file_ratings_survive_native_metadata_changes_and_hold_native_rating_conflicts() -> Result<()> {
+fn reviewed_file_ratings_survive_native_metadata_changes_and_hold_native_rating_conflicts(
+) -> Result<()> {
     let f = Libraries::new()?;
     let rb = Db::open(&f.local)?;
     let master = f.source.join("master.db");
     let id = accept_reviewed_audio_stars(&f, &rb, true)?;
 
-    native(&master)?.execute("UPDATE djmdContent SET Title='New title',updated_at='title edit' WHERE ID='10'", [])?;
-    rbimport::merge::apply(&rb, &rbimport::load_from(&f.source, f.local.parent().unwrap())?)?;
+    native(&master)?.execute(
+        "UPDATE djmdContent SET Title='New title',updated_at='title edit' WHERE ID='10'",
+        [],
+    )?;
+    rbimport::merge::apply(
+        &rb,
+        &rbimport::load_from(&f.source, f.local.parent().unwrap())?,
+    )?;
     let track = rb.track(id).unwrap();
     assert_eq!((track.title.as_str(), track.rating), ("New title", 4));
     let plan = preview(&f.local, &f.source)?;
     let ready = plan.rows.iter().find(|r| r.field == Field::Rating).unwrap();
-    assert_eq!((ready.current.as_str(), ready.proposed.as_str(), &ready.reason), ("2/5", "4/5", &None));
+    assert_eq!(
+        (
+            ready.current.as_str(),
+            ready.proposed.as_str(),
+            &ready.reason
+        ),
+        ("2/5", "4/5", &None)
+    );
 
-    native(&master)?.execute("UPDATE djmdContent SET Rating=5,updated_at='independent stars' WHERE ID='10'", [])?;
-    rbimport::merge::apply(&rb, &rbimport::load_from(&f.source, f.local.parent().unwrap())?)?;
+    native(&master)?.execute(
+        "UPDATE djmdContent SET Rating=5,updated_at='independent stars' WHERE ID='10'",
+        [],
+    )?;
+    rbimport::merge::apply(
+        &rb,
+        &rbimport::load_from(&f.source, f.local.parent().unwrap())?,
+    )?;
     assert_eq!(rb.track(id).unwrap().rating, 4);
     let plan = preview(&f.local, &f.source)?;
-    let (index, held) = plan.rows.iter().enumerate().find(|(_,r)| r.field == Field::Rating).unwrap();
-    assert_eq!((held.current.as_str(), held.proposed.as_str()), ("5/5", "4/5"));
-    assert!(held.reason.as_deref().unwrap().contains("native field changed since import"));
+    let (index, held) = plan
+        .rows
+        .iter()
+        .enumerate()
+        .find(|(_, r)| r.field == Field::Rating)
+        .unwrap();
+    assert_eq!(
+        (held.current.as_str(), held.proposed.as_str()),
+        ("5/5", "4/5")
+    );
+    assert!(held
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("native field changed since import"));
     assert!(apply(&f.local, &f.source, &plan, &[index]).is_err());
     assert_eq!(f.state(&master)?.0, 5);
     Ok(())
@@ -727,15 +913,27 @@ fn reviewed_file_ratings_survive_native_metadata_changes_and_hold_native_rating_
 fn reviewed_file_ratings_without_a_baseline_stay_local() -> Result<()> {
     let f = Libraries::new()?;
     let rb = Db::open(&f.local)?;
-    rb.conn.execute("DELETE FROM native_edit_baseline WHERE field='Rating'", [])?;
+    rb.conn
+        .execute("DELETE FROM native_edit_baseline WHERE field='Rating'", [])?;
     let id = accept_reviewed_audio_stars(&f, &rb, false)?;
 
     let master = f.source.join("master.db");
-    native(&master)?.execute("UPDATE djmdContent SET Title='New title',updated_at='another revision' WHERE ID='10'", [])?;
-    rbimport::merge::apply(&rb, &rbimport::load_from(&f.source, f.local.parent().unwrap())?)?;
+    native(&master)?.execute(
+        "UPDATE djmdContent SET Title='New title',updated_at='another revision' WHERE ID='10'",
+        [],
+    )?;
+    rbimport::merge::apply(
+        &rb,
+        &rbimport::load_from(&f.source, f.local.parent().unwrap())?,
+    )?;
     assert_eq!(rb.track(id).unwrap().rating, 4);
-    assert!(!crate::file_ratings::has_native_rating_baseline(&rb.conn, id, &f.audio)?);
-    assert!(!preview(&f.local, &f.source)?.rows.iter().any(|r| r.field == Field::Rating));
+    assert!(!crate::file_ratings::has_native_rating_baseline(
+        &rb.conn, id, &f.audio
+    )?);
+    assert!(!preview(&f.local, &f.source)?
+        .rows
+        .iter()
+        .any(|r| r.field == Field::Rating));
     assert_eq!(f.state(&master)?.0, 2);
     Ok(())
 }

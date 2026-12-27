@@ -17,10 +17,15 @@ mod tests {
         let output = ctx.run(RawInput::default(), |ctx| {
             CentralPanel::default().show(ctx, scope);
         });
-        let text = output.shapes.iter().filter_map(|shape| match &shape.shape {
-            eframe::egui::epaint::Shape::Text(text) => Some(text.galley.text()),
-            _ => None,
-        }).collect::<Vec<_>>().join(" ");
+        let text = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                eframe::egui::epaint::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
         assert!(text.contains("Read-only inspection"));
         assert!(text.contains("Use AlphaTheta Rekordbox to create or update OneLibrary exports"));
         assert!(text.contains("Playlist links to missing tracks may be omitted"));

@@ -10,7 +10,8 @@ use crate::phrase_rb_dsp::{max_idx, max_val, sum8};
 /// Sixteen values added in the order the compiler emitted for the per-bar sums.
 #[inline]
 pub fn sum16a(x: &[f64]) -> f64 {
-    ((((x[1] + x[0]) + (x[2] + x[3])) + ((x[4] + x[5]) + x[6])) + (((x[7] + x[8]) + x[9]) + x[10])) + ((((x[11] + x[12]) + x[13]) + x[14]) + x[15])
+    ((((x[1] + x[0]) + (x[2] + x[3])) + ((x[4] + x[5]) + x[6])) + (((x[7] + x[8]) + x[9]) + x[10]))
+        + ((((x[11] + x[12]) + x[13]) + x[14]) + x[15])
 }
 
 /// `DetectComp` → (compression ratio, scaled low level).
@@ -62,7 +63,11 @@ pub fn detect_comp(p0: &[f64], p1: &[f64], rhythm: &[u8], bar: i32) -> (f64, f64
                 v71 = (v70 - v42) / (128 - v38) as f64;
             }
             let v34 = v42 / v38 as f64;
-            let v35 = if v71 + v34 <= 0.0 { 0.0 } else { v71 / (v71 + v34) };
+            let v35 = if v71 + v34 <= 0.0 {
+                0.0
+            } else {
+                v71 / (v71 + v34)
+            };
             v76[w] = v35;
             v74[w] = v41 / v38 as f64;
         }
@@ -92,10 +97,28 @@ pub fn detect_fade_out(p0: &[f64], p1: &[f64]) -> i32 {
         a[k] = s(p0);
         b[k] = s(p1);
     }
-    let sb: Vec<f64> = (0..16).map(|m| if m == 0 { b[0] + b[1] } else { (0.0 + b[2 * m]) + b[2 * m + 1] }).collect();
-    let sa: Vec<f64> = (0..16).map(|m| if m == 0 { a[0] + a[1] } else { (0.0 + a[2 * m]) + a[2 * m + 1] }).collect();
+    let sb: Vec<f64> = (0..16)
+        .map(|m| {
+            if m == 0 {
+                b[0] + b[1]
+            } else {
+                (0.0 + b[2 * m]) + b[2 * m + 1]
+            }
+        })
+        .collect();
+    let sa: Vec<f64> = (0..16)
+        .map(|m| {
+            if m == 0 {
+                a[0] + a[1]
+            } else {
+                (0.0 + a[2 * m]) + a[2 * m + 1]
+            }
+        })
+        .collect();
     let any_small = sb.iter().any(|v| *v < 0.0000001);
-    let r: Vec<f64> = (0..15).map(|m| if any_small { 0.0 } else { sa[m] / sb[m] }).collect();
+    let r: Vec<f64> = (0..15)
+        .map(|m| if any_small { 0.0 } else { sa[m] / sb[m] })
+        .collect();
     let mut mxb = sb[0];
     for v in &sb[1..] {
         mxb = mxb.max(*v);
@@ -120,13 +143,17 @@ pub fn calc_max_level_ratio(x: &[f64]) -> f64 {
         return 0.0;
     }
     let blocks = (n >> 4) as usize;
-    let hits = (0..blocks).filter(|k| max_val(&x[16 * k..16 * k + 16]) >= 0.89124999999999999).count();
+    let hits = (0..blocks)
+        .filter(|k| max_val(&x[16 * k..16 * k + 16]) >= 0.89124999999999999)
+        .count();
     hits as f64 / blocks as f64
 }
 
 /// `DetectBPM128` → (tempo near 128 or 133, tempo in the wider house range).
 pub fn detect_bpm128(bpm: f64) -> (i32, i32) {
-    if (127.04000000000001..=128.96000000000001).contains(&bpm) || (132.33002500000001..=134.32997500000002).contains(&bpm) {
+    if (127.04000000000001..=128.96000000000001).contains(&bpm)
+        || (132.33002500000001..=134.32997500000002).contains(&bpm)
+    {
         return (1, 0);
     }
     if (122.88..=133.12).contains(&bpm) {
@@ -209,7 +236,11 @@ pub fn detect_slowrock(a: &[u8], b: &[u8]) -> i32 {
 }
 
 /// `CalcTrackLowPowerRatio` → (√(Σlow/Σall), per-bar ratio, per-bar low power, peak ratio, peak power).
-pub fn calc_track_low_power_ratio(p0: &[f64], p1: &[f64], nbeats: i32) -> (f64, Vec<f64>, Vec<f64>, f64, f64) {
+pub fn calc_track_low_power_ratio(
+    p0: &[f64],
+    p1: &[f64],
+    nbeats: i32,
+) -> (f64, Vec<f64>, Vec<f64>, f64, f64) {
     let v18 = sum8(p0);
     let v19 = sum8(p1);
     let p3 = if v19 > 0.0 { (v18 / v19).sqrt() } else { 1.0 };
@@ -248,7 +279,18 @@ pub fn calc_track_low_power_ratio(p0: &[f64], p1: &[f64], nbeats: i32) -> (f64, 
 
 /// `DetectSlowTempo` → (slow, half-time feel).
 #[allow(clippy::too_many_arguments)]
-pub fn detect_slow_tempo(sr8: f64, bar_pow: &[f64], bpm: f64, snare: &[i32], ms_in: i32, ms_b: i32, beats: &[i32], nbeats: i32, f592: i32, f596: i32) -> (i32, i32) {
+pub fn detect_slow_tempo(
+    sr8: f64,
+    bar_pow: &[f64],
+    bpm: f64,
+    snare: &[i32],
+    ms_in: i32,
+    ms_b: i32,
+    beats: &[i32],
+    nbeats: i32,
+    f592: i32,
+    f596: i32,
+) -> (i32, i32) {
     let mut v24: Vec<f64> = snare.iter().map(|x| *x as f64).collect();
     let (v30, v31) = (f592, f596);
     let mut p12 = 0;
@@ -263,7 +305,11 @@ pub fn detect_slow_tempo(sr8: f64, bar_pow: &[f64], bpm: f64, snare: &[i32], ms_
             }
         }
     }
-    let v48 = if bpm == 0.0 { sr8 * 0.5 } else { sr8 * 60.0 / bpm };
+    let v48 = if bpm == 0.0 {
+        sr8 * 0.5
+    } else {
+        sr8 * 60.0 / bpm
+    };
     let v50 = sum8(bar_pow);
     let n = bar_pow.len() as i32;
     let at = |i: i32| v24.get(i as usize).copied().unwrap_or(0.0);
@@ -277,7 +323,11 @@ pub fn detect_slow_tempo(sr8: f64, bar_pow: &[f64], bpm: f64, snare: &[i32], ms_
         let mut v52 = 0;
         loop {
             if bar_pow[v52 as usize] > v55 {
-                let v58 = if 4 * v52 + 32 >= nbeats { nbeats - 1 } else { 4 * v52 + 31 };
+                let v58 = if 4 * v52 + 32 >= nbeats {
+                    nbeats - 1
+                } else {
+                    4 * v52 + 31
+                };
                 let v59 = beats.get((4 * v52) as usize).copied().unwrap_or(0) as f64;
                 let v60 = beats.get(v58 as usize).copied().unwrap_or(0) as f64;
                 let mut v61 = v32;
@@ -288,10 +338,20 @@ pub fn detect_slow_tempo(sr8: f64, bar_pow: &[f64], bpm: f64, snare: &[i32], ms_
                         let v65 = q - ((q as i32).wrapping_mul(l)) as f64;
                         let v66 = v65 >= v57 && v65 <= v57 * 3.0;
                         let v67 = at(v61 + 1) - v63;
-                        if v67 > v54 && v67 > v48 * 1.875 && v67 < v48 * 2.125 && !v66 && arr.len() <= 63 {
+                        if v67 > v54
+                            && v67 > v48 * 1.875
+                            && v67 < v48 * 2.125
+                            && !v66
+                            && arr.len() <= 63
+                        {
                             arr.push(0);
                         }
-                        if v67 > v54 && v67 > v48 * 0.875 && v67 < v48 * 1.125 && v66 && arr.len() <= 63 {
+                        if v67 > v54
+                            && v67 > v48 * 0.875
+                            && v67 < v48 * 1.125
+                            && v66
+                            && arr.len() <= 63
+                        {
                             arr.push(1);
                         }
                     }
@@ -390,7 +450,22 @@ pub fn four_kicks_full(rhythm: &[u8], bpm: f64, bar_power: &[f64]) -> (i32, i32,
 
 /// `GenreDevideOverall`: 1 High, 2 Mid, 3 Low.
 #[allow(clippy::too_many_arguments)]
-pub fn genre_devide_overall(p0: i32, p1: i32, p2: f64, p3: i32, p4: i32, p5: i32, p6: i32, p7: i32, p8: i32, p11: i32, p12: i32, p13: i32, p14: i32, p17: f64) -> i32 {
+pub fn genre_devide_overall(
+    p0: i32,
+    p1: i32,
+    p2: f64,
+    p3: i32,
+    p4: i32,
+    p5: i32,
+    p6: i32,
+    p7: i32,
+    p8: i32,
+    p11: i32,
+    p12: i32,
+    p13: i32,
+    p14: i32,
+    p17: f64,
+) -> i32 {
     let v21 = p17 < 0.61280000000000001 && p1 == 1;
     if !(p2 >= 0.39789999999999998 && p0 != 1 && !v21) {
         return 3;
@@ -417,9 +492,21 @@ pub fn genre12_final_judge(mood: &mut i32, nbeats: i32, lowpeak: &[f64], lowpeak
     if *mood != 2 {
         return;
     }
-    let (v12, v11_1) = if nbeats <= 95 { (0, 0) } else { (8, nbeats - 64) };
-    let (v13, v14, v15) = if nbeats <= 95 { (-1, -2, -1) } else { (7, nbeats - 66, nbeats - 73) };
-    let v16 = if v14 - v13 < 0 { 0.0 } else { sum_range(lowpeak, v13, v14) / (v15 + 1) as f64 };
+    let (v12, v11_1) = if nbeats <= 95 {
+        (0, 0)
+    } else {
+        (8, nbeats - 64)
+    };
+    let (v13, v14, v15) = if nbeats <= 95 {
+        (-1, -2, -1)
+    } else {
+        (7, nbeats - 66, nbeats - 73)
+    };
+    let v16 = if v14 - v13 < 0 {
+        0.0
+    } else {
+        sum_range(lowpeak, v13, v14) / (v15 + 1) as f64
+    };
     let v18 = 4 * v12;
     let v19 = !(4 * v12) + 4 * v11_1;
     let v20;
@@ -449,7 +536,17 @@ pub fn genre12_final_judge(mood: &mut i32, nbeats: i32, lowpeak: &[f64], lowpeak
             v56[k] = v31;
             let mut v36 = Some(1.0);
             if v52 != v34 {
-                v36 = if v35 & 0x7FFFFFFD != 1 { None } else { Some(lowpeak4.get((v18 - 1 + 4 * (k as i32 - 1) + v34) as usize).copied().unwrap_or(0.0) / v33) };
+                v36 = if v35 & 0x7FFFFFFD != 1 {
+                    None
+                } else {
+                    Some(
+                        lowpeak4
+                            .get((v18 - 1 + 4 * (k as i32 - 1) + v34) as usize)
+                            .copied()
+                            .unwrap_or(0.0)
+                            / v33,
+                    )
+                };
             }
             if let Some(v) = v36 {
                 v58[k - 1] = v;
@@ -471,7 +568,11 @@ pub fn genre12_final_judge(mood: &mut i32, nbeats: i32, lowpeak: &[f64], lowpeak
             v54[j] = if c < p { p / c } else { c / p };
         }
     }
-    if n54 >= 3 && sum_range(&v54, 2, n54 as i32 - 1) / (n54 as i32 - 2) as f64 >= 1.5 && v16 >= 0.2 && v39 {
+    if n54 >= 3
+        && sum_range(&v54, 2, n54 as i32 - 1) / (n54 as i32 - 2) as f64 >= 1.5
+        && v16 >= 0.2
+        && v39
+    {
         *mood = 1;
     }
 }

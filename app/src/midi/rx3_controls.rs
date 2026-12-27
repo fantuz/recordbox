@@ -411,8 +411,19 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
     ] {
         register(name.to_string(), action, T_BUTTON);
     }
-    for (name, action) in [("RX3XPadSlider", Action::Slider), ("RX3XPadBeat", Action::Beat)] {
-        add(Tab::None, "", "", name, super::T_KNOB7, false, Act::Rx3(action));
+    for (name, action) in [
+        ("RX3XPadSlider", Action::Slider),
+        ("RX3XPadBeat", Action::Beat),
+    ] {
+        add(
+            Tab::None,
+            "",
+            "",
+            name,
+            super::T_KNOB7,
+            false,
+            Act::Rx3(action),
+        );
     }
     for (i, name) in ["CFA", "CFB", "MIC", "AUX", "CH1", "CH2", "MASTER"]
         .iter()
@@ -435,7 +446,11 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
 pub(super) fn xpad(unit: &mut crate::ui_fx::FxUi, mode: Action, position: f32) {
     use crate::fx::{beat_table, Kind};
     let single = unit.params.single;
-    let slot = if single { &mut unit.params.one } else { &mut unit.params.slots[0] };
+    let slot = if single {
+        &mut unit.params.one
+    } else {
+        &mut unit.params.slots[0]
+    };
     let range = super::opus_controls::time_range(slot.kind);
     if range.is_none() && slot.kind != Kind::Pitch {
         // The hardware's Reverb X-PAD controls cutoff. Neither room size nor
@@ -456,7 +471,10 @@ pub(super) fn xpad(unit: &mut crate::ui_fx::FxUi, mode: Action, position: f32) {
         let pitch = ((p - 0.5) * if p < 0.5 { 100.0 } else { 200.0 }).round();
         // The panel and the next BEAT step use the table index, while the
         // audio processor uses the unquantized slider percentage.
-        let nearest = beat_table(Kind::Pitch).0.iter().enumerate()
+        let nearest = beat_table(Kind::Pitch)
+            .0
+            .iter()
+            .enumerate()
             .min_by(|(_, a), (_, b)| (**a - pitch).abs().total_cmp(&(**b - pitch).abs()))
             .map_or(0, |(i, _)| i);
         unit.set_index(if single { 3 } else { 0 }, nearest);
@@ -524,7 +542,11 @@ impl PadInput {
     pub(super) fn capture(state: &PlayState) -> Self {
         Self {
             range: state.loop_range.or(state.dk.arm_loop),
-            held: state.held_slip_loop.as_ref().filter(|hold| hold.owns(state)).map(|hold| hold.slot),
+            held: state
+                .held_slip_loop
+                .as_ref()
+                .filter(|hold| hold.owns(state))
+                .map(|hold| hold.slot),
         }
     }
 }
@@ -553,7 +575,10 @@ impl PadLights {
                     }
                 },
             );
-        Self { loop_beats, held: input.held }
+        Self {
+            loop_beats,
+            held: input.held,
+        }
     }
 }
 

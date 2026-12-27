@@ -8,9 +8,9 @@ use eframe::egui::{self, Context, RichText};
 use std::{
     collections::HashSet,
     sync::{
-        Arc,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, TryRecvError},
+        Arc,
     },
 };
 

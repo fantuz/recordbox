@@ -29,13 +29,23 @@ pub mod dynamic;
 mod precision;
 pub(crate) use precision::pulse_attack;
 pub mod mp3_timebase;
-pub mod rb_hp;
 pub mod rb_beat1;
+pub mod rb_hp;
 
 impl Default for AnalysisSettings {
     fn default() -> Self {
-        AnalysisSettings { bpm_min: 70.0, bpm_max: 180.0, do_grid: true, use_recordbox_estimator: false, high_precision: false,
-            model_grid_mode: rb_hp::mode_from_preferences(false, 0), do_key: true, target_lufs: -10.0, dynamic: false, vocal: false }
+        AnalysisSettings {
+            bpm_min: 70.0,
+            bpm_max: 180.0,
+            do_grid: true,
+            use_recordbox_estimator: false,
+            high_precision: false,
+            model_grid_mode: rb_hp::mode_from_preferences(false, 0),
+            do_key: true,
+            target_lufs: -10.0,
+            dynamic: false,
+            vocal: false,
+        }
     }
 }
 
@@ -72,7 +82,9 @@ pub struct AnalysisResult {
 /// `PREPDECK_BEAT=own`: use recordbox's own tempo/grid estimator instead of the port of
 /// rekordbox's beat library.
 pub fn own_beat_engine() -> bool {
-    std::env::var("PREPDECK_BEAT").map(|v| v == "own").unwrap_or(false)
+    std::env::var("PREPDECK_BEAT")
+        .map(|v| v == "own")
+        .unwrap_or(false)
 }
 
 pub fn analyze_file(path: &str, s: &AnalysisSettings) -> Result<AnalysisResult> {
@@ -100,21 +112,33 @@ impl AnalysisSettings {
         let base = estimated_working_bytes(seconds, rate);
         // Duration hints include a small tolerance. Check the actual unpadded
         // length again on the worker. Default jobs never touch the model paths.
-        if self.do_grid && self.model_grid_mode != 0 && seconds <= 950.0 &&
-            (rate == 0 || ((8000..=200_000).contains(&rate) && rate % 50 == 0)) &&
-            rb_hp::models_present(self.model_grid_mode) {
+        if self.do_grid
+            && self.model_grid_mode != 0
+            && seconds <= 950.0
+            && (rate == 0 || ((8000..=200_000).contains(&rate) && rate % 50 == 0))
+            && rb_hp::models_present(self.model_grid_mode)
+        {
             base.saturating_add(MODEL_WORK_BYTES)
-        } else { base }
+        } else {
+            base
+        }
     }
 
     fn within_model_budget(&self, dec: &Decoded, budget: u64) -> std::borrow::Cow<'_, Self> {
-        if self.do_grid && self.model_grid_mode != 0 &&
-            estimated_working_bytes(dec.duration(), dec.sr).saturating_add(MODEL_WORK_BYTES) > budget {
-            std::borrow::Cow::Owned(Self { model_grid_mode: 0, ..self.clone() })
-        } else { std::borrow::Cow::Borrowed(self) }
+        if self.do_grid
+            && self.model_grid_mode != 0
+            && estimated_working_bytes(dec.duration(), dec.sr).saturating_add(MODEL_WORK_BYTES)
+                > budget
+        {
+            std::borrow::Cow::Owned(Self {
+                model_grid_mode: 0,
+                ..self.clone()
+            })
+        } else {
+            std::borrow::Cow::Borrowed(self)
+        }
     }
 }
-
 
 pub(super) fn estimated_working_bytes(seconds: f64, rate: u32) -> u64 {
     let frames = (seconds * f64::from(rate.max(48_000))).ceil() as u64;
@@ -144,7 +168,13 @@ impl std::error::Error for AnalysisMemoryLimit {}
 
 /// Library jobs can share their bounded Rayon pool. The USB worker runs the same
 /// whole-track analysis and cancellation checks with sequential DSP.
-pub(crate) fn analyze_file_bounded(path: &str, s: &AnalysisSettings, bytes: u64, parallel: bool, cancelled: impl Fn() -> bool + Sync) -> Result<AnalysisResult> {
+pub(crate) fn analyze_file_bounded(
+    path: &str,
+    s: &AnalysisSettings,
+    bytes: u64,
+    parallel: bool,
+    cancelled: impl Fn() -> bool + Sync,
+) -> Result<AnalysisResult> {
     analyze_file_bounded_with_grid(path, s, bytes, parallel, cancelled, None)
 }
 
@@ -165,13 +195,24 @@ pub(crate) fn valid_saved_grid(grid: &BeatGrid) -> bool {
 
 pub(crate) fn saved_timing(saved: Option<(&BeatGrid, f64)>) -> Option<(&BeatGrid, f64)> {
     let (grid, bpm) = saved.filter(|(grid, _)| valid_saved_grid(grid))?;
-    Some((grid, if (1.0..=1000.0).contains(&bpm) { bpm } else { grid.first_bpm() }))
+    Some((
+        grid,
+        if (1.0..=1000.0).contains(&bpm) {
+            bpm
+        } else {
+            grid.first_bpm()
+        },
+    ))
 }
 
 /// A saved grid supplies key timing only. The caller retains ownership of its grid.
 pub(crate) fn analyze_file_bounded_with_grid(
-    path: &str, s: &AnalysisSettings, bytes: u64, parallel: bool,
-    cancelled: impl Fn() -> bool + Sync, saved: Option<(&BeatGrid, f64)>,
+    path: &str,
+    s: &AnalysisSettings,
+    bytes: u64,
+    parallel: bool,
+    cancelled: impl Fn() -> bool + Sync,
+    saved: Option<(&BeatGrid, f64)>,
 ) -> Result<AnalysisResult> {
     anyhow::ensure!(!cancelled(), "stopped");
     if bytes <= ANALYSIS_BASE_BYTES {
@@ -179,7 +220,13 @@ pub(crate) fn analyze_file_bounded_with_grid(
     }
     let dec = crate::audio::decode_for_analysis(path, bytes, &cancelled)?;
     anyhow::ensure!(!cancelled(), "stopped");
-    let result = analyze_passes(&dec, &s.within_model_budget(&dec, bytes), parallel, &cancelled, saved_timing(saved));
+    let result = analyze_passes(
+        &dec,
+        &s.within_model_budget(&dec, bytes),
+        parallel,
+        &cancelled,
+        saved_timing(saved),
+    );
     anyhow::ensure!(!cancelled(), "stopped");
     Ok(result)
 }
@@ -187,22 +234,50 @@ pub(crate) fn analyze_file_bounded_with_grid(
 #[cfg(test)]
 #[test]
 fn actual_audio_length_cannot_spend_the_optional_model_reserve_twice() {
-    let dec = Decoded { sr: 8_000, samples: vec![0.0; 8_000 * 4 * 2], raw_frames: 32_000, damaged: 0, truncated: false };
-    let settings = AnalysisSettings { model_grid_mode: rb_hp::MODE_DYNAMIC, dynamic: true, ..Default::default() };
+    let dec = Decoded {
+        sr: 8_000,
+        samples: vec![0.0; 8_000 * 4 * 2],
+        raw_frames: 32_000,
+        damaged: 0,
+        truncated: false,
+    };
+    let settings = AnalysisSettings {
+        model_grid_mode: rb_hp::MODE_DYNAMIC,
+        dynamic: true,
+        ..Default::default()
+    };
     let short_hint = estimated_working_bytes(1.0, dec.sr) + MODEL_WORK_BYTES;
     let actual = estimated_working_bytes(dec.duration(), dec.sr);
     let fallback = settings.within_model_budget(&dec, short_hint);
     assert_eq!(fallback.model_grid_mode, 0);
     assert!(fallback.dynamic && fallback.do_grid);
-    assert_eq!(settings.within_model_budget(&dec, actual + MODEL_WORK_BYTES).model_grid_mode, rb_hp::MODE_DYNAMIC);
-    let plain = AnalysisSettings { model_grid_mode: 0, ..settings };
+    assert_eq!(
+        settings
+            .within_model_budget(&dec, actual + MODEL_WORK_BYTES)
+            .model_grid_mode,
+        rb_hp::MODE_DYNAMIC
+    );
+    let plain = AnalysisSettings {
+        model_grid_mode: 0,
+        ..settings
+    };
     assert_eq!(plain.estimated_batch_bytes(dec.duration(), dec.sr), actual);
 }
 
-fn analyze_grid(dec: &Decoded, mono: &[f32], settings: &AnalysisSettings, cancelled: &dyn Fn() -> bool) -> (f64, Option<BeatGrid>) {
+fn analyze_grid(
+    dec: &Decoded,
+    mono: &[f32],
+    settings: &AnalysisSettings,
+    cancelled: &dyn Fn() -> bool,
+) -> (f64, Option<BeatGrid>) {
     let (lo, hi) = (settings.bpm_min, settings.bpm_max);
-    if !settings.do_grid || cancelled() || dec.sr == 0 || !(1.0..=1000.0).contains(&lo) || !(lo..=1000.0).contains(&hi)
-        || !mono.iter().all(|v| v.is_finite()) {
+    if !settings.do_grid
+        || cancelled()
+        || dec.sr == 0
+        || !(1.0..=1000.0).contains(&lo)
+        || !(lo..=1000.0).contains(&hi)
+        || !mono.iter().all(|v| v.is_finite())
+    {
         return (0.0, None);
     }
     let sr = f64::from(dec.sr);
@@ -210,15 +285,29 @@ fn analyze_grid(dec: &Decoded, mono: &[f32], settings: &AnalysisSettings, cancel
     let ported = if settings.use_recordbox_estimator || own_beat_engine() {
         None
     } else {
-        let share = matches!(dec.sr, 44_100 | 48_000) &&
-            rb_hp::eligible(dec, settings.model_grid_mode) && rb_hp::models_present(settings.model_grid_mode);
-        rb_beat1::grid_with_front(&dec.samples, dec.sr, settings.dynamic, lo, hi, share.then_some(&mut shared))
-            .filter(|(_, grid)| grid.is_some())
+        let share = matches!(dec.sr, 44_100 | 48_000)
+            && rb_hp::eligible(dec, settings.model_grid_mode)
+            && rb_hp::models_present(settings.model_grid_mode);
+        rb_beat1::grid_with_front(
+            &dec.samples,
+            dec.sr,
+            settings.dynamic,
+            lo,
+            hi,
+            share.then_some(&mut shared),
+        )
+        .filter(|(_, grid)| grid.is_some())
     };
-    if cancelled() { return (0.0, None); }
+    if cancelled() {
+        return (0.0, None);
+    }
     let using_port = ported.is_some();
     let (mut bpm, mut grid) = ported.unwrap_or_else(|| {
-        let detect = if settings.dynamic { dynamic::tempo_and_grid_dynamic } else { tempo_and_grid };
+        let detect = if settings.dynamic {
+            dynamic::tempo_and_grid_dynamic
+        } else {
+            tempo_and_grid
+        };
         let (bpm, grid) = detect(mono, sr, lo, hi);
         (grid.as_ref().map_or(bpm, BeatGrid::first_bpm), grid)
     });
@@ -226,21 +315,31 @@ fn analyze_grid(dec: &Decoded, mono: &[f32], settings: &AnalysisSettings, cancel
         precision::refine(mono, sr, g, lo, hi);
         // A dynamic detection reports the track tempo as well as local anchor tempi.
         // Refining a local anchor must not replace the overall track tempo.
-        if !settings.dynamic || !using_port { bpm = g.first_bpm(); }
+        if !settings.dynamic || !using_port {
+            bpm = g.first_bpm();
+        }
     }
     rb_hp::dispatch(dec, mono, settings, bpm, grid, shared, cancelled)
 }
 
 #[cfg(test)]
 fn grid_from_mono(mono: &[f32], sr: f64, settings: &AnalysisSettings) -> (f64, Option<BeatGrid>) {
-    let dec = Decoded { sr: sr as u32, samples: mono.iter().flat_map(|&v| [v, v]).collect(),
-        raw_frames: mono.len(), damaged: 0, truncated: false };
+    let dec = Decoded {
+        sr: sr as u32,
+        samples: mono.iter().flat_map(|&v| [v, v]).collect(),
+        raw_frames: mono.len(),
+        damaged: 0,
+        truncated: false,
+    };
     analyze_grid(&dec, mono, settings, &|| false)
 }
 
 /// Analyze Key has no waveform, level, vocal or grid result to publish.
 pub(crate) fn analyze_key_bounded(
-    path: &str, settings: &AnalysisSettings, bytes: u64, cancelled: impl Fn() -> bool + Sync,
+    path: &str,
+    settings: &AnalysisSettings,
+    bytes: u64,
+    cancelled: impl Fn() -> bool + Sync,
     saved: Option<(&BeatGrid, f64)>,
 ) -> Result<i32> {
     anyhow::ensure!(!cancelled(), "stopped");
@@ -254,15 +353,32 @@ pub(crate) fn analyze_key_bounded(
     } else {
         // The temporary grid steers only the key detector's segment vote.
         let mono = dec.mono();
-        let (bpm, grid) = analyze_grid(&dec, &mono, &settings.within_model_budget(&dec, bytes), &cancelled);
+        let (bpm, grid) = analyze_grid(
+            &dec,
+            &mono,
+            &settings.within_model_budget(&dec, bytes),
+            &cancelled,
+        );
         anyhow::ensure!(!cancelled(), "stopped");
-        crate::key::detect_key_stereo_with_mono(&dec.samples, Some(&mono), dec.sr, bpm, grid.as_ref())
+        crate::key::detect_key_stereo_with_mono(
+            &dec.samples,
+            Some(&mono),
+            dec.sr,
+            bpm,
+            grid.as_ref(),
+        )
     };
     anyhow::ensure!(!cancelled(), "stopped");
     Ok(key)
 }
 
-fn analyze_passes(dec: &Decoded, s: &AnalysisSettings, parallel: bool, cancelled: &(dyn Fn() -> bool + Sync), saved: Option<(&BeatGrid, f64)>) -> AnalysisResult {
+fn analyze_passes(
+    dec: &Decoded,
+    s: &AnalysisSettings,
+    parallel: bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    saved: Option<(&BeatGrid, f64)>,
+) -> AnalysisResult {
     let mono = dec.mono();
     let sr = dec.sr as f64;
     // Key detection uses the measured tempo/grid. The waveform and loudness passes
@@ -273,23 +389,62 @@ fn analyze_passes(dec: &Decoded, s: &AnalysisSettings, parallel: bool, cancelled
             None => analyze_grid(dec, &mono, s, cancelled),
         };
         let key = if s.do_key && !cancelled() {
-            crate::key::detect_key_stereo_with_mono(&dec.samples, Some(&mono), dec.sr, bpm, saved.map(|(g, _)| g).or(grid.as_ref()))
-        } else { -1 };
+            crate::key::detect_key_stereo_with_mono(
+                &dec.samples,
+                Some(&mono),
+                dec.sr,
+                bpm,
+                saved.map(|(g, _)| g).or(grid.as_ref()),
+            )
+        } else {
+            -1
+        };
         (bpm, grid, key)
     };
     // The bounded caller discards the entire result on Stop. In particular the
     // sequential USB worker need not start another full-track pass afterwards.
-    let wave = || if cancelled() { Waveform::default() } else { waveform(&mono, sr) };
-    let level = || if cancelled() { (f64::NAN, 0.0) } else { loudness_and_peak(dec) };
+    let wave = || {
+        if cancelled() {
+            Waveform::default()
+        } else {
+            waveform(&mono, sr)
+        }
+    };
+    let level = || {
+        if cancelled() {
+            (f64::NAN, 0.0)
+        } else {
+            loudness_and_peak(dec)
+        }
+    };
     let ((bpm, grid, key), (wave, (lufs, peak))) = if parallel {
         rayon::join(timing, || rayon::join(wave, level))
     } else {
         (timing(), (wave(), level()))
     };
     // No measurement stays unavailable (NaN), never a usable 0 dB or an infinite gain.
-    let gain_db = if lufs.is_finite() { (s.target_lufs - lufs).clamp(-24.0, 24.0) as f32 } else { f32::NAN };
-    let vocal = if s.vocal && !cancelled() { crate::vocal_rb::analyse(dec) } else { None };
-    AnalysisResult { duration: dec.duration(), raw_samples: dec.raw_frames as u64, sample_rate: dec.sr, bpm, grid, key, wave, gain_db, peak, vocal }
+    let gain_db = if lufs.is_finite() {
+        (s.target_lufs - lufs).clamp(-24.0, 24.0) as f32
+    } else {
+        f32::NAN
+    };
+    let vocal = if s.vocal && !cancelled() {
+        crate::vocal_rb::analyse(dec)
+    } else {
+        None
+    };
+    AnalysisResult {
+        duration: dec.duration(),
+        raw_samples: dec.raw_frames as u64,
+        sample_rate: dec.sr,
+        bpm,
+        grid,
+        key,
+        wave,
+        gain_db,
+        peak,
+        vocal,
+    }
 }
 
 // ------------------------------------------------------------------------------------------
@@ -314,8 +469,22 @@ impl Biquad {
         let alpha = sn / (2.0 * q);
         let a = 10f64.powf(gain_db / 40.0);
         let (b0, b1, b2, a0, a1, a2) = match kind {
-            "lp" => ((1.0 - cs) / 2.0, 1.0 - cs, (1.0 - cs) / 2.0, 1.0 + alpha, -2.0 * cs, 1.0 - alpha),
-            "hp" => ((1.0 + cs) / 2.0, -(1.0 + cs), (1.0 + cs) / 2.0, 1.0 + alpha, -2.0 * cs, 1.0 - alpha),
+            "lp" => (
+                (1.0 - cs) / 2.0,
+                1.0 - cs,
+                (1.0 - cs) / 2.0,
+                1.0 + alpha,
+                -2.0 * cs,
+                1.0 - alpha,
+            ),
+            "hp" => (
+                (1.0 + cs) / 2.0,
+                -(1.0 + cs),
+                (1.0 + cs) / 2.0,
+                1.0 + alpha,
+                -2.0 * cs,
+                1.0 - alpha,
+            ),
             "hs" => {
                 let sq = 2.0 * a.sqrt() * alpha;
                 (
@@ -329,7 +498,15 @@ impl Biquad {
             }
             _ => (1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
         };
-        Biquad { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0, z1: 0.0, z2: 0.0 }
+        Biquad {
+            b0: b0 / a0,
+            b1: b1 / a0,
+            b2: b2 / a0,
+            a1: a1 / a0,
+            a2: a2 / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
     }
     #[inline]
     pub fn run(&mut self, x: f64) -> f64 {
@@ -424,7 +601,9 @@ fn onsets(mono: &[f32], sr: f64) -> Onsets {
     let fps = sr / hop as f64;
     let mut planner = FftPlanner::<f32>::new();
     let fft = planner.plan_fft_forward(nfft);
-    let win: Vec<f32> = (0..nfft).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / nfft as f32).cos()).collect();
+    let win: Vec<f32> = (0..nfft)
+        .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / nfft as f32).cos())
+        .collect();
     let nb = nfft / 2;
     let max_bin = ((8000.0 / sr) * nfft as f64) as usize;
     let low_bin = ((160.0 / sr) * nfft as f64).ceil() as usize;
@@ -455,7 +634,12 @@ fn onsets(mono: &[f32], sr: f64) -> Onsets {
         low.push(fl);
         start += hop;
     }
-    Onsets { all, low, fps, t0: nfft as f64 / 2.0 / sr }
+    Onsets {
+        all,
+        low,
+        fps,
+        t0: nfft as f64 / 2.0 / sr,
+    }
 }
 
 fn normalize(v: &mut [f32]) {
@@ -523,13 +707,22 @@ fn comb_score(env: &[f32], p: f64) -> (f64, f64) {
 
 /// Set PREPDECK_CLASSIC_EXCERPT=1 only for a process analysing mid-stream
 /// excerpts. A loud opening alone cannot distinguish a cut from a real first kick.
-pub fn tempo_and_grid(mono: &[f32], sr: f64, bpm_min: f64, bpm_max: f64) -> (f64, Option<BeatGrid>) {
+pub fn tempo_and_grid(
+    mono: &[f32],
+    sr: f64,
+    bpm_min: f64,
+    bpm_max: f64,
+) -> (f64, Option<BeatGrid>) {
     let excerpt = std::env::var("PREPDECK_CLASSIC_EXCERPT").as_deref() == Ok("1");
     classic_grid_for_input(mono, sr, bpm_min, bpm_max, excerpt)
 }
 
 fn classic_grid_for_input(
-    mono: &[f32], sr: f64, bpm_min: f64, bpm_max: f64, excerpt: bool,
+    mono: &[f32],
+    sr: f64,
+    bpm_min: f64,
+    bpm_max: f64,
+    excerpt: bool,
 ) -> (f64, Option<BeatGrid>) {
     if mono.len() < (sr * 4.0) as usize {
         return (0.0, None);
@@ -538,7 +731,9 @@ fn classic_grid_for_input(
     normalize(&mut o.all);
     normalize(&mut o.low);
     let env: Vec<f32> = o.all.iter().zip(&o.low).map(|(a, l)| a + 0.6 * l).collect();
-    if !env.iter().any(|&strength| strength > 0.0) { return (0.0, None); }
+    if !env.iter().any(|&strength| strength > 0.0) {
+        return (0.0, None);
+    }
     let fps = o.fps;
 
     // 1) Autocorrelation over the allowed range, with harmonics.
@@ -566,7 +761,8 @@ fn classic_grid_for_input(
     let mut bpm = bpm_min;
     while bpm <= bpm_max {
         let lag = 60.0 * fps / bpm;
-        let sc = ac_at(lag) + 0.5 * ac_at(lag * 2.0) + 0.33 * ac_at(lag * 4.0) + 0.25 * ac_at(lag * 0.5);
+        let sc =
+            ac_at(lag) + 0.5 * ac_at(lag * 2.0) + 0.33 * ac_at(lag * 4.0) + 0.25 * ac_at(lag * 0.5);
         // Mild preference for the 110..140 region (estimated), common for dance music.
         let w = (-0.5 * ((bpm / 125.0).log2() / 0.9).powi(2)).exp();
         cands.push((bpm, sc * (0.7 + 0.3 * w)));
@@ -589,7 +785,10 @@ fn classic_grid_for_input(
     let mut bpm = (best.0 * 100.0).round() / 100.0;
     // Prefer a whole BPM when it explains the beats nearly as well.
     let whole = bpm.round();
-    if (bpm_min..=bpm_max).contains(&whole) && (whole - bpm).abs() > 1e-6 && (whole - bpm).abs() < 0.35 {
+    if (bpm_min..=bpm_max).contains(&whole)
+        && (whole - bpm).abs() > 1e-6
+        && (whole - bpm).abs() < 0.35
+    {
         let (_, sc) = comb_score(&env, 60.0 * fps / whole);
         if sc >= best.2 * 0.97 {
             bpm = whole;
@@ -616,15 +815,22 @@ fn classic_grid_for_input(
         let samples = &mono[..n.min(mono.len())];
         samples.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / samples.len().max(1) as f64
     };
-    if !excerpt || power((sr * 0.1).round_ties_even() as usize) < 0.01 * power((sr * 8.0) as usize).max(1e-15) {
+    if !excerpt
+        || power((sr * 0.1).round_ties_even() as usize)
+            < 0.01 * power((sr * 8.0) as usize).max(1e-15)
+    {
         let lpeak = o.low.iter().cloned().fold(0f32, f32::max).max(1e-6);
         if let Some(f0) = o.low.iter().position(|v| *v > 0.35 * lpeak) {
             let mut fm = f0;
             for k in f0..(f0 + 6).min(o.low.len()) {
-                if o.low[k] > o.low[fm] { fm = k; }
+                if o.low[k] > o.low[fm] {
+                    fm = k;
+                }
             }
             let rel = ((fm as f64 - phase) / period).rem_euclid(1.0);
-            if (rel - 0.5).abs() < 0.2 { phase += period / 2.0; }
+            if (rel - 0.5).abs() < 0.2 {
+                phase += period / 2.0;
+            }
         }
     }
 
@@ -660,8 +866,15 @@ fn classic_grid_for_input(
     }
     let z = |a: [f64; 4]| -> [f64; 4] {
         let m = a.iter().sum::<f64>() / 4.0;
-        let sd = (a.iter().map(|x| (x - m).powi(2)).sum::<f64>() / 4.0).sqrt().max(1e-9);
-        [(a[0] - m) / sd, (a[1] - m) / sd, (a[2] - m) / sd, (a[3] - m) / sd]
+        let sd = (a.iter().map(|x| (x - m).powi(2)).sum::<f64>() / 4.0)
+            .sqrt()
+            .max(1e-9);
+        [
+            (a[0] - m) / sd,
+            (a[1] - m) / sd,
+            (a[2] - m) / sd,
+            (a[3] - m) / sd,
+        ]
     };
     let (zl, zh) = (z(sums), z(hsum));
     // Section changes (drops, breakdowns, new parts) land on a bar's first beat.
@@ -672,18 +885,26 @@ fn classic_grid_for_input(
     let peak = o.low.iter().cloned().fold(0f32, f32::max).max(1e-6);
     if let Some(k0) = times.iter().position(|t| {
         let fi = (t - o.t0) * fps;
-        (-4..=4).map(|d| interp(&o.low, fi + d as f64)).fold(0f32, f32::max) > 0.25 * peak
+        (-4..=4)
+            .map(|d| interp(&o.low, fi + d as f64))
+            .fold(0f32, f32::max)
+            > 0.25 * peak
     }) {
         score[k0 % 4] += downbeat_start_bonus();
     }
-    let down = (0..4).max_by(|a, b| score[*a].partial_cmp(&score[*b]).unwrap()).unwrap_or(0);
+    let down = (0..4)
+        .max_by(|a, b| score[*a].partial_cmp(&score[*b]).unwrap())
+        .unwrap_or(0);
     // Beat number of the first beat so that beat index `down` is a "1".
     let first_beat_no = ((4 - down) % 4) as u8 + 1;
     (bpm, Some(BeatGrid::constant(first, bpm, first_beat_no)))
 }
 
 fn structure_weight() -> f64 {
-    std::env::var("PREPDECK_STRUCT_W").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0)
+    std::env::var("PREPDECK_STRUCT_W")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2.0)
 }
 
 /// Votes per beat position (mod 4) from the strongest section changes: per beat, log energy in
@@ -700,7 +921,11 @@ fn structure_votes(mono: &[f32], sr: f64, times: &[f64]) -> [f64; 4] {
     let mut idx = 0usize;
     let n = mono.len();
     for (k, t) in times.iter().enumerate() {
-        let end = times.get(k + 1).map(|x| (x * sr) as usize).unwrap_or(n).min(n);
+        let end = times
+            .get(k + 1)
+            .map(|x| (x * sr) as usize)
+            .unwrap_or(n)
+            .min(n);
         let start = ((*t * sr) as usize).min(n);
         let mut e = [0f64; 3];
         // keep the filters running continuously
@@ -721,10 +946,20 @@ fn structure_votes(mono: &[f32], sr: f64, times: &[f64]) -> [f64; 4] {
             idx += 1;
         }
         let c = cnt.max(1.0);
-        feats.push([(e[0] / c + 1e-9).ln(), (e[1] / c + 1e-9).ln(), (e[2] / c + 1e-9).ln()]);
+        feats.push([
+            (e[0] / c + 1e-9).ln(),
+            (e[1] / c + 1e-9).ln(),
+            (e[2] / c + 1e-9).ln(),
+        ]);
     }
-    let w: usize = std::env::var("PREPDECK_STRUCT_WIN").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
-    let max_peaks: usize = std::env::var("PREPDECK_STRUCT_PEAKS").ok().and_then(|v| v.parse().ok()).unwrap_or(32);
+    let w: usize = std::env::var("PREPDECK_STRUCT_WIN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(8);
+    let max_peaks: usize = std::env::var("PREPDECK_STRUCT_PEAKS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(32);
     let mut nov = vec![0f64; feats.len()];
     for i in w..feats.len().saturating_sub(w) {
         let mut d = 0f64;
@@ -756,26 +991,41 @@ fn structure_votes(mono: &[f32], sr: f64, times: &[f64]) -> [f64; 4] {
 /// Find the offset that best aligns predicted beats with the steepest rise of the
 /// low-passed amplitude envelope (median over the track).
 fn downbeat_start_bonus() -> f64 {
-    std::env::var("PREPDECK_DB_BONUS").ok().and_then(|v| v.parse().ok()).unwrap_or(3.0)
+    std::env::var("PREPDECK_DB_BONUS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3.0)
 }
 
 /// Fraction of the steepest rise that marks the start of a kick's attack.
 const ATTACK_FRACTION: f32 = 0.85;
 fn attack_fraction() -> f32 {
-    std::env::var("PREPDECK_ATTACK").ok().and_then(|v| v.parse().ok()).unwrap_or(ATTACK_FRACTION)
+    std::env::var("PREPDECK_ATTACK")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(ATTACK_FRACTION)
 }
 
 /// Low-pass of the envelope the phase is refined on; 0 = the full band. rekordbox marks the
 /// broadband onset of the kick (measured: full band 1.3 ms median against its grids, 150 Hz 5.8 ms
 /// and about 24 ms late).
 fn refine_hz() -> f64 {
-    std::env::var("PREPDECK_REFINE_HZ").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0)
+    std::env::var("PREPDECK_REFINE_HZ")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.0)
 }
 fn phase_lead() -> f64 {
-    std::env::var("PREPDECK_PHASE_LEAD").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0)
+    std::env::var("PREPDECK_PHASE_LEAD")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.0)
 }
 fn refine_back() -> isize {
-    std::env::var("PREPDECK_REFINE_BACK").ok().and_then(|v| v.parse().ok()).unwrap_or(12)
+    std::env::var("PREPDECK_REFINE_BACK")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(12)
 }
 
 fn refine_phase(mono: &[f32], sr: f64, first: f64, period: f64) -> f64 {
@@ -788,7 +1038,11 @@ fn refine_phase(mono: &[f32], sr: f64, first: f64, period: f64) -> f64 {
     let mut env = Vec::with_capacity(mono.len() / ms + 1);
     let mut acc = 0f32;
     for (i, &x) in mono.iter().enumerate() {
-        let y = if hz > 0.0 { lp2.run(lp1.run(x as f64)).abs() as f32 } else { x.abs() };
+        let y = if hz > 0.0 {
+            lp2.run(lp1.run(x as f64)).abs() as f32
+        } else {
+            x.abs()
+        };
         acc = acc.max(y);
         if (i + 1) % ms == 0 {
             env.push(acc);
@@ -844,7 +1098,9 @@ fn chroma_novelty(mono: &[f32], sr: f64, times: &[f64]) -> Vec<f64> {
     let nfft = 4096usize;
     let mut planner = FftPlanner::<f32>::new();
     let fft = planner.plan_fft_forward(nfft);
-    let win: Vec<f32> = (0..nfft).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / nfft as f32).cos()).collect();
+    let win: Vec<f32> = (0..nfft)
+        .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / nfft as f32).cos())
+        .collect();
     let mut buf = vec![Complex::new(0f32, 0f32); nfft];
     let mut prev: Option<[f64; 12]> = None;
     let mut out = Vec::with_capacity(times.len());
@@ -892,8 +1148,12 @@ pub fn shift_grid(g: &BeatGrid, seconds: f64) -> BeatGrid {
 // Key detection: chroma profile correlated with major/minor key templates.
 // ------------------------------------------------------------------------------------------
 
-const MAJOR: [f64; 12] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
-const MINOR: [f64; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+const MAJOR: [f64; 12] = [
+    6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88,
+];
+const MINOR: [f64; 12] = [
+    6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17,
+];
 
 pub fn detect_key(mono: &[f32], sr: f64) -> i32 {
     // Downsample by an integer factor to ~11 kHz with a simple low-pass.
@@ -912,7 +1172,9 @@ pub fn detect_key(mono: &[f32], sr: f64) -> i32 {
     let hop = 4096usize;
     let mut planner = FftPlanner::<f32>::new();
     let fft = planner.plan_fft_forward(nfft);
-    let win: Vec<f32> = (0..nfft).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / nfft as f32).cos()).collect();
+    let win: Vec<f32> = (0..nfft)
+        .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / nfft as f32).cos())
+        .collect();
     // Bin -> pitch class weights (55 Hz .. 1760 Hz).
     let mut map: Vec<(usize, usize, f32)> = vec![];
     for b in 1..nfft / 2 {
@@ -929,7 +1191,13 @@ pub fn detect_key(mono: &[f32], sr: f64) -> i32 {
         let pc = (nearest as i64).rem_euclid(12) as usize;
         let w = (1.0 - dev / 0.35) as f32;
         // Emphasise bass/mid register where harmony lives.
-        let reg = if f < 220.0 { 1.4 } else if f < 900.0 { 1.0 } else { 0.6 };
+        let reg = if f < 220.0 {
+            1.4
+        } else if f < 900.0 {
+            1.0
+        } else {
+            0.6
+        };
         map.push((b, pc, w * reg));
     }
     let mut chroma = [0f64; 12];
@@ -1019,7 +1287,11 @@ pub fn loudness_and_peak(dec: &Decoded) -> (f64, f32) {
     while start < frames {
         let n = block.min(frames - start);
         if ordinal % f == 0 {
-            fed.extend(dec.samples[start * 2..(start + n) * 2].iter().map(|x| q(*x)));
+            fed.extend(
+                dec.samples[start * 2..(start + n) * 2]
+                    .iter()
+                    .map(|x| q(*x)),
+            );
         }
         start += n;
         ordinal += 1;
@@ -1031,7 +1303,12 @@ pub fn loudness_and_peak(dec: &Decoded) -> (f64, f32) {
 /// EBU R128 integrated loudness of interleaved stereo (libebur128's non-histogram mode).
 pub fn r128_integrated(samples: &[f32], sr: f64) -> f64 {
     let mut ch: Vec<(Biquad, Biquad)> = (0..2)
-        .map(|_| (Biquad::new("hs", 1681.97, 0.7072, sr, 4.0), Biquad::new("hp", 38.13, 0.5003, sr, 0.0)))
+        .map(|_| {
+            (
+                Biquad::new("hs", 1681.97, 0.7072, sr, 4.0),
+                Biquad::new("hp", 38.13, 0.5003, sr, 0.0),
+            )
+        })
         .collect();
     let step = ((sr as usize) + 5) / 10;
     let window = 4 * step;
@@ -1073,11 +1350,19 @@ mod loudness_tests {
 
     fn tone(secs: f64, sr: u32, amp: f32) -> Decoded {
         let n = (secs * sr as f64) as usize;
-        let samples: Vec<f32> = (0..n).flat_map(|i| {
-            let v = amp * (2.0 * std::f32::consts::PI * 997.0 * i as f32 / sr as f32).sin();
-            [v, v]
-        }).collect();
-        Decoded { sr, samples, raw_frames: n, damaged: 0, truncated: false }
+        let samples: Vec<f32> = (0..n)
+            .flat_map(|i| {
+                let v = amp * (2.0 * std::f32::consts::PI * 997.0 * i as f32 / sr as f32).sin();
+                [v, v]
+            })
+            .collect();
+        Decoded {
+            sr,
+            samples,
+            raw_frames: n,
+            damaged: 0,
+            truncated: false,
+        }
     }
 
     #[test]
@@ -1140,22 +1425,26 @@ mod tests {
             let hi = hp2.run(hp1.run(x));
             let mi = ml.run(mh.run(x));
             let fi = ((i as f64) / hop) as usize;
-            if fi >= n { break; }
+            if fi >= n {
+                break;
+            }
             for (k, v) in [x, lo, mi, hi].iter().enumerate() {
                 peak[fi][k] = peak[fi][k].max(v.abs() as f32);
                 sq[fi][k] += v * v;
             }
             cnt[fi] += 1;
         }
-        let frames = (0..n).map(|i| {
-            let mut out = [0u8; 8];
-            for k in 0..4 {
-                out[k] = (peak[i][k].min(1.0) * 255.0).round() as u8;
-                let rms = (sq[i][k] / cnt[i].max(1) as f64).sqrt();
-                out[4 + k] = (rms * 510.0).round().min(255.0) as u8;
-            }
-            out
-        }).collect();
+        let frames = (0..n)
+            .map(|i| {
+                let mut out = [0u8; 8];
+                for k in 0..4 {
+                    out[k] = (peak[i][k].min(1.0) * 255.0).round() as u8;
+                    let rms = (sq[i][k] / cnt[i].max(1) as f64).sqrt();
+                    out[4 + k] = (rms * 510.0).round().min(255.0) as u8;
+                }
+                out
+            })
+            .collect();
         Waveform { frames }
     }
 
@@ -1172,17 +1461,26 @@ mod tests {
             (7_777, 22_050.0),
         ];
         for (len, sr) in cases {
-            let mono: Vec<f32> = (0usize..len).map(|i| {
-                let noise = ((i.wrapping_mul(7_919).wrapping_add(101) % 2_003) as f32
-                    - 1_001.0) / 1_001.0;
-                let impulse = if i % 997 == 0 { 1.15 } else { 0.0 };
-                noise * 0.37 + impulse
-            }).collect();
+            let mono: Vec<f32> = (0usize..len)
+                .map(|i| {
+                    let noise = ((i.wrapping_mul(7_919).wrapping_add(101) % 2_003) as f32
+                        - 1_001.0)
+                        / 1_001.0;
+                    let impulse = if i % 997 == 0 { 1.15 } else { 0.0 };
+                    noise * 0.37 + impulse
+                })
+                .collect();
             let expected = buffered_waveform_reference(&mono, sr).to_bytes();
-            assert_eq!(waveform_samples(mono.iter().copied(), sr).to_bytes(), expected,
-                "len={len}, sr={sr}");
-            assert_eq!(waveform(&mono, sr).to_bytes(), expected,
-                "slice adapter len={len}, sr={sr}");
+            assert_eq!(
+                waveform_samples(mono.iter().copied(), sr).to_bytes(),
+                expected,
+                "len={len}, sr={sr}"
+            );
+            assert_eq!(
+                waveform(&mono, sr).to_bytes(),
+                expected,
+                "slice adapter len={len}, sr={sr}"
+            );
         }
     }
 
@@ -1198,7 +1496,9 @@ mod tests {
             for i in 0..(0.08 * sr) as usize {
                 if start + i < n {
                     let env = (-(i as f64) / (0.015 * sr)).exp();
-                    v[start + i] += (amp * env * (2.0 * std::f64::consts::PI * 60.0 * i as f64 / sr).sin()) as f32;
+                    v[start + i] +=
+                        (amp * env * (2.0 * std::f64::consts::PI * 60.0 * i as f64 / sr).sin())
+                            as f32;
                 }
             }
             t += p;
@@ -1248,8 +1548,11 @@ mod tests {
                 assert_eq!(beats.len(), 32 - skipped);
                 for (i, beat) in beats.iter().enumerate() {
                     let target = 0.175 + 0.5 * (i + skipped) as f64;
-                    assert!((beat.time + offset - target).abs() < 0.005,
-                        "sr={sr}, cut={cut}, beat={i}, time={}", beat.time);
+                    assert!(
+                        (beat.time + offset - target).abs() < 0.005,
+                        "sr={sr}, cut={cut}, beat={i}, time={}",
+                        beat.time
+                    );
                 }
             }
         }
@@ -1276,7 +1579,11 @@ mod tests {
             assert_eq!(beats.len(), 32);
             for (i, beat) in beats.iter().enumerate() {
                 let target = 0.05 + 0.5 * i as f64;
-                assert!((beat.time - target).abs() < 0.005, "sr={sr}, beat={i}, time={}", beat.time);
+                assert!(
+                    (beat.time - target).abs() < 0.005,
+                    "sr={sr}, beat={i}, time={}",
+                    beat.time
+                );
             }
         }
     }
@@ -1304,17 +1611,41 @@ mod tests {
     fn default_and_alternate_estimators_use_the_selected_grid() {
         let sr = 44_100;
         let mono = click_track(128.0, 30.0, f64::from(sr), 0.31);
-        let dec = Decoded { sr, samples: mono.iter().flat_map(|&v| [v, v]).collect(),
-            raw_frames: mono.len(), damaged: 0, truncated: false };
+        let dec = Decoded {
+            sr,
+            samples: mono.iter().flat_map(|&v| [v, v]).collect(),
+            raw_frames: mono.len(),
+            damaged: 0,
+            truncated: false,
+        };
         let settings = AnalysisSettings::default();
         assert!(!settings.use_recordbox_estimator);
-        let (native_bpm, native_grid) = rb_beat1::tempo_and_grid(&dec.samples, sr, false, 70.0, 180.0).unwrap();
+        let (native_bpm, native_grid) =
+            rb_beat1::tempo_and_grid(&dec.samples, sr, false, 70.0, 180.0).unwrap();
         assert!((native_bpm - 128.0).abs() < 0.1 && native_grid.is_some());
         let (own_bpm, own_grid) = tempo_and_grid(&mono, f64::from(sr), 70.0, 180.0);
-        let own = (own_grid.as_ref().map_or(own_bpm, BeatGrid::first_bpm), own_grid);
-        let expected = if own_beat_engine() { own.clone() } else { (native_bpm, native_grid) };
+        let own = (
+            own_grid.as_ref().map_or(own_bpm, BeatGrid::first_bpm),
+            own_grid,
+        );
+        let expected = if own_beat_engine() {
+            own.clone()
+        } else {
+            (native_bpm, native_grid)
+        };
         assert_eq!(analyze_grid(&dec, &mono, &settings, &|| false), expected);
-        assert_eq!(analyze_grid(&dec, &mono, &AnalysisSettings { use_recordbox_estimator: true, ..settings }, &|| false), own);
+        assert_eq!(
+            analyze_grid(
+                &dec,
+                &mono,
+                &AnalysisSettings {
+                    use_recordbox_estimator: true,
+                    ..settings
+                },
+                &|| false
+            ),
+            own
+        );
     }
 
     #[test]
@@ -1324,7 +1655,17 @@ mod tests {
         let settings = AnalysisSettings::default();
         let fallback = grid_from_mono(&mono, sr, &settings);
         assert!((fallback.0 - 128.0).abs() < 0.1 && fallback.1.is_some());
-        assert_eq!(fallback, grid_from_mono(&mono, sr, &AnalysisSettings { use_recordbox_estimator: true, ..settings }));
+        assert_eq!(
+            fallback,
+            grid_from_mono(
+                &mono,
+                sr,
+                &AnalysisSettings {
+                    use_recordbox_estimator: true,
+                    ..settings
+                }
+            )
+        );
     }
 
     #[test]
@@ -1332,23 +1673,31 @@ mod tests {
         for (sr, bpm, offset) in [(44_100.0, 127.137, 0.2137), (48_000.0, 121.043, 0.0573)] {
             let seconds = 64.0;
             let music = click_track(bpm, seconds, sr, offset);
-            let mut settings = AnalysisSettings { use_recordbox_estimator: true, ..Default::default() };
+            let mut settings = AnalysisSettings {
+                use_recordbox_estimator: true,
+                ..Default::default()
+            };
             let (_, standard) = grid_from_mono(&music, sr, &settings);
             settings.high_precision = true;
             let (found, precise) = grid_from_mono(&music, sr, &settings);
             let precise = precise.unwrap();
             let (base, beats) = (standard.unwrap().beats(seconds), precise.beats(seconds));
             let error = |grid: &[crate::model::Beat]| {
-                let mut errors: Vec<_> = (0..).map(|i| offset + f64::from(i) * 60.0 / bpm)
+                let mut errors: Vec<_> = (0..)
+                    .map(|i| offset + f64::from(i) * 60.0 / bpm)
                     .take_while(|&t| t < seconds - 1.0)
-                    .map(|t| (crate::model::nearest_beat(grid, t).unwrap().time - t).abs() * 1000.0).collect();
+                    .map(|t| (crate::model::nearest_beat(grid, t).unwrap().time - t).abs() * 1000.0)
+                    .collect();
                 errors.sort_unstable_by(f64::total_cmp);
                 errors[errors.len() * 95 / 100]
             };
             let (before, after) = (error(&base), error(&beats));
             eprintln!("precision grid {sr} Hz, {bpm} BPM: 95th percentile {before:.3} -> {after:.3} ms, measured tempo {found:.4}");
             assert_eq!(precise.anchors.len(), 1);
-            assert!((found - bpm).abs() < 0.004 && after < 2.0 && after < before, "{bpm}: {before} -> {after}, BPM {found}");
+            assert!(
+                (found - bpm).abs() < 0.004 && after < 2.0 && after < before,
+                "{bpm}: {before} -> {after}, BPM {found}"
+            );
             assert_eq!(crate::model::nearest_beat(&beats, offset).unwrap().beat, 1);
         }
     }
@@ -1360,7 +1709,12 @@ mod tests {
         // A minor triad: A3 C4 E4 with octaves
         let freqs = [220.0, 261.63, 329.63, 110.0, 440.0];
         let x: Vec<f32> = (0..n)
-            .map(|i| freqs.iter().map(|f| (2.0 * std::f64::consts::PI * f * i as f64 / sr).sin() as f32 * 0.15).sum())
+            .map(|i| {
+                freqs
+                    .iter()
+                    .map(|f| (2.0 * std::f64::consts::PI * f * i as f64 / sr).sin() as f32 * 0.15)
+                    .sum()
+            })
             .collect();
         let k = detect_key(&x, sr);
         assert_eq!(crate::model::key_name(k, false), "Am");
@@ -1378,7 +1732,19 @@ mod real_files {
             match super::analyze_file(p, &Default::default()) {
                 Ok(r) => {
                     let g = r.grid.unwrap();
-                    eprintln!("{:.1}s bpm {:.2} first {:.3} beat {} key {} gain {:.1} dur {:.1} :: {}", t0.elapsed().as_secs_f64(), r.bpm, g.anchors[0].time, g.anchors[0].beat, crate::model::key_name(r.key, false) + "/" + &crate::model::key_alnum(r.key), r.gain_db, r.duration, p.rsplit('/').next().unwrap());
+                    eprintln!(
+                        "{:.1}s bpm {:.2} first {:.3} beat {} key {} gain {:.1} dur {:.1} :: {}",
+                        t0.elapsed().as_secs_f64(),
+                        r.bpm,
+                        g.anchors[0].time,
+                        g.anchors[0].beat,
+                        crate::model::key_name(r.key, false)
+                            + "/"
+                            + &crate::model::key_alnum(r.key),
+                        r.gain_db,
+                        r.duration,
+                        p.rsplit('/').next().unwrap()
+                    );
                 }
                 Err(e) => eprintln!("ERR {e} :: {p}"),
             }
@@ -1393,14 +1759,28 @@ mod decode_probe {
     #[test]
     #[ignore]
     fn dump_decoded_head() {
-        let Ok(dir) = std::env::var("PREPDECK_DUMP_PCM") else { return };
+        let Ok(dir) = std::env::var("PREPDECK_DUMP_PCM") else {
+            return;
+        };
         let list = std::env::var("PREPDECK_AUDIO").unwrap_or_default();
         for (i, p) in list.split('|').filter(|s| !s.is_empty()).enumerate() {
-            let Ok(d) = crate::audio::decode_file(p) else { continue };
+            let Ok(d) = crate::audio::decode_file(p) else {
+                continue;
+            };
             let n = (d.sr as usize * 30).min(d.frames());
-            let bytes: Vec<u8> = d.samples.chunks_exact(2).take(n).flat_map(|c| c[0].to_le_bytes()).collect();
+            let bytes: Vec<u8> = d
+                .samples
+                .chunks_exact(2)
+                .take(n)
+                .flat_map(|c| c[0].to_le_bytes())
+                .collect();
             std::fs::write(format!("{dir}/{i}.f32"), bytes).unwrap();
-            eprintln!("{i}\t{}\t{}\t{:?}\t{p}", d.frames(), d.raw_frames, crate::audio::mp3_timing_class(p));
+            eprintln!(
+                "{i}\t{}\t{}\t{:?}\t{p}",
+                d.frames(),
+                d.raw_frames,
+                crate::audio::mp3_timing_class(p)
+            );
         }
     }
 }
@@ -1411,16 +1791,21 @@ mod ground_truth {
     #[test]
     #[ignore]
     fn compare_reference_grids() {
-        let Ok(f) = std::env::var("PREPDECK_GT") else { return };
+        let Ok(f) = std::env::var("PREPDECK_GT") else {
+            return;
+        };
         let text = std::fs::read_to_string(f).unwrap();
         let rows: Vec<(String, Vec<(u8, f64, f64)>)> = text
             .lines()
             .filter_map(|l| {
                 let (p, b) = l.split_once('\t')?;
-                let beats = b.split(';').filter_map(|x| {
-                    let v: Vec<f64> = x.split(',').filter_map(|n| n.parse().ok()).collect();
-                    (v.len() == 3).then(|| (v[0] as u8, v[1] / 100.0, v[2] / 1000.0))
-                }).collect();
+                let beats = b
+                    .split(';')
+                    .filter_map(|x| {
+                        let v: Vec<f64> = x.split(',').filter_map(|n| n.parse().ok()).collect();
+                        (v.len() == 3).then(|| (v[0] as u8, v[1] / 100.0, v[2] / 1000.0))
+                    })
+                    .collect();
                 Some((p.to_string(), beats))
             })
             .collect();
@@ -1431,7 +1816,9 @@ mod ground_truth {
                 let results = &results;
                 s.spawn(move || {
                     for (p, beats) in ch {
-                        let Ok(r) = super::analyze_file(p, &Default::default()) else { continue };
+                        let Ok(r) = super::analyze_file(p, &Default::default()) else {
+                            continue;
+                        };
                         let Some(g) = r.grid else { continue };
                         let (rb, rbpm, rt) = beats[0];
                         let period = 60.0 / rbpm;
@@ -1442,8 +1829,16 @@ mod ground_truth {
                         // downbeat: reference time of a "1"
                         let ref_one = rt + ((5 - rb as i32) % 4) as f64 * period;
                         let mine_beats = g.beats(30.0);
-                        let near = crate::model::nearest_beat(&mine_beats, ref_one).map(|b| b.beat).unwrap_or(0);
-                        results.lock().unwrap().push((p.rsplit('/').next().unwrap().to_string(), rbpm, r.bpm, phase_ms, near == 1));
+                        let near = crate::model::nearest_beat(&mine_beats, ref_one)
+                            .map(|b| b.beat)
+                            .unwrap_or(0);
+                        results.lock().unwrap().push((
+                            p.rsplit('/').next().unwrap().to_string(),
+                            rbpm,
+                            r.bpm,
+                            phase_ms,
+                            near == 1,
+                        ));
                     }
                 });
             }
@@ -1451,8 +1846,15 @@ mod ground_truth {
         let res = results.into_inner().unwrap();
         let n = res.len() as f64;
         let bpm_ok = res.iter().filter(|r| (r.1 - r.2).abs() < 0.02).count();
-        let bpm_oct = res.iter().filter(|r| (r.1 - r.2).abs() >= 0.02).collect::<Vec<_>>();
-        let ph: Vec<f64> = res.iter().filter(|r| (r.1 - r.2).abs() < 0.02).map(|r| r.3).collect();
+        let bpm_oct = res
+            .iter()
+            .filter(|r| (r.1 - r.2).abs() >= 0.02)
+            .collect::<Vec<_>>();
+        let ph: Vec<f64> = res
+            .iter()
+            .filter(|r| (r.1 - r.2).abs() < 0.02)
+            .map(|r| r.3)
+            .collect();
         let mut abs: Vec<f64> = ph.iter().map(|x| x.abs()).collect();
         abs.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let mean = ph.iter().sum::<f64>() / ph.len().max(1) as f64;
@@ -1460,12 +1862,23 @@ mod ground_truth {
         eprintln!("tracks {n}  bpm exact {bpm_ok}  downbeat {down}");
         let mut sg = ph.clone();
         sg.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        eprintln!("phase median signed {:.1} ms", sg.get(sg.len() / 2).unwrap_or(&0.0));
-        eprintln!("phase mean {mean:.1} ms, median |err| {:.1} ms, 90% {:.1} ms, within 5ms {}", abs.get(abs.len() / 2).unwrap_or(&0.0), abs.get(abs.len() * 9 / 10).unwrap_or(&0.0), abs.iter().filter(|x| **x <= 5.0).count());
+        eprintln!(
+            "phase median signed {:.1} ms",
+            sg.get(sg.len() / 2).unwrap_or(&0.0)
+        );
+        eprintln!(
+            "phase mean {mean:.1} ms, median |err| {:.1} ms, 90% {:.1} ms, within 5ms {}",
+            abs.get(abs.len() / 2).unwrap_or(&0.0),
+            abs.get(abs.len() * 9 / 10).unwrap_or(&0.0),
+            abs.iter().filter(|x| **x <= 5.0).count()
+        );
         for r in bpm_oct {
             eprintln!("  BPM ref {:.2} mine {:.2} :: {}", r.1, r.2, r.0);
         }
-        for r in res.iter().filter(|r| (r.1 - r.2).abs() < 0.02 && r.3.abs() > 0.0) {
+        for r in res
+            .iter()
+            .filter(|r| (r.1 - r.2).abs() < 0.02 && r.3.abs() > 0.0)
+        {
             eprintln!("  phase {:.1} ms :: {}", r.3, r.0);
         }
     }
@@ -1477,7 +1890,13 @@ mod edge_input_tests {
 
     fn dec(samples: Vec<f32>) -> Decoded {
         let n = samples.len() / 2;
-        Decoded { sr: 44100, samples, raw_frames: n, damaged: 0, truncated: false }
+        Decoded {
+            sr: 44100,
+            samples,
+            raw_frames: n,
+            damaged: 0,
+            truncated: false,
+        }
     }
 
     /// Silence, a single frame, an impulse and antiphase stereo analyse without panicking and
@@ -1496,7 +1915,12 @@ mod edge_input_tests {
         let r = analyze_decoded(&dec(imp), &s);
         assert!(r.duration > 4.9);
         // Antiphase: the mono mix cancels, but loudness (per channel) does not.
-        let anti: Vec<f32> = (0..44100 * 10).flat_map(|i| { let v = 0.1 * (i as f32 * 0.142).sin(); [v, -v] }).collect();
+        let anti: Vec<f32> = (0..44100 * 10)
+            .flat_map(|i| {
+                let v = 0.1 * (i as f32 * 0.142).sin();
+                [v, -v]
+            })
+            .collect();
         let a = analyze_decoded(&dec(anti), &s);
         assert!(a.gain_db.is_finite());
     }

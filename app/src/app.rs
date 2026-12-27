@@ -1,6 +1,5 @@
 //! Application state and operations (library, player, analysis, export).
 
-use eframe::egui;
 use crate::analysis::{AnalysisSettings, BPM_RANGES};
 use crate::audio::{Decoded, Player};
 use crate::db::Db;
@@ -8,60 +7,81 @@ use crate::jobs::*;
 use crate::model::*;
 use crate::smart::SmartRule;
 use crossbeam_channel::Receiver;
+use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-pub(crate) mod device_history;
 mod audio_output_probe;
+pub(crate) mod device_history;
 mod hardware_setup;
-mod match_enrichment;
 pub(crate) mod lookup_query;
+mod match_enrichment;
 pub(crate) use match_enrichment::{edition_title, Identity as LookupIdentity, MATCH_LOOKUP_LIMIT};
-#[cfg(test)]
-mod stem_cache_tests;
-#[cfg(test)]
-mod hot_cue_persistence_tests;
-#[cfg(test)]
-mod phrase_grid_tests;
-#[cfg(test)]
-mod library_write_tests;
-#[cfg(test)]
-mod restore_worker_tests;
 mod analysis_save;
 mod analysis_writer;
 mod collection_import;
-pub use collection_import::DesktopImport;
-mod library_edits;
 #[cfg(test)]
-mod library_frame_tests;
+mod hot_cue_persistence_tests;
+#[cfg(test)]
+mod library_write_tests;
+#[cfg(test)]
+mod phrase_grid_tests;
+#[cfg(test)]
+mod restore_worker_tests;
+#[cfg(test)]
+mod stem_cache_tests;
+pub use collection_import::DesktopImport;
 #[cfg(test)]
 mod frame_upload_tests;
 mod key_analysis;
+mod library_edits;
+#[cfg(test)]
+mod library_frame_tests;
 
 #[cfg(test)]
 #[test]
 fn desktop_library_reload_preserves_the_last_readable_track_list() -> anyhow::Result<()> {
-    hot_cue_persistence_tests::isolated(concat!(module_path!(), "::desktop_library_reload_preserves_the_last_readable_track_list"), |dir| {
-        let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
-        let id = app.db.insert_track(&Track {
-            path: dir.join("track.mp3").to_string_lossy().into_owned(),
-            title: "First title".into(),
-            ..Default::default()
-        })?;
-        assert!(app.reload_all());
-        let index = app.index[&id];
-        app.db.conn.execute("UPDATE tracks SET title=x'00' WHERE id=?1", [id])?;
-        assert!(!app.reload_all());
-        assert_eq!(app.index[&id], index);
-        assert_eq!(app.tracks[index].title, "First title");
-        assert!(app.toasts.iter().any(|t| t.error && t.text.contains("library.db") && t.text.contains("title")));
-        app.db.conn.execute("UPDATE tracks SET title='Recovered' WHERE id=?1", [id])?;
-        assert!(app.reload_all());
-        assert_eq!(app.tracks[app.index[&id]].title, "Recovered");
-        Ok(())
-    })
+    hot_cue_persistence_tests::isolated(
+        concat!(
+            module_path!(),
+            "::desktop_library_reload_preserves_the_last_readable_track_list"
+        ),
+        |dir| {
+            let mut app = App::open_library(
+                &Default::default(),
+                None,
+                crate::DeckOptions {
+                    disable_play: true,
+                    disable_load: true,
+                },
+            );
+            let id = app.db.insert_track(&Track {
+                path: dir.join("track.mp3").to_string_lossy().into_owned(),
+                title: "First title".into(),
+                ..Default::default()
+            })?;
+            assert!(app.reload_all());
+            let index = app.index[&id];
+            app.db
+                .conn
+                .execute("UPDATE tracks SET title=x'00' WHERE id=?1", [id])?;
+            assert!(!app.reload_all());
+            assert_eq!(app.index[&id], index);
+            assert_eq!(app.tracks[index].title, "First title");
+            assert!(app
+                .toasts
+                .iter()
+                .any(|t| t.error && t.text.contains("library.db") && t.text.contains("title")));
+            app.db
+                .conn
+                .execute("UPDATE tracks SET title='Recovered' WHERE id=?1", [id])?;
+            assert!(app.reload_all());
+            assert_eq!(app.tracks[app.index[&id]].title, "Recovered");
+            Ok(())
+        },
+    )
 }
 
 #[cfg(test)]
@@ -69,69 +89,113 @@ fn desktop_library_reload_preserves_the_last_readable_track_list() -> anyhow::Re
 fn a_mix_point_link_fault_shows_one_toast() -> anyhow::Result<()> {
     // Second review of #258: with a link live, finish_for's note and the fault's own error
     // toast both appeared. (The child process owns the audio statics this sets.)
-    hot_cue_persistence_tests::isolated(concat!(module_path!(), "::a_mix_point_link_fault_shows_one_toast"), |_| {
-        use std::sync::atomic::Ordering::SeqCst;
-        for linked in [true, false] {
-            let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
-            if linked {
-                app.mixx.mpl.pair[0][1] = crate::mpl::PAIR_LINKED;
+    hot_cue_persistence_tests::isolated(
+        concat!(module_path!(), "::a_mix_point_link_fault_shows_one_toast"),
+        |_| {
+            use std::sync::atomic::Ordering::SeqCst;
+            for linked in [true, false] {
+                let mut app = App::open_library(
+                    &Default::default(),
+                    None,
+                    crate::DeckOptions {
+                        disable_play: true,
+                        disable_load: true,
+                    },
+                );
+                if linked {
+                    app.mixx.mpl.pair[0][1] = crate::mpl::PAIR_LINKED;
+                }
+                crate::audio::SOURCE_FAULTS.store(1 << crate::audio::SOURCE_MPL, SeqCst);
+                app.poll_source_faults();
+                let notes = app
+                    .toasts
+                    .iter()
+                    .filter(|t| t.text.contains("Mix Point Link stopped"))
+                    .count();
+                assert_eq!(notes, 1, "linked: {linked}");
+                assert!(!app.mixx.mpl.any_linked());
+                crate::audio::SOURCE_FAULTS.store(0, SeqCst);
+                crate::audio::MPL_CANCELLED_AFTER_FAULT.store(false, SeqCst);
             }
-            crate::audio::SOURCE_FAULTS.store(1 << crate::audio::SOURCE_MPL, SeqCst);
-            app.poll_source_faults();
-            let notes = app.toasts.iter().filter(|t| t.text.contains("Mix Point Link stopped")).count();
-            assert_eq!(notes, 1, "linked: {linked}");
-            assert!(!app.mixx.mpl.any_linked());
-            crate::audio::SOURCE_FAULTS.store(0, SeqCst);
-            crate::audio::MPL_CANCELLED_AFTER_FAULT.store(false, SeqCst);
-        }
-        Ok(())
-    })
+            Ok(())
+        },
+    )
 }
 
 #[cfg(test)]
 #[test]
 fn automatic_master_handover_respects_live_deck_transport() -> anyhow::Result<()> {
-    hot_cue_persistence_tests::isolated(concat!(module_path!(), "::automatic_master_handover_respects_live_deck_transport"), |_| {
-        use crate::deck::Jog;
+    hot_cue_persistence_tests::isolated(
+        concat!(
+            module_path!(),
+            "::automatic_master_handover_respects_live_deck_transport"
+        ),
+        |_| {
+            use crate::deck::Jog;
 
-        let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
-        app.prefs.app_mode = 1;
-        app.prefs.perf_four = true;
-        for n in 1..4 {
-            app.deck_of_mut(n).beats = (0..2).map(|index| Beat {
-                time: index as f64 * 0.5,
-                bpm: 120.0,
-                beat: index as u8 + 1,
-                index,
-            }).collect();
-        }
-        for deck in &app.player.decks {
-            deck.lock().playing = true;
-        }
-        app.player.decks[1].lock().search = 1.0;
-        app.player.decks[2].lock().dk.reverse = true;
+            let mut app = App::open_library(
+                &Default::default(),
+                None,
+                crate::DeckOptions {
+                    disable_play: true,
+                    disable_load: true,
+                },
+            );
+            app.prefs.app_mode = 1;
+            app.prefs.perf_four = true;
+            for n in 1..4 {
+                app.deck_of_mut(n).beats = (0..2)
+                    .map(|index| Beat {
+                        time: index as f64 * 0.5,
+                        bpm: 120.0,
+                        beat: index as u8 + 1,
+                        index,
+                    })
+                    .collect();
+            }
+            for deck in &app.player.decks {
+                deck.lock().playing = true;
+            }
+            app.player.decks[1].lock().search = 1.0;
+            app.player.decks[2].lock().dk.reverse = true;
 
-        app.push_deck_controls();
-        assert_eq!(app.px.master, 0, "an explicit control update keeps the master selection");
-        app.poll_decks();
-        assert_eq!(app.px.master, 3, "skip a deck without a grid, a searching deck and a reversing deck");
+            app.push_deck_controls();
+            assert_eq!(
+                app.px.master, 0,
+                "an explicit control update keeps the master selection"
+            );
+            app.poll_decks();
+            assert_eq!(
+                app.px.master, 3,
+                "skip a deck without a grid, a searching deck and a reversing deck"
+            );
 
-        app.player.decks[1].lock().search = 0.0;
-        app.poll_decks();
-        assert_eq!(app.px.master, 3, "a playing master keeps priority");
+            app.player.decks[1].lock().search = 0.0;
+            app.poll_decks();
+            assert_eq!(app.px.master, 3, "a playing master keeps priority");
 
-        app.player.decks[3].lock().dk.jog = Jog::Touch;
-        app.poll_decks();
-        assert_eq!(app.px.master, 1, "a scratch hands the master to the first eligible deck");
+            app.player.decks[3].lock().dk.jog = Jog::Touch;
+            app.poll_decks();
+            assert_eq!(
+                app.px.master, 1,
+                "a scratch hands the master to the first eligible deck"
+            );
 
-        app.px.sampler.master = true;
-        app.player.decks[1].lock().playing = false;
-        app.player.decks[2].lock().dk.reverse = false;
-        app.poll_decks();
-        assert_eq!(app.px.master, 1, "sampler master mode suspends deck handover");
-        assert_eq!(crate::audio::MASTER_DECK.load(std::sync::atomic::Ordering::Relaxed), u8::MAX);
-        Ok(())
-    })
+            app.px.sampler.master = true;
+            app.player.decks[1].lock().playing = false;
+            app.player.decks[2].lock().dk.reverse = false;
+            app.poll_decks();
+            assert_eq!(
+                app.px.master, 1,
+                "sampler master mode suspends deck handover"
+            );
+            assert_eq!(
+                crate::audio::MASTER_DECK.load(std::sync::atomic::Ordering::Relaxed),
+                u8::MAX
+            );
+            Ok(())
+        },
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -332,7 +396,20 @@ impl Col {
         }
     }
     pub fn right_aligned(self) -> bool {
-        matches!(self, Col::Bpm | Col::Time | Col::Bitrate | Col::SampleRate | Col::Size | Col::PlayCount | Col::Year | Col::TrackNumber | Col::DiscNumber | Col::Bitdepth | Col::Num)
+        matches!(
+            self,
+            Col::Bpm
+                | Col::Time
+                | Col::Bitrate
+                | Col::SampleRate
+                | Col::Size
+                | Col::PlayCount
+                | Col::Year
+                | Col::TrackNumber
+                | Col::DiscNumber
+                | Col::Bitdepth
+                | Col::Num
+        )
     }
 }
 
@@ -346,7 +423,11 @@ pub(crate) const DEFAULT_STEM_CACHE_GB: u32 = 50;
 
 impl Prefs {
     pub(crate) fn auto_stems_on_load(&self, gpu: bool) -> bool {
-        !manual_stems() && self.show_stems && self.stems_auto_separate && (gpu || self.stems_auto_cpu) && crate::stems::backend_hold().is_none()
+        !manual_stems()
+            && self.show_stems
+            && self.stems_auto_separate
+            && (gpu || self.stems_auto_cpu)
+            && crate::stems::backend_hold().is_none()
     }
 
     fn stem_cache_limit(&self) -> Option<u64> {
@@ -652,7 +733,13 @@ pub struct Shortcut {
 
 impl Shortcut {
     pub fn parse(s: &str) -> Option<Shortcut> {
-        let mut sc = Shortcut { key: egui::Key::Space, ctrl: false, alt: false, shift: false, cmd: false };
+        let mut sc = Shortcut {
+            key: egui::Key::Space,
+            ctrl: false,
+            alt: false,
+            shift: false,
+            cmd: false,
+        };
         let mut parts: Vec<&str> = s.split('+').collect();
         // "Shift++" style is not used: the key name is always the last part.
         let key = parts.pop()?;
@@ -669,12 +756,23 @@ impl Shortcut {
         Some(sc)
     }
     pub fn from_event(key: egui::Key, m: &egui::Modifiers) -> Shortcut {
-        Shortcut { key, ctrl: m.ctrl && !m.mac_cmd, alt: m.alt, shift: m.shift, cmd: m.mac_cmd || (m.command && !m.ctrl) }
+        Shortcut {
+            key,
+            ctrl: m.ctrl && !m.mac_cmd,
+            alt: m.alt,
+            shift: m.shift,
+            cmd: m.mac_cmd || (m.command && !m.ctrl),
+        }
     }
     /// Stored form.
     pub fn name(&self) -> String {
         let mut s = String::new();
-        for (on, n) in [(self.ctrl, "Ctrl+"), (self.alt, "Alt+"), (self.shift, "Shift+"), (self.cmd, "Cmd+")] {
+        for (on, n) in [
+            (self.ctrl, "Ctrl+"),
+            (self.alt, "Alt+"),
+            (self.shift, "Shift+"),
+            (self.cmd, "Cmd+"),
+        ] {
             if on {
                 s.push_str(n);
             }
@@ -685,7 +783,12 @@ impl Shortcut {
     /// As shown in menus on macOS: ⌃⌥⇧⌘ then the key.
     pub fn label(&self) -> String {
         let mut s = String::new();
-        for (on, n) in [(self.ctrl, "⌃"), (self.alt, "⌥"), (self.shift, "⇧"), (self.cmd, "⌘")] {
+        for (on, n) in [
+            (self.ctrl, "⌃"),
+            (self.alt, "⌥"),
+            (self.shift, "⇧"),
+            (self.cmd, "⌘"),
+        ] {
             if on {
                 s.push_str(n);
             }
@@ -697,7 +800,10 @@ impl Shortcut {
     /// (beat jumps use it for a one-beat jump).
     pub fn mods_match(&self, m: &egui::Modifiers, free_shift: bool) -> bool {
         let o = Shortcut::from_event(self.key, m);
-        o.ctrl == self.ctrl && o.alt == self.alt && o.cmd == self.cmd && (o.shift == self.shift || (free_shift && !self.shift))
+        o.ctrl == self.ctrl
+            && o.alt == self.alt
+            && o.cmd == self.cmd
+            && (o.shift == self.shift || (free_shift && !self.shift))
     }
 }
 
@@ -711,7 +817,10 @@ impl Prefs {
             do_grid: self.analyze_grid,
             use_recordbox_estimator: self.use_recordbox_estimator,
             high_precision: self.refine_beatgrid_transients,
-            model_grid_mode: crate::analysis::rb_hp::mode_from_preferences(self.use_installed_beatgrid_model, self.analysis_mode),
+            model_grid_mode: crate::analysis::rb_hp::mode_from_preferences(
+                self.use_installed_beatgrid_model,
+                self.analysis_mode,
+            ),
             dynamic: self.analysis_mode == 1,
             vocal: self.vocal_analysis,
             do_key: self.analyze_key,
@@ -721,7 +830,12 @@ impl Prefs {
 
     /// The shortcut assigned to an action (the user's choice, else the default).
     pub fn shortcut_for(&self, action: &str) -> Option<Shortcut> {
-        let name = self.keymap.get(action).cloned().or_else(|| ACTIONS.iter().find(|a| a.0 == action).map(|a| a.2.to_string()))?;
+        let name = self.keymap.get(action).cloned().or_else(|| {
+            ACTIONS
+                .iter()
+                .find(|a| a.0 == action)
+                .map(|a| a.2.to_string())
+        })?;
         Shortcut::parse(&name)
     }
     /// The key of an action's shortcut (releases end previews whatever modifiers are held).
@@ -750,17 +864,33 @@ pub struct RelatedRules {
 
 impl Default for RelatedRules {
     fn default() -> Self {
-        RelatedRules { key: 2, bpm: true, bpm_pct: 6.0, genre: false, artist: false, label: false, color: false, rating: false, matching: false }
+        RelatedRules {
+            key: 2,
+            bpm: true,
+            bpm_pct: 6.0,
+            genre: false,
+            artist: false,
+            label: false,
+            color: false,
+            rating: false,
+            matching: false,
+        }
     }
 }
 
 /// An explicit reanalysis can replace the grid it saw when queued. Edits made
 /// while its audio was being analyzed take precedence over the worker's result.
-fn keep_saved_grid(locked: bool, saved: Option<&BeatGrid>, queued: Option<&Option<BeatGrid>>, measured: bool) -> bool {
-    locked || match queued {
-        Some(before) => before.as_ref() != saved || !measured,
-        None => saved.is_some(),
-    }
+fn keep_saved_grid(
+    locked: bool,
+    saved: Option<&BeatGrid>,
+    queued: Option<&Option<BeatGrid>>,
+    measured: bool,
+) -> bool {
+    locked
+        || match queued {
+            Some(before) => before.as_ref() != saved || !measured,
+            None => saved.is_some(),
+        }
 }
 
 #[cfg(test)]
@@ -772,12 +902,32 @@ mod reanalysis_tests {
         let imported = Some(BeatGrid::constant(0.125, 122.0, 2));
         let edited = Some(BeatGrid::constant(0.181, 122.0, 1));
         assert!(keep_saved_grid(false, imported.as_ref(), None, true));
-        assert!(keep_saved_grid(false, imported.as_ref(), Some(&imported), false));
-        assert!(keep_saved_grid(true, imported.as_ref(), Some(&imported), true));
-        assert!(keep_saved_grid(false, edited.as_ref(), Some(&imported), true));
+        assert!(keep_saved_grid(
+            false,
+            imported.as_ref(),
+            Some(&imported),
+            false
+        ));
+        assert!(keep_saved_grid(
+            true,
+            imported.as_ref(),
+            Some(&imported),
+            true
+        ));
+        assert!(keep_saved_grid(
+            false,
+            edited.as_ref(),
+            Some(&imported),
+            true
+        ));
         assert!(keep_saved_grid(false, edited.as_ref(), Some(&None), true));
         assert!(keep_saved_grid(false, None, Some(&imported), true));
-        assert!(!keep_saved_grid(false, imported.as_ref(), Some(&imported), true));
+        assert!(!keep_saved_grid(
+            false,
+            imported.as_ref(),
+            Some(&imported),
+            true
+        ));
         assert!(!keep_saved_grid(false, None, None, true));
     }
 }
@@ -785,19 +935,30 @@ mod reanalysis_tests {
 #[cfg(test)]
 mod prefs_tests {
     fn cache_key(track: i64, model: &'static str) -> super::StemCacheKey {
-        super::StemCacheKey { track, model, path: "example.stems".into() }
+        super::StemCacheKey {
+            track,
+            model,
+            path: "example.stems".into(),
+        }
     }
 
     #[test]
     fn low_latency_shared_mode_is_off_for_new_and_existing_preferences() {
         assert!(!super::Prefs::default().audio_low_latency_shared);
         // A preferences file from before 0.11.10 has no such key.
-        let saved: super::Prefs = serde_json::from_value(serde_json::json!({"audio_exclusive": true, "audio_buffer": 128})).unwrap();
+        let saved: super::Prefs = serde_json::from_value(
+            serde_json::json!({"audio_exclusive": true, "audio_buffer": 128}),
+        )
+        .unwrap();
         assert!(!saved.audio_low_latency_shared);
         assert!(saved.audio_exclusive);
         assert_eq!(saved.audio_buffer, 128);
-        let on = super::Prefs { audio_low_latency_shared: true, ..Default::default() };
-        let back: super::Prefs = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        let on = super::Prefs {
+            audio_low_latency_shared: true,
+            ..Default::default()
+        };
+        let back: super::Prefs =
+            serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
         assert!(back.audio_low_latency_shared);
     }
 
@@ -805,12 +966,20 @@ mod prefs_tests {
     fn stem_storage_preferences_preserve_legacy_budgets_and_opt_in() {
         let default: super::Prefs = serde_json::from_str("{}").unwrap();
         assert_eq!(default.stem_cache_limit(), Some(50_000_000_000));
-        assert_eq!(super::Prefs::default().stem_cache_limit(), default.stem_cache_limit());
+        assert_eq!(
+            super::Prefs::default().stem_cache_limit(),
+            default.stem_cache_limit()
+        );
         for gb in [0, 7, 20, u32::MAX] {
-            let mut prefs: super::Prefs = serde_json::from_value(serde_json::json!({"stem_cache_gb": gb})).unwrap();
-            assert_eq!(prefs.stem_cache_limit(), Some(u64::from(gb) * 1_000_000_000));
+            let mut prefs: super::Prefs =
+                serde_json::from_value(serde_json::json!({"stem_cache_gb": gb})).unwrap();
+            assert_eq!(
+                prefs.stem_cache_limit(),
+                Some(u64::from(gb) * 1_000_000_000)
+            );
             prefs.keep_all_stems = true;
-            let saved: super::Prefs = serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+            let saved: super::Prefs =
+                serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
             assert_eq!(saved.stem_cache_limit(), None);
             assert_eq!(saved.stem_cache_gb, gb);
         }
@@ -820,14 +989,23 @@ mod prefs_tests {
     fn a_running_stem_job_uses_the_budget_in_effect_after_its_save() {
         let dir = tempfile::tempdir().unwrap();
         let old = dir.path().join("000000000000000000000001-htdemucs.stems");
-        let new = dir.path().join("000000000000000000000001-htdemucs_ft.stems");
-        let parts = crate::stems::Stems { len: 1, data: vec![0.25; 8] };
+        let new = dir
+            .path()
+            .join("000000000000000000000001-htdemucs_ft.stems");
+        let parts = crate::stems::Stems {
+            len: 1,
+            data: vec![0.25; 8],
+        };
         crate::stems::save_with_policy(&old, &parts, || None).unwrap();
-        let mut prefs = super::Prefs { stem_cache_gb: 0, ..Default::default() };
+        let mut prefs = super::Prefs {
+            stem_cache_gb: 0,
+            ..Default::default()
+        };
         let state = super::StemState::new();
         state.update_cache_limit(&prefs);
         let worker_limit = state.cache_limit.clone();
-        let finish_save = || crate::stems::save_with_policy(&new, &parts, || *worker_limit.lock()).unwrap();
+        let finish_save =
+            || crate::stems::save_with_policy(&new, &parts, || *worker_limit.lock()).unwrap();
 
         prefs.keep_all_stems = true;
         state.update_cache_limit(&prefs);
@@ -845,7 +1023,10 @@ mod prefs_tests {
         assert!(old.exists(), "changing the budget must not run eviction");
         finish_save();
         assert!(!old.exists());
-        assert!(new.exists(), "even a zero budget keeps the result just saved");
+        assert!(
+            new.exists(),
+            "even a zero budget keeps the result just saved"
+        );
     }
 
     #[test]
@@ -863,7 +1044,11 @@ mod prefs_tests {
 
     #[test]
     fn startup_import_requires_an_opt_in_after_upgrading() {
-        for legacy in [r#"{}"#, r#"{"rekordbox_sync":true}"#, r#"{"rekordbox_sync":false}"#] {
+        for legacy in [
+            r#"{}"#,
+            r#"{"rekordbox_sync":true}"#,
+            r#"{"rekordbox_sync":false}"#,
+        ] {
             let prefs: super::Prefs = serde_json::from_str(legacy).unwrap();
             assert!(!prefs.import_rekordbox_at_startup);
         }
@@ -871,7 +1056,11 @@ mod prefs_tests {
         assert!(!prefs.import_rekordbox_at_startup);
         prefs.import_rekordbox_at_startup = true;
         let saved = serde_json::to_string(&prefs).unwrap();
-        assert!(serde_json::from_str::<super::Prefs>(&saved).unwrap().import_rekordbox_at_startup);
+        assert!(
+            serde_json::from_str::<super::Prefs>(&saved)
+                .unwrap()
+                .import_rekordbox_at_startup
+        );
     }
 
     #[test]
@@ -879,13 +1068,16 @@ mod prefs_tests {
         let old: super::Prefs = serde_json::from_str(r#"{"high_precision_grid":true}"#).unwrap();
         assert!(!old.refine_beatgrid_transients);
         assert!(!old.use_installed_beatgrid_model);
-        let saved: super::Prefs = serde_json::from_str(r#"{"refine_beatgrid_transients":true}"#).unwrap();
+        let saved: super::Prefs =
+            serde_json::from_str(r#"{"refine_beatgrid_transients":true}"#).unwrap();
         assert!(saved.refine_beatgrid_transients);
     }
 
     #[test]
     fn analysis_jobs_snapshot_the_saved_estimator_independently_of_mode_and_refinement() {
-        let old: super::Prefs = serde_json::from_str(r#"{"analysis_mode":1,"refine_beatgrid_transients":true}"#).unwrap();
+        let old: super::Prefs =
+            serde_json::from_str(r#"{"analysis_mode":1,"refine_beatgrid_transients":true}"#)
+                .unwrap();
         let job = old.analysis_settings();
         assert!(!job.use_recordbox_estimator && job.dynamic && job.high_precision);
         let defaults = super::Prefs::default().analysis_settings();
@@ -893,14 +1085,23 @@ mod prefs_tests {
 
         for mode in [0, 1] {
             for classic in [false, true] {
-                let prefs = super::Prefs { analysis_mode: mode, use_recordbox_estimator: classic, use_installed_beatgrid_model: true, ..super::Prefs::default() };
-                let saved: super::Prefs = serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+                let prefs = super::Prefs {
+                    analysis_mode: mode,
+                    use_recordbox_estimator: classic,
+                    use_installed_beatgrid_model: true,
+                    ..super::Prefs::default()
+                };
+                let saved: super::Prefs =
+                    serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
                 let job = saved.analysis_settings();
                 assert_eq!(job.use_recordbox_estimator, classic);
                 assert_eq!(job.dynamic, mode == 1);
                 assert!(!job.high_precision);
                 assert!(saved.use_installed_beatgrid_model);
-                assert_eq!(job.model_grid_mode, crate::analysis::rb_hp::mode_from_preferences(true, mode));
+                assert_eq!(
+                    job.model_grid_mode,
+                    crate::analysis::rb_hp::mode_from_preferences(true, mode)
+                );
             }
         }
     }
@@ -908,8 +1109,12 @@ mod prefs_tests {
     #[test]
     fn cpu_retry_belongs_to_the_deck_with_the_provider_failure() {
         let mut state = super::StemState::new();
-        let failure = anyhow::Error::new(crate::stems::DirectMlFailure("provider HRESULT".into())).context("Separation segment 2 of 4");
-        state.errors.insert(Some(7), super::StemError::separation(Some("htdemucs_ft"), failure));
+        let failure = anyhow::Error::new(crate::stems::DirectMlFailure("provider HRESULT".into()))
+            .context("Separation segment 2 of 4");
+        state.errors.insert(
+            Some(7),
+            super::StemError::separation(Some("htdemucs_ft"), failure),
+        );
         let problem = state.error_for(Some(7)).unwrap();
         assert_eq!(problem.retry_model, Some("htdemucs_ft"));
         state.model = Some("htdemucs".into());
@@ -917,13 +1122,28 @@ mod prefs_tests {
         assert_eq!(state.manual_device(Some(7), false), Cpu);
         assert_eq!(state.manual_device(Some(8), false), Selected);
         assert_eq!(state.manual_device(Some(8), true), Cpu);
-        assert_eq!(state.model_for(Some(7), crate::stems::SeparationDevice::Cpu).unwrap().id, "htdemucs_ft");
-        assert_eq!(state.model_for(Some(7), crate::stems::SeparationDevice::Selected).unwrap().id, "htdemucs");
+        assert_eq!(
+            state
+                .model_for(Some(7), crate::stems::SeparationDevice::Cpu)
+                .unwrap()
+                .id,
+            "htdemucs_ft"
+        );
+        assert_eq!(
+            state
+                .model_for(Some(7), crate::stems::SeparationDevice::Selected)
+                .unwrap()
+                .id,
+            "htdemucs"
+        );
         let problem = state.error_for(Some(7)).unwrap();
         assert!(problem.detail.contains("provider HRESULT") && problem.detail.contains("2 of 4"));
         assert!(state.error_for(Some(8)).is_none() && state.error_for(None).is_none());
         for reason in ["stopped", "invalid checkpoint", "provider HRESULT"] {
-            state.errors.insert(Some(8), super::StemError::separation(Some("htdemucs"), anyhow::anyhow!(reason)));
+            state.errors.insert(
+                Some(8),
+                super::StemError::separation(Some("htdemucs"), anyhow::anyhow!(reason)),
+            );
             assert!(state.error_for(Some(8)).unwrap().retry_model.is_none());
             assert!(state.error_for(Some(7)).unwrap().retry_model.is_some());
         }
@@ -935,8 +1155,10 @@ mod prefs_tests {
     #[cfg(all(target_os = "linux", feature = "vulkan"))]
     #[test]
     fn vulkan_dispatch_failure_offers_cpu_retry_with_the_same_model() {
-        let failure = anyhow::Error::new(crate::stems::VulkanFailure("Vulkan dispatch timed out".into()))
-            .context("Separation segment 1 of 2");
+        let failure = anyhow::Error::new(crate::stems::VulkanFailure(
+            "Vulkan dispatch timed out".into(),
+        ))
+        .context("Separation segment 1 of 2");
         let error = super::StemError::separation(Some("htdemucs"), failure);
         assert_eq!(error.retry_model, Some("htdemucs"));
         assert!(error.detail.contains("Vulkan dispatch timed out"));
@@ -949,9 +1171,15 @@ mod prefs_tests {
         state.active_key = Some(cache_key(7, "htdemucs"));
         assert!(state.separation_status().is_none());
         state.separating = Some((7, 0.0));
-        assert_eq!(state.separation_status().as_deref(), Some("Starting HTDemucs on CPU · waiting for the first segment"));
+        assert_eq!(
+            state.separation_status().as_deref(),
+            Some("Starting HTDemucs on CPU · waiting for the first segment")
+        );
         state.separating = Some((7, 0.25));
-        assert_eq!(state.separation_status().as_deref(), Some("Separating with HTDemucs on CPU: 25%"));
+        assert_eq!(
+            state.separation_status().as_deref(),
+            Some("Separating with HTDemucs on CPU: 25%")
+        );
     }
 
     #[test]
@@ -966,7 +1194,8 @@ mod prefs_tests {
 
     #[test]
     fn legacy_preferences_require_opt_in_for_automatic_cpu_separation() {
-        let mut p: super::Prefs = serde_json::from_str(r#"{"show_stems":true,"stems_auto_separate":true}"#).unwrap();
+        let mut p: super::Prefs =
+            serde_json::from_str(r#"{"show_stems":true,"stems_auto_separate":true}"#).unwrap();
         assert!(!p.auto_stems_on_load(false));
         assert_eq!(p.auto_stems_on_load(true), !super::manual_stems());
         p.stems_auto_cpu = true;
@@ -984,13 +1213,25 @@ mod prefs_tests {
         use std::sync::atomic::Ordering;
         let mut state = super::StemState::new();
         state.separating = Some((4, 0.25));
-        state.enqueue(cache_key(9, "htdemucs"), crate::stems::SeparationDevice::Cpu);
+        state.enqueue(
+            cache_key(9, "htdemucs"),
+            crate::stems::SeparationDevice::Cpu,
+        );
         state.retain_deck_tracks([None, Some(9), None, Some(4)]);
         assert!(!state.cancel.load(Ordering::Relaxed));
         state.retain_deck_tracks([None, Some(9), None, None]);
         assert!(state.cancel.load(Ordering::Relaxed));
-        assert_eq!(state.pending.front(), Some(&(cache_key(9, "htdemucs"), crate::stems::SeparationDevice::Cpu)));
-        assert!(state.separating.is_some(), "another model must wait until the cancelled worker exits");
+        assert_eq!(
+            state.pending.front(),
+            Some(&(
+                cache_key(9, "htdemucs"),
+                crate::stems::SeparationDevice::Cpu
+            ))
+        );
+        assert!(
+            state.separating.is_some(),
+            "another model must wait until the cancelled worker exits"
+        );
         state.retain_deck_tracks([None; 4]);
         assert!(state.pending.is_empty());
         assert!(!state.download_cancel.load(Ordering::Relaxed));
@@ -1001,7 +1242,8 @@ mod prefs_tests {
         let json = r#"{"tooltips": false, "future_setting": {"a": 1}, "another": [1, 2]}"#;
         let p: super::Prefs = serde_json::from_str(json).unwrap();
         assert!(!p.tooltips);
-        let back: serde_json::Value = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        let back: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(back["future_setting"]["a"], 1);
         assert_eq!(back["another"][1], 2);
     }
@@ -1015,15 +1257,33 @@ mod relocation_tests {
         use std::path::Path;
         let a = Path::new("/a/x.mp3");
         let b = Path::new("/b/x.mp3");
-        assert_eq!(super::pick_relocation(&[(a, Some(100))], 100), Found(a, 100));
+        assert_eq!(
+            super::pick_relocation(&[(a, Some(100))], 100),
+            Found(a, 100)
+        );
         assert_eq!(super::pick_relocation(&[(a, Some(99))], 100), SizeMismatch);
         assert_eq!(super::pick_relocation(&[(a, Some(99))], 0), Found(a, 99));
-        assert_eq!(super::pick_relocation(&[(a, Some(99)), (b, Some(100))], 100), Found(b, 100));
-        assert_eq!(super::pick_relocation(&[(a, Some(100)), (b, Some(100))], 100), Multiple);
-        assert_eq!(super::pick_relocation(&[(a, Some(99)), (b, Some(98))], 100), SizeMismatch);
-        assert_eq!(super::pick_relocation(&[(a, Some(99)), (b, Some(98))], 0), Multiple);
+        assert_eq!(
+            super::pick_relocation(&[(a, Some(99)), (b, Some(100))], 100),
+            Found(b, 100)
+        );
+        assert_eq!(
+            super::pick_relocation(&[(a, Some(100)), (b, Some(100))], 100),
+            Multiple
+        );
+        assert_eq!(
+            super::pick_relocation(&[(a, Some(99)), (b, Some(98))], 100),
+            SizeMismatch
+        );
+        assert_eq!(
+            super::pick_relocation(&[(a, Some(99)), (b, Some(98))], 0),
+            Multiple
+        );
         assert_eq!(super::pick_relocation(&[(a, None)], 0), Unverified);
-        assert_eq!(super::pick_relocation(&[(a, None), (b, Some(100))], 100), Unverified);
+        assert_eq!(
+            super::pick_relocation(&[(a, None), (b, Some(100))], 100),
+            Unverified
+        );
     }
 }
 
@@ -1035,7 +1295,12 @@ mod lufs_migration_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db = crate::db::Db::open(&dir.join("library.db")).unwrap();
-        let mk = |p: &str, g: f32| crate::model::Track { path: p.into(), analyzed: 1, gain_db: g, ..Default::default() };
+        let mk = |p: &str, g: f32| crate::model::Track {
+            path: p.into(),
+            analyzed: 1,
+            gain_db: g,
+            ..Default::default()
+        };
         let a = db.insert_track(&mk("/a.mp3", 3.0)).unwrap();
         let b = db.insert_track(&mk("/b.mp3", 1.5)).unwrap();
         db.trash_track(b).unwrap();
@@ -1046,7 +1311,10 @@ mod lufs_migration_tests {
         assert!((db.track(a).unwrap().gain_db - 1.0).abs() < 1e-6);
         let t = db.trash_list().unwrap()[0].0;
         let back = db.restore_trash(t).unwrap().unwrap();
-        assert!((db.track(back).unwrap().gain_db - (-0.5)).abs() < 1e-6, "trashed gain shifted too");
+        assert!(
+            (db.track(back).unwrap().gain_db - (-0.5)).abs() < 1e-6,
+            "trashed gain shifted too"
+        );
         assert_eq!(db.setting("lufs_default_migrated").as_deref(), Some("1"));
         // A user already on -10 (or a new library) gets no shift.
         let c = db.insert_track(&mk("/c.mp3", 2.0)).unwrap();
@@ -1055,9 +1323,15 @@ mod lufs_migration_tests {
         // Unparsable preferences: the old target is still found in the raw text.
         let d = db.insert_track(&mk("/d.mp3", 2.0)).unwrap();
         let fallback = super::Prefs::default();
-        let n2 = super::migrate_lufs_default(&db, &fallback, Some(r#"{"target_lufs": -8.0, "broken": "#)).unwrap_or(fallback.clone());
+        let n2 = super::migrate_lufs_default(
+            &db,
+            &fallback,
+            Some(r#"{"target_lufs": -8.0, "broken": "#),
+        )
+        .unwrap_or(fallback.clone());
         let _ = n2;
-        let raw_ok = super::migrate_lufs_default(&db, &fallback, Some(r#"{"target_lufs": -8.0}"#)).unwrap();
+        let raw_ok =
+            super::migrate_lufs_default(&db, &fallback, Some(r#"{"target_lufs": -8.0}"#)).unwrap();
         assert_eq!(raw_ok.target_lufs, -10.0);
         assert!((db.track(d).unwrap().gain_db - 0.0).abs() < 1e-6);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1070,13 +1344,27 @@ mod history_key_tests {
     #[test]
     fn keys_and_legacy_migration() {
         // Same drive and history names on two sticks: different first files, different keys.
-        assert_ne!(super::history_key("NO NAME", "HISTORY 001", "/Contents/a.mp3"), super::history_key("NO NAME", "HISTORY 001", "/Contents/b.mp3"));
+        assert_ne!(
+            super::history_key("NO NAME", "HISTORY 001", "/Contents/a.mp3"),
+            super::history_key("NO NAME", "HISTORY 001", "/Contents/b.mp3")
+        );
         // An earlier version's key with entries [3, 5] counts as 2 imported when the history now
         // starts with them; a different history with the same name does not match.
-        let old: HashSet<String> = ["NO NAME\u{1f}HISTORY 001\u{1f}[3, 5]".to_string()].into_iter().collect();
-        assert_eq!(super::legacy_imported(&old, "NO NAME", "HISTORY 001", &[3, 5, 9]), Some(2));
-        assert_eq!(super::legacy_imported(&old, "NO NAME", "HISTORY 001", &[4, 5, 9]), None);
-        assert_eq!(super::legacy_imported(&old, "NO NAME", "HISTORY 002", &[3, 5]), None);
+        let old: HashSet<String> = ["NO NAME\u{1f}HISTORY 001\u{1f}[3, 5]".to_string()]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            super::legacy_imported(&old, "NO NAME", "HISTORY 001", &[3, 5, 9]),
+            Some(2)
+        );
+        assert_eq!(
+            super::legacy_imported(&old, "NO NAME", "HISTORY 001", &[4, 5, 9]),
+            None
+        );
+        assert_eq!(
+            super::legacy_imported(&old, "NO NAME", "HISTORY 002", &[3, 5]),
+            None
+        );
     }
 }
 
@@ -1085,7 +1373,14 @@ mod quantize_tests {
     use crate::model::Beat;
     #[test]
     fn snaps_to_beat_divisions() {
-        let beats: Vec<Beat> = (0..8).map(|i| Beat { time: i as f64 * 0.5, bpm: 120.0, beat: (i % 4 + 1) as u8, index: i }).collect();
+        let beats: Vec<Beat> = (0..8)
+            .map(|i| Beat {
+                time: i as f64 * 0.5,
+                bpm: 120.0,
+                beat: (i % 4 + 1) as u8,
+                index: i,
+            })
+            .collect();
         assert!((super::quantize_to(&beats, 1.12, 1) - 1.0).abs() < 1e-9);
         assert!((super::quantize_to(&beats, 1.2, 2) - 1.25).abs() < 1e-9);
         assert!((super::quantize_to(&beats, 1.06, 4) - 1.0).abs() < 1e-9);
@@ -1102,7 +1397,16 @@ mod grid_jump_tests {
     fn follows_tempo_changes() {
         // 4 beats at 0.5 s, then 4 at 0.25 s.
         let times = [0.0, 0.5, 1.0, 1.5, 2.0, 2.25, 2.5, 2.75, 3.0];
-        let beats: Vec<Beat> = times.iter().enumerate().map(|(i, t)| Beat { time: *t, bpm: 120.0, beat: (i % 4 + 1) as u8, index: i }).collect();
+        let beats: Vec<Beat> = times
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Beat {
+                time: *t,
+                bpm: 120.0,
+                beat: (i % 4 + 1) as u8,
+                index: i,
+            })
+            .collect();
         // From halfway through the beat at 1.0 s, 4 beats on lands halfway through the one at 2.5 s.
         assert!((super::grid_jump(&beats, 1.25, 4.0).unwrap() - 2.625).abs() < 1e-9);
         assert!((super::grid_jump(&beats, 2.625, -4.0).unwrap() - 1.25).abs() < 1e-9);
@@ -1145,10 +1449,16 @@ mod pvdi_tests {
         assert!((v.0 - crate::stems::VOCAL_HOP as f64 / 44100.0).abs() < 1e-9);
         // Silence has no vocals; a loud vocal over a quiet mix does.
         let quiet = vec![0f32; 2048 * 100];
-        assert!(crate::stems::vocal_levels(&quiet, &quiet).iter().all(|l| *l == 0));
-        let voc: Vec<f32> = (0..2048 * 100).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect();
+        assert!(crate::stems::vocal_levels(&quiet, &quiet)
+            .iter()
+            .all(|l| *l == 0));
+        let voc: Vec<f32> = (0..2048 * 100)
+            .map(|i| 0.3 * (i as f32 * 0.05).sin())
+            .collect();
         let mix: Vec<f32> = voc.iter().map(|x| x * 1.2).collect();
-        assert!(crate::stems::vocal_levels(&voc, &mix).iter().all(|l| *l >= 3));
+        assert!(crate::stems::vocal_levels(&voc, &mix)
+            .iter()
+            .all(|l| *l >= 3));
     }
 }
 
@@ -1158,7 +1468,10 @@ mod keymap_tests {
     fn default_and_custom_keys() {
         let mut p = super::Prefs::default();
         for (id, _, def, _) in super::ACTIONS {
-            assert!(def.is_empty() || p.key_for(id).is_some(), "{id}: default key {def} is not a key name");
+            assert!(
+                def.is_empty() || p.key_for(id).is_some(),
+                "{id}: default key {def} is not a key name"
+            );
         }
         assert_eq!(p.key_for("play"), Some(eframe::egui::Key::Space));
         p.keymap.insert("play".into(), "P".into());
@@ -1168,10 +1481,17 @@ mod keymap_tests {
         // Modifiers.
         p.keymap.insert("memory".into(), "Alt+Shift+M".into());
         let sc = p.shortcut_for("memory").unwrap();
-        assert_eq!((sc.key, sc.alt, sc.shift, sc.ctrl, sc.cmd), (eframe::egui::Key::M, true, true, false, false));
+        assert_eq!(
+            (sc.key, sc.alt, sc.shift, sc.ctrl, sc.cmd),
+            (eframe::egui::Key::M, true, true, false, false)
+        );
         assert_eq!(sc.name(), "Alt+Shift+M");
         assert_eq!(sc.label(), "⌥⇧M");
-        let m = eframe::egui::Modifiers { alt: true, shift: true, ..Default::default() };
+        let m = eframe::egui::Modifiers {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
         assert!(sc.mods_match(&m, false));
         assert!(!sc.mods_match(&eframe::egui::Modifiers::NONE, false));
         let left = p.shortcut_for("jump_back").unwrap();
@@ -1202,9 +1522,11 @@ mod related_tests {
 /// match the import. Allow floating-point round trips through the library.
 /// Sub-millisecond timing and fractional BPM edits belong to the saved grid.
 pub fn grids_match(a: &BeatGrid, b: &BeatGrid) -> bool {
-    a.has_listed_beats() == b.has_listed_beats() && a.anchors.len() == b.anchors.len() && a.anchors.iter().zip(&b.anchors).all(|(x, y)| {
-        x.beat == y.beat && (x.time - y.time).abs() <= 1e-9 && (x.bpm - y.bpm).abs() <= 1e-9
-    })
+    a.has_listed_beats() == b.has_listed_beats()
+        && a.anchors.len() == b.anchors.len()
+        && a.anchors.iter().zip(&b.anchors).all(|(x, y)| {
+            x.beat == y.beat && (x.time - y.time).abs() <= 1e-9 && (x.bpm - y.bpm).abs() <= 1e-9
+        })
 }
 
 /// Distance between keys around the wheel, plus one when the mode differs.
@@ -1217,7 +1539,16 @@ pub fn key_distance(a: i32, b: i32) -> Option<i32> {
 }
 
 /// Search field choices, in the order of the search box's menu.
-pub const SEARCH_SCOPES: [&str; 8] = ["All", "Track Title", "Artist", "Album", "Genre", "Label", "Comments", "My Tag"];
+pub const SEARCH_SCOPES: [&str; 8] = [
+    "All",
+    "Track Title",
+    "Artist",
+    "Album",
+    "Genre",
+    "Label",
+    "Comments",
+    "My Tag",
+];
 
 impl Default for Prefs {
     fn default() -> Self {
@@ -1234,7 +1565,20 @@ impl Default for Prefs {
             loop_beats: 4.0,
             loop_auto: true,
             zoom: 2,
-            columns: vec![Col::Status, Col::Preview, Col::Artwork, Col::Title, Col::Artist, Col::Album, Col::Genre, Col::Bpm, Col::Rating, Col::Time, Col::Key, Col::DateAdded],
+            columns: vec![
+                Col::Status,
+                Col::Preview,
+                Col::Artwork,
+                Col::Title,
+                Col::Artist,
+                Col::Album,
+                Col::Genre,
+                Col::Bpm,
+                Col::Rating,
+                Col::Time,
+                Col::Key,
+                Col::DateAdded,
+            ],
             sort_col: Col::DateAdded,
             sort_asc: false,
             import_rekordbox_at_startup: false,
@@ -1287,7 +1631,19 @@ impl Default for Prefs {
             center_selected: false,
             show_vocal: true,
             vocal_analysis: true,
-            columns_other: vec![Col::Num, Col::Status, Col::Preview, Col::Artwork, Col::Title, Col::Artist, Col::Genre, Col::Bpm, Col::Time, Col::Key, Col::DateAdded],
+            columns_other: vec![
+                Col::Num,
+                Col::Status,
+                Col::Preview,
+                Col::Artwork,
+                Col::Title,
+                Col::Artist,
+                Col::Genre,
+                Col::Bpm,
+                Col::Time,
+                Col::Key,
+                Col::DateAdded,
+            ],
             sort_other: (Col::Num, true),
             columns_for_playlist: false,
             tree_items: Default::default(),
@@ -1300,7 +1656,11 @@ impl Default for Prefs {
             refine_beatgrid_transients: false,
             use_installed_beatgrid_model: false,
             memory_cue_first_beat: false,
-            audio_buffer: if cfg!(any(target_os = "linux", target_os = "macos")) { crate::audio::buffer_check::NEW_INSTALL_FRAMES } else { 0 },
+            audio_buffer: if cfg!(any(target_os = "linux", target_os = "macos")) {
+                crate::audio::buffer_check::NEW_INSTALL_FRAMES
+            } else {
+                0
+            },
             audio_rate: 0,
             audio_channel: 0,
             audio_exclusive: false,
@@ -1373,11 +1733,22 @@ impl Default for Prefs {
 /// One undoable library edit: the state before it.
 #[derive(Clone)]
 pub enum Edit {
-    Cues { track: i64, before: Vec<Cue> },
-    Track { before: Track },
-    Grid { track: i64, before: BeatGrid },
+    Cues {
+        track: i64,
+        before: Vec<Cue>,
+    },
+    Track {
+        before: Track,
+    },
+    Grid {
+        track: i64,
+        before: BeatGrid,
+    },
     /// PHRASE EDIT: the track's edited phrases before the change (None: no edits yet).
-    Phrases { track: i64, before: Option<crate::phrase::Structure> },
+    Phrases {
+        track: i64,
+        before: Option<crate::phrase::Structure>,
+    },
 }
 
 #[derive(Debug)]
@@ -1391,8 +1762,10 @@ impl StemError {
         let provider_failure = error.is::<crate::stems::DirectMlFailure>();
         #[cfg(all(target_os = "linux", feature = "vulkan"))]
         let provider_failure = provider_failure || error.is::<crate::stems::VulkanFailure>();
-        Self { retry_model: model.filter(|_| provider_failure),
-            detail: format!("Stem separation failed: {error:#}") }
+        Self {
+            retry_model: model.filter(|_| provider_failure),
+            detail: format!("Stem separation failed: {error:#}"),
+        }
     }
 }
 
@@ -1420,13 +1793,18 @@ pub(crate) enum CacheFailure {
     Report(String),
 }
 
-pub(crate) fn after_cache_failure(error: &anyhow::Error, request: Option<crate::stems::SeparationDevice>) -> CacheFailure {
+pub(crate) fn after_cache_failure(
+    error: &anyhow::Error,
+    request: Option<crate::stems::SeparationDevice>,
+) -> CacheFailure {
     if let Some(refused) = error.downcast_ref::<crate::memory_budget::Refused>() {
         return CacheFailure::Refused(refused.to_string());
     }
     match request {
         Some(execution) => CacheFailure::Separate(execution),
-        None => CacheFailure::Report(format!("Could not load saved stems from {error:#}. Choose Separate to rebuild them.")),
+        None => CacheFailure::Report(format!(
+            "Could not load saved stems from {error:#}. Choose Separate to rebuild them."
+        )),
     }
 }
 
@@ -1440,16 +1818,27 @@ pub(crate) fn cache_read_error(saved: &std::path::Path, error: anyhow::Error) ->
 }
 
 // Keep recoverable Rust panics on the job's normal error/completion path.
-pub(crate) fn guard_stem_work<T>(name: &str, run: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+pub(crate) fn guard_stem_work<T>(
+    name: &str,
+    run: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|payload| {
-        let reason = payload.downcast_ref::<String>().map(String::as_str)
-            .or_else(|| payload.downcast_ref::<&str>().copied()).unwrap_or("unknown error");
-        Err(anyhow::anyhow!("{name} worker stopped unexpectedly: {reason}"))
+        let reason = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or("unknown error");
+        Err(anyhow::anyhow!(
+            "{name} worker stopped unexpectedly: {reason}"
+        ))
     })
 }
 
-fn finish_stem_job(tx: &crossbeam_channel::Sender<StemMsg>, track: i64,
-    run: impl FnOnce() -> anyhow::Result<Arc<crate::stems::Stems>>) {
+fn finish_stem_job(
+    tx: &crossbeam_channel::Sender<StemMsg>,
+    track: i64,
+    run: impl FnOnce() -> anyhow::Result<Arc<crate::stems::Stems>>,
+) {
     let _ = tx.send(StemMsg::Done(track, guard_stem_work("Separation", run)));
 }
 
@@ -1461,14 +1850,24 @@ pub struct StemCacheKey {
 }
 
 impl StemCacheKey {
-    fn send_vocal_levels(&self, tx: &crossbeam_channel::Sender<StemMsg>, parts: &crate::stems::Stems) {
+    fn send_vocal_levels(
+        &self,
+        tx: &crossbeam_channel::Sender<StemMsg>,
+        parts: &crate::stems::Stems,
+    ) {
         if parts.len > 0 {
-            let _ = tx.send(StemMsg::VocalLevels(self.clone(), crate::stems::separated_vocal_levels(parts)));
+            let _ = tx.send(StemMsg::VocalLevels(
+                self.clone(),
+                crate::stems::separated_vocal_levels(parts),
+            ));
         }
     }
 
     fn save_completed(
-        &self, parts: &crate::stems::Stems, track: &Track, limit: impl Fn() -> Option<u64>,
+        &self,
+        parts: &crate::stems::Stems,
+        track: &Track,
+        limit: impl Fn() -> Option<u64>,
     ) -> Result<(), String> {
         crate::stems::save_with_policy(&self.path, parts, limit).map_err(|error| {
             let model = crate::stems::spec(self.model).map_or(self.model, |m| m.name);
@@ -1551,7 +1950,9 @@ impl StemState {
     }
 
     pub fn cache_warning(&self) -> Option<&str> {
-        self.last_cache_warning.as_ref().map(|(_, warning)| warning.as_str())
+        self.last_cache_warning
+            .as_ref()
+            .map(|(_, warning)| warning.as_str())
     }
 
     fn record_cache_write(&mut self, key: StemCacheKey, result: Result<(), String>) {
@@ -1560,15 +1961,28 @@ impl StemState {
         }
         match result {
             Err(warning) => self.last_cache_warning = Some((key, warning)),
-            Ok(()) if self.last_cache_warning.as_ref().is_some_and(|(failed, _)| failed == &key) => {
+            Ok(())
+                if self
+                    .last_cache_warning
+                    .as_ref()
+                    .is_some_and(|(failed, _)| failed == &key) =>
+            {
                 self.last_cache_warning = None;
             }
             Ok(()) => {}
         }
     }
 
-    fn manual_device(&self, track: Option<i64>, gpu_paused: bool) -> crate::stems::SeparationDevice {
-        if gpu_paused || self.error_for(track).is_some_and(|e| e.retry_model.is_some()) {
+    fn manual_device(
+        &self,
+        track: Option<i64>,
+        gpu_paused: bool,
+    ) -> crate::stems::SeparationDevice {
+        if gpu_paused
+            || self
+                .error_for(track)
+                .is_some_and(|e| e.retry_model.is_some())
+        {
             crate::stems::SeparationDevice::Cpu
         } else {
             crate::stems::SeparationDevice::Selected
@@ -1578,23 +1992,39 @@ impl StemState {
     pub(crate) fn download_status(&self) -> Option<String> {
         let (done, total) = self.downloading?;
         let name = self.download_model.unwrap_or("STEMS model");
-        Some(if self.download_cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            format!("Stopping download of {name}…")
-        } else if total == 0 {
-            format!("Downloading {name}…")
-        } else {
-            format!("Downloading {name} · {:.0}% received", 100.0 * done as f64 / total as f64)
-        })
+        Some(
+            if self
+                .download_cancel
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                format!("Stopping download of {name}…")
+            } else if total == 0 {
+                format!("Downloading {name}…")
+            } else {
+                format!(
+                    "Downloading {name} · {:.0}% received",
+                    100.0 * done as f64 / total as f64
+                )
+            },
+        )
     }
 
     pub fn status_model(&self) -> Option<&'static crate::stems::ModelSpec> {
-        self.active_key.as_ref().map(|key| key.model).or(self.model.as_deref()).and_then(crate::stems::spec)
+        self.active_key
+            .as_ref()
+            .map(|key| key.model)
+            .or(self.model.as_deref())
+            .and_then(crate::stems::spec)
     }
 
     pub(crate) fn separation_stage(&self) -> Option<String> {
         let (_, progress) = self.separating?;
         if self.phase == crate::stems::SeparationPhase::Separating && progress > 0.0 {
-            Some(if progress < 0.01 { "<1%".to_owned() } else { format!("{:.0}%", (progress * 100.0).floor()) })
+            Some(if progress < 0.01 {
+                "<1%".to_owned()
+            } else {
+                format!("{:.0}%", (progress * 100.0).floor())
+            })
         } else {
             Some(self.phase.label().into())
         }
@@ -1603,23 +2033,31 @@ impl StemState {
     pub fn separation_status(&self) -> Option<String> {
         let (_, progress) = self.separating?;
         let model = self.status_model()?.name;
-        let backend = if self.execution == crate::stems::SeparationDevice::Cpu || !self.gpu_available() {
-            " on CPU"
-        } else if manual_stems() {
-            " with Vulkan + CPU"
-        } else {
-            ""
-        };
+        let backend =
+            if self.execution == crate::stems::SeparationDevice::Cpu || !self.gpu_available() {
+                " on CPU"
+            } else if manual_stems() {
+                " with Vulkan + CPU"
+            } else {
+                ""
+            };
         Some(if self.phase != crate::stems::SeparationPhase::Separating {
             format!("{} · {model}{backend}", self.phase.label())
         } else if progress == 0.0 {
             format!("Starting {model}{backend} · waiting for the first segment")
         } else {
-            format!("Separating with {model}{backend}: {}", self.separation_stage()?)
+            format!(
+                "Separating with {model}{backend}: {}",
+                self.separation_stage()?
+            )
         })
     }
 
-    fn model_for(&self, track: Option<i64>, execution: crate::stems::SeparationDevice) -> Option<&'static crate::stems::ModelSpec> {
+    fn model_for(
+        &self,
+        track: Option<i64>,
+        execution: crate::stems::SeparationDevice,
+    ) -> Option<&'static crate::stems::ModelSpec> {
         if execution == crate::stems::SeparationDevice::Cpu {
             if let Some(id) = self.error_for(track).and_then(|e| e.retry_model) {
                 return crate::stems::spec(id);
@@ -1629,19 +2067,48 @@ impl StemState {
     }
 
     fn retain_deck_tracks(&mut self, tracks: [Option<i64>; 4]) {
-        self.errors.retain(|id, _| id.is_none() || tracks.contains(id));
+        self.errors
+            .retain(|id, _| id.is_none() || tracks.contains(id));
         for (key, request) in &mut self.loading {
-            if !tracks.contains(&Some(key.track)) { *request = None; }
+            if !tracks.contains(&Some(key.track)) {
+                *request = None;
+            }
         }
-        if self.separating.is_some_and(|(id, _)| !tracks.contains(&Some(id))) {
-            self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        if self
+            .separating
+            .is_some_and(|(id, _)| !tracks.contains(&Some(id)))
+        {
+            self.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        self.pending.retain(|(key, _)| tracks.contains(&Some(key.track)));
+        self.pending
+            .retain(|(key, _)| tracks.contains(&Some(key.track)));
     }
 
     pub fn new() -> Self {
         let (tx, rx) = crossbeam_channel::unbounded();
-        StemState { hw: None, model: None, active_key: None, preview: None, model_ready: false, downloading: None, download_model: None, separating: None, phase: crate::stems::SeparationPhase::Separating, loading: HashMap::new(), errors: HashMap::new(), last_cache_warning: None, cache_limit: Default::default(), cache_usage: None, execution: crate::stems::SeparationDevice::Selected, pending: Default::default(), cancel: Default::default(), download_cancel: Default::default(), tx, rx }
+        StemState {
+            hw: None,
+            model: None,
+            active_key: None,
+            preview: None,
+            model_ready: false,
+            downloading: None,
+            download_model: None,
+            separating: None,
+            phase: crate::stems::SeparationPhase::Separating,
+            loading: HashMap::new(),
+            errors: HashMap::new(),
+            last_cache_warning: None,
+            cache_limit: Default::default(),
+            cache_usage: None,
+            execution: crate::stems::SeparationDevice::Selected,
+            pending: Default::default(),
+            cancel: Default::default(),
+            download_cancel: Default::default(),
+            tx,
+            rx,
+        }
     }
 }
 
@@ -1651,13 +2118,22 @@ pub const ZOOMS: [f64; 6] = [5.0, 10.0, 20.0, 40.0, 80.0, 160.0];
 pub enum View {
     Collection,
     Playlist(i64),
-    Device { root: String, node: Option<u32> },
+    Device {
+        root: String,
+        node: Option<u32>,
+    },
     /// A play history saved on a device by the players.
-    DeviceHistory { root: String, id: u32 },
+    DeviceHistory {
+        root: String,
+        id: u32,
+    },
     /// Tracks related to the loaded (or selected) track by the Related Tracks rules.
     Related,
     /// Collection browsed by one field: 0 Date Added, 1 Genre, 2 Artist, 3 Album.
-    Category { field: u8, value: String },
+    Category {
+        field: u8,
+        value: String,
+    },
     /// A folder on disk (Explorer); its audio files are listed whether or not they are in the
     /// collection.
     Explorer(String),
@@ -1672,7 +2148,10 @@ pub enum View {
     Suggest(u8),
     /// An outside library (kind 0 iTunes, 1 rekordbox xml): node "" is All Tracks, else the
     /// playlist's key (see `SourceLib::node`). Its tracks are not collection tracks.
-    Source { kind: u8, node: String },
+    Source {
+        kind: u8,
+        node: String,
+    },
     /// A row of the Sampler tree (sampler_lib.rs): -1 All Samples, -2 Capture, else a list.
     Sampler(i64),
 }
@@ -1887,17 +2366,21 @@ impl CollectionCategories {
     }
 
     pub(crate) fn rows(&mut self, tracks: &[Track], field: usize) -> Arc<[(String, usize)]> {
-        self.rows[field].get_or_insert_with(|| {
-            let mut counts = std::collections::BTreeMap::<String, usize>::new();
-            for t in tracks {
-                *counts.entry(App::category_value(t, field as u8)).or_default() += 1;
-            }
-            let mut rows: Vec<_> = counts.into_iter().collect();
-            if field == 0 {
-                rows.reverse(); // Date Added: newest day first, as before.
-            }
-            rows.into()
-        }).clone()
+        self.rows[field]
+            .get_or_insert_with(|| {
+                let mut counts = std::collections::BTreeMap::<String, usize>::new();
+                for t in tracks {
+                    *counts
+                        .entry(App::category_value(t, field as u8))
+                        .or_default() += 1;
+                }
+                let mut rows: Vec<_> = counts.into_iter().collect();
+                if field == 0 {
+                    rows.reverse(); // Date Added: newest day first, as before.
+                }
+                rows.into()
+            })
+            .clone()
     }
 }
 
@@ -1908,9 +2391,27 @@ mod collection_category_tests {
     #[test]
     fn collection_categories_match_existing_grouping_and_order() {
         let tracks = vec![
-            Track { date_added: "2025-02-03T09:00".into(), genre: " House ".into(), artist: "B".into(), album: " a ".into(), ..Default::default() },
-            Track { date_added: "2025-02-03T10:00".into(), genre: "House".into(), artist: "b".into(), album: "A".into(), ..Default::default() },
-            Track { date_added: "2026-01-01".into(), genre: "\t".into(), artist: "é".into(), album: "".into(), ..Default::default() },
+            Track {
+                date_added: "2025-02-03T09:00".into(),
+                genre: " House ".into(),
+                artist: "B".into(),
+                album: " a ".into(),
+                ..Default::default()
+            },
+            Track {
+                date_added: "2025-02-03T10:00".into(),
+                genre: "House".into(),
+                artist: "b".into(),
+                album: "A".into(),
+                ..Default::default()
+            },
+            Track {
+                date_added: "2026-01-01".into(),
+                genre: "\t".into(),
+                artist: "é".into(),
+                album: "".into(),
+                ..Default::default()
+            },
             Track::default(),
         ];
         let expected = [
@@ -1922,14 +2423,28 @@ mod collection_category_tests {
         let mut cache = CollectionCategories::default();
         for (field, want) in expected.into_iter().enumerate() {
             let rows = cache.rows(&tracks, field);
-            assert_eq!(&*rows, want.iter().map(|(s, n)| (s.to_string(), *n)).collect::<Vec<_>>());
-            assert!(Arc::ptr_eq(&rows, &cache.rows(&tracks, field)), "unchanged frames share immutable rows");
+            assert_eq!(
+                &*rows,
+                want.iter()
+                    .map(|(s, n)| (s.to_string(), *n))
+                    .collect::<Vec<_>>()
+            );
+            assert!(
+                Arc::ptr_eq(&rows, &cache.rows(&tracks, field)),
+                "unchanged frames share immutable rows"
+            );
         }
     }
 
     #[test]
     fn collection_categories_rebuild_after_metadata_and_library_changes() {
-        let mut tracks = vec![Track { artist: "old".into(), album: "old".into(), genre: "old".into(), date_added: "2024-01-01".into(), ..Default::default() }];
+        let mut tracks = vec![Track {
+            artist: "old".into(),
+            album: "old".into(),
+            genre: "old".into(),
+            date_added: "2024-01-01".into(),
+            ..Default::default()
+        }];
         let mut cache = CollectionCategories::default();
         let old: Vec<_> = (0..4).map(|field| cache.rows(&tracks, field)).collect();
         // The same invalidation used by track_mut covers metadata edits and Undo/Redo.
@@ -2001,7 +2516,9 @@ struct AudioRecovery {
 }
 
 fn output_ready_notice(playing: [bool; 4]) -> String {
-    let decks = playing.into_iter().enumerate()
+    let decks = playing
+        .into_iter()
+        .enumerate()
         .filter(|&(_, active)| active)
         .map(|(index, _)| (index + 1).to_string())
         .collect::<Vec<_>>();
@@ -2009,7 +2526,10 @@ fn output_ready_notice(playing: [bool; 4]) -> String {
         return "Selected audio output ready. Press Play to resume.".into();
     }
     let label = if decks.len() == 1 { "Deck" } else { "Decks" };
-    format!("Selected audio output ready. {label} {} paused on disconnect. Press Play to resume.", decks.join(", "))
+    format!(
+        "Selected audio output ready. {label} {} paused on disconnect. Press Play to resume.",
+        decks.join(", ")
+    )
 }
 
 #[test]
@@ -2218,14 +2738,22 @@ impl LiveDisplay {
             *self = Self::default();
             return;
         }
-        if self.last_overruns.replace(overruns).is_some_and(|old| overruns > old) {
+        if self
+            .last_overruns
+            .replace(overruns)
+            .is_some_and(|old| overruns > old)
+        {
             self.quiet_until = Some(now + std::time::Duration::from_secs(2));
         } else if self.quiet_until.is_some_and(|end| end <= now) {
             self.quiet_until = None;
         }
     }
     fn fps(&self, requested: u8) -> u8 {
-        if self.quiet_until.is_some() && (requested == 0 || requested > 30) { 30 } else { requested }
+        if self.quiet_until.is_some() && (requested == 0 || requested > 30) {
+            30
+        } else {
+            requested
+        }
     }
 }
 
@@ -2248,7 +2776,9 @@ fn linux_output_needed(
     editor: &parking_lot::Mutex<crate::edit_audio::Engine>,
 ) -> Option<bool> {
     // An initialized sampler keeps its independent sequencer clock running.
-    if active || sampler.try_lock()?.is_some() { return Some(true); }
+    if active || sampler.try_lock()?.is_some() {
+        return Some(true);
+    }
     let edit = editor.try_lock()?;
     Some(edit.main.playing || edit.any_pal_playing())
 }
@@ -2258,7 +2788,11 @@ fn linux_output_needed(
 /// cap draws 30 frames a second. Counting each period from the frame before gave 28. A frame
 /// drawn early for another reason keeps the appointment. After a pause or a stall of a period
 /// or more the schedule starts again from now, without catching up.
-fn next_playback_frame(due: Option<std::time::Instant>, now: std::time::Instant, period: std::time::Duration) -> std::time::Instant {
+fn next_playback_frame(
+    due: Option<std::time::Instant>,
+    now: std::time::Instant,
+    period: std::time::Duration,
+) -> std::time::Instant {
     // A timer may wake a little before its deadline: that is still the scheduled frame.
     const EARLY: std::time::Duration = std::time::Duration::from_millis(2);
     match due {
@@ -2303,9 +2837,16 @@ mod playback_pacing_tests {
             assert_eq!(super::playback_cap(fps), fps);
         }
         for other in [0, 1, 25, 50, 120, 255] {
-            assert_eq!(super::playback_cap(other), 0, "{other} redraws at the display rate");
+            assert_eq!(
+                super::playback_cap(other),
+                0,
+                "{other} redraws at the display rate"
+            );
         }
-        assert_eq!(crate::app::Prefs::default().playback_fps, if cfg!(target_os = "linux") { 30 } else { 60 });
+        assert_eq!(
+            crate::app::Prefs::default().playback_fps,
+            if cfg!(target_os = "linux") { 30 } else { 60 }
+        );
     }
 
     #[test]
@@ -2316,8 +2857,14 @@ mod playback_pacing_tests {
         // The first frame, and a frame after a pause or a stall of a period or more, start a new schedule.
         assert_eq!(next_playback_frame(None, start, period), start + period);
         let due = start + period;
-        assert_eq!(next_playback_frame(Some(due), due + period, period), due + period + period);
-        assert_eq!(next_playback_frame(Some(due), due + ms(500), period), due + ms(500) + period);
+        assert_eq!(
+            next_playback_frame(Some(due), due + period, period),
+            due + period + period
+        );
+        assert_eq!(
+            next_playback_frame(Some(due), due + ms(500), period),
+            due + ms(500) + period
+        );
         // Thirty frames that each run 2 ms after they were due still span thirty periods.
         let mut next = due;
         for _ in 0..30 {
@@ -2325,13 +2872,22 @@ mod playback_pacing_tests {
         }
         assert_eq!(next, due + period * 30);
         // A wake-up a millisecond early is the scheduled frame.
-        assert_eq!(next_playback_frame(Some(due), due - ms(1), period), due + period);
+        assert_eq!(
+            next_playback_frame(Some(due), due - ms(1), period),
+            due + period
+        );
         // A frame drawn early for input, and a second request in the same frame, keep the appointment.
         assert_eq!(next_playback_frame(Some(due), due - ms(20), period), due);
         let advanced = next_playback_frame(Some(due), due + ms(2), period);
-        assert_eq!(next_playback_frame(Some(advanced), due + ms(3), period), advanced);
+        assert_eq!(
+            next_playback_frame(Some(advanced), due + ms(3), period),
+            advanced
+        );
         // A deadline left by a slower cap never waits longer than the current period.
-        assert_eq!(next_playback_frame(Some(start + ms(66)), start, period), start + period);
+        assert_eq!(
+            next_playback_frame(Some(start + ms(66)), start, period),
+            start + period
+        );
     }
 }
 
@@ -2347,7 +2903,9 @@ mod live_display_tests {
         state.observe(true, 120, t);
         assert_eq!(state.fps(0), 0);
         state.observe(true, 121, t);
-        for (requested, expected) in [(0,30),(40,30),(30,30),(15,15)] { assert_eq!(state.fps(requested),expected); }
+        for (requested, expected) in [(0, 30), (40, 30), (30, 30), (15, 15)] {
+            assert_eq!(state.fps(requested), expected);
+        }
         state.observe(true, 122, t + Duration::from_secs(1));
         state.observe(true, 122, t + Duration::from_secs(2));
         assert_eq!(state.fps(40), 30);
@@ -2371,7 +2929,11 @@ impl App {
         std::mem::swap(&mut self.drag, &mut self.detached_player_drag);
     }
 
-    pub(crate) fn open_library(ctx: &egui::Context, screenshot: Option<String>, deck_options: crate::DeckOptions) -> App {
+    pub(crate) fn open_library(
+        ctx: &egui::Context,
+        screenshot: Option<String>,
+        deck_options: crate::DeckOptions,
+    ) -> App {
         crate::theme::apply(ctx);
         // SVG images (the recordbox logo).
         egui_extras::install_image_loaders(ctx);
@@ -2380,14 +2942,23 @@ impl App {
         crate::exit_request::set_library(db_path.clone());
         let db_checkpoint = crate::db::WalCheckpointer::start(&db);
         // Removed tracks stay restorable for 30 days.
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-        crate::db::logged(db.purge_trash(Some(now - 30 * 86_400)), "purge expired removed tracks");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        crate::db::logged(
+            db.purge_trash(Some(now - 30 * 86_400)),
+            "purge expired removed tracks",
+        );
         // Unreadable saved preferences are kept under another key (not silently replaced).
         let raw_prefs = db.setting("prefs");
         let prefs: Prefs = match raw_prefs.as_deref().map(serde_json::from_str::<Prefs>) {
             Some(Ok(p)) => p,
             Some(Err(_)) => {
-                let key = format!("prefs_unreadable_{}", chrono::Local::now().format("%Y%m%d%H%M%S"));
+                let key = format!(
+                    "prefs_unreadable_{}",
+                    chrono::Local::now().format("%Y%m%d%H%M%S")
+                );
                 db.set_setting(&key, raw_prefs.as_deref().unwrap_or_default());
                 eprintln!("preferences could not be read; kept as {key}, using defaults");
                 Prefs::default()
@@ -2521,8 +3092,10 @@ impl App {
             audio_retry: None,
             audio_probes: Default::default(),
             audio_recovery_generation: 0,
-            audio_panics_seen: crate::audio::AUDIO_PANICS.load(std::sync::atomic::Ordering::Relaxed),
-            source_panics_seen: crate::audio::SOURCE_PANICS.load(std::sync::atomic::Ordering::Relaxed),
+            audio_panics_seen: crate::audio::AUDIO_PANICS
+                .load(std::sync::atomic::Ordering::Relaxed),
+            source_panics_seen: crate::audio::SOURCE_PANICS
+                .load(std::sync::atomic::Ordering::Relaxed),
             source_faults: Default::default(),
             source_fault_marks: [0; 4],
             dialogs: Dialogs::default(),
@@ -2547,7 +3120,11 @@ impl App {
         }
     }
 
-    pub fn new(cc: &eframe::CreationContext, screenshot: Option<String>, deck_options: crate::DeckOptions) -> App {
+    pub fn new(
+        cc: &eframe::CreationContext,
+        screenshot: Option<String>,
+        deck_options: crate::DeckOptions,
+    ) -> App {
         let mut app = Self::open_library(&cc.egui_ctx, screenshot, deck_options);
         // Only AppKit installs the native menu. Other platforms dispatch its shortcuts
         // through egui, so an unused menu must not claim those keys or scan the library.
@@ -2562,13 +3139,24 @@ impl App {
             app.toast_err(format!("Audio output unavailable: {e}"));
         }
         // First start: add original demo loops (like the bundled demo tracks of the original).
-        let discovery = app.prefs.import_rekordbox_at_startup.then(crate::rbimport::discovery::discover_installed);
-        let rb_source = discovery.as_ref().and_then(|d| d.selected.and_then(|i| d.candidates.get(i))).cloned();
+        let discovery = app
+            .prefs
+            .import_rekordbox_at_startup
+            .then(crate::rbimport::discovery::discover_installed);
+        let rb_source = discovery
+            .as_ref()
+            .and_then(|d| d.selected.and_then(|i| d.candidates.get(i)))
+            .cloned();
         if let Some(discovery) = discovery.as_ref().filter(|_| rb_source.is_none()) {
             app.rb_import_report = Some(discovery.message.clone());
         }
         let has_desktop_candidate = discovery.as_ref().is_some_and(|d| !d.candidates.is_empty());
-        if private_tracks_readable && app.tracks.is_empty() && app.db.setting("demo_added").is_none() && (!has_desktop_candidate || (app.screenshot.is_some() && std::env::var("PREPDECK_SHOT_SYNC").is_err())) {
+        if private_tracks_readable
+            && app.tracks.is_empty()
+            && app.db.setting("demo_added").is_none()
+            && (!has_desktop_candidate
+                || (app.screenshot.is_some() && std::env::var("PREPDECK_SHOT_SYNC").is_err()))
+        {
             app.db.set_setting("demo_added", "1");
             let mut files = crate::demo::ensure_demo_files();
             if app.screenshot.is_some() && std::env::var("PREPDECK_SHOT_EXTRA").is_ok() {
@@ -2582,7 +3170,11 @@ impl App {
                 if std::env::var("PREPDECK_SHOT_EXTRA").is_ok() && app.screenshot.is_some() {
                     const GENRES: [&str; 4] = ["Deep House", "Techno", "Tech House", "Breaks"];
                     t.genre = GENRES[i % 4].into();
-                    t.album = if i < crate::demo::DEMOS.len() { "Demo Tracks".into() } else { "Sketches".into() };
+                    t.album = if i < crate::demo::DEMOS.len() {
+                        "Demo Tracks".into()
+                    } else {
+                        "Sketches".into()
+                    };
                     t.rating = [5, 4, 3, 4, 5, 3, 4, 2, 5, 4, 3, 4][i % 12];
                     t.color = [0, 1, 0, 5, 0, 3, 0, 0, 6, 0, 1, 0][i % 12];
                 }
@@ -2591,7 +3183,8 @@ impl App {
             app.reload_all();
             if app.screenshot.is_some() {
                 let s = app.analysis_settings();
-                let todo: Vec<(i64, String)> = app.tracks.iter().map(|t| (t.id, t.path.clone())).collect();
+                let todo: Vec<(i64, String)> =
+                    app.tracks.iter().map(|t| (t.id, t.path.clone())).collect();
                 for (id, p) in todo {
                     if let Ok(r) = crate::analysis::analyze_file(&p, &s) {
                         app.apply_analysis(id, Ok(r));
@@ -2607,20 +3200,33 @@ impl App {
         }
         if app.screenshot.is_none() {
             // Load the NVIDIA driver library only while a recommendation can still be shown.
-            crate::package_advice::start(app.prefs.package_notice_dismissed.is_empty()
-                || !app.prefs.package_notice_dismissed.starts_with(env!("CARGO_PKG_VERSION")));
+            crate::package_advice::start(
+                app.prefs.package_notice_dismissed.is_empty()
+                    || !app
+                        .prefs
+                        .package_notice_dismissed
+                        .starts_with(env!("CARGO_PKG_VERSION")),
+            );
         }
         // Test switch: open Preferences at launch.
         if std::env::var("PREPDECK_OPEN_PREFS").is_ok() {
             app.dialogs.prefs_open = true;
         }
-        if let Some(source) = rb_source.filter(|_| private_tracks_readable && (app.screenshot.is_none() || std::env::var("PREPDECK_SHOT_SYNC").is_ok())) {
+        if let Some(source) = rb_source.filter(|_| {
+            private_tracks_readable
+                && (app.screenshot.is_none() || std::env::var("PREPDECK_SHOT_SYNC").is_ok())
+        }) {
             app.start_rekordbox_sync(source, None);
         }
         if app.screenshot.is_some() {
             // Optional state for checking other screens: PREPDECK_SHOT_VIEW=playlists|devices|grid|hotcue|prefs|mytag|smart|export|info
             // Several states can be combined with commas (PREPDECK_SHOT_VIEW=playlists,mytag).
-            for v in std::env::var("PREPDECK_SHOT_VIEW").unwrap_or_default().split(',').filter(|v| !v.is_empty()).map(|v| v.to_string()) {
+            for v in std::env::var("PREPDECK_SHOT_VIEW")
+                .unwrap_or_default()
+                .split(',')
+                .filter(|v| !v.is_empty())
+                .map(|v| v.to_string())
+            {
                 match v.as_str() {
                     "light" => app.prefs.rb.color_theme = 2,
                     "padeditor" => app.pads.editor_open = true,
@@ -2630,13 +3236,32 @@ impl App {
                     "playlists" | "smart" => {
                         app.side = SideMode::Playlists;
                         if app.nodes.is_empty() {
-                            let f = app.db.create_node(0, "Friday Set", NodeKind::Folder, None).unwrap_or(0);
-                            let p = app.db.create_node(f, "Warm Up", NodeKind::Playlist, None).unwrap_or(0);
+                            let f = app
+                                .db
+                                .create_node(0, "Friday Set", NodeKind::Folder, None)
+                                .unwrap_or(0);
+                            let p = app
+                                .db
+                                .create_node(f, "Warm Up", NodeKind::Playlist, None)
+                                .unwrap_or(0);
                             let ids: Vec<i64> = app.tracks.iter().map(|t| t.id).collect();
-                            crate::db::logged(app.db.set_playlist_tracks(p, &ids), "set_playlist_tracks");
+                            crate::db::logged(
+                                app.db.set_playlist_tracks(p, &ids),
+                                "set_playlist_tracks",
+                            );
                             let mut rule = SmartRule::default();
-                            rule.conditions[0] = crate::smart::Condition { field: crate::smart::Field::Bpm, op: crate::smart::Op::InRange, value: "120".into(), value2: "128".into(), months: false };
-                            crate::db::logged(app.db.create_node(0, "120-128 BPM", NodeKind::Smart, Some(&rule)), "create_node");
+                            rule.conditions[0] = crate::smart::Condition {
+                                field: crate::smart::Field::Bpm,
+                                op: crate::smart::Op::InRange,
+                                value: "120".into(),
+                                value2: "128".into(),
+                                months: false,
+                            };
+                            crate::db::logged(
+                                app.db
+                                    .create_node(0, "120-128 BPM", NodeKind::Smart, Some(&rule)),
+                                "create_node",
+                            );
                             app.reload_playlists();
                             app.expanded.insert(f);
                             app.view = View::Playlist(p);
@@ -2646,12 +3271,24 @@ impl App {
                         // PREPDECK_SHOT_PLAYLIST=1: open the first playlist of 20+ tracks (its folders
                         // expanded) and select its 29th row, the state of reference 04.
                         if std::env::var("PREPDECK_SHOT_PLAYLIST").is_ok() {
-                            let pick = app.nodes.iter().find(|n| n.kind == NodeKind::Playlist && app.node_counts.get(&n.id).copied().unwrap_or(0) >= 20).cloned();
+                            let pick = app
+                                .nodes
+                                .iter()
+                                .find(|n| {
+                                    n.kind == NodeKind::Playlist
+                                        && app.node_counts.get(&n.id).copied().unwrap_or(0) >= 20
+                                })
+                                .cloned();
                             if let Some(n) = pick {
                                 let mut up = n.parent;
                                 while up != 0 {
                                     app.expanded.insert(up);
-                                    up = app.nodes.iter().find(|x| x.id == up).map(|x| x.parent).unwrap_or(0);
+                                    up = app
+                                        .nodes
+                                        .iter()
+                                        .find(|x| x.id == up)
+                                        .map(|x| x.parent)
+                                        .unwrap_or(0);
                                 }
                                 app.set_view(View::Playlist(n.id));
                                 app.rebuild_list();
@@ -2662,22 +3299,39 @@ impl App {
                             }
                         }
                         if v == "smart" {
-                            let n = app.nodes.iter().find(|n| n.kind == NodeKind::Smart).cloned();
+                            let n = app
+                                .nodes
+                                .iter()
+                                .find(|n| n.kind == NodeKind::Smart)
+                                .cloned();
                             if let Some(n) = n {
-                                app.dialogs.smart_edit = Some((Some(n.id), n.parent, n.name.clone(), n.smart.clone().unwrap_or_default()));
+                                app.dialogs.smart_edit = Some((
+                                    Some(n.id),
+                                    n.parent,
+                                    n.name.clone(),
+                                    n.smart.clone().unwrap_or_default(),
+                                ));
                             }
                         }
                     }
                     "devices" => {
                         app.side = SideMode::Devices;
-                        app.view = View::Device { root: String::new(), node: None };
+                        app.view = View::Device {
+                            root: String::new(),
+                            node: None,
+                        };
                     }
                     "history" => app.side = SideMode::History,
                     // Device windows and lists (device_ext.rs).
-                    "devicelist" | "deviceprop" | "devicesync" | "devicereport" | "hotcuebank" => crate::device_ext::shot_setup(&mut app, v.as_str()),
+                    "devicelist" | "deviceprop" | "devicesync" | "devicereport" | "hotcuebank" => {
+                        crate::device_ext::shot_setup(&mut app, v.as_str())
+                    }
                     "explorer" => {
                         app.side = SideMode::Explorer;
-                        let d = dirs::audio_dir().unwrap_or_default().to_string_lossy().to_string();
+                        let d = dirs::audio_dir()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_string();
                         app.view = View::Explorer(d);
                     }
                     "related" => {
@@ -2697,7 +3351,10 @@ impl App {
                     // mode's default target).
                     "traffic" => {
                         app.prefs.traffic.on = true;
-                        if let Some(t) = std::env::var("PREPDECK_SHOT_TRAFFIC").ok().and_then(|v| v.parse::<u8>().ok()) {
+                        if let Some(t) = std::env::var("PREPDECK_SHOT_TRAFFIC")
+                            .ok()
+                            .and_then(|v| v.parse::<u8>().ok())
+                        {
                             app.prefs.traffic.target_export = t;
                             app.prefs.traffic.target_perf = t;
                         }
@@ -2707,19 +3364,25 @@ impl App {
                     "prefs" => {
                         app.dialogs.prefs_open = true;
                         // PREPDECK_SHOT_PREFS=<tab>,<subtab> (default 1,0).
-                        let (t, st) = std::env::var("PREPDECK_SHOT_PREFS").ok().and_then(|v| {
-                            let mut it = v.split(',').map(|x| x.trim().parse::<usize>().ok());
-                            Some((it.next()??, it.next().flatten().unwrap_or(0)))
-                        }).unwrap_or((1, 0));
+                        let (t, st) = std::env::var("PREPDECK_SHOT_PREFS")
+                            .ok()
+                            .and_then(|v| {
+                                let mut it = v.split(',').map(|x| x.trim().parse::<usize>().ok());
+                                Some((it.next()??, it.next().flatten().unwrap_or(0)))
+                            })
+                            .unwrap_or((1, 0));
                         app.dialogs.prefs_tab = t as u8;
-                        cc.egui_ctx.data_mut(|d| d.insert_temp(egui::Id::new(format!("prefs_subtab_{t}")), st));
+                        cc.egui_ctx.data_mut(|d| {
+                            d.insert_temp(egui::Id::new(format!("prefs_subtab_{t}")), st)
+                        });
                     }
                     "mytag" => app.prefs.show_mytag = true,
                     "shortcuts" => app.dialogs.ext.shortcuts_open = true,
                     "backupask" => app.dialogs.ext.backup_ask = true,
                     "prefsearch" => {
                         app.dialogs.prefs_open = true;
-                        app.dialogs.ext.prefs_search = std::env::var("PREPDECK_SHOT_SEARCH").unwrap_or_else(|_| "waveform".into());
+                        app.dialogs.ext.prefs_search = std::env::var("PREPDECK_SHOT_SEARCH")
+                            .unwrap_or_else(|_| "waveform".into());
                     }
                     "colbrowse" => {
                         app.prefs.column_browser = true;
@@ -2727,24 +3390,80 @@ impl App {
                     }
                     "trash" => {
                         if app.db.trash_list().map(|l| l.is_empty()).unwrap_or(true) {
-                            let ids: Vec<i64> = app.tracks.iter().rev().take(2).map(|t| t.id).collect();
+                            let ids: Vec<i64> =
+                                app.tracks.iter().rev().take(2).map(|t| t.id).collect();
                             app.remove_from_collection(&ids);
                         }
-                        app.dialogs.trash = Some(app.db.trash_list().unwrap_or_default().first().map(|e| e.0).into_iter().collect());
+                        app.dialogs.trash = Some(
+                            app.db
+                                .trash_list()
+                                .unwrap_or_default()
+                                .first()
+                                .map(|e| e.0)
+                                .into_iter()
+                                .collect(),
+                        );
                     }
                     "playeredits" => {
                         // End-to-end check of player cue edits: export two tracks with hot cues to
                         // a scratch folder device, move one cue in its analysis file as a player
                         // would, then scan.
-                        let Some(root) = app.screenshot_device(false).map(|d| d.path().to_path_buf()) else { continue };
-                        let ids: Vec<i64> = app.tracks.iter().filter(|t| !t.missing && app.db.cues(t.id).map(|c| c.iter().any(|c| c.kind == CueKind::Hot)).unwrap_or(false)).take(2).map(|t| t.id).collect();
+                        let Some(root) =
+                            app.screenshot_device(false).map(|d| d.path().to_path_buf())
+                        else {
+                            continue;
+                        };
+                        let ids: Vec<i64> = app
+                            .tracks
+                            .iter()
+                            .filter(|t| {
+                                !t.missing
+                                    && app
+                                        .db
+                                        .cues(t.id)
+                                        .map(|c| c.iter().any(|c| c.kind == CueKind::Hot))
+                                        .unwrap_or(false)
+                            })
+                            .take(2)
+                            .map(|t| t.id)
+                            .collect();
                         let mut tracks = HashMap::new();
                         for id in &ids {
                             if let Some(t) = app.track(*id).cloned() {
-                                tracks.insert(*id, crate::export::usb::ExportTrack { cues: app.db.cues(*id).unwrap_or_default(), grid: app.db.grid(*id), wave: app.db.wave(*id), track: t, tags: vec![], rb_anlz: None, grid_same: false, vocal: None, phrases: None });
+                                tracks.insert(
+                                    *id,
+                                    crate::export::usb::ExportTrack {
+                                        cues: app.db.cues(*id).unwrap_or_default(),
+                                        grid: app.db.grid(*id),
+                                        wave: app.db.wave(*id),
+                                        track: t,
+                                        tags: vec![],
+                                        rb_anlz: None,
+                                        grid_same: false,
+                                        vocal: None,
+                                        phrases: None,
+                                    },
+                                );
                             }
                         }
-                        let req = crate::export::usb::ExportRequest { root: root.clone(), nodes: vec![crate::export::usb::ExportNode { id: 0, name: "Check".into(), folder: false, children: vec![], tracks: ids.clone() }], tracks, tag_categories: vec![], skipped: vec![], analysis: app.analysis_settings(), settings: Default::default(), browse: Default::default(), phrases: false, ..Default::default() };
+                        let req = crate::export::usb::ExportRequest {
+                            root: root.clone(),
+                            nodes: vec![crate::export::usb::ExportNode {
+                                id: 0,
+                                name: "Check".into(),
+                                folder: false,
+                                children: vec![],
+                                tracks: ids.clone(),
+                            }],
+                            tracks,
+                            tag_categories: vec![],
+                            skipped: vec![],
+                            analysis: app.analysis_settings(),
+                            settings: Default::default(),
+                            browse: Default::default(),
+                            phrases: false,
+                            ..Default::default()
+                        };
                         let cancel = std::sync::atomic::AtomicBool::new(false);
                         match crate::export::usb::run_export(req, &|_| {}, &cancel) {
                             Ok(m) => eprintln!("shot export: {m}"),
@@ -2755,16 +3474,38 @@ impl App {
                         }
                         if let Ok(lib) = crate::export::usb::read_device(&root) {
                             if let Some(t) = lib.tracks.values().next() {
-                                let base = root.join(t.analyze_path.trim_start_matches('/')).with_extension("");
-                                let mut cues = crate::export::anlz::parse_cues(&crate::export::anlz::read_section_list(&base.with_extension("EXT")), &crate::export::anlz::read_section_list(&base.with_extension("DAT")));
+                                let base = root
+                                    .join(t.analyze_path.trim_start_matches('/'))
+                                    .with_extension("");
+                                let mut cues = crate::export::anlz::parse_cues(
+                                    &crate::export::anlz::read_section_list(
+                                        &base.with_extension("EXT"),
+                                    ),
+                                    &crate::export::anlz::read_section_list(
+                                        &base.with_extension("DAT"),
+                                    ),
+                                );
                                 if let Some(c) = cues.iter_mut().find(|c| c.kind == CueKind::Hot) {
                                     c.start += 2.0;
                                 }
-                                let f = crate::export::anlz::build(&t.file_path, &[], &Waveform::default(), &cues, 0, 44100);
+                                let f = crate::export::anlz::build(
+                                    &t.file_path,
+                                    &[],
+                                    &Waveform::default(),
+                                    &cues,
+                                    0,
+                                    44100,
+                                );
                                 let _ = std::fs::write(base.with_extension("DAT"), &f.dat);
                                 let _ = std::fs::write(base.with_extension("EXT"), &f.ext);
-                                if let Ok(file) = std::fs::File::options().write(true).open(root.join(".Recordbox/cues.json")) {
-                                    let _ = file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60));
+                                if let Ok(file) = std::fs::File::options()
+                                    .write(true)
+                                    .open(root.join(".Recordbox/cues.json"))
+                                {
+                                    let _ = file.set_modified(
+                                        std::time::SystemTime::now()
+                                            - std::time::Duration::from_secs(60),
+                                    );
                                 }
                             }
                         }
@@ -2777,20 +3518,65 @@ impl App {
                     "updatedevice" => {
                         // Export the first track of a prepared playlist to a new temporary device.
                         // The normal update operation then copies the remaining tracks to it.
-                        let mut named = app.nodes.iter().filter(|n| n.parent == 0 && n.kind != NodeKind::Folder && n.name == "Update Check");
-                        let prepared = named.next()
+                        let mut named = app.nodes.iter().filter(|n| {
+                            n.parent == 0 && n.kind != NodeKind::Folder && n.name == "Update Check"
+                        });
+                        let prepared = named
+                            .next()
                             .filter(|n| n.kind == NodeKind::Playlist && named.next().is_none())
                             .and_then(|node| app.db.playlist_tracks(node.id).ok())
-                            .filter(|ids| (2..=3).contains(&ids.len()) && ids.iter().all(|id| app.track(*id).is_some_and(|t| !t.missing && t.analyzed == 1)));
+                            .filter(|ids| {
+                                (2..=3).contains(&ids.len())
+                                    && ids.iter().all(|id| {
+                                        app.track(*id)
+                                            .is_some_and(|t| !t.missing && t.analyzed == 1)
+                                    })
+                            });
                         let Some(ids) = prepared else {
                             eprintln!("Update screenshot needs a prepared top-level Update Check playlist with two or three local analyzed tracks.");
                             continue;
                         };
-                        let Some(t) = app.track(ids[0]).cloned() else { continue };
-                        let Some(root) = app.screenshot_device(false).map(|d| d.path().to_path_buf()) else { continue };
+                        let Some(t) = app.track(ids[0]).cloned() else {
+                            continue;
+                        };
+                        let Some(root) =
+                            app.screenshot_device(false).map(|d| d.path().to_path_buf())
+                        else {
+                            continue;
+                        };
                         let mut tracks = HashMap::new();
-                        tracks.insert(t.id, crate::export::usb::ExportTrack { cues: vec![], grid: app.db.grid(t.id), wave: app.db.wave(t.id), track: t, tags: vec![], rb_anlz: None, grid_same: false, vocal: None, phrases: None });
-                        let req = crate::export::usb::ExportRequest { root: root.clone(), nodes: vec![crate::export::usb::ExportNode { id: 0, name: "Update Check".into(), folder: false, children: vec![], tracks: ids[..1].to_vec() }], tracks, tag_categories: vec![], skipped: vec![], analysis: app.analysis_settings(), settings: Default::default(), browse: Default::default(), phrases: false, ..Default::default() };
+                        tracks.insert(
+                            t.id,
+                            crate::export::usb::ExportTrack {
+                                cues: vec![],
+                                grid: app.db.grid(t.id),
+                                wave: app.db.wave(t.id),
+                                track: t,
+                                tags: vec![],
+                                rb_anlz: None,
+                                grid_same: false,
+                                vocal: None,
+                                phrases: None,
+                            },
+                        );
+                        let req = crate::export::usb::ExportRequest {
+                            root: root.clone(),
+                            nodes: vec![crate::export::usb::ExportNode {
+                                id: 0,
+                                name: "Update Check".into(),
+                                folder: false,
+                                children: vec![],
+                                tracks: ids[..1].to_vec(),
+                            }],
+                            tracks,
+                            tag_categories: vec![],
+                            skipped: vec![],
+                            analysis: app.analysis_settings(),
+                            settings: Default::default(),
+                            browse: Default::default(),
+                            phrases: false,
+                            ..Default::default()
+                        };
                         let cancel = std::sync::atomic::AtomicBool::new(false);
                         if let Err(error) = crate::export::usb::run_export(req, &|_| {}, &cancel) {
                             eprintln!("Device update screenshot export failed: {error}");
@@ -2801,7 +3587,9 @@ impl App {
                         app.update_device_playlists(&r);
                         // Let the export finish before the screenshot (the app exits after it).
                         let t0 = std::time::Instant::now();
-                        while app.export_job.is_some() && t0.elapsed() < std::time::Duration::from_secs(120) {
+                        while app.export_job.is_some()
+                            && t0.elapsed() < std::time::Duration::from_secs(120)
+                        {
                             app.poll_export();
                             std::thread::sleep(std::time::Duration::from_millis(50));
                         }
@@ -2809,13 +3597,23 @@ impl App {
                     "relocate" => {
                         // Use a prepared missing reference and its replacement in a fixture folder.
                         let fixture = std::env::var_os("PREPDECK_SHOT_MOVED")
-                            .filter(|value| !value.is_empty()).map(std::path::PathBuf::from);
-                        let profile = std::env::var_os("PREPDECK_DATA").is_some_and(|value| !value.is_empty());
-                        let missing = app.tracks.iter().find(|track| track.missing).map(|track| track.id);
-                        if let (true, Some(folder), Some(id)) = (profile, fixture.filter(|path| path.is_dir()), missing) {
+                            .filter(|value| !value.is_empty())
+                            .map(std::path::PathBuf::from);
+                        let profile = std::env::var_os("PREPDECK_DATA")
+                            .is_some_and(|value| !value.is_empty());
+                        let missing = app
+                            .tracks
+                            .iter()
+                            .find(|track| track.missing)
+                            .map(|track| track.id);
+                        if let (true, Some(folder), Some(id)) =
+                            (profile, fixture.filter(|path| path.is_dir()), missing)
+                        {
                             app.start_relocation_scan(vec![folder], Some(vec![id]));
                             let start = std::time::Instant::now();
-                            while app.relocate_rx.is_some() && start.elapsed() < std::time::Duration::from_secs(30) {
+                            while app.relocate_rx.is_some()
+                                && start.elapsed() < std::time::Duration::from_secs(30)
+                            {
                                 app.poll_relocate();
                                 std::thread::sleep(std::time::Duration::from_millis(20));
                             }
@@ -2826,7 +3624,14 @@ impl App {
                     "subbrowser" => {
                         app.prefs.sub_browser = true;
                         // The largest playlist.
-                        let best = app.nodes.iter().filter(|n| n.kind == NodeKind::Playlist).max_by_key(|n| app.db.playlist_tracks(n.id).map(|v| v.len()).unwrap_or(0)).map(|n| n.id);
+                        let best = app
+                            .nodes
+                            .iter()
+                            .filter(|n| n.kind == NodeKind::Playlist)
+                            .max_by_key(|n| {
+                                app.db.playlist_tracks(n.id).map(|v| v.len()).unwrap_or(0)
+                            })
+                            .map(|n| n.id);
                         if let Some(id) = best {
                             app.sub_view = View::Playlist(id);
                         }
@@ -2834,8 +3639,13 @@ impl App {
                     "export" => app.dialogs.export_open = true,
                     // Dialogs of ui_dialogs.rs.
                     "property" => app.dialogs.info_track = app.tracks.first().cloned(),
-                    "confirmremove" => app.dialogs.confirm_remove = Some(app.tracks.iter().take(3).map(|t| t.id).collect()),
-                    "confirmdelete" => app.dialogs.confirm_delete_node = Some((0, "Warm Up".into(), false)),
+                    "confirmremove" => {
+                        app.dialogs.confirm_remove =
+                            Some(app.tracks.iter().take(3).map(|t| t.id).collect())
+                    }
+                    "confirmdelete" => {
+                        app.dialogs.confirm_delete_node = Some((0, "Warm Up".into(), false))
+                    }
                     "about" => app.dialogs.about = true,
                     "performance" => app.prefs.app_mode = 1,
                     // Performance, 4Deck Horizontal.
@@ -2846,7 +3656,13 @@ impl App {
                         app.prefs.perf_four = false;
                         app.prefs.perf_fx = false;
                         // Three slots loaded (one a loop), for the screenshot.
-                        let ids: Vec<i64> = app.tracks.iter().filter(|t| !t.missing).take(3).map(|t| t.id).collect();
+                        let ids: Vec<i64> = app
+                            .tracks
+                            .iter()
+                            .filter(|t| !t.missing)
+                            .take(3)
+                            .map(|t| t.id)
+                            .collect();
                         for (i, id) in ids.into_iter().enumerate() {
                             app.sampler_load([0usize, 1, 9][i], id);
                         }
@@ -2854,7 +3670,12 @@ impl App {
                             sl.looped = true;
                         }
                         // Deck 1's pads play the sampler, deck 2's call the sequences.
-                        app.px.pad_mode = [crate::ui_perf::PAD_SAMPLER, crate::ui_perf::PAD_SEQ_CALL, 0, 0];
+                        app.px.pad_mode = [
+                            crate::ui_perf::PAD_SAMPLER,
+                            crate::ui_perf::PAD_SEQ_CALL,
+                            0,
+                            0,
+                        ];
                     }
                     "perf4" => {
                         app.prefs.app_mode = 1;
@@ -2867,11 +3688,22 @@ impl App {
                         app.prefs.perf_four = true;
                         app.prefs.perf_sampler = true;
                         app.prefs.perf_fx = false;
-                        let ids: Vec<i64> = app.tracks.iter().filter(|t| !t.missing).take(3).map(|t| t.id).collect();
+                        let ids: Vec<i64> = app
+                            .tracks
+                            .iter()
+                            .filter(|t| !t.missing)
+                            .take(3)
+                            .map(|t| t.id)
+                            .collect();
                         for (i, id) in ids.into_iter().enumerate() {
                             app.sampler_load([0usize, 1, 9][i], id);
                         }
-                        app.px.pad_mode = [crate::ui_perf::PAD_SAMPLER, crate::ui_perf::PAD_SEQ_CALL, crate::ui_perf::PAD_SAMPLER, crate::ui_perf::PAD_SEQ_CALL];
+                        app.px.pad_mode = [
+                            crate::ui_perf::PAD_SAMPLER,
+                            crate::ui_perf::PAD_SEQ_CALL,
+                            crate::ui_perf::PAD_SAMPLER,
+                            crate::ui_perf::PAD_SEQ_CALL,
+                        ];
                     }
                     // Performance with the FX panel open.
                     "perffx" | "perffx2" => {
@@ -2891,12 +3723,24 @@ impl App {
                 }
             }
             // PREPDECK_SHOT_TRACK=<part of a title>: load that track (analysed first if needed).
-            let wanted = std::env::var("PREPDECK_SHOT_TRACK").ok().map(|w| w.to_lowercase());
+            let wanted = std::env::var("PREPDECK_SHOT_TRACK")
+                .ok()
+                .map(|w| w.to_lowercase());
             let first = match &wanted {
-                Some(w) => app.tracks.iter().find(|t| t.title.to_lowercase().contains(w) && !t.missing).map(|t| t.id),
-                None => app.tracks.iter().find(|t| t.analyzed == 1 && !t.missing).map(|t| t.id),
+                Some(w) => app
+                    .tracks
+                    .iter()
+                    .find(|t| t.title.to_lowercase().contains(w) && !t.missing)
+                    .map(|t| t.id),
+                None => app
+                    .tracks
+                    .iter()
+                    .find(|t| t.analyzed == 1 && !t.missing)
+                    .map(|t| t.id),
             };
-            if let Some(id) = first.filter(|id| app.track(*id).map(|t| t.analyzed != 1).unwrap_or(false)) {
+            if let Some(id) =
+                first.filter(|id| app.track(*id).map(|t| t.analyzed != 1).unwrap_or(false))
+            {
                 let s = app.analysis_settings();
                 if let Some(p) = app.track(id).map(|t| t.path.clone()) {
                     if let Ok(r) = crate::analysis::analyze_file(&p, &s) {
@@ -2907,25 +3751,43 @@ impl App {
             if let Some(t) = first {
                 app.load_track(t);
                 // ("row2" keeps its own selection: the second row of the list.)
-                if !std::env::var("PREPDECK_SHOT_VIEW").map(|v| v.contains("row2")).unwrap_or(false) {
+                if !std::env::var("PREPDECK_SHOT_VIEW")
+                    .map(|v| v.contains("row2"))
+                    .unwrap_or(false)
+                {
                     app.selected.insert(t);
                 }
                 // PREPDECK_SHOT_STEMS=1: show the stems strip; =separate: separate the whole
                 // track first (synchronously, model from PREPDECK_STEM_MODEL) and mute vocals.
                 if let Ok(v) = std::env::var("PREPDECK_SHOT_STEMS") {
                     app.deck.ctrl_tab = 2;
-                    let m = std::env::var("PREPDECK_STEM_MODEL").ok().and_then(|id| crate::stems::spec(&id)).unwrap_or(&crate::stems::CATALOG[1]);
+                    let m = std::env::var("PREPDECK_STEM_MODEL")
+                        .ok()
+                        .and_then(|id| crate::stems::spec(&id))
+                        .unwrap_or(&crate::stems::CATALOG[1]);
                     app.stem.model = Some(m.id.to_string());
                     if v == "separate" {
                         if let Some(tr) = app.track(t).cloned() {
                             let t0 = std::time::Instant::now();
-                            let r = crate::audio::decode_file(&tr.path).map_err(|e| e.to_string()).and_then(|dec| crate::stems::separate(m, &dec.samples, dec.sr, &mut |_| true).map_err(|e| e.to_string()));
+                            let r = crate::audio::decode_file(&tr.path)
+                                .map_err(|e| e.to_string())
+                                .and_then(|dec| {
+                                    crate::stems::separate(m, &dec.samples, dec.sr, &mut |_| true)
+                                        .map_err(|e| e.to_string())
+                                });
                             match r {
                                 Ok(st) => {
-                                    eprintln!("separated {} ({:.0} s of audio) in {:.1} s", tr.display_title(), st.len as f64 / 44100.0, t0.elapsed().as_secs_f64());
+                                    eprintln!(
+                                        "separated {} ({:.0} s of audio) in {:.1} s",
+                                        tr.display_title(),
+                                        st.len as f64 / 44100.0,
+                                        t0.elapsed().as_secs_f64()
+                                    );
                                     let key = app.stem_cache_key(t, m.id).unwrap();
-                                    let saved = key.save_completed(&st, &tr, || app.prefs.stem_cache_limit());
-                                    let _ = app.stem.tx.send(StemMsg::CacheWrite(key.clone(), saved));
+                                    let saved = key
+                                        .save_completed(&st, &tr, || app.prefs.stem_cache_limit());
+                                    let _ =
+                                        app.stem.tx.send(StemMsg::CacheWrite(key.clone(), saved));
                                     app.deck.stem_cache_key = Some(key);
                                     let mut ps = app.player.state.lock();
                                     ps.stems = Some(std::sync::Arc::new(st));
@@ -2944,11 +3806,20 @@ impl App {
                         app.poll_load();
                     }
                 }
-                let auto_a_only = std::env::var("PREPDECK_SHOT_EXTRA").is_ok() && app.deck.cues.len() <= 1;
-                if std::env::var("PREPDECK_SHOT_VIEW").map(|v| v == "hotcue" || v == "grid").unwrap_or(false) && (app.deck.cues.is_empty() || auto_a_only) {
+                let auto_a_only =
+                    std::env::var("PREPDECK_SHOT_EXTRA").is_ok() && app.deck.cues.len() <= 1;
+                if std::env::var("PREPDECK_SHOT_VIEW")
+                    .map(|v| v == "hotcue" || v == "grid")
+                    .unwrap_or(false)
+                    && (app.deck.cues.is_empty() || auto_a_only)
+                {
                     let beats = app.deck.beats.clone();
                     // With Hot Cue Auto Load, A is already set at the first beat.
-                    let slots: [(i32, usize); 3] = if auto_a_only { [(1, 16), (2, 48), (3, 80)] } else { [(0, 16), (1, 48), (3, 80)] };
+                    let slots: [(i32, usize); 3] = if auto_a_only {
+                        [(1, 16), (2, 48), (3, 80)]
+                    } else {
+                        [(0, 16), (1, 48), (3, 80)]
+                    };
                     for (slot, bi) in slots {
                         if let Some(b) = beats.get(bi) {
                             app.seek(b.time);
@@ -3000,7 +3871,8 @@ impl App {
         if let Some((start, _)) = self.library_write_pause {
             // Serialize the latest settings once the review finishes.
             if self.prefs_retry.get().is_none() {
-                self.prefs_retry.set(Some((start, start + Duration::from_secs(5))));
+                self.prefs_retry
+                    .set(Some((start, start + Duration::from_secs(5))));
             }
             return;
         }
@@ -3031,16 +3903,26 @@ impl App {
 
     pub(crate) fn write_preferences_on_exit(&self) -> anyhow::Result<()> {
         if !self.ext.in_sub {
-            crate::db::with_busy_timeout(&self.db.conn, std::time::Duration::from_secs(5), || self.write_preferences())?;
+            crate::db::with_busy_timeout(&self.db.conn, std::time::Duration::from_secs(5), || {
+                self.write_preferences()
+            })?;
         }
         Ok(())
     }
 
     pub fn toast(&mut self, s: impl Into<String>) {
-        self.toasts.push(Toast { text: s.into(), until: Instant::now() + std::time::Duration::from_secs(5), error: false });
+        self.toasts.push(Toast {
+            text: s.into(),
+            until: Instant::now() + std::time::Duration::from_secs(5),
+            error: false,
+        });
     }
     pub fn toast_err(&mut self, s: impl Into<String>) {
-        self.toasts.push(Toast { text: s.into(), until: Instant::now() + std::time::Duration::from_secs(8), error: true });
+        self.toasts.push(Toast {
+            text: s.into(),
+            until: Instant::now() + std::time::Duration::from_secs(8),
+            error: true,
+        });
     }
 
     pub fn analysis_settings(&self) -> AnalysisSettings {
@@ -3059,8 +3941,11 @@ impl App {
         // On a read failure retain previews only for the same track and path. A restored
         // database may reuse IDs for different audio. Clone paths only for the fallback.
         let previous_paths: HashMap<_, _> = if previews.is_err() {
-            self.tracks.iter().filter(|track| self.previews.contains_key(&track.id))
-                .map(|track| (track.id, track.path.clone())).collect()
+            self.tracks
+                .iter()
+                .filter(|track| self.previews.contains_key(&track.id))
+                .map(|track| (track.id, track.path.clone()))
+                .collect()
         } else {
             HashMap::new()
         };
@@ -3074,7 +3959,9 @@ impl App {
             Err(error) => {
                 let (index, tracks) = (&self.index, &self.tracks);
                 self.previews.retain(|id, _| {
-                    index.get(id).is_some_and(|&row| previous_paths.get(id) == Some(&tracks[row].path))
+                    index
+                        .get(id)
+                        .is_some_and(|&row| previous_paths.get(id) == Some(&tracks[row].path))
                 });
                 self.toast_err(format!("Could not read waveform previews. {error:#}"));
             }
@@ -3100,20 +3987,33 @@ impl App {
         let tracks = match self.db.all_tracks() {
             Ok(tracks) => tracks,
             Err(error) => {
-                let path = self.db.conn.path().unwrap_or("the active recordbox library");
-                self.toast_err(format!("Could not read the track list from {path}. {error:#}"));
+                let path = self
+                    .db
+                    .conn
+                    .path()
+                    .unwrap_or("the active recordbox library");
+                self.toast_err(format!(
+                    "Could not read the track list from {path}. {error:#}"
+                ));
                 return false;
             }
         };
         self.invalidate_track_metadata();
-        let queued: HashSet<i64> = self.tracks.iter().filter(|t| t.analyzed == 3).map(|t| t.id).collect();
+        let queued: HashSet<i64> = self
+            .tracks
+            .iter()
+            .filter(|t| t.analyzed == 3)
+            .map(|t| t.id)
+            .collect();
         self.tracks = tracks;
         let mut replaced: Vec<i64> = vec![];
         let stamps = self.db.media_stamps();
         for t in self.tracks.iter_mut() {
             // The worker already checked these files without a database read lock.
             // Fall back only for a path added or changed since its scan.
-            let observed = media.and_then(|snapshot| snapshot.get(&t.path)).copied()
+            let observed = media
+                .and_then(|snapshot| snapshot.get(&t.path))
+                .copied()
                 .unwrap_or_else(|| collection_import::observe(&t.path));
             t.missing = observed.is_none();
             if queued.contains(&t.id) {
@@ -3129,7 +4029,12 @@ impl App {
                 }
             }
         }
-        self.index = self.tracks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+        self.index = self
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.id, i))
+            .collect();
         self.list_dirty = true;
         if !replaced.is_empty() {
             // Waveform and gain are measured again; the grid (possibly edited by hand, and a tag
@@ -3150,8 +4055,13 @@ impl App {
             if self.index.contains_key(id) {
                 continue;
             }
-            let Some(mut t) = self.db.track(*id) else { continue };
-            t.missing = std::fs::metadata(&t.path).ok().filter(|m| !crate::rbimport::discovery::cloud::is_online_only_metadata(m)).is_none();
+            let Some(mut t) = self.db.track(*id) else {
+                continue;
+            };
+            t.missing = std::fs::metadata(&t.path)
+                .ok()
+                .filter(|m| !crate::rbimport::discovery::cloud::is_online_only_metadata(m))
+                .is_none();
             self.index.insert(t.id, self.tracks.len());
             self.tracks.push(t);
         }
@@ -3164,9 +4074,14 @@ impl App {
         if id == target {
             return;
         }
-        let Some(t) = self.node(target).cloned() else { return };
+        let Some(t) = self.node(target).cloned() else {
+            return;
+        };
         let (parent, seq) = if zone == 0 && t.kind == NodeKind::Folder {
-            (t.id, self.nodes.iter().filter(|n| n.parent == t.id).count() as i64)
+            (
+                t.id,
+                self.nodes.iter().filter(|n| n.parent == t.id).count() as i64,
+            )
         } else if zone < 0 {
             (t.parent, t.seq)
         } else {
@@ -3260,7 +4175,9 @@ impl App {
     pub(crate) fn any_missing_tracks(&self) -> bool {
         let revision = self.track_metadata_revision;
         if let Some((cached, found)) = self.menu_missing_tracks.get() {
-            if cached == revision { return found; }
+            if cached == revision {
+                return found;
+            }
         }
         let found = self.tracks.iter().any(|t| t.missing);
         self.menu_missing_tracks.set(Some((revision, found)));
@@ -3271,7 +4188,11 @@ impl App {
     /// change both totals, including the total parked while the sub-browser is active.
     pub(crate) fn list_totals_label(&mut self) -> &str {
         let revision = self.track_metadata_revision;
-        if self.list_totals.as_ref().is_none_or(|(old, _)| *old != revision) {
+        if self
+            .list_totals
+            .as_ref()
+            .is_none_or(|(old, _)| *old != revision)
+        {
             let mut count = 0usize;
             let mut seconds = 0.0;
             let mut bytes = 0u128;
@@ -3282,7 +4203,10 @@ impl App {
             }
             let hours = (seconds / 3600.0).floor();
             let minutes = ((seconds - hours * 3600.0) / 60.0).floor();
-            let label = format!("{count} Tracks, {hours} hours {minutes} minutes, {:.1} GB", bytes as f64 / 1e9);
+            let label = format!(
+                "{count} Tracks, {hours} hours {minutes} minutes, {:.1} GB",
+                bytes as f64 / 1e9
+            );
             self.list_totals = Some((revision, label));
         }
         &self.list_totals.as_ref().unwrap().1
@@ -3302,7 +4226,9 @@ impl App {
             self.restore_unsaved_track(id);
             return false;
         }
-        let Some(mut edited) = self.track(id).cloned() else { return false };
+        let Some(mut edited) = self.track(id).cloned() else {
+            return false;
+        };
         if edited.analyzed == 3 {
             edited.analyzed = self.analysis_previous_status.get(&id).copied().unwrap_or(0);
         }
@@ -3315,13 +4241,16 @@ impl App {
                     return false;
                 }
             }
-        } else { None };
+        } else {
+            None
+        };
         if crate::db::logged(self.db.update_track(&edited), "update_track").is_none() {
             self.restore_unsaved_track(id);
             return false;
         }
         // An optimistic UI edit is undoable only after the row was saved.
-        if let Some(before) = before.filter(|before| format!("{edited:?}") != format!("{before:?}")) {
+        if let Some(before) = before.filter(|before| format!("{edited:?}") != format!("{before:?}"))
+        {
             self.record(Edit::Track { before });
         }
         self.list_dirty = true;
@@ -3338,7 +4267,9 @@ impl App {
         let empty = HashSet::new();
         self.tracks
             .iter()
-            .filter(|t| crate::smart::matches(rule, t, self.track_tags.get(&t.id).unwrap_or(&empty), today))
+            .filter(|t| {
+                crate::smart::matches(rule, t, self.track_tags.get(&t.id).unwrap_or(&empty), today)
+            })
             .map(|t| t.id)
             .collect()
     }
@@ -3352,23 +4283,59 @@ impl App {
         match view {
             View::Collection => self.tracks.iter().map(|t| t.id).collect(),
             View::Playlist(id) => match self.node(*id) {
-                Some(n) if n.kind == NodeKind::Smart => n.smart.as_ref().map(|r| self.smart_tracks(r)).unwrap_or_default(),
+                Some(n) if n.kind == NodeKind::Smart => n
+                    .smart
+                    .as_ref()
+                    .map(|r| self.smart_tracks(r))
+                    .unwrap_or_default(),
                 Some(n) if n.kind == NodeKind::Folder => {
                     let mut out = vec![];
                     let mut seen = HashSet::new();
                     self.folder_tracks(n.id, &mut out, &mut seen);
                     out
                 }
-                Some(_) => self.db.playlist_tracks(*id).unwrap_or_default().into_iter().filter(|t| self.index.contains_key(t)).collect(),
+                Some(_) => self
+                    .db
+                    .playlist_tracks(*id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|t| self.index.contains_key(t))
+                    .collect(),
                 None => vec![],
             },
-            View::Device { .. } | View::DeviceHistory { .. } | View::Explorer(_) | View::Source { .. } => vec![],
+            View::Device { .. }
+            | View::DeviceHistory { .. }
+            | View::Explorer(_)
+            | View::Source { .. } => vec![],
             View::Sampler(_) => vec![],
-            View::History(id) => self.db.history_tracks(*id).unwrap_or_default().into_iter().filter(|t| self.index.contains_key(t)).collect(),
-            View::TagList => self.ext.tag_list.iter().copied().filter(|t| self.index.contains_key(t)).collect(),
-            View::Matching => self.related_source().map(|s| self.matching_of(s)).unwrap_or_default(),
+            View::History(id) => self
+                .db
+                .history_tracks(*id)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|t| self.index.contains_key(t))
+                .collect(),
+            View::TagList => self
+                .ext
+                .tag_list
+                .iter()
+                .copied()
+                .filter(|t| self.index.contains_key(t))
+                .collect(),
+            View::Matching => self
+                .related_source()
+                .map(|s| self.matching_of(s))
+                .unwrap_or_default(),
             View::Related => self.related_tracks(),
-            View::Suggest(kind) => self.related_source().map(|s| self.suggestions(s, 0, *kind).into_iter().map(|x| x.0).collect()).unwrap_or_default(),
+            View::Suggest(kind) => self
+                .related_source()
+                .map(|s| {
+                    self.suggestions(s, 0, *kind)
+                        .into_iter()
+                        .map(|x| x.0)
+                        .collect()
+                })
+                .unwrap_or_default(),
             View::Category { field, value } => self
                 .tracks
                 .iter()
@@ -3390,12 +4357,17 @@ impl App {
 
     /// Track the Related Tracks list is built around: the loaded track, else the selection.
     pub fn related_source(&self) -> Option<i64> {
-        self.deck.track.or_else(|| self.anchor_id).or_else(|| self.selected.iter().next().copied())
+        self.deck
+            .track
+            .or_else(|| self.anchor_id)
+            .or_else(|| self.selected.iter().next().copied())
     }
 
     /// Tracks matching the Related Tracks rules for the source track, best matches first.
     pub fn related_tracks(&self) -> Vec<i64> {
-        self.related_source().map(|s| self.related_tracks_of(s)).unwrap_or_default()
+        self.related_source()
+            .map(|s| self.related_tracks_of(s))
+            .unwrap_or_default()
     }
 
     /// The same for any source track.
@@ -3408,7 +4380,12 @@ impl App {
             match n.kind {
                 NodeKind::Folder => self.folder_tracks(n.id, out, seen),
                 NodeKind::Smart => {
-                    for t in n.smart.as_ref().map(|r| self.smart_tracks(r)).unwrap_or_default() {
+                    for t in n
+                        .smart
+                        .as_ref()
+                        .map(|r| self.smart_tracks(r))
+                        .unwrap_or_default()
+                    {
                         if seen.insert(t) {
                             out.push(t);
                         }
@@ -3427,14 +4404,25 @@ impl App {
 
     pub fn is_manual_playlist(&self) -> Option<i64> {
         match self.view {
-            View::Playlist(id) => self.node(id).filter(|n| n.kind == NodeKind::Playlist).map(|n| n.id),
+            View::Playlist(id) => self
+                .node(id)
+                .filter(|n| n.kind == NodeKind::Playlist)
+                .map(|n| n.id),
             _ => None,
         }
     }
 
     pub fn tag_text(&self, id: i64) -> String {
-        let names: HashMap<i64, &str> = self.mytags.iter().map(|t| (t.id, t.name.as_str())).collect();
-        let mut v: Vec<&str> = self.track_tags.get(&id).map(|s| s.iter().filter_map(|x| names.get(x).copied()).collect()).unwrap_or_default();
+        let names: HashMap<i64, &str> = self
+            .mytags
+            .iter()
+            .map(|t| (t.id, t.name.as_str()))
+            .collect();
+        let mut v: Vec<&str> = self
+            .track_tags
+            .get(&id)
+            .map(|s| s.iter().filter_map(|x| names.get(x).copied()).collect())
+            .unwrap_or_default();
         v.sort();
         v.join(", ")
     }
@@ -3445,15 +4433,27 @@ impl App {
         let order: HashMap<i64, usize> = base.iter().enumerate().map(|(i, t)| (*t, i)).collect();
         let query = crate::search::parse(&self.search);
         let alnum = self.prefs.key_alnum;
-        let ctx = (self.prefs.search_scope, alnum, crate::prefs_bridge::SHOW_ORIGINAL_KEY.load(std::sync::atomic::Ordering::Relaxed));
+        let ctx = (
+            self.prefs.search_scope,
+            alnum,
+            crate::prefs_bridge::SHOW_ORIGINAL_KEY.load(std::sync::atomic::Ordering::Relaxed),
+        );
         if self.search_hay_ctx != ctx {
             self.search_hay.clear();
             self.search_hay_ctx = ctx;
         }
         // My Tag names once for the whole pass (not once per track looked at).
-        let tag_names: HashMap<i64, &str> = self.mytags.iter().map(|t| (t.id, t.name.as_str())).collect();
+        let tag_names: HashMap<i64, &str> = self
+            .mytags
+            .iter()
+            .map(|t| (t.id, t.name.as_str()))
+            .collect();
         let tag_text = |id: i64| -> String {
-            let mut v: Vec<&str> = self.track_tags.get(&id).map(|s| s.iter().filter_map(|x| tag_names.get(x).copied()).collect()).unwrap_or_default();
+            let mut v: Vec<&str> = self
+                .track_tags
+                .get(&id)
+                .map(|s| s.iter().filter_map(|x| tag_names.get(x).copied()).collect())
+                .unwrap_or_default();
             v.sort();
             v.join(", ")
         };
@@ -3463,10 +4463,15 @@ impl App {
         let mut v: Vec<i64> = base
             .into_iter()
             .filter(|id| {
-                let Some(t) = self.track(*id) else { return false };
+                let Some(t) = self.track(*id) else {
+                    return false;
+                };
                 if !query.is_empty() {
                     let hay: &str = if uses_words {
-                        hay_cache.entry(t.id).or_insert_with(|| crate::search::haystack(t, ctx.0, alnum, &tag_text(t.id)).into_boxed_str())
+                        hay_cache.entry(t.id).or_insert_with(|| {
+                            crate::search::haystack(t, ctx.0, alnum, &tag_text(t.id))
+                                .into_boxed_str()
+                        })
                     } else {
                         ""
                     };
@@ -3484,7 +4489,11 @@ impl App {
                     if self.ext.filter.tags_on && !self.filter_tags.is_empty() {
                         let empty = HashSet::new();
                         let tt = self.track_tags.get(&t.id).unwrap_or(&empty);
-                        let ok = if self.filter_tags_all { self.filter_tags.iter().all(|x| tt.contains(x)) } else { self.filter_tags.iter().any(|x| tt.contains(x)) };
+                        let ok = if self.filter_tags_all {
+                            self.filter_tags.iter().all(|x| tt.contains(x))
+                        } else {
+                            self.filter_tags.iter().any(|x| tt.contains(x))
+                        };
                         if !ok {
                             return false;
                         }
@@ -3512,7 +4521,10 @@ impl App {
                     }
                 }
                 let mut list: Vec<(String, usize)> = counts.into_iter().collect();
-                list.sort_by(|a, b| (a.0.is_empty(), crate::smart::fold(&a.0)).cmp(&(b.0.is_empty(), crate::smart::fold(&b.0))));
+                list.sort_by(|a, b| {
+                    (a.0.is_empty(), crate::smart::fold(&a.0))
+                        .cmp(&(b.0.is_empty(), crate::smart::fold(&b.0)))
+                });
                 // A selection that no longer exists here falls back to All.
                 if let Some(sel) = &self.colbrowse[i] {
                     if !list.iter().any(|(x, _)| x == sel) {
@@ -3530,11 +4542,20 @@ impl App {
         let asc = self.prefs.sort_asc;
         let alnum = self.prefs.key_alnum;
         let key_labels: HashMap<_, _> = if col == Col::Key {
-            v.iter().filter_map(|id| self.track(*id).map(|t| (*id, key_sort_key(&t.key_label(alnum))))).collect()
+            v.iter()
+                .filter_map(|id| {
+                    self.track(*id)
+                        .map(|t| (*id, key_sort_key(&t.key_label(alnum))))
+                })
+                .collect()
         } else {
             HashMap::new()
         };
-        let tagtexts: HashMap<i64, String> = if col == Col::MyTag { v.iter().map(|id| (*id, tag_text(*id))).collect() } else { HashMap::new() };
+        let tagtexts: HashMap<i64, String> = if col == Col::MyTag {
+            v.iter().map(|id| (*id, tag_text(*id))).collect()
+        } else {
+            HashMap::new()
+        };
         // Text columns compare case- and accent-folded text: fold each row's text once, not
         // twice per comparison.
         let folded: HashMap<i64, String> = v
@@ -3608,7 +4629,11 @@ impl App {
                 Col::Grouping => tc(&ta.grouping, &tb.grouping),
                 Col::Lyricist => tc(&ta.lyricist, &tb.lyricist),
                 Col::Message => tc(&ta.message, &tb.message),
-                Col::HotCue => self.cue_counts.get(a).map(|c| c.0).cmp(&self.cue_counts.get(b).map(|c| c.0)),
+                Col::HotCue => self
+                    .cue_counts
+                    .get(a)
+                    .map(|c| c.0)
+                    .cmp(&self.cue_counts.get(b).map(|c| c.0)),
                 Col::DateCreated => ta.date_created.cmp(&tb.date_created),
             };
             let o = if asc { o } else { o.reverse() };
@@ -3619,13 +4644,19 @@ impl App {
         self.list_totals = None;
         let idx = &self.index;
         self.selected.retain(|id| idx.contains_key(id));
-        self.anchor = self.anchor_id.and_then(|id| self.list.iter().position(|x| *x == id));
+        self.anchor = self
+            .anchor_id
+            .and_then(|id| self.list.iter().position(|x| *x == id));
         self.list_dirty = false;
     }
 
     /// Phrases for the loaded track, worked out on a background thread: rekordbox's own while
     /// its grid is unchanged, else analysed from the decoded audio on the current grid.
-    fn start_deck_phrases(&mut self, a: Arc<Decoded>, analysis_base: impl FnOnce(&Db, &str) -> Option<std::path::PathBuf>) {
+    fn start_deck_phrases(
+        &mut self,
+        a: Arc<Decoded>,
+        analysis_base: impl FnOnce(&Db, &str) -> Option<std::path::PathBuf>,
+    ) {
         self.deck.phrase_job = None;
         let Some(id) = self.deck.track else { return };
         // Phrases edited with PHRASE EDIT take the place of analysed ones.
@@ -3648,29 +4679,44 @@ impl App {
         let classic = self.prefs.classic_phrase_estimator;
         let deck_cancel = self.deck.cancel_work.clone();
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.deck.phrase_job = Some(crate::phrase::AnalysisJob::Running { result: rx, cancel: cancel.clone() });
+        self.deck.phrase_job = Some(crate::phrase::AnalysisJob::Running {
+            result: rx,
+            cancel: cancel.clone(),
+        });
         std::thread::spawn(move || {
             lower_compute_priority();
-            let stopped = || cancel.load(std::sync::atomic::Ordering::Relaxed) || deck_cancel.load(std::sync::atomic::Ordering::Relaxed);
-            if stopped() { return; }
+            let stopped = || {
+                cancel.load(std::sync::atomic::Ordering::Relaxed)
+                    || deck_cancel.load(std::sync::atomic::Ordering::Relaxed)
+            };
+            if stopped() {
+                return;
+            }
             let from_rb = base.and_then(|b| {
                 let dat = b.with_extension("DAT");
                 let same = crate::export::anlz::grid_pair::matches_source(&dat, &grid);
                 if !same || !crate::rbimport::pqtz_beat_indices_match(&dat, &beats) {
                     return None;
                 }
-                crate::export::anlz::read_pssi(&b.with_extension("EXT")).and_then(|s| crate::phrase::parse(&s))
+                crate::export::anlz::read_pssi(&b.with_extension("EXT"))
+                    .and_then(|s| crate::phrase::parse(&s))
             });
-            let r = from_rb.or_else(|| crate::phrase::analyze_audio(&a, &beats, phrase_key, classic, &stopped));
+            let r = from_rb.or_else(|| {
+                crate::phrase::analyze_audio(&a, &beats, phrase_key, classic, &stopped)
+            });
             let _ = tx.send((id, if stopped() { None } else { r }));
             ctx.request_repaint();
         });
     }
 
-/// Vocal detection for the loaded track when neither rekordbox nor an earlier run has it:
+    /// Vocal detection for the loaded track when neither rekordbox nor an earlier run has it:
     /// the vocal stem of an already-downloaded separation model, in the background.
     fn start_deck_vocal(&mut self, a: Arc<Decoded>) {
-        if manual_stems() || !self.prefs.vocal_analysis || self.deck.vocal.is_some() || self.screenshot.is_some() {
+        if manual_stems()
+            || !self.prefs.vocal_analysis
+            || self.deck.vocal.is_some()
+            || self.screenshot.is_some()
+        {
             return;
         }
         // rekordbox's detector (CPU, about a second per track) unless PREPDECK_VOCAL=stems or
@@ -3678,34 +4724,55 @@ impl App {
         let rb = !crate::vocal_rb::use_stems();
         // The stem model only when downloaded and with a GPU (about a minute per track there;
         // much slower on the CPU).
-        if !rb && (!crate::stems::CATALOG.iter().any(crate::stems::model_ready) || !self.stem.gpu_available()) {
+        if !rb
+            && (!crate::stems::CATALOG.iter().any(crate::stems::model_ready)
+                || !self.stem.gpu_available())
+        {
             return;
         }
         let Some(id) = self.deck.track else { return };
-        if self.vocal_failed.contains(&id) || self.loading_stems() || self.stem.separating.is_some_and(|(track, _)| track == id) {
+        if self.vocal_failed.contains(&id)
+            || self.loading_stems()
+            || self.stem.separating.is_some_and(|(track, _)| track == id)
+        {
             return;
         }
         let path = self.track(id).map(|t| t.path.clone()).unwrap_or_default();
         let (tx, rx) = crossbeam_channel::bounded(1);
         let ctx = self.ctx.clone();
         let cancel = self.deck.cancel_work.clone();
-        let worker = std::thread::Builder::new().name("rb-vocal-detection".into()).spawn(move || {
-            lower_compute_priority();
-            let r = guard_stem_work("Vocal detection", || {
-                let levels = if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                    None
-                } else if rb {
-                    crate::vocal_rb::analyse_file(&path, Some(&a))
-                } else if crate::stems::gpu_active() {
-                    crate::stems::separate_vocals(&a.samples, a.sr, &mut |_| !cancel.load(std::sync::atomic::Ordering::Relaxed))
-                        .ok().map(|v| crate::stems::vocal_levels(&v, &crate::stems::mono_44k(&a.samples, a.sr)))
-                } else { None };
-                Ok(levels)
-            }).unwrap_or_default();
-            let _ = tx.send((id, r));
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
-        });
-        if worker.is_ok() { self.deck.vocal_rx = Some(rx); }
+        let worker = std::thread::Builder::new()
+            .name("rb-vocal-detection".into())
+            .spawn(move || {
+                lower_compute_priority();
+                let r = guard_stem_work("Vocal detection", || {
+                    let levels = if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        None
+                    } else if rb {
+                        crate::vocal_rb::analyse_file(&path, Some(&a))
+                    } else if crate::stems::gpu_active() {
+                        crate::stems::separate_vocals(&a.samples, a.sr, &mut |_| {
+                            !cancel.load(std::sync::atomic::Ordering::Relaxed)
+                        })
+                        .ok()
+                        .map(|v| {
+                            crate::stems::vocal_levels(
+                                &v,
+                                &crate::stems::mono_44k(&a.samples, a.sr),
+                            )
+                        })
+                    } else {
+                        None
+                    };
+                    Ok(levels)
+                })
+                .unwrap_or_default();
+                let _ = tx.send((id, r));
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            });
+        if worker.is_ok() {
+            self.deck.vocal_rx = Some(rx);
+        }
     }
 
     /// A deck, the sampler or MIX POINT LINK panicked inside the output callback (#128).
@@ -3729,29 +4796,47 @@ impl App {
         for deck in 0..4u8 {
             if faults & (1 << deck) != 0 {
                 let (playing, audio) = self.player.fault_mark(usize::from(deck));
-                if playing || audio != self.source_fault_marks[usize::from(deck)] { fresh |= 1 << deck; }
+                if playing || audio != self.source_fault_marks[usize::from(deck)] {
+                    fresh |= 1 << deck;
+                }
             }
         }
         if faults & (1 << SOURCE_SAMPLER) != 0
-            && crate::sampler::SAMPLER.lock().as_ref().is_some_and(|sampler| sampler.wants_to_play())
+            && crate::sampler::SAMPLER
+                .lock()
+                .as_ref()
+                .is_some_and(|sampler| sampler.wants_to_play())
         {
             fresh |= 1 << SOURCE_SAMPLER;
         }
-        if faults & (1 << SOURCE_MPL) != 0 && self.mixx.mpl.any_linked() { fresh |= 1 << SOURCE_MPL; }
-        if faults & (1 << SOURCE_EDIT) != 0 && crate::edit_audio::wants_to_play() { fresh |= 1 << SOURCE_EDIT; }
+        if faults & (1 << SOURCE_MPL) != 0 && self.mixx.mpl.any_linked() {
+            fresh |= 1 << SOURCE_MPL;
+        }
+        if faults & (1 << SOURCE_EDIT) != 0 && crate::edit_audio::wants_to_play() {
+            fresh |= 1 << SOURCE_EDIT;
+        }
         // A new recording after the stop: the tap is tried again.
-        if faults & (1 << SOURCE_REC) != 0 && self.rec.has_session() { fresh |= 1 << SOURCE_REC; }
-        let step = self.source_faults.step(faults, |source| fresh & (1 << source) != 0);
+        if faults & (1 << SOURCE_REC) != 0 && self.rec.has_session() {
+            fresh |= 1 << SOURCE_REC;
+        }
+        let step = self
+            .source_faults
+            .step(faults, |source| fresh & (1 << source) != 0);
         for deck in 0..4u8 {
             if step.stop & (1 << deck) != 0 {
                 self.player.stop_deck_after_fault(usize::from(deck));
-                self.source_fault_marks[usize::from(deck)] = self.player.fault_mark(usize::from(deck)).1;
+                self.source_fault_marks[usize::from(deck)] =
+                    self.player.fault_mark(usize::from(deck)).1;
                 self.toast_err(format!("Deck {} stopped after repeated internal audio errors. Press play or load the track again to retry.", deck + 1));
             }
         }
         if step.stop & (1 << SOURCE_SAMPLER) != 0 {
-            if let Some(sampler) = crate::sampler::SAMPLER.lock().as_mut() { sampler.stop_for_output_loss(); }
-            self.toast_err("The sampler stopped after repeated internal audio errors. Press a pad to retry.");
+            if let Some(sampler) = crate::sampler::SAMPLER.lock().as_mut() {
+                sampler.stop_for_output_loss();
+            }
+            self.toast_err(
+                "The sampler stopped after repeated internal audio errors. Press a pad to retry.",
+            );
         }
         if step.stop & (1 << SOURCE_MPL) != 0 {
             // Cancel every link, linked or still being prepared, then let the callback
@@ -3767,7 +4852,9 @@ impl App {
         }
         if step.stop & (1 << SOURCE_EDIT) != 0 {
             crate::edit_audio::stop_after_fault();
-            self.toast_err("EDIT playback stopped after repeated internal audio errors. Press play to retry.");
+            self.toast_err(
+                "EDIT playback stopped after repeated internal audio errors. Press play to retry.",
+            );
         }
         if step.stop & (1 << SOURCE_REC) != 0 {
             let recording = self.rec.has_session();
@@ -3781,7 +4868,10 @@ impl App {
             crate::applog::warn(format!("Audio: sources {:#010b} were taken out of the mix after repeated panics and stopped.", step.stop));
         }
         if step.clear != 0 {
-            crate::applog::try_info(format!("Audio: sources {:#010b} were restarted by the DJ and are back in the mix.", step.clear));
+            crate::applog::try_info(format!(
+                "Audio: sources {:#010b} were restarted by the DJ and are back in the mix.",
+                step.clear
+            ));
             // The fault bit first: no buffer may see Mix Point Link faulted but uncancelled.
             crate::audio::SOURCE_FAULTS.fetch_and(!step.clear, Release);
             if step.clear & (1 << SOURCE_MPL) != 0 {
@@ -3799,7 +4889,9 @@ impl App {
         if panics != self.audio_panics_seen {
             if self.audio_panics_seen == 0 {
                 self.toast_err("Audio briefly stopped after an internal error. FX are bypassed and come back on their own; if it happens again, save your work and restart.");
-                crate::applog::warn("Output callback panicked; the failed buffer was silenced and FX bypassed.");
+                crate::applog::warn(
+                    "Output callback panicked; the failed buffer was silenced and FX bypassed.",
+                );
             }
             self.audio_panics_seen = panics;
         }
@@ -3813,11 +4905,19 @@ impl App {
             self.audio_probes.poll(now, None);
             return;
         }
-        if self.audio_retry.as_ref().is_none_or(|retry| !Arc::ptr_eq(&retry.stream_lost, &self.player.lost)) {
+        if self
+            .audio_retry
+            .as_ref()
+            .is_none_or(|retry| !Arc::ptr_eq(&retry.stream_lost, &self.player.lost))
+        {
             let invalidated = self.player.invalidated.swap(false, Relaxed);
             self.player.retire_lost_output();
             self.audio_recovery_generation = self.audio_recovery_generation.wrapping_add(1);
-            let playing_before_loss = if invalidated { [false; 4] } else { self.pause_for_output_loss() };
+            let playing_before_loss = if invalidated {
+                [false; 4]
+            } else {
+                self.pause_for_output_loss()
+            };
             self.audio_retry = Some(AudioRecovery {
                 next_try: now,
                 stream_lost: Arc::clone(&self.player.lost),
@@ -3827,11 +4927,15 @@ impl App {
                 playing_before_loss,
             });
             if !invalidated {
-                self.toast_err("Audio output disconnected. Playback paused; waiting for the selected output.");
+                self.toast_err(
+                    "Audio output disconnected. Playback paused; waiting for the selected output.",
+                );
             }
         }
 
-        let Some(recovery) = self.audio_retry.as_mut() else { return };
+        let Some(recovery) = self.audio_retry.as_mut() else {
+            return;
+        };
         if recovery.route != self.prefs.audio_device {
             self.audio_recovery_generation = self.audio_recovery_generation.wrapping_add(1);
             recovery.generation = self.audio_recovery_generation;
@@ -3861,12 +4965,16 @@ impl App {
                     return;
                 }
                 Err(error) => {
-                    crate::applog::try_info(format!("selected audio output has not reopened: {error}"));
+                    crate::applog::try_info(format!(
+                        "selected audio output has not reopened: {error}"
+                    ));
                     missing = true;
                 }
             }
         }
-        let Some(recovery) = self.audio_retry.as_mut() else { return };
+        let Some(recovery) = self.audio_retry.as_mut() else {
+            return;
+        };
         if missing && !recovery.paused {
             recovery.paused = true;
             let playing = self.pause_for_output_loss();
@@ -3875,7 +4983,9 @@ impl App {
             }
             self.toast_err("The selected audio output is unavailable. Playback paused; waiting for that output.");
         }
-        let Some(recovery) = self.audio_retry.as_mut() else { return };
+        let Some(recovery) = self.audio_retry.as_mut() else {
+            return;
+        };
         if now >= recovery.next_try {
             let want = recovery.route.clone();
             recovery.next_try = now + Duration::from_secs(2);
@@ -3889,25 +4999,38 @@ impl App {
     }
 
     fn pause_for_output_loss(&mut self) -> [bool; 4] {
-        if self.automix_processing() { self.automix_finish(); }
+        if self.automix_processing() {
+            self.automix_finish();
+        }
         if self.mixx.mpl.any_linked() {
-            crate::mpl::finish_for(self, "Mix Point Link stopped because the audio output was disconnected.");
+            crate::mpl::finish_for(
+                self,
+                "Mix Point Link stopped because the audio output was disconnected.",
+            );
         }
         let playing = self.player.pause_after_output_loss();
         {
             let mut edit = crate::edit_audio::EDIT.lock();
             edit.main.playing = false;
-            for voice in &mut edit.pals { voice.playing = false; }
+            for voice in &mut edit.pals {
+                voice.playing = false;
+            }
         }
-        if let Some(sampler) = crate::sampler::SAMPLER.lock().as_mut() { sampler.stop_for_output_loss(); }
+        if let Some(sampler) = crate::sampler::SAMPLER.lock().as_mut() {
+            sampler.stop_for_output_loss();
+        }
         self.rec_output_lost();
         playing
     }
 
     pub fn poll_vocal(&mut self) {
-        let Some(rx) = &self.deck.vocal_rx else { return };
+        let Some(rx) = &self.deck.vocal_rx else {
+            return;
+        };
         let result = rx.try_recv();
-        if matches!(result, Err(crossbeam_channel::TryRecvError::Empty)) { return; }
+        if matches!(result, Err(crossbeam_channel::TryRecvError::Empty)) {
+            return;
+        }
         self.deck.vocal_rx = None;
         let Ok((id, r)) = result else { return };
         if r.is_none() {
@@ -3916,7 +5039,10 @@ impl App {
         if let Some(levels) = r {
             crate::db::logged(self.db.save_vocal(id, &levels), "save_vocal");
             if self.deck.track == Some(id) {
-                self.deck.vocal = Some(std::sync::Arc::new((crate::stems::VOCAL_HOP as f64 / 44100.0, levels)));
+                self.deck.vocal = Some(std::sync::Arc::new((
+                    crate::stems::VOCAL_HOP as f64 / 44100.0,
+                    levels,
+                )));
             }
         }
     }
@@ -3924,7 +5050,9 @@ impl App {
     pub fn poll_phrases(&mut self) {
         use crate::phrase::AnalysisJob;
         match &self.deck.phrase_job {
-            Some(AnalysisJob::Pending(deadline)) if Instant::now() >= *deadline => self.reanalyse_deck_phrases(),
+            Some(AnalysisJob::Pending(deadline)) if Instant::now() >= *deadline => {
+                self.reanalyse_deck_phrases()
+            }
             Some(AnalysisJob::Running { result, .. }) => match result.try_recv() {
                 Ok((id, phrases)) => {
                     self.deck.phrase_job = None;
@@ -3940,7 +5068,9 @@ impl App {
     }
 
     fn stored_deck_vocal(&self, track: i64) -> Option<Arc<(f64, Vec<u8>)>> {
-        self.db.vocal(track).map(|levels| Arc::new((crate::stems::VOCAL_HOP as f64 / 44100.0, levels)))
+        self.db
+            .vocal(track)
+            .map(|levels| Arc::new((crate::stems::VOCAL_HOP as f64 / 44100.0, levels)))
     }
 
     /// Point the selection anchor at row `i` of the current list.
@@ -3953,7 +5083,10 @@ impl App {
         if self.view != v {
             self.view = v;
             self.colbrowse = Default::default();
-            let manual = matches!(self.view, View::History(_) | View::TagList | View::Related | View::Suggest(_)) || matches!(self.view, View::Playlist(id) if self.node(id).map(|n| n.kind == NodeKind::Playlist).unwrap_or(false));
+            let manual = matches!(
+                self.view,
+                View::History(_) | View::TagList | View::Related | View::Suggest(_)
+            ) || matches!(self.view, View::Playlist(id) if self.node(id).map(|n| n.kind == NodeKind::Playlist).unwrap_or(false));
             // Switch to the other column set and sort when moving between playlists and the
             // rest; each keeps the user's own choices.
             if manual != self.prefs.columns_for_playlist {
@@ -3986,7 +5119,11 @@ impl App {
     }
 
     /// Report whether this request started a worker, even if another import was already active.
-    pub(crate) fn try_import_paths(&mut self, paths: Vec<std::path::PathBuf>, to_playlist: Option<i64>) -> bool {
+    pub(crate) fn try_import_paths(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        to_playlist: Option<i64>,
+    ) -> bool {
         if crate::prefs_bridge::import_protected(self) || paths.is_empty() {
             return false;
         }
@@ -4000,8 +5137,12 @@ impl App {
     pub fn poll_import(&mut self) {
         // A file drop during a collection import can finish reading its tags,
         // but must not race the worker's transaction or invalidate its scan.
-        if self.rb_job.is_some() { return; }
-        let Some(rx) = self.importing.clone() else { return };
+        if self.rb_job.is_some() {
+            return;
+        }
+        let Some(rx) = self.importing.clone() else {
+            return;
+        };
         let mut added = vec![];
         let mut inserted = vec![];
         let mut finished = false;
@@ -4019,7 +5160,10 @@ impl App {
             };
             match m {
                 Some(mut t) => {
-                    match crate::db::logged(self.db.track_by_path_checked(&t.path), "check imported track") {
+                    match crate::db::logged(
+                        self.db.track_by_path_checked(&t.path),
+                        "check imported track",
+                    ) {
                         Some(Some(id)) => {
                             added.push(id);
                             continue;
@@ -4032,7 +5176,9 @@ impl App {
                     }
                     // Preferences > DJ System > Others: Hot Cue Auto Load for imported tracks.
                     t.autoload_hotcue = self.prefs.hot_cue_auto_load_on_import;
-                    if let Some(id) = crate::db::logged(self.db.insert_local_file(&t), "insert_local_file") {
+                    if let Some(id) =
+                        crate::db::logged(self.db.insert_local_file(&t), "insert_local_file")
+                    {
                         added.push(id);
                         inserted.push(id);
                         self.import_count += 1;
@@ -4055,19 +5201,25 @@ impl App {
             self.append_tracks(&inserted);
             if let Some(pl) = self.import_to_playlist {
                 if let Some(appended) = crate::db::logged(
-                    self.db.append_missing_playlist_tracks(pl, &added), "append_missing_playlist_tracks",
+                    self.db.append_missing_playlist_tracks(pl, &added),
+                    "append_missing_playlist_tracks",
                 ) {
                     if appended != 0 {
                         let count = self.node_counts.entry(pl).or_default();
                         *count = count.saturating_add(appended);
-                        self.list_dirty |= matches!(self.view, View::Playlist(active) if active == pl);
+                        self.list_dirty |=
+                            matches!(self.view, View::Playlist(active) if active == pl);
                     }
                 } else {
                     self.import_incomplete = true;
                 }
             }
             if self.prefs.auto_analysis {
-                let todo: Vec<i64> = added.iter().copied().filter(|id| self.track(*id).map(|t| t.analyzed == 0).unwrap_or(false)).collect();
+                let todo: Vec<i64> = added
+                    .iter()
+                    .copied()
+                    .filter(|id| self.track(*id).map(|t| t.analyzed == 0).unwrap_or(false))
+                    .collect();
                 self.analyze(&todo, false);
             }
         }
@@ -4077,15 +5229,21 @@ impl App {
             // without scanning every playlist, hashing the menu tree, or repainting
             // an unchanged track list on each duplicate-only batch (#127).
             if let Some(pl) = self.import_to_playlist.take() {
-                match crate::db::logged(self.db.import_playlist_count(pl), "import_playlist_count") {
-                    Some(Some(count)) if self.node_counts.get(&pl).copied().unwrap_or(0) != count => {
+                match crate::db::logged(self.db.import_playlist_count(pl), "import_playlist_count")
+                {
+                    Some(Some(count))
+                        if self.node_counts.get(&pl).copied().unwrap_or(0) != count =>
+                    {
                         self.node_counts.insert(pl, count);
-                        self.list_dirty |= matches!(self.view, View::Playlist(active) if active == pl);
+                        self.list_dirty |=
+                            matches!(self.view, View::Playlist(active) if active == pl);
                     }
                     // A destination removed outside this view must not leave a stale tree entry.
                     Some(None) => {
                         self.import_incomplete = true;
-                        if self.node(pl).is_some() { self.reload_playlists(); }
+                        if self.node(pl).is_some() {
+                            self.reload_playlists();
+                        }
                     }
                     None => self.import_incomplete = true,
                     _ => {}
@@ -4098,7 +5256,9 @@ impl App {
                 self.toast(format!("{n} track(s) added to the collection"));
             }
             if let Some(p) = self.load_after_import.take() {
-                if let Some(Some(id)) = crate::db::logged(self.db.track_by_path_checked(&p), "load imported track") {
+                if let Some(Some(id)) =
+                    crate::db::logged(self.db.track_by_path_checked(&p), "load imported track")
+                {
                     self.load_track(id);
                 }
             }
@@ -4113,11 +5273,18 @@ impl App {
         self.hardware_setup.status = None;
         let tx = self.stem.tx.clone();
         let ctx = self.ctx.clone();
-        let worker = std::thread::Builder::new().name("rb-stems-setup".into()).spawn(move || {
-            let result = guard_stem_work("Hardware check", || Ok((crate::stems::assess(), hardware_setup::Extensions::inspect())));
-            let _ = tx.send(StemMsg::Hardware(result));
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
-        });
+        let worker = std::thread::Builder::new()
+            .name("rb-stems-setup".into())
+            .spawn(move || {
+                let result = guard_stem_work("Hardware check", || {
+                    Ok((
+                        crate::stems::assess(),
+                        hardware_setup::Extensions::inspect(),
+                    ))
+                });
+                let _ = tx.send(StemMsg::Hardware(result));
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            });
         if let Err(e) = worker {
             let _ = self.stem.tx.send(StemMsg::Hardware(Err(e.into())));
             self.ctx.request_repaint_of(egui::ViewportId::ROOT);
@@ -4125,7 +5292,9 @@ impl App {
     }
 
     pub fn stems_download(&mut self) {
-        let Some(m) = self.stem.model.as_deref().and_then(crate::stems::spec) else { return };
+        let Some(m) = self.stem.model.as_deref().and_then(crate::stems::spec) else {
+            return;
+        };
         self.stems_download_for(m);
     }
 
@@ -4133,27 +5302,39 @@ impl App {
         if self.stem.downloading.is_some() {
             return;
         }
-        self.stem.download_cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.stem
+            .download_cancel
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         self.stem.downloading = Some((0, 0));
         self.stem.download_model = Some(m.name);
         self.stem.errors.remove(&None);
         let tx = self.stem.tx.clone();
         let ctx = self.ctx.clone();
         let cancel = self.stem.download_cancel.clone();
-        let worker = std::thread::Builder::new().name("rb-stems-download".into()).spawn(move || {
-            let mut last = std::time::Instant::now();
-            let r = guard_stem_work("Model download", || crate::stems::download(m, &mut |d, t, _| {
-                if last.elapsed().as_millis() > 200 {
-                    let _ = tx.send(StemMsg::Download(d, t));
-                    ctx.request_repaint_of(egui::ViewportId::ROOT);
-                    last = std::time::Instant::now();
-                }
-            }, &cancel));
-            let _ = tx.send(StemMsg::DownloadDone(r.map_err(|e| format!("{e:#}"))));
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
-        });
+        let worker = std::thread::Builder::new()
+            .name("rb-stems-download".into())
+            .spawn(move || {
+                let mut last = std::time::Instant::now();
+                let r = guard_stem_work("Model download", || {
+                    crate::stems::download(
+                        m,
+                        &mut |d, t, _| {
+                            if last.elapsed().as_millis() > 200 {
+                                let _ = tx.send(StemMsg::Download(d, t));
+                                ctx.request_repaint_of(egui::ViewportId::ROOT);
+                                last = std::time::Instant::now();
+                            }
+                        },
+                        &cancel,
+                    )
+                });
+                let _ = tx.send(StemMsg::DownloadDone(r.map_err(|e| format!("{e:#}"))));
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            });
         if let Err(e) = worker {
-            let _ = self.stem.tx.send(StemMsg::DownloadDone(Err(format!("Cannot start the model download worker: {e}"))));
+            let _ = self.stem.tx.send(StemMsg::DownloadDone(Err(format!(
+                "Cannot start the model download worker: {e}"
+            ))));
             self.ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
     }
@@ -4163,17 +5344,43 @@ impl App {
     /// the background, during which the original plays. A separation still running for a
     /// track that is no longer on a deck is stopped.
     fn stems_for_loaded(&mut self, id: i64) {
-        if self.deck.audio.is_none() { return; }
-        let Some(model) = self.stem.model.as_deref().and_then(crate::stems::spec) else { return };
+        if self.deck.audio.is_none() {
+            return;
+        }
+        let Some(model) = self.stem.model.as_deref().and_then(crate::stems::spec) else {
+            return;
+        };
         // An early Separate or Retry CPU click has already chosen the model for this deck.
-        let Some(key) = self.deck.stem_cache_key.clone().or_else(|| self.stem_cache_key(id, model.id)) else { return };
-        if self.load_cached_stems(&key, None) { return; }
+        let Some(key) = self
+            .deck
+            .stem_cache_key
+            .clone()
+            .or_else(|| self.stem_cache_key(id, model.id))
+        else {
+            return;
+        };
+        if self.load_cached_stems(&key, None) {
+            return;
+        }
         let quiet = self.screenshot.is_some() && std::env::var("PREPDECK_SHOT_STEMS").is_err();
         let ready = crate::stems::spec(key.model).is_some_and(crate::stems::model_ready);
-        let automatic_model = self.stem.hw.as_ref().zip(crate::stems::spec(key.model))
+        let automatic_model = self
+            .stem
+            .hw
+            .as_ref()
+            .zip(crate::stems::spec(key.model))
             .is_some_and(|(hw, model)| crate::stems::runs_on(model, hw));
-        if automatic_model && self.prefs.auto_stems_on_load(self.stem.gpu_available()) && ready && !quiet && self.deck.track == Some(id) {
-            let execution = if self.prefs.stems_auto_cpu { crate::stems::SeparationDevice::Selected } else { crate::stems::SeparationDevice::GpuOnly };
+        if automatic_model
+            && self.prefs.auto_stems_on_load(self.stem.gpu_available())
+            && ready
+            && !quiet
+            && self.deck.track == Some(id)
+        {
+            let execution = if self.prefs.stems_auto_cpu {
+                crate::stems::SeparationDevice::Selected
+            } else {
+                crate::stems::SeparationDevice::GpuOnly
+            };
             self.start_stem_separation(key, execution);
         }
     }
@@ -4186,14 +5393,24 @@ impl App {
 
     fn resume_pending_stems(&mut self) {
         while self.stem.separating.is_none() && self.stem.downloading.is_none() {
-            let Some((key, execution)) = self.stem.pending.pop_front() else { break };
-            if let Some(deck) = (0..4).find(|&n| self.deck_of(n).stem_cache_key.as_ref() == Some(&key)) {
+            let Some((key, execution)) = self.stem.pending.pop_front() else {
+                break;
+            };
+            if let Some(deck) =
+                (0..4).find(|&n| self.deck_of(n).stem_cache_key.as_ref() == Some(&key))
+            {
                 self.with_deck(deck, |app| {
                     if !app.load_cached_stems(&key, Some(execution)) {
-                        if execution != crate::stems::SeparationDevice::Cpu && crate::stems::backend_hold().is_some() {
-                            app.stem.errors.insert(Some(key.track), StemError {
-                                retry_model: Some(key.model), detail: "GPU separation paused. Retry on CPU.".into()
-                            });
+                        if execution != crate::stems::SeparationDevice::Cpu
+                            && crate::stems::backend_hold().is_some()
+                        {
+                            app.stem.errors.insert(
+                                Some(key.track),
+                                StemError {
+                                    retry_model: Some(key.model),
+                                    detail: "GPU separation paused. Retry on CPU.".into(),
+                                },
+                            );
                         } else {
                             app.start_stem_separation(key, execution);
                         }
@@ -4205,15 +5422,25 @@ impl App {
 
     fn stem_cache_key(&self, id: i64, model: &'static str) -> Option<StemCacheKey> {
         let path = crate::stems::cache_path(&self.track(id)?.path, model);
-        Some(StemCacheKey { track: id, model, path })
+        Some(StemCacheKey {
+            track: id,
+            model,
+            path,
+        })
     }
 
     pub(crate) fn loading_stems(&self) -> bool {
-        self.deck.stem_cache_key.as_ref().is_some_and(|key| self.stem.loading.contains_key(key))
+        self.deck
+            .stem_cache_key
+            .as_ref()
+            .is_some_and(|key| self.stem.loading.contains_key(key))
     }
 
     pub(crate) fn separating_stems(&self) -> bool {
-        self.deck.stem_cache_key.as_ref().is_some_and(|key| self.stem.active_key.as_ref() == Some(key))
+        self.deck
+            .stem_cache_key
+            .as_ref()
+            .is_some_and(|key| self.stem.active_key.as_ref() == Some(key))
     }
 
     // A model change can complete while reads or inference for the previous model are in flight.
@@ -4236,7 +5463,11 @@ impl App {
         self.stem.model_ready = crate::stems::model_ready(model);
         for n in 0..4 {
             self.with_deck(n, |app| {
-                if let Some(key) = app.deck.track.and_then(|id| app.stem_cache_key(id, model.id)) {
+                if let Some(key) = app
+                    .deck
+                    .track
+                    .and_then(|id| app.stem_cache_key(id, model.id))
+                {
                     app.load_cached_stems(&key, None);
                 }
             });
@@ -4244,10 +5475,19 @@ impl App {
     }
 
     /// A cache hit or an in-flight read satisfies the request without a model download or inference.
-    fn load_cached_stems(&mut self, key: &StemCacheKey, on_failure: Option<crate::stems::SeparationDevice>) -> bool {
+    fn load_cached_stems(
+        &mut self,
+        key: &StemCacheKey,
+        on_failure: Option<crate::stems::SeparationDevice>,
+    ) -> bool {
         if self.deck.stem_cache_key.as_ref() != Some(key) {
             self.deck.stem_cache_key = Some(key.clone());
-            if self.stem.errors.get(&Some(key.track)).is_some_and(|error| error.retry_model.is_none()) {
+            if self
+                .stem
+                .errors
+                .get(&Some(key.track))
+                .is_some_and(|error| error.retry_model.is_none())
+            {
                 self.stem.errors.remove(&Some(key.track));
             }
             let previous = {
@@ -4257,46 +5497,69 @@ impl App {
             drop(previous);
             self.deck.x.clear_stem_wave();
         }
-        if self.player.state.lock().stems.is_some() { return true; }
-        if let Some(parts) = (0..4).filter(|&n| self.deck_of(n).stem_cache_key.as_ref() == Some(key))
-            .find_map(|n| self.player.decks[n as usize].lock().stems.clone()) {
+        if self.player.state.lock().stems.is_some() {
+            return true;
+        }
+        if let Some(parts) = (0..4)
+            .filter(|&n| self.deck_of(n).stem_cache_key.as_ref() == Some(key))
+            .find_map(|n| self.player.decks[n as usize].lock().stems.clone())
+        {
             self.player.state.lock().stems = Some(parts);
             return true;
         }
-        if self.stem.active_key.as_ref() == Some(key) && !self.stem.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.stem.active_key.as_ref() == Some(key)
+            && !self.stem.cancel.load(std::sync::atomic::Ordering::Relaxed)
+        {
             if let Some(preview) = &self.stem.preview {
                 self.player.state.lock().stem_preview = Some(preview.clone());
             }
         }
         if let Some(request) = self.stem.loading.get_mut(key) {
-            if on_failure.is_some() { *request = on_failure; }
+            if on_failure.is_some() {
+                *request = on_failure;
+            }
             return true;
         }
-        let Some(saved) = crate::stems::existing_cache_path(&key.path) else { return false };
+        let Some(saved) = crate::stems::existing_cache_path(&key.path) else {
+            return false;
+        };
         let key = key.clone();
         self.stem.loading.insert(key.clone(), on_failure);
         let needs_vocal = self.db.vocal(key.track).is_none();
         let tx = self.stem.tx.clone();
         let ctx = self.ctx.clone();
         let requested = key.clone();
-        let worker = std::thread::Builder::new().name("rb-stems-cache".into()).spawn(move || {
-            let r = guard_stem_work("Cache read", || {
-                let parts = Arc::new(crate::stems::load(&saved)?);
-                if needs_vocal { key.send_vocal_levels(&tx, &parts); }
-                Ok(parts)
-            }).map_err(|error| cache_read_error(&saved, error));
-            let _ = tx.send(StemMsg::Cached(key, r));
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
-        });
+        let worker = std::thread::Builder::new()
+            .name("rb-stems-cache".into())
+            .spawn(move || {
+                let r = guard_stem_work("Cache read", || {
+                    let parts = Arc::new(crate::stems::load(&saved)?);
+                    if needs_vocal {
+                        key.send_vocal_levels(&tx, &parts);
+                    }
+                    Ok(parts)
+                })
+                .map_err(|error| cache_read_error(&saved, error));
+                let _ = tx.send(StemMsg::Cached(key, r));
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            });
         if let Err(error) = worker {
-            let _ = self.stem.tx.send(StemMsg::Cached(requested, Err(anyhow::anyhow!("Could not start STEMS cache reader: {error}"))));
+            let _ = self.stem.tx.send(StemMsg::Cached(
+                requested,
+                Err(anyhow::anyhow!(
+                    "Could not start STEMS cache reader: {error}"
+                )),
+            ));
             self.ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
         true
     }
 
     pub fn manual_stem_device(&self) -> crate::stems::SeparationDevice {
-        self.stem.manual_device(self.deck.track, crate::stems::backend_hold().is_some() || crate::stems::forced_cpu())
+        self.stem.manual_device(
+            self.deck.track,
+            crate::stems::backend_hold().is_some() || crate::stems::forced_cpu(),
+        )
     }
 
     /// Separate the loaded track (downloading the model first if it is missing).
@@ -4307,28 +5570,48 @@ impl App {
     pub fn separate_loaded_on(&mut self, execution: crate::stems::SeparationDevice) {
         let Some(id) = self.deck.track else { return };
         let Some(m) = self.stem.model_for(Some(id), execution) else {
-            let detail = self.stem_hardware_error().unwrap_or("Checking this computer for stem separation; try again in a moment.").to_owned();
+            let detail = self
+                .stem_hardware_error()
+                .unwrap_or("Checking this computer for stem separation; try again in a moment.")
+                .to_owned();
             self.toast_err(detail);
             return;
         };
-        let Some(key) = self.stem_cache_key(id, m.id) else { return };
+        let Some(key) = self.stem_cache_key(id, m.id) else {
+            return;
+        };
         if !self.load_cached_stems(&key, Some(execution)) {
             self.start_stem_separation(key, execution);
         }
     }
 
-    fn start_stem_separation(&mut self, key: StemCacheKey, execution: crate::stems::SeparationDevice) {
+    fn start_stem_separation(
+        &mut self,
+        key: StemCacheKey,
+        execution: crate::stems::SeparationDevice,
+    ) {
         if self.stem.separating.is_some() || self.stem.downloading.is_some() {
-            if self.stem.active_key.as_ref() != Some(&key) || self.stem.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            if self.stem.active_key.as_ref() != Some(&key)
+                || self.stem.cancel.load(std::sync::atomic::Ordering::Relaxed)
+            {
                 self.stem.enqueue(key, execution);
             }
             return;
         }
         let id = key.track;
-        let Some(m) = crate::stems::spec(key.model) else { return };
-        if let Some(reason) = self.stem.hw.as_ref().and_then(|hw|
-            hardware_setup::separation_limit(hw, m, crate::stems::gpu_capability().state, execution)) {
-            self.stem.errors.insert(Some(id), StemError { detail: reason.into(), retry_model: None });
+        let Some(m) = crate::stems::spec(key.model) else {
+            return;
+        };
+        if let Some(reason) = self.stem.hw.as_ref().and_then(|hw| {
+            hardware_setup::separation_limit(hw, m, crate::stems::gpu_capability().state, execution)
+        }) {
+            self.stem.errors.insert(
+                Some(id),
+                StemError {
+                    detail: reason.into(),
+                    retry_model: None,
+                },
+            );
             return;
         }
         if !crate::stems::model_ready(m) {
@@ -4336,7 +5619,9 @@ impl App {
             self.stems_download_for(m);
             return;
         }
-        let Some(t) = self.track(id).cloned() else { return };
+        let Some(t) = self.track(id).cloned() else {
+            return;
+        };
         self.stem.separating = Some((id, 0.0));
         self.stem.phase = crate::stems::SeparationPhase::ReadingAudio;
         self.stem.active_key = Some(key.clone());
@@ -4350,55 +5635,89 @@ impl App {
         let cancel: std::sync::Arc<std::sync::atomic::AtomicBool> = Default::default();
         self.stem.cancel = cancel.clone();
         let audio = self.deck.audio.clone();
-        let preview_hw = self.stem.hw.as_ref().filter(|hw|
-            self.prefs.stems_progressive_preview && crate::stems::Live::supported(hw, m, execution)
-        ).cloned();
+        let preview_hw = self
+            .stem
+            .hw
+            .as_ref()
+            .filter(|hw| {
+                self.prefs.stems_progressive_preview
+                    && crate::stems::Live::supported(hw, m, execution)
+            })
+            .cloned();
         let cache_limit = self.stem.cache_limit.clone();
         let needs_vocal = self.db.vocal(id).is_none();
-        let worker = std::thread::Builder::new().name("rb-stems".into()).spawn(move || {
-            // The DJ waits for this one: below normal, but no EcoQoS (and none for the shared
-            // separation workers while it runs).
-            let _deck = crate::jobs::deck_compute();
-            let run = || -> anyhow::Result<std::sync::Arc<crate::stems::Stems>> {
-                let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
-                let dec = match audio {
-                    Some(audio) => audio,
-                    None => Arc::new(crate::audio::decode_until(&t.path, cancelled)?),
-                };
-                if cancelled() { anyhow::bail!("stopped"); }
-                let preview = preview_hw.and_then(|hw| crate::stems::Live::for_job(&hw, m, execution, dec.frames(), dec.sr));
-                if let Some(preview) = &preview {
-                    if cancelled() { anyhow::bail!("stopped"); }
-                    let _ = tx.send(StemMsg::Preview(key.clone(), preview.clone()));
-                }
-                let mut last_progress = 0.0;
-                let mut phase = |stage| {
-                    let _ = tx.send(StemMsg::Phase(id, stage));
-                    ctx.request_repaint_of(egui::ViewportId::ROOT);
-                };
-                let st = crate::stems::separate_with_live(m, &dec.samples, dec.sr, &mut |p| {
-                    if cancelled() { return false; }
-                    if p > last_progress {
-                        last_progress = p;
-                        let _ = tx.send(StemMsg::Progress(id, p));
-                        ctx.request_repaint_of(egui::ViewportId::ROOT);
+        let worker = std::thread::Builder::new()
+            .name("rb-stems".into())
+            .spawn(move || {
+                // The DJ waits for this one: below normal, but no EcoQoS (and none for the shared
+                // separation workers while it runs).
+                let _deck = crate::jobs::deck_compute();
+                let run = || -> anyhow::Result<std::sync::Arc<crate::stems::Stems>> {
+                    let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
+                    let dec = match audio {
+                        Some(audio) => audio,
+                        None => Arc::new(crate::audio::decode_until(&t.path, cancelled)?),
+                    };
+                    if cancelled() {
+                        anyhow::bail!("stopped");
                     }
-                    true
-                }, execution, preview.as_deref(), &mut phase)?;
-                if cancelled() { anyhow::bail!("stopped"); }
-                phase(crate::stems::SeparationPhase::Saving);
-                let saved = key.save_completed(&st, &t, || *cache_limit.lock());
-                if needs_vocal && !cancelled() { key.send_vocal_levels(&tx, &st); }
-                let _ = tx.send(StemMsg::CacheWrite(key, saved));
-                Ok(std::sync::Arc::new(st))
-            };
-            finish_stem_job(&tx, id, run);
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
-        });
+                    let preview = preview_hw.and_then(|hw| {
+                        crate::stems::Live::for_job(&hw, m, execution, dec.frames(), dec.sr)
+                    });
+                    if let Some(preview) = &preview {
+                        if cancelled() {
+                            anyhow::bail!("stopped");
+                        }
+                        let _ = tx.send(StemMsg::Preview(key.clone(), preview.clone()));
+                    }
+                    let mut last_progress = 0.0;
+                    let mut phase = |stage| {
+                        let _ = tx.send(StemMsg::Phase(id, stage));
+                        ctx.request_repaint_of(egui::ViewportId::ROOT);
+                    };
+                    let st = crate::stems::separate_with_live(
+                        m,
+                        &dec.samples,
+                        dec.sr,
+                        &mut |p| {
+                            if cancelled() {
+                                return false;
+                            }
+                            if p > last_progress {
+                                last_progress = p;
+                                let _ = tx.send(StemMsg::Progress(id, p));
+                                ctx.request_repaint_of(egui::ViewportId::ROOT);
+                            }
+                            true
+                        },
+                        execution,
+                        preview.as_deref(),
+                        &mut phase,
+                    )?;
+                    if cancelled() {
+                        anyhow::bail!("stopped");
+                    }
+                    phase(crate::stems::SeparationPhase::Saving);
+                    let saved = key.save_completed(&st, &t, || *cache_limit.lock());
+                    if needs_vocal && !cancelled() {
+                        key.send_vocal_levels(&tx, &st);
+                    }
+                    let _ = tx.send(StemMsg::CacheWrite(key, saved));
+                    Ok(std::sync::Arc::new(st))
+                };
+                finish_stem_job(&tx, id, run);
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            });
         if let Err(e) = worker {
             self.stem.separating = None;
             self.stem.active_key = None;
-            self.stem.errors.insert(Some(id), StemError { retry_model: None, detail: format!("Could not start stem separation: {e}") });
+            self.stem.errors.insert(
+                Some(id),
+                StemError {
+                    retry_model: None,
+                    detail: format!("Could not start stem separation: {e}"),
+                },
+            );
         }
     }
 
@@ -4406,7 +5725,11 @@ impl App {
         if let Some(preview) = self.stem.preview.take() {
             for deck in &self.player.decks {
                 let mut player = deck.lock();
-                if player.stem_preview.as_ref().is_some_and(|p| Arc::ptr_eq(p, &preview)) {
+                if player
+                    .stem_preview
+                    .as_ref()
+                    .is_some_and(|p| Arc::ptr_eq(p, &preview))
+                {
                     player.stem_preview = None;
                 }
             }
@@ -4418,19 +5741,30 @@ impl App {
     }
 
     pub(crate) fn queued_stems(&self) -> bool {
-        self.deck.stem_cache_key.as_ref().is_some_and(|key| self.stem.pending.iter().any(|(queued, _)| queued == key))
+        self.deck
+            .stem_cache_key
+            .as_ref()
+            .is_some_and(|key| self.stem.pending.iter().any(|(queued, _)| queued == key))
     }
 
     pub(crate) fn stop_deck_stems(&mut self) {
-        let Some(key) = &self.deck.stem_cache_key else { return };
+        let Some(key) = &self.deck.stem_cache_key else {
+            return;
+        };
         let was_queued = self.queued_stems();
         self.stem.pending.retain(|(queued, _)| queued != key);
-        if let Some(request) = self.stem.loading.get_mut(key) { *request = None; }
+        if let Some(request) = self.stem.loading.get_mut(key) {
+            *request = None;
+        }
         if was_queued && self.unrequested_stem_download() {
-            self.stem.download_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.stem
+                .download_cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         if self.separating_stems() {
-            self.stem.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.stem
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             self.detach_stem_preview();
         }
     }
@@ -4459,8 +5793,14 @@ impl App {
                     // Resolve current intent only after detection. A temporary override or
                     // an Automatic choice must never become a user's saved manual model.
                     let session = std::env::var("PREPDECK_STEM_MODEL").ok();
-                    let model = hardware_setup::startup_model(self.automatic_stem_model(&hw), self.stem.model.as_deref(), session.as_deref(), self.prefs.stem_model.as_deref());
-                    let auto_download = self.prefs.stems_auto_download && crate::stems::runs_on(model, &hw);
+                    let model = hardware_setup::startup_model(
+                        self.automatic_stem_model(&hw),
+                        self.stem.model.as_deref(),
+                        session.as_deref(),
+                        self.prefs.stem_model.as_deref(),
+                    );
+                    let auto_download =
+                        self.prefs.stems_auto_download && crate::stems::runs_on(model, &hw);
                     self.stem.model_ready = crate::stems::model_ready(model);
                     self.stem.model = Some(model.id.to_owned());
                     self.stem.hw = Some(hw);
@@ -4477,10 +5817,17 @@ impl App {
                 StemMsg::DownloadDone(r) => {
                     self.stem.downloading = None;
                     self.stem.download_model = None;
-                    if let Some(files) = &mut self.hardware_setup.extensions { files.refresh_checkpoints(); }
+                    if let Some(files) = &mut self.hardware_setup.extensions {
+                        files.refresh_checkpoints();
+                    }
                     match r {
                         Ok(()) => {
-                            self.stem.model_ready = self.stem.model.as_deref().and_then(crate::stems::spec).is_some_and(crate::stems::model_ready);
+                            self.stem.model_ready = self
+                                .stem
+                                .model
+                                .as_deref()
+                                .and_then(crate::stems::spec)
+                                .is_some_and(crate::stems::model_ready);
                             self.resume_pending_stems();
                         }
                         Err(e) if e == "stopped" => {
@@ -4488,32 +5835,46 @@ impl App {
                             self.resume_pending_stems();
                         }
                         Err(e) => {
-                            self.stem.errors.insert(None, StemError { retry_model: None, detail: format!("Model download failed: {e}") });
+                            self.stem.errors.insert(
+                                None,
+                                StemError {
+                                    retry_model: None,
+                                    detail: format!("Model download failed: {e}"),
+                                },
+                            );
                             self.stem.pending.clear();
                         }
                     }
                 }
                 StemMsg::CacheWrite(key, result) => {
-                    if let Err(warning) = &result { self.toast_err(warning.as_str()); }
+                    if let Err(warning) = &result {
+                        self.toast_err(warning.as_str());
+                    }
                     self.stem.record_cache_write(key, result);
                 }
                 StemMsg::VocalLevels(key, levels) => {
                     if (0..4).any(|n| self.deck_of(n).stem_cache_key.as_ref() == Some(&key))
-                        && self.db.vocal(key.track).is_none() {
+                        && self.db.vocal(key.track).is_none()
+                    {
                         crate::db::logged(self.db.save_vocal(key.track, &levels), "save_vocal");
                         let vocal = Arc::new((crate::stems::VOCAL_HOP as f64 / 44100.0, levels));
                         for n in 0..4 {
                             let deck = self.deck_of_mut(n);
-                            if deck.track == Some(key.track) && deck.vocal.is_none() { deck.vocal = Some(vocal.clone()); }
+                            if deck.track == Some(key.track) && deck.vocal.is_none() {
+                                deck.vocal = Some(vocal.clone());
+                            }
                         }
                     }
                 }
                 StemMsg::Preview(key, preview) => {
-                    if self.stem.active_key.as_ref() == Some(&key) && !self.stem.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    if self.stem.active_key.as_ref() == Some(&key)
+                        && !self.stem.cancel.load(std::sync::atomic::Ordering::Relaxed)
+                    {
                         self.stem.preview = Some(preview.clone());
                         for n in 0..4 {
                             if self.deck_of(n).stem_cache_key.as_ref() == Some(&key) {
-                                self.player.decks[n as usize].lock().stem_preview = Some(preview.clone());
+                                self.player.decks[n as usize].lock().stem_preview =
+                                    Some(preview.clone());
                             }
                         }
                     }
@@ -4531,15 +5892,27 @@ impl App {
                 }
                 StemMsg::Cached(key, result) => {
                     let request = self.stem.loading.remove(&key).flatten();
-                    let Some(deck) = (0..4).find(|&n| self.deck_of(n).stem_cache_key.as_ref() == Some(&key)) else { continue };
+                    let Some(deck) =
+                        (0..4).find(|&n| self.deck_of(n).stem_cache_key.as_ref() == Some(&key))
+                    else {
+                        continue;
+                    };
                     match result {
                         Ok(st) => self.apply_stems(&key, Ok(st)),
                         Err(error) => match after_cache_failure(&error, request) {
                             CacheFailure::Separate(execution) => {
-                                self.with_deck(deck, |app| app.start_stem_separation(key, execution));
+                                self.with_deck(deck, |app| {
+                                    app.start_stem_separation(key, execution)
+                                });
                             }
                             CacheFailure::Refused(detail) | CacheFailure::Report(detail) => {
-                                self.stem.errors.insert(Some(key.track), StemError { retry_model: None, detail });
+                                self.stem.errors.insert(
+                                    Some(key.track),
+                                    StemError {
+                                        retry_model: None,
+                                        detail,
+                                    },
+                                );
                             }
                         },
                     }
@@ -4559,31 +5932,53 @@ impl App {
         }
     }
 
-    fn apply_stems(&mut self, key: &StemCacheKey, result: anyhow::Result<Arc<crate::stems::Stems>>) {
+    fn apply_stems(
+        &mut self,
+        key: &StemCacheKey,
+        result: anyhow::Result<Arc<crate::stems::Stems>>,
+    ) {
         let id = key.track;
-        if !(0..4).any(|n| self.deck_of(n).stem_cache_key.as_ref() == Some(key)) { return; }
+        if !(0..4).any(|n| self.deck_of(n).stem_cache_key.as_ref() == Some(key)) {
+            return;
+        }
         match result {
             Ok(st) => {
                 self.stem.errors.remove(&Some(id));
                 for n in 0..4 {
                     if self.deck_of(n).stem_cache_key.as_ref() == Some(key) {
-                        let previous = self.player.decks[n as usize].lock().stems.replace(st.clone());
+                        let previous = self.player.decks[n as usize]
+                            .lock()
+                            .stems
+                            .replace(st.clone());
                         drop(previous);
                     }
                 }
             }
-            Err(e) => { self.stem.errors.insert(Some(id), StemError::separation(Some(key.model), e)); }
+            Err(e) => {
+                self.stem
+                    .errors
+                    .insert(Some(id), StemError::separation(Some(key.model), e));
+            }
         }
     }
 
     pub fn can_review_library_sync(&self) -> bool {
-        !self.analysis_saving() && self.rb_job.is_none() && !self.import_refresh_required && self.dialogs.ext.restore_ask.is_none()
-            && !self.dialogs.ext.backup_job.as_ref().is_some_and(|job| job.restore)
+        !self.analysis_saving()
+            && self.rb_job.is_none()
+            && !self.import_refresh_required
+            && self.dialogs.ext.restore_ask.is_none()
+            && !self
+                .dialogs
+                .ext
+                .backup_job
+                .as_ref()
+                .is_some_and(|job| job.restore)
     }
 
     pub fn review_rekordbox_sync(&mut self) {
         if self.can_review_library_sync() && self.dialogs.library_sync_review.is_none() {
-            self.dialogs.library_sync_review = Some(crate::ui_sync::Review::new(&self.db, &self.ctx));
+            self.dialogs.library_sync_review =
+                Some(crate::ui_sync::Review::new(&self.db, &self.ctx));
         }
     }
 
@@ -4596,26 +5991,48 @@ impl App {
     /// Measure a freshly exported stem's waveform and level with its copied DJ metadata intact.
     pub(crate) fn analyze_derived_audio(&mut self, id: i64) {
         let settings = crate::analysis::AnalysisSettings {
-            do_grid: false, do_key: false, vocal: false, ..self.analysis_settings()
+            do_grid: false,
+            do_key: false,
+            vocal: false,
+            ..self.analysis_settings()
         };
         self.analyze_with(&[id], false, settings);
     }
 
     /// Queue analysis jobs; returns the tracks actually submitted.
-    fn analyze_with(&mut self, ids: &[i64], force: bool, s: crate::analysis::AnalysisSettings) -> Vec<i64> {
+    fn analyze_with(
+        &mut self,
+        ids: &[i64],
+        force: bool,
+        s: crate::analysis::AnalysisSettings,
+    ) -> Vec<i64> {
         let mut submitted = vec![];
         let mut n = 0;
         for id in ids {
-            if self.key_requested.contains_key(id) || self.analysis_previous_status.contains_key(id) { continue; }
-            let Some(t) = self.track_mut(*id) else { continue };
+            if self.key_requested.contains_key(id) || self.analysis_previous_status.contains_key(id)
+            {
+                continue;
+            }
+            let Some(t) = self.track_mut(*id) else {
+                continue;
+            };
             // Analysis Lock: a locked track is never re-analysed (its grid, key, waveform and
             // gain stay as they are), even by "Re-analyze".
-            if t.missing || (t.analyzed == 3) || (!force && t.analyzed == 1) || (t.grid_locked && t.analyzed == 1) {
+            if t.missing
+                || (t.analyzed == 3)
+                || (!force && t.analyzed == 1)
+                || (t.grid_locked && t.analyzed == 1)
+            {
                 continue;
             }
             let previous = t.analyzed;
             let job = AnalysisJob {
-                track_id: *id, path: t.path.clone(), duration: t.duration, sample_rate: t.sample_rate, settings: s.clone(), key_only: None,
+                track_id: *id,
+                path: t.path.clone(),
+                duration: t.duration,
+                sample_rate: t.sample_rate,
+                settings: s.clone(),
+                key_only: None,
             };
             t.analyzed = 3;
             self.analysis_previous_status.insert(*id, previous);
@@ -4636,7 +6053,11 @@ impl App {
         // reload_tracks normally preserves queued UI flags across a refresh;
         // do not carry those flags across a successful catalog replacement.
         for track in self.tracks.iter_mut().filter(|track| track.analyzed == 3) {
-            track.analyzed = self.analysis_previous_status.get(&track.id).copied().unwrap_or(0);
+            track.analyzed = self
+                .analysis_previous_status
+                .get(&track.id)
+                .copied()
+                .unwrap_or(0);
         }
         self.pending_analysis_save = None;
         self.analysis_previous_status.clear();
@@ -4653,9 +6074,14 @@ impl App {
         self.pending_analysis_save.is_some()
     }
 
-    pub(crate) fn poll_analysis(&mut self, mut timing: Option<&mut crate::frame_stats::AnalysisSaves>) {
+    pub(crate) fn poll_analysis(
+        &mut self,
+        mut timing: Option<&mut crate::frame_stats::AnalysisSaves>,
+    ) {
         self.pool.apply_thread_change();
-        if self.analysis_total == 0 { return; }
+        if self.analysis_total == 0 {
+            return;
+        }
         // Leave time for input and rendering when a large batch finishes or is stopped.
         let start = Instant::now();
         loop {
@@ -4667,66 +6093,108 @@ impl App {
                 },
             };
             let now = Instant::now();
-            if pending.result.as_ref().is_some_and(|r| r.as_ref().is_ok_and(PreparedAnalysis::was_stopped)) {
+            if pending
+                .result
+                .as_ref()
+                .is_some_and(|r| r.as_ref().is_ok_and(PreparedAnalysis::was_stopped))
+            {
                 pending.result = Some(Err("stopped".into()));
                 pending.next_attempt = now;
             }
-            if (self.library_write_pause.is_some() || self.dialogs.ext.backup_job.as_ref().is_some_and(|job| job.restore))
-                && matches!(pending.result.as_ref(), Some(Ok(_))) {
+            if (self.library_write_pause.is_some()
+                || self
+                    .dialogs
+                    .ext
+                    .backup_job
+                    .as_ref()
+                    .is_some_and(|job| job.restore))
+                && matches!(pending.result.as_ref(), Some(Ok(_)))
+            {
                 // One completion here plus the existing bounded handoff.
                 // Stop and worker errors above must still drain immediately.
                 self.pending_analysis_save = Some(pending);
                 break;
             }
-            let waiting = matches!(pending.result.as_ref(), Some(Ok(_))) && self.has_waiting_cues(pending.id);
+            let waiting =
+                matches!(pending.result.as_ref(), Some(Ok(_))) && self.has_waiting_cues(pending.id);
             pending.wait_for_cues(waiting, now);
             if waiting {
                 self.pending_analysis_save = Some(pending);
                 break;
             }
-            if let Some(wait) = pending.next_attempt.checked_duration_since(now).filter(|d| !d.is_zero()) {
+            if let Some(wait) = pending
+                .next_attempt
+                .checked_duration_since(now)
+                .filter(|d| !d.is_zero())
+            {
                 self.pending_analysis_save = Some(pending);
                 self.ctx.request_repaint_after(wait);
                 break;
             }
             let id = pending.id;
-            let worker_error = pending.result.as_ref().and_then(|r| r.as_ref().err())
-                .filter(|error| error.as_str() != "stopped").cloned();
+            let worker_error = pending
+                .result
+                .as_ref()
+                .and_then(|r| r.as_ref().err())
+                .filter(|error| error.as_str() != "stopped")
+                .cloned();
             // Repaints can be suspended for longer than the retry window.
             // A late wake-up must not admit an already expired result.
             let attempt = if pending.in_flight.is_some() {
-                let Some(result) = self.poll_analysis_save(&mut pending, timing.as_deref_mut()) else {
+                let Some(result) = self.poll_analysis_save(&mut pending, timing.as_deref_mut())
+                else {
                     self.pending_analysis_save = Some(pending);
                     break;
                 };
                 result
             } else if matches!(&pending.result, Some(Ok(_))) && pending.expired(now) {
-                Err(anyhow::anyhow!("the library stayed busy past the save deadline. Retry analysis."))
-            } else if let Some(Ok(prepared @ PreparedAnalysis { data: AnalysisData::Track { .. }, .. })) = &pending.result {
+                Err(anyhow::anyhow!(
+                    "the library stayed busy past the save deadline. Retry analysis."
+                ))
+            } else if let Some(Ok(
+                prepared @ PreparedAnalysis {
+                    data: AnalysisData::Track { .. },
+                    ..
+                },
+            )) = &pending.result
+            {
                 if !self.analysis_previous_status.contains_key(&id)
-                    || !self.track(id).is_some_and(|t| t.analyzed == 3 && prepared.source_path().is_none_or(|p| p == t.path)) {
+                    || !self.track(id).is_some_and(|t| {
+                        t.analyzed == 3 && prepared.source_path().is_none_or(|p| p == t.path)
+                    })
+                {
                     self.discard_queued_analysis(id);
                     Ok(())
                 } else {
                     match self.start_analysis_save(&mut pending) {
                         Ok(()) => {
                             self.pending_analysis_save = Some(pending);
-                            self.ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                            self.ctx
+                                .request_repaint_after(std::time::Duration::from_millis(50));
                             break;
                         }
                         Err(error) => Err(error),
                     }
                 }
             } else {
-                self.apply_analysis_checked(id, &mut pending.result, timing.as_deref_mut(), analysis_save::Origin::Queued)
+                self.apply_analysis_checked(
+                    id,
+                    &mut pending.result,
+                    timing.as_deref_mut(),
+                    analysis_save::Origin::Queued,
+                )
             };
             let save_error = match attempt {
-                Err(error) if pending.result.is_some() && analysis_save::is_busy(&error)
-                    && pending.schedule_retry(Instant::now()) => {
+                Err(error)
+                    if pending.result.is_some()
+                        && analysis_save::is_busy(&error)
+                        && pending.schedule_retry(Instant::now()) =>
+                {
                     // Retain only one result. The worker's two-result channel
                     // backs up naturally rather than growing a second queue.
                     self.pending_analysis_save = Some(pending);
-                    self.ctx.request_repaint_after(analysis_save::RETRY_INTERVAL);
+                    self.ctx
+                        .request_repaint_after(analysis_save::RETRY_INTERVAL);
                     break;
                 }
                 Err(error) => {
@@ -4740,7 +6208,10 @@ impl App {
                 if let Some((_, count)) = &mut self.analysis_failures {
                     *count += 1;
                 } else {
-                    let title = self.track(id).map(Track::display_title).unwrap_or_else(|| format!("Track {id}"));
+                    let title = self
+                        .track(id)
+                        .map(Track::display_title)
+                        .unwrap_or_else(|| format!("Track {id}"));
                     self.analysis_failures = Some((format!("{title} — {error}"), 1));
                 }
             }
@@ -4751,7 +6222,10 @@ impl App {
         }
         if self.analysis_done == self.analysis_total {
             if let Some((first, count)) = self.analysis_failures.take() {
-                self.toast_err(format!("Analysis failed for {count} of {} tracks. First failure: {first}", self.analysis_total));
+                self.toast_err(format!(
+                    "Analysis failed for {count} of {} tracks. First failure: {first}",
+                    self.analysis_total
+                ));
             }
             self.analysis_total = 0;
             self.analysis_done = 0;
@@ -4759,17 +6233,32 @@ impl App {
     }
 
     pub(crate) fn suppress_pending_analysis_hot_slot(&mut self, track: i64, slot: i32) {
-        if (0..crate::cue_tools::SLOTS).contains(&slot) && self.track(track).is_some_and(|t| t.analyzed == 3) {
-            self.cleared_analysis_hot_slots.entry(track).or_default().insert(slot);
+        if (0..crate::cue_tools::SLOTS).contains(&slot)
+            && self.track(track).is_some_and(|t| t.analyzed == 3)
+        {
+            self.cleared_analysis_hot_slots
+                .entry(track)
+                .or_default()
+                .insert(slot);
         }
     }
 
     /// Install newly measured display data on every resident deck carrying this track. A track
     /// can be loaded on several Performance decks at once; updating only the active one leaves
     /// parked copies (and their prepared overview columns) on the analysis they loaded with.
-    fn refresh_analyzed_decks(&mut self, id: i64, wave: Waveform, duration: f64, vocal: Option<Vec<u8>>, grid: Option<BeatGrid>) {
-        let decks: Vec<u8> = (0..4).filter(|n| self.deck_of(*n).track == Some(id)).collect();
-        let vocal = vocal.map(|levels| std::sync::Arc::new((crate::vocal_rb::hop_seconds(), levels)));
+    fn refresh_analyzed_decks(
+        &mut self,
+        id: i64,
+        wave: Waveform,
+        duration: f64,
+        vocal: Option<Vec<u8>>,
+        grid: Option<BeatGrid>,
+    ) {
+        let decks: Vec<u8> = (0..4)
+            .filter(|n| self.deck_of(*n).track == Some(id))
+            .collect();
+        let vocal =
+            vocal.map(|levels| std::sync::Arc::new((crate::vocal_rb::hop_seconds(), levels)));
         let count = decks.len();
         let mut wave = Some(wave);
         for (index, n) in decks.into_iter().enumerate() {
@@ -4808,13 +6297,30 @@ impl App {
         }
     }
 
-    pub fn apply_analysis(&mut self, id: i64, result: Result<crate::analysis::AnalysisResult, String>) {
+    pub fn apply_analysis(
+        &mut self,
+        id: i64,
+        result: Result<crate::analysis::AnalysisResult, String>,
+    ) {
         self.apply_analysis_from(id, result, analysis_save::Origin::Direct);
     }
 
-    fn apply_analysis_from(&mut self, id: i64, result: Result<crate::analysis::AnalysisResult, String>, origin: analysis_save::Origin) {
-        if let Err(error) = self.apply_analysis_checked(id, &mut Some(result.map(PreparedAnalysis::new)), None, origin) {
-            let title = self.track(id).map(Track::display_title).unwrap_or_else(|| format!("Track {id}"));
+    fn apply_analysis_from(
+        &mut self,
+        id: i64,
+        result: Result<crate::analysis::AnalysisResult, String>,
+        origin: analysis_save::Origin,
+    ) {
+        if let Err(error) = self.apply_analysis_checked(
+            id,
+            &mut Some(result.map(PreparedAnalysis::new)),
+            None,
+            origin,
+        ) {
+            let title = self
+                .track(id)
+                .map(Track::display_title)
+                .unwrap_or_else(|| format!("Track {id}"));
             self.toast_err(format!("Could not save analysis for {title}: {error}"));
         }
     }
@@ -4828,8 +6334,17 @@ impl App {
     ) -> anyhow::Result<()> {
         let queued = matches!(origin, analysis_save::Origin::Queued);
         let usb = matches!(origin, analysis_save::Origin::Usb(_));
-        if queued && self.key_requested.get(&id).is_some_and(|request| !request.stems) {
-            if let Some(Ok(PreparedAnalysis { data: AnalysisData::Key(key), .. })) = result.as_ref() {
+        if queued
+            && self
+                .key_requested
+                .get(&id)
+                .is_some_and(|request| !request.stems)
+        {
+            if let Some(Ok(PreparedAnalysis {
+                data: AnalysisData::Key(key),
+                ..
+            })) = result.as_ref()
+            {
                 // A busy writer leaves the request and result intact for the usual bounded retry.
                 self.save_requested_key(id, *key)?;
             }
@@ -4837,11 +6352,18 @@ impl App {
             return Ok(());
         }
 
-        if queued && (result.as_ref().is_some_and(|r| r.as_ref().is_err_and(|e| e == "stopped"))
-            || !self.analysis_previous_status.contains_key(&id)
-            || !self.track(id).is_some_and(|t| t.analyzed == 3)
-            || result.as_ref().and_then(|r| r.as_ref().ok()).and_then(PreparedAnalysis::source_path)
-                .is_some_and(|path| self.track(id).is_none_or(|t| t.path != path))) {
+        if queued
+            && (result
+                .as_ref()
+                .is_some_and(|r| r.as_ref().is_err_and(|e| e == "stopped"))
+                || !self.analysis_previous_status.contains_key(&id)
+                || !self.track(id).is_some_and(|t| t.analyzed == 3)
+                || result
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .and_then(PreparedAnalysis::source_path)
+                    .is_some_and(|path| self.track(id).is_none_or(|t| t.path != path)))
+        {
             self.discard_queued_analysis(id);
             return Ok(());
         }
@@ -4851,13 +6373,22 @@ impl App {
         let mut commit_started = None;
         // Until the write reservation succeeds, leave the outcome and its UI
         // state untouched. Every retry sees the latest grid/cue/lock choices.
-        let busy = (queued || usb).then(|| analysis_save::ScopedBusy::new(&self.db.conn)).transpose()?;
+        let busy = (queued || usb)
+            .then(|| analysis_save::ScopedBusy::new(&self.db.conn))
+            .transpose()?;
         let admitted = if queued || usb {
-            match rusqlite::Transaction::new_unchecked(&self.db.conn, rusqlite::TransactionBehavior::Immediate) {
+            match rusqlite::Transaction::new_unchecked(
+                &self.db.conn,
+                rusqlite::TransactionBehavior::Immediate,
+            ) {
                 Ok(tx) => {
                     if usb {
-                        let Some(track) = self.track(id) else { return Ok(()) };
-                        if !analysis_save::usb_target_current(&tx, track)? { return Ok(()); }
+                        let Some(track) = self.track(id) else {
+                            return Ok(());
+                        };
+                        if !analysis_save::usb_target_current(&tx, track)? {
+                            return Ok(());
+                        }
                     }
                     Some(tx)
                 }
@@ -4876,11 +6407,19 @@ impl App {
         // without fetching the rest of the track from the database.
         let saved_lock = if queued {
             use rusqlite::OptionalExtension as _;
-            let path = result.as_ref().and_then(|r| r.as_ref().ok()).and_then(PreparedAnalysis::source_path);
-            let current: Option<(String, bool)> = self.db.conn.query_row(
-                "SELECT path, COALESCE(grid_locked, 0) != 0 FROM tracks WHERE id=?1",
-                [id], |r| Ok((r.get(0)?, r.get(1)?)),
-            ).optional()?;
+            let path = result
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .and_then(PreparedAnalysis::source_path);
+            let current: Option<(String, bool)> = self
+                .db
+                .conn
+                .query_row(
+                    "SELECT path, COALESCE(grid_locked, 0) != 0 FROM tracks WHERE id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
             match current {
                 Some((current, locked)) if path.is_none_or(|path| path == current) => locked,
                 _ => {
@@ -4898,10 +6437,14 @@ impl App {
         self.cleared_analysis_hot_slots.remove(&id);
         let previous = self.analysis_previous_status.remove(&id);
         self.grid_requested.remove(&id);
-        let Some(mut t) = self.track(id).cloned() else { return Ok(()) };
+        let Some(mut t) = self.track(id).cloned() else {
+            return Ok(());
+        };
         let was_queued = t.analyzed == 3;
         t.grid_locked |= saved_lock;
-        let result = result.take().expect("analysis result present when admitted");
+        let result = result
+            .take()
+            .expect("analysis result present when admitted");
         let saved = (|| -> anyhow::Result<Option<analysis_writer::Display>> {
             let prepared = match result {
                 Ok(res) => res,
@@ -4923,9 +6466,13 @@ impl App {
                 }
             };
             let stamp = match origin {
-                analysis_save::Origin::Queued => anyhow::bail!("Unexpected key-only result for a full analysis job"),
+                analysis_save::Origin::Queued => {
+                    anyhow::bail!("Unexpected key-only result for a full analysis job")
+                }
                 analysis_save::Origin::Usb(stamp) => Some(stamp),
-                analysis_save::Origin::Direct => std::fs::metadata(&t.path).ok().map(|m| media_stamp(&m)),
+                analysis_save::Origin::Direct => {
+                    std::fs::metadata(&t.path).ok().map(|m| media_stamp(&m))
+                }
             };
             save_started = save_started.or_else(|| measure_save.then(Instant::now));
             let tx = match admitted {
@@ -4940,7 +6487,10 @@ impl App {
         drop(busy);
         if let (Some(timing), Some(start)) = (timing, save_started) {
             let finished = Instant::now();
-            timing.record(finished - start, commit_started.map(|start| finished - start));
+            timing.record(
+                finished - start,
+                commit_started.map(|start| finished - start),
+            );
         }
 
         let display = match saved {
@@ -4958,7 +6508,9 @@ impl App {
         // Analysis results stay off the undo stack. Publish only what the database saved.
         *self.track_mut(id).unwrap() = t;
         self.list_dirty = true;
-        if let Some(display) = display { self.publish_analysis(id, duration, display); }
+        if let Some(display) = display {
+            self.publish_analysis(id, duration, display);
+        }
         Ok(())
     }
 
@@ -4969,7 +6521,8 @@ impl App {
         let submitted = self.analyze_with(ids, true, settings);
         if with_grid {
             for id in submitted {
-                self.grid_requested.insert(id, self.db.grid(id).filter(|g| !g.is_empty()));
+                self.grid_requested
+                    .insert(id, self.db.grid(id).filter(|g| !g.is_empty()));
             }
         }
     }
@@ -4983,7 +6536,11 @@ impl App {
         }
     }
     fn playback_frame_cap(&self) -> u8 {
-        let fps = if self.prefs.playback_fps == 0 { crate::prefs_bridge::draw_fps(self.prefs.rb.draw_rate) as u8 } else { self.prefs.playback_fps };
+        let fps = if self.prefs.playback_fps == 0 {
+            crate::prefs_bridge::draw_fps(self.prefs.rb.draw_rate) as u8
+        } else {
+            self.prefs.playback_fps
+        };
         playback_cap(self.live_display.fps(fps))
     }
 
@@ -5008,7 +6565,8 @@ impl App {
                 let period = std::time::Duration::from_secs_f64(1.0 / f64::from(fps));
                 let due = next_playback_frame(ctx.data(|d| d.get_temp(id)), now, period);
                 ctx.data_mut(|d| d.insert_temp(id, due));
-                let delay = due.saturating_duration_since(now).as_secs_f32() + ctx.input(|i| i.predicted_dt);
+                let delay = due.saturating_duration_since(now).as_secs_f32()
+                    + ctx.input(|i| i.predicted_dt);
                 ctx.request_repaint_after_secs(delay);
             }
         }
@@ -5016,13 +6574,20 @@ impl App {
     }
 
     /// Return transport activity and the scheduled redraw rate for visible decks.
-    pub fn update_transport(&mut self, ctx: &egui::Context, decks_visible: bool) -> (bool, Option<u8>) {
+    pub fn update_transport(
+        &mut self,
+        ctx: &egui::Context,
+        decks_visible: bool,
+    ) -> (bool, Option<u8>) {
         let running = self.player.transport_running();
         self.log_session();
         #[cfg(target_os = "linux")]
         {
             let needed = linux_output_needed(
-                running || self.performance() || self.rec.recording() || self.lan_mix.needs_output(),
+                running
+                    || self.performance()
+                    || self.rec.recording()
+                    || self.lan_mix.needs_output(),
                 &crate::sampler::SAMPLER,
                 &crate::edit_audio::EDIT,
             );
@@ -5036,7 +6601,11 @@ impl App {
         }
         self.pool.set_playback_active(running);
         let perf = self.performance() && running && decks_visible;
-        let overruns = if perf { self.player.buffer_load_history().1 } else { 0 };
+        let overruns = if perf {
+            self.player.buffer_load_history().1
+        } else {
+            0
+        };
         self.live_display.observe(perf, overruns, Instant::now());
         let redraw_fps = match (running, decks_visible) {
             (true, true) => Some(self.repaint_playback(ctx)),
@@ -5050,7 +6619,8 @@ impl App {
             hub.set_playback_fps(redraw_fps.unwrap_or_default());
         }
         #[cfg(windows)]
-        self.capped_redraw_timer.update(matches!(redraw_fps, Some(fps) if fps > 0));
+        self.capped_redraw_timer
+            .update(matches!(redraw_fps, Some(fps) if fps > 0));
         (running, redraw_fps)
     }
 
@@ -5065,7 +6635,10 @@ impl App {
         self.session_log_due = now + std::time::Duration::from_millis(250);
         let snapshot = crate::session_log::Snapshot {
             playing: self.player.decks_running(),
-            output: self.player.output_timing().map(|o| (o.sample_rate_hz, o.requested_frames, o.callback_frames)),
+            output: self
+                .player
+                .output_timing()
+                .map(|o| (o.sample_rate_hz, o.requested_frames, o.callback_frames)),
             counters: crate::session_log::Counters {
                 over_budget: self.player.buffer_load_history().1,
                 lock_timeouts: crate::audio::AUDIO_DROPPED.load(Relaxed),
@@ -5092,7 +6665,8 @@ impl App {
         }
     }
     pub fn set_playing(&mut self, p: bool) {
-        self.player.state.lock().playing = p && !self.deck_options.disable_play && self.deck.audio.is_some();
+        self.player.state.lock().playing =
+            p && !self.deck_options.disable_play && self.deck.audio.is_some();
     }
 
     /// Load a track into the load-target deck (`load_target`; deck A outside 2 Players).
@@ -5100,7 +6674,9 @@ impl App {
         if self.deck_options.disable_load {
             return self.toast_err("Deck loading is disabled for this session (--disable-load).");
         }
-        if crate::ui_edit::intercept_load(self, id) { return; }
+        if crate::ui_edit::intercept_load(self, id) {
+            return;
+        }
         self.load_track_to(self.load_target, id);
     }
 
@@ -5111,7 +6687,11 @@ impl App {
             return false;
         }
         // Eject/Load Lock (Performance): not while the deck plays, unless it stands at the end.
-        if self.performance() && self.prefs.deck_load_lock && self.playing() && self.pos() < self.deck.duration - 0.05 {
+        if self.performance()
+            && self.prefs.deck_load_lock
+            && self.playing()
+            && self.pos() < self.deck.duration - 0.05
+        {
             self.toast_err("Load Lock. Not available during playback.");
             return false;
         }
@@ -5120,10 +6700,17 @@ impl App {
 
     /// Load a track into the active deck.
     pub fn load_track_here(&mut self, id: i64) {
-        if !self.can_load_here() { return; }
-        let Some(t) = self.track(id).cloned() else { return };
+        if !self.can_load_here() {
+            return;
+        }
+        let Some(t) = self.track(id).cloned() else {
+            return;
+        };
         if t.missing {
-            self.toast_err(format!("The file for \"{}\" cannot be found.", t.display_title()));
+            self.toast_err(format!(
+                "The file for \"{}\" cannot be found.",
+                t.display_title()
+            ));
             return;
         }
         let mut gain = if t.gain_db.is_finite() && crate::prefs_bridge::auto_gain_on(self) {
@@ -5160,12 +6747,23 @@ impl App {
         if self.deck.wave_drag.take().is_some() {
             self.deck.x.dk.jog = crate::deck::Jog::None;
         }
-        self.deck.cancel_work.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.deck
+            .cancel_work
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         let ctrl = self.deck.ctrl_tab;
         let panel = self.deck.panel_tab;
         let metronome = self.deck.metronome;
         let x = self.deck.x.carried();
-        let mut old = std::mem::replace(&mut self.deck, Deck { ctrl_tab: ctrl, panel_tab: panel, metronome, x, ..Deck::default() });
+        let mut old = std::mem::replace(
+            &mut self.deck,
+            Deck {
+                ctrl_tab: ctrl,
+                panel_tab: panel,
+                metronome,
+                x,
+                ..Deck::default()
+            },
+        );
         if old.keyboard.take_midi_held() {
             // A failed load can restore the old track, not a momentary note
             // whose release may have arrived while the new track was loading.
@@ -5188,11 +6786,28 @@ impl App {
         let g = self.db.grid(id).unwrap_or_default();
         self.set_deck_grid(g, false);
         self.deck.bpm_text = format!("{:.2}", self.deck.grid.first_bpm());
-        let first_mem = self.deck.cues.iter().filter(|c| c.kind == CueKind::Memory).map(|c| c.start).fold(f64::NAN, f64::min);
-        self.deck.cue_point = if first_mem.is_nan() { self.deck.beats.first().map(|b| b.time).unwrap_or(0.0) } else { first_mem };
+        let first_mem = self
+            .deck
+            .cues
+            .iter()
+            .filter(|c| c.kind == CueKind::Memory)
+            .map(|c| c.start)
+            .fold(f64::NAN, f64::min);
+        self.deck.cue_point = if first_mem.is_nan() {
+            self.deck.beats.first().map(|b| b.time).unwrap_or(0.0)
+        } else {
+            first_mem
+        };
         crate::prefs_bridge::on_load(self);
         let estimate = crate::memory_budget::deck_estimate(t.duration, t.sample_rate);
-        self.deck.loading = Some(spawn_load(id, t.path, estimate, native_base, self.ctx.clone(), self.deck.cancel_work.clone()));
+        self.deck.loading = Some(spawn_load(
+            id,
+            t.path,
+            estimate,
+            native_base,
+            self.ctx.clone(),
+            self.deck.cancel_work.clone(),
+        ));
         let previous_stems = {
             let mut st = self.player.state.lock();
             // Preferences > STEMS: "Reset the MUTE/SOLO state while loading".
@@ -5216,10 +6831,17 @@ impl App {
                 return;
             }
             match r {
-                Ok(LoadedTrack { audio: a, native_base, native_wave, native_vocal }) => {
+                Ok(LoadedTrack {
+                    audio: a,
+                    native_base,
+                    native_wave,
+                    native_vocal,
+                }) => {
                     self.deck_backup = None;
                     self.deck.rb_wave = native_wave;
-                    if native_base.is_some() && (native_vocal.is_some() || self.deck.vocal.is_none()) {
+                    if native_base.is_some()
+                        && (native_vocal.is_some() || self.deck.vocal.is_none())
+                    {
                         self.deck.vocal = native_vocal.or_else(|| self.stored_deck_vocal(id));
                     }
                     if a.damaged > 0 {
@@ -5255,10 +6877,15 @@ impl App {
                         self.deck = old;
                         self.update_metronome();
                         self.deck.cancel_work = Default::default();
-                        if let (Some(id), Some(audio)) = (self.deck.track, self.deck.audio.clone()) {
+                        if let (Some(id), Some(audio)) = (self.deck.track, self.deck.audio.clone())
+                        {
                             self.stems_for_loaded(id);
-                            if self.deck.phrases.is_none() { self.start_deck_phrases(audio.clone(), Db::rb_analysis_base); }
-                            if self.deck.vocal.is_none() { self.start_deck_vocal(audio); }
+                            if self.deck.phrases.is_none() {
+                                self.start_deck_phrases(audio.clone(), Db::rb_analysis_base);
+                            }
+                            if self.deck.vocal.is_none() {
+                                self.start_deck_vocal(audio);
+                            }
                         }
                     }
                     self.toast_err(format!("This file cannot be played: {e}"));
@@ -5272,19 +6899,38 @@ impl App {
     fn assign_deck_grid(deck: &mut Deck, g: BeatGrid, dur: f64) -> bool {
         let bpm = g.first_bpm();
         let beats = g.beats(dur);
-        let refresh_phrases = deck.audio.is_some() && !deck.x.phrases_edited
+        let refresh_phrases = deck.audio.is_some()
+            && !deck.x.phrases_edited
             && (g != deck.grid || beats.len() != deck.beats.len());
         deck.beats = beats;
-        deck.x.timing_grid = (!deck.beats.is_empty()).then(|| Arc::new(deck.beats.iter().map(|b| b.time).collect()));
-        deck.x.timing_bpm = (!deck.beats.is_empty()).then(|| Arc::new(deck.beats.iter().map(|b| b.bpm).collect()));
+        deck.x.timing_grid =
+            (!deck.beats.is_empty()).then(|| Arc::new(deck.beats.iter().map(|b| b.time).collect()));
+        deck.x.timing_bpm =
+            (!deck.beats.is_empty()).then(|| Arc::new(deck.beats.iter().map(|b| b.bpm).collect()));
         deck.bpm_text = format!("{bpm:.2}");
         deck.grid = g;
         refresh_phrases
     }
 
     pub fn set_deck_grid(&mut self, g: BeatGrid, save: bool) {
-        if save && (self.track_edit_blocked() || self.deck.track.is_some_and(|id| self.analysis_edit_blocked(id))) { return; }
-        let dur = if self.deck.duration > 0.0 { self.deck.duration } else { self.deck.track.and_then(|id| self.track(id)).map(|t| t.duration).unwrap_or(0.0) };
+        if save
+            && (self.track_edit_blocked()
+                || self
+                    .deck
+                    .track
+                    .is_some_and(|id| self.analysis_edit_blocked(id)))
+        {
+            return;
+        }
+        let dur = if self.deck.duration > 0.0 {
+            self.deck.duration
+        } else {
+            self.deck
+                .track
+                .and_then(|id| self.track(id))
+                .map(|t| t.duration)
+                .unwrap_or(0.0)
+        };
         let bpm = g.first_bpm();
         let tempo_changed = bpm != self.deck.grid.first_bpm();
         let refresh_phrases = Self::assign_deck_grid(&mut self.deck, g, dur);
@@ -5305,8 +6951,13 @@ impl App {
         if refresh_phrases {
             self.deck.phrases = None;
             let delay = std::time::Duration::from_millis(150);
-            self.deck.phrase_job = self.prefs.phrase_analysis.then(|| crate::phrase::AnalysisJob::Pending(Instant::now() + delay));
-            if self.deck.phrase_job.is_some() { self.ctx.request_repaint_after(delay); }
+            self.deck.phrase_job = self
+                .prefs
+                .phrase_analysis
+                .then(|| crate::phrase::AnalysisJob::Pending(Instant::now() + delay));
+            if self.deck.phrase_job.is_some() {
+                self.ctx.request_repaint_after(delay);
+            }
         }
     }
 
@@ -5314,7 +6965,11 @@ impl App {
         let grid = self.deck.x.timing_grid.as_ref();
         let next_grid = grid.filter(|times| times.len() >= 2).cloned();
         let next_bpm = next_grid.as_ref().and(self.deck.x.timing_bpm.clone());
-        let next_metronome = if self.deck.metronome { grid.cloned() } else { None };
+        let next_metronome = if self.deck.metronome {
+            grid.cloned()
+        } else {
+            None
+        };
         let volume = crate::audio::metronome_level(self.prefs.metronome_vol);
         let previous = {
             let mut s = self.player.state.lock();
@@ -5342,7 +6997,12 @@ impl App {
         if i > 0 {
             self.deck.beats[i - 1].bpm
         } else {
-            self.deck.beats.first().map(|b| b.bpm).or(self.deck.track.and_then(|id| self.track(id)).map(|t| t.bpm)).unwrap_or(0.0)
+            self.deck
+                .beats
+                .first()
+                .map(|b| b.bpm)
+                .or(self.deck.track.and_then(|id| self.track(id)).map(|t| t.bpm))
+                .unwrap_or(0.0)
         }
     }
 
@@ -5372,7 +7032,9 @@ impl App {
         } else {
             let p = self.pos();
             if (p - self.deck.cue_point).abs() < 0.01 {
-                if self.deck_options.disable_play { return; }
+                if self.deck_options.disable_play {
+                    return;
+                }
                 self.deck.cue_preview = true;
                 self.set_playing(true);
             } else if p >= self.deck.duration - 0.01 {
@@ -5413,7 +7075,13 @@ impl App {
         if self.deck.track.is_none() || self.deck.audio.is_none() {
             return;
         }
-        if let Some(c) = self.deck.cues.iter().find(|c| c.kind == CueKind::Hot && c.slot == slot).cloned() {
+        if let Some(c) = self
+            .deck
+            .cues
+            .iter()
+            .find(|c| c.kind == CueKind::Hot && c.slot == slot)
+            .cloned()
+        {
             {
                 // SLIP on a playing deck: the hot cue sounds while the pad is held and the
                 // track carries on underneath.
@@ -5449,7 +7117,9 @@ impl App {
     }
     pub fn hot_cue_up(&mut self) {
         // Mouse/key releases and idle UI frames cannot end a controller's held Keyboard note.
-        if self.deck.keyboard.midi_held() { return; }
+        if self.deck.keyboard.midi_held() {
+            return;
+        }
         // SLIP: letting go of the pad returns to where the track would have been.
         self.player.state.lock().slip_hold = false;
         if let Some(start) = self.deck.hot_preview.take() {
@@ -5461,7 +7131,10 @@ impl App {
     /// Remember the loaded track's cues before an edit (for Undo).
     pub fn snapshot_cues(&mut self) {
         if let Some(t) = self.deck.track {
-            self.record(Edit::Cues { track: t, before: self.deck.cues.clone() });
+            self.record(Edit::Cues {
+                track: t,
+                before: self.deck.cues.clone(),
+            });
         }
     }
 
@@ -5495,22 +7168,34 @@ impl App {
             Edit::Track { before } => Some(before.id),
             Edit::Phrases { .. } => None,
         };
-        anyhow::ensure!(!target.is_some_and(|id| self.saving_track(id)), "Wait for this track to finish saving.");
+        anyhow::ensure!(
+            !target.is_some_and(|id| self.saving_track(id)),
+            "Wait for this track to finish saving."
+        );
         Ok(match edit {
             Edit::Phrases { track, before } => {
                 let previous = self.stored_phrases(*track);
                 self.store_phrases(*track, before.clone());
-                Some(Edit::Phrases { track: *track, before: previous })
+                Some(Edit::Phrases {
+                    track: *track,
+                    before: previous,
+                })
             }
             Edit::Cues { track, before } => {
                 let (previous, restored) = self.db.restore_cues(*track, before)?;
                 for cue in previous.iter().filter(|cue| cue.kind == CueKind::Hot) {
-                    if !restored.iter().any(|other| other.kind == CueKind::Hot && other.slot == cue.slot) {
+                    if !restored
+                        .iter()
+                        .any(|other| other.kind == CueKind::Hot && other.slot == cue.slot)
+                    {
                         self.suppress_pending_analysis_hot_slot(*track, cue.slot);
                     }
                 }
                 self.set_track_cues(*track, restored);
-                Some(Edit::Cues { track: *track, before: previous })
+                Some(Edit::Cues {
+                    track: *track,
+                    before: previous,
+                })
             }
             Edit::Track { before } => {
                 let previous = self.db.track_checked(before.id)?;
@@ -5518,7 +7203,9 @@ impl App {
                 if let Some(t) = self.track_mut(before.id) {
                     let queued = t.analyzed == 3;
                     t.clone_from(before);
-                    if queued { t.analyzed = 3; }
+                    if queued {
+                        t.analyzed = 3;
+                    }
                 }
                 // Undo/Redo of a tag edit also reaches the file when write-back is on (#84).
                 if let Some(p) = &previous {
@@ -5530,10 +7217,15 @@ impl App {
             }
             Edit::Grid { track, before } => {
                 let track = *track;
-                let previous = Some(Edit::Grid { track, before: self.db.grid(track).unwrap_or_default() });
+                let previous = Some(Edit::Grid {
+                    track,
+                    before: self.db.grid(track).unwrap_or_default(),
+                });
                 // Analysis Lock also holds against Undo/Redo.
                 if self.track(track).map(|t| t.grid_locked).unwrap_or(false) {
-                    self.toast_err("This track's analysis is locked; unlock it to change its grid.");
+                    self.toast_err(
+                        "This track's analysis is locked; unlock it to change its grid.",
+                    );
                     return Ok(previous);
                 }
                 self.db.save_grid(track, before)?;
@@ -5556,7 +7248,9 @@ impl App {
     }
 
     pub fn undo_edit(&mut self) {
-        if self.import_edits_held() { return; }
+        if self.import_edits_held() {
+            return;
+        }
         if self.library_write_pause.is_some() || self.has_pending_library_edits() {
             return self.toast("Wait for the library to finish saving before using Undo.");
         }
@@ -5572,7 +7266,9 @@ impl App {
     }
 
     pub fn redo_edit(&mut self) {
-        if self.import_edits_held() { return; }
+        if self.import_edits_held() {
+            return;
+        }
         if self.library_write_pause.is_some() || self.has_pending_library_edits() {
             return self.toast("Wait for the library to finish saving before using Redo.");
         }
@@ -5592,15 +7288,28 @@ impl App {
     }
 
     pub(crate) fn edit_hot_cue(&mut self, slot: i32, replacement: Option<&Cue>) {
-        if self.import_edits_held() { return; }
-        if !(0..crate::cue_tools::SLOTS).contains(&slot) { return; }
+        if self.import_edits_held() {
+            return;
+        }
+        if !(0..crate::cue_tools::SLOTS).contains(&slot) {
+            return;
+        }
         let Some(track) = self.deck.track else { return };
-        let (before, after) = match self.edit_or_defer(track, |db| db.edit_hot_cue(track, slot, replacement), |app| {
-            library_edits::Action::Hot {
-                slot, replacement: replacement.cloned(),
-                previous: app.deck.cues.iter().filter(|c| c.kind == CueKind::Hot && c.slot == slot).cloned().collect(),
-            }
-        }) {
+        let (before, after) = match self.edit_or_defer(
+            track,
+            |db| db.edit_hot_cue(track, slot, replacement),
+            |app| library_edits::Action::Hot {
+                slot,
+                replacement: replacement.cloned(),
+                previous: app
+                    .deck
+                    .cues
+                    .iter()
+                    .filter(|c| c.kind == CueKind::Hot && c.slot == slot)
+                    .cloned()
+                    .collect(),
+            },
+        ) {
             Ok(Some(cues)) => cues,
             Ok(None) => return,
             Err(error) => return self.toast_err(format!("Could not change hot cue: {error}")),
@@ -5618,34 +7327,59 @@ impl App {
     }
 
     pub fn delete_cue(&mut self, cue_id: i64) {
-        if self.import_edits_held() { return; }
-        let Some(cue) = self.deck.cues.iter().find(|c| c.id == cue_id) else { return };
+        if self.import_edits_held() {
+            return;
+        }
+        let Some(cue) = self.deck.cues.iter().find(|c| c.id == cue_id) else {
+            return;
+        };
         if cue.kind == CueKind::Hot {
             return self.clear_hot_cue(cue.slot);
         }
-        let Some(track) = self.track(cue.track_id).filter(|t| self.deck.track == Some(t.id)) else {
+        let Some(track) = self
+            .track(cue.track_id)
+            .filter(|t| self.deck.track == Some(t.id))
+        else {
             return self.toast_err("Could not remove cue: track changed. Reload the track.");
         };
         let path = track.path.clone();
         let previous = cue.clone();
-        match self.edit_or_defer(previous.track_id, |db| db.delete_cue_if_unchanged(&previous, &path),
-            |_| library_edits::Action::Change { previous: previous.clone(), replacement: None }) {
+        match self.edit_or_defer(
+            previous.track_id,
+            |db| db.delete_cue_if_unchanged(&previous, &path),
+            |_| library_edits::Action::Change {
+                previous: previous.clone(),
+                replacement: None,
+            },
+        ) {
             Ok(Some(())) => {}
             Ok(None) => return,
             Err(error) => return self.toast_err(format!("Could not remove cue: {error}")),
         }
         self.snapshot_cues();
         self.deck.cues.retain(|c| c.id != cue_id);
-        if let Some(t) = self.deck.track { self.refresh_cue_counts(t); }
+        if let Some(t) = self.deck.track {
+            self.refresh_cue_counts(t);
+        }
     }
     pub fn update_cue(&mut self, c: Cue) {
-        if self.import_edits_held() { return; }
+        if self.import_edits_held() {
+            return;
+        }
         if self.deck.track != Some(c.track_id) {
             return;
         }
-        let Some(index) = self.deck.cues.iter().position(|cue| cue.id == c.id) else { return };
-        match self.edit_or_defer(c.track_id, |db| db.save_cue(&c),
-            |app| library_edits::Action::Change { previous: app.deck.cues[index].clone(), replacement: Some(c.clone()) }) {
+        let Some(index) = self.deck.cues.iter().position(|cue| cue.id == c.id) else {
+            return;
+        };
+        match self.edit_or_defer(
+            c.track_id,
+            |db| db.save_cue(&c),
+            |app| library_edits::Action::Change {
+                previous: app.deck.cues[index].clone(),
+                replacement: Some(c.clone()),
+            },
+        ) {
             Ok(Some(_)) => {}
             Ok(None) => return,
             Err(error) => return self.toast_err(format!("Could not edit cue: {error}")),
@@ -5657,15 +7391,25 @@ impl App {
     }
     /// Finish dragging a cue marker: one Undo step for the whole drag, saved once.
     pub fn commit_cue_drag(&mut self, cancel: bool) {
-        if self.import_edits_held() { return; }
-        let Some((id, before, _)) = self.deck.cue_drag.take() else { return };
+        if self.import_edits_held() {
+            return;
+        }
+        let Some((id, before, _)) = self.deck.cue_drag.take() else {
+            return;
+        };
         let Some(tid) = self.deck.track else { return };
         let moved = self.deck.cues.iter().find(|c| c.id == id).cloned();
         let orig = before.iter().find(|c| c.id == id).cloned();
         match (moved, orig) {
             (Some(m), Some(o)) if !cancel && (m.start - o.start).abs() > 1e-6 => {
-                match self.edit_or_defer(tid, |db| db.save_cue(&m),
-                    |_| library_edits::Action::Change { previous: o, replacement: Some(m.clone()) }) {
+                match self.edit_or_defer(
+                    tid,
+                    |db| db.save_cue(&m),
+                    |_| library_edits::Action::Change {
+                        previous: o,
+                        replacement: Some(m.clone()),
+                    },
+                ) {
                     Ok(Some(_)) => {}
                     Ok(None) => return self.set_track_cues(tid, before),
                     Err(error) => {
@@ -5690,12 +7434,20 @@ impl App {
                 deck.cues.clone_from(&cues);
             }
         }
-        for (deck, _, _) in self.deck_backup.iter_mut().chain(self.px.parked_backup.iter_mut().flatten()) {
+        for (deck, _, _) in self
+            .deck_backup
+            .iter_mut()
+            .chain(self.px.parked_backup.iter_mut().flatten())
+        {
             if deck.track == Some(tid) {
                 deck.cues.clone_from(&cues);
             }
         }
-        let hp: Vec<(f64, i32, u8)> = cues.iter().filter(|c| c.kind == CueKind::Hot).map(|c| (c.start, c.slot, c.color)).collect();
+        let hp: Vec<(f64, i32, u8)> = cues
+            .iter()
+            .filter(|c| c.kind == CueKind::Hot)
+            .map(|c| (c.start, c.slot, c.color))
+            .collect();
         if hp.is_empty() {
             self.hot_positions.remove(&tid);
         } else {
@@ -5715,9 +7467,14 @@ impl App {
 
     /// Commit a new memory cue or loop before updating the shared deck cues and Undo.
     pub(crate) fn add_memory_cue(&mut self, mut cue: Cue) -> bool {
-        if self.import_edits_held() { return false; }
-        cue.id = match self.edit_or_defer(cue.track_id, |db| db.save_cue(&cue),
-            |_| library_edits::Action::Memory(cue.clone())) {
+        if self.import_edits_held() {
+            return false;
+        }
+        cue.id = match self.edit_or_defer(
+            cue.track_id,
+            |db| db.save_cue(&cue),
+            |_| library_edits::Action::Memory(cue.clone()),
+        ) {
             Ok(Some(id)) => id,
             Ok(None) => return true,
             Err(error) => {
@@ -5737,21 +7494,56 @@ impl App {
         let lr = self.player.state.lock().loop_range;
         let (start, end) = match lr {
             Some((a, b)) => (a, Some(b)),
-            None => (if self.playing() { self.quantized(self.pos()) } else { self.deck.cue_point }, None),
+            None => (
+                if self.playing() {
+                    self.quantized(self.pos())
+                } else {
+                    self.deck.cue_point
+                },
+                None,
+            ),
         };
-        if self.deck.cues.iter().any(|c| c.kind == CueKind::Memory && (c.start - start).abs() < 0.001 && c.end == end) {
+        if self
+            .deck
+            .cues
+            .iter()
+            .any(|c| c.kind == CueKind::Memory && (c.start - start).abs() < 0.001 && c.end == end)
+        {
             return;
         }
         // One shared capacity of ten memory cues and loops per track (rekordbox-rea AUD-004:
         // the duplicate check comes first, then a new one is admitted only at a count of 0–9).
-        if self.deck.cues.iter().filter(|c| c.kind == CueKind::Memory).count() >= 10 {
+        if self
+            .deck
+            .cues
+            .iter()
+            .filter(|c| c.kind == CueKind::Memory)
+            .count()
+            >= 10
+        {
             self.toast_err("This track already has 10 memory cues and loops, the most it can hold. Delete one to add another.");
             return;
         }
-        self.add_memory_cue(Cue { id: 0, track_id: tid, kind: CueKind::Memory, slot: -1, start, end, color: 0, comment: String::new(), active_loop: false });
+        self.add_memory_cue(Cue {
+            id: 0,
+            track_id: tid,
+            kind: CueKind::Memory,
+            slot: -1,
+            start,
+            end,
+            color: 0,
+            comment: String::new(),
+            active_loop: false,
+        });
     }
     pub fn memory_cues(&self) -> Vec<Cue> {
-        let mut v: Vec<Cue> = self.deck.cues.iter().filter(|c| c.kind == CueKind::Memory).cloned().collect();
+        let mut v: Vec<Cue> = self
+            .deck
+            .cues
+            .iter()
+            .filter(|c| c.kind == CueKind::Memory)
+            .cloned()
+            .collect();
         v.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap());
         v
     }
@@ -5759,9 +7551,17 @@ impl App {
         if crate::prefs_bridge::memory_call_locked(self) {
             return;
         }
-        let p = if self.playing() { self.pos() } else { self.deck.cue_point };
+        let p = if self.playing() {
+            self.pos()
+        } else {
+            self.deck.cue_point
+        };
         let m = self.memory_cues();
-        let target = if dir > 0 { m.iter().find(|c| c.start > p + 0.005) } else { m.iter().rev().find(|c| c.start < p - 0.005) };
+        let target = if dir > 0 {
+            m.iter().find(|c| c.start > p + 0.005)
+        } else {
+            m.iter().rev().find(|c| c.start < p - 0.005)
+        };
         if let Some(c) = target.cloned() {
             self.call_memory(&c);
         }
@@ -5781,7 +7581,13 @@ impl App {
     }
     pub fn memory_delete_current(&mut self) {
         let cp = self.deck.cue_point;
-        if let Some(c) = self.deck.cues.iter().find(|c| c.kind == CueKind::Memory && (c.start - cp).abs() < 0.005).map(|c| c.id) {
+        if let Some(c) = self
+            .deck
+            .cues
+            .iter()
+            .find(|c| c.kind == CueKind::Memory && (c.start - cp).abs() < 0.005)
+            .map(|c| c.id)
+        {
             self.delete_cue(c);
         }
     }
@@ -5822,7 +7628,10 @@ impl App {
         }
         if let Some(a) = self.deck.loop_in {
             let sr = self.deck.audio.as_ref().map(|a| a.sr).unwrap_or(44100);
-            let (a, b) = (crate::deck::on_frame(a, sr), crate::deck::on_frame(crate::prefs_bridge::loop_point(self, self.pos()), sr));
+            let (a, b) = (
+                crate::deck::on_frame(a, sr),
+                crate::deck::on_frame(crate::prefs_bridge::loop_point(self, self.pos()), sr),
+            );
             if b > a + crate::deck::MIN_LOOP_SECS {
                 self.player.state.lock().loop_range = Some((a, b));
                 self.deck.last_loop = Some((a, b));
@@ -5837,12 +7646,16 @@ impl App {
 
     // ------------------------------------------------------------------ grid editing
     fn grid_editable(&mut self) -> bool {
-        if self.import_edits_held() { return false; }
+        if self.import_edits_held() {
+            return false;
+        }
         if self.library_write_pause.is_some() {
             self.toast("Wait for the library to finish saving before changing the grid.");
             return false;
         }
-        let Some(id) = self.deck.track else { return false };
+        let Some(id) = self.deck.track else {
+            return false;
+        };
         if self.deck.grid.is_empty() {
             self.toast_err("This track has no beat grid yet. Analyse it first.");
             return false;
@@ -5856,20 +7669,32 @@ impl App {
     fn push_grid(&mut self, g: BeatGrid) {
         let old = self.deck.grid.clone();
         if let Some(t) = self.deck.track {
-            self.record(Edit::Grid { track: t, before: old.clone() });
+            self.record(Edit::Grid {
+                track: t,
+                before: old.clone(),
+            });
         }
         self.deck.grid_undo.push(old);
         self.deck.grid_redo.clear();
         self.set_deck_grid(g, true);
     }
     fn anchor_at(&self, t: f64) -> usize {
-        self.deck.grid.anchors.iter().rposition(|x| x.time <= t + 1e-6).unwrap_or(0)
+        self.deck
+            .grid
+            .anchors
+            .iter()
+            .rposition(|x| x.time <= t + 1e-6)
+            .unwrap_or(0)
     }
     pub fn grid_shift(&mut self, secs: f64) {
         if !self.grid_editable() {
             return;
         }
-        let from = if self.prefs.grid_from_current { self.anchor_at(self.pos()) } else { 0 };
+        let from = if self.prefs.grid_from_current {
+            self.anchor_at(self.pos())
+        } else {
+            0
+        };
         if from == 0 {
             self.push_grid(self.deck.grid.shifted(secs));
         } else {
@@ -5886,7 +7711,9 @@ impl App {
         }
         let mut g = self.deck.grid.clone();
         let p = self.pos();
-        let Some(b) = nearest_beat(&self.deck.beats, p) else { return };
+        let Some(b) = nearest_beat(&self.deck.beats, p) else {
+            return;
+        };
         if self.prefs.grid_from_current {
             // Keep the beat at the playhead and change the tempo from there on.
             let i = self.anchor_at(b.time);
@@ -5895,12 +7722,20 @@ impl App {
             if (g.anchors[i].time - b.time).abs() < 1e-6 {
                 g.anchors[i].bpm = bpm;
             } else {
-                g.anchors.push(GridAnchor { time: b.time, bpm, beat: b.beat });
+                g.anchors.push(GridAnchor {
+                    time: b.time,
+                    bpm,
+                    beat: b.beat,
+                });
             }
         } else {
             // Whole track: one tempo, keeping the beat nearest the playhead in place.
             let bpm = f(g.anchors[self.anchor_at(b.time)].bpm).clamp(40.0, 499.0);
-            g = BeatGrid::from_anchors(vec![GridAnchor { time: b.time, bpm, beat: b.beat }]);
+            g = BeatGrid::from_anchors(vec![GridAnchor {
+                time: b.time,
+                bpm,
+                beat: b.beat,
+            }]);
         }
         self.push_grid(g);
     }
@@ -5916,7 +7751,11 @@ impl App {
             return;
         }
         let dur = self.deck.beats.last().map(|b| b.time + 1e-3).unwrap_or(0.0);
-        let g = if double { self.deck.grid.doubled(dur) } else { self.deck.grid.halved(dur) };
+        let g = if double {
+            self.deck.grid.doubled(dur)
+        } else {
+            self.deck.grid.halved(dur)
+        };
         if g.anchors.is_empty() || g.anchors.iter().any(|a| !(40.0..=499.0).contains(&a.bpm)) {
             self.toast_err("BPM value should be between 40 and 499.");
             return;
@@ -5938,7 +7777,11 @@ impl App {
             return;
         }
         if self.deck.grid.is_empty() {
-            let bpm = self.track(tid).map(|t| t.bpm).filter(|b| *b > 0.0).unwrap_or(120.0);
+            let bpm = self
+                .track(tid)
+                .map(|t| t.bpm)
+                .filter(|b| *b > 0.0)
+                .unwrap_or(120.0);
             self.push_grid(BeatGrid::constant(p, bpm, 1));
             return;
         }
@@ -5951,9 +7794,17 @@ impl App {
         if self.prefs.grid_from_current {
             g.anchors.truncate(i + 1);
             if (g.anchors[i].time - p).abs() < 1e-6 {
-                g.anchors[i] = GridAnchor { time: p, bpm, beat: 1 };
+                g.anchors[i] = GridAnchor {
+                    time: p,
+                    bpm,
+                    beat: 1,
+                };
             } else {
-                g.anchors.push(GridAnchor { time: p, bpm, beat: 1 });
+                g.anchors.push(GridAnchor {
+                    time: p,
+                    bpm,
+                    beat: 1,
+                });
             }
         } else {
             // Move the whole grid so that a bar's first beat lands on the playhead.
@@ -5961,12 +7812,22 @@ impl App {
             for a in g.anchors.iter_mut() {
                 a.time += shift;
             }
-            g.anchors[i] = GridAnchor { time: p, bpm, beat: 1 };
+            g.anchors[i] = GridAnchor {
+                time: p,
+                bpm,
+                beat: 1,
+            };
         }
         self.push_grid(g);
     }
     pub fn grid_tap(&mut self) {
-        if self.deck.track.and_then(|id| self.track(id)).map(|t| t.grid_locked).unwrap_or(false) {
+        if self
+            .deck
+            .track
+            .and_then(|id| self.track(id))
+            .map(|t| t.grid_locked)
+            .unwrap_or(false)
+        {
             self.toast_err("The beat grid is locked (Analysis Lock). Unlock it to edit.");
             return;
         }
@@ -5979,7 +7840,9 @@ impl App {
         self.deck.taps.push(now);
         if self.deck.taps.len() >= 4 {
             let n = self.deck.taps.len();
-            let span = self.deck.taps[n - 1].duration_since(self.deck.taps[0]).as_secs_f64();
+            let span = self.deck.taps[n - 1]
+                .duration_since(self.deck.taps[0])
+                .as_secs_f64();
             let bpm = ((n - 1) as f64 * 60.0 / span * 100.0).round() / 100.0;
             if self.deck.grid.is_empty() {
                 let p = self.pos();
@@ -6029,7 +7892,9 @@ impl App {
     }
 
     pub(crate) fn save_playlist_edit(&mut self, playlist: i64, tracks: &[i64]) -> bool {
-        if let Err(error) = crate::db::try_ui_write(&self.db.conn, || self.db.set_playlist_tracks(playlist, tracks)) {
+        if let Err(error) = crate::db::try_ui_write(&self.db.conn, || {
+            self.db.set_playlist_tracks(playlist, tracks)
+        }) {
             self.toast_err(format!("Could not save the playlist changes: {error:#}"));
             return false;
         }
@@ -6042,7 +7907,11 @@ impl App {
         if crate::prefs_bridge::library_protected(self) {
             return;
         }
-        if self.node(pl).map(|n| n.kind != NodeKind::Playlist).unwrap_or(true) {
+        if self
+            .node(pl)
+            .map(|n| n.kind != NodeKind::Playlist)
+            .unwrap_or(true)
+        {
             return;
         }
         let duplicates = match self.db.playlist_duplicate_count(pl, ids) {
@@ -6078,7 +7947,9 @@ impl App {
         if crate::prefs_bridge::library_protected(self) {
             return;
         }
-        let Some(mut cur) = self.playlist_tracks_for_edit(pl) else { return };
+        let Some(mut cur) = self.playlist_tracks_for_edit(pl) else {
+            return;
+        };
         cur.retain(|id| !ids.contains(id));
         self.save_playlist_edit(pl, &cur);
     }
@@ -6087,12 +7958,19 @@ impl App {
         if crate::prefs_bridge::library_protected(self) {
             return;
         }
-        let Some(cur) = self.playlist_tracks_for_edit(pl) else { return };
+        let Some(cur) = self.playlist_tracks_for_edit(pl) else {
+            return;
+        };
         let set: HashSet<i64> = ids.iter().copied().collect();
         let before = cur.iter().take(to).filter(|t| set.contains(t)).count();
         let mut rest: Vec<i64> = cur.into_iter().filter(|t| !set.contains(t)).collect();
         let at = to.saturating_sub(before).min(rest.len());
-        let moving: Vec<i64> = self.list.iter().filter(|t| set.contains(t)).copied().collect();
+        let moving: Vec<i64> = self
+            .list
+            .iter()
+            .filter(|t| set.contains(t))
+            .copied()
+            .collect();
         for (k, t) in moving.into_iter().enumerate() {
             rest.insert(at + k, t);
         }
@@ -6102,7 +7980,14 @@ impl App {
         if crate::prefs_bridge::library_protected(self) {
             return 0;
         }
-        if kind == NodeKind::Smart && self.nodes.iter().filter(|n| n.kind == NodeKind::Smart).count() >= 128 {
+        if kind == NodeKind::Smart
+            && self
+                .nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::Smart)
+                .count()
+                >= 128
+        {
             self.toast_err("You can't create more than 128 intelligent lists.");
             return 0;
         }
@@ -6111,8 +7996,16 @@ impl App {
             NodeKind::Smart => "Untitled Intelligent List",
             NodeKind::Playlist => "Untitled Playlist",
         };
-        let smart = if kind == NodeKind::Smart { Some(SmartRule::default()) } else { None };
-        let Some(id) = crate::db::logged(self.db.create_node(parent, name, kind.clone(), smart.as_ref()), "create_playlist_node") else {
+        let smart = if kind == NodeKind::Smart {
+            Some(SmartRule::default())
+        } else {
+            None
+        };
+        let Some(id) = crate::db::logged(
+            self.db
+                .create_node(parent, name, kind.clone(), smart.as_ref()),
+            "create_playlist_node",
+        ) else {
             return 0;
         };
         self.reload_playlists();
@@ -6120,7 +8013,8 @@ impl App {
             self.expanded.insert(parent);
         }
         if kind == NodeKind::Smart {
-            self.dialogs.smart_edit = Some((Some(id), parent, name.to_string(), SmartRule::default()));
+            self.dialogs.smart_edit =
+                Some((Some(id), parent, name.to_string(), SmartRule::default()));
         } else {
             self.dialogs.rename = Some((id, name.to_string()));
         }
@@ -6135,15 +8029,19 @@ impl App {
         let saved = (|| -> anyhow::Result<()> {
             let tx = self.db.conn.unchecked_transaction()?;
             // Remember removed files so a rekordbox sync does not add them back.
-            let mut removed: HashSet<String> = self.db.setting_checked("rb_removed_paths")?
+            let mut removed: HashSet<String> = self
+                .db
+                .setting_checked("rb_removed_paths")?
                 .map(|saved| serde_json::from_str(&saved))
-                .transpose()?.unwrap_or_default();
+                .transpose()?
+                .unwrap_or_default();
             for id in ids {
                 if let Some(t) = self.track(*id) {
                     removed.insert(t.path.clone());
                 }
             }
-            self.db.set_setting_checked("rb_removed_paths", &serde_json::to_string(&removed)?)?;
+            self.db
+                .set_setting_checked("rb_removed_paths", &serde_json::to_string(&removed)?)?;
             for id in ids {
                 self.db.trash_track(*id)?;
             }
@@ -6151,7 +8049,9 @@ impl App {
             Ok(())
         })();
         if let Err(e) = saved {
-            self.toast_err(format!("Could not remove the tracks ({e}). Nothing was changed."));
+            self.toast_err(format!(
+                "Could not remove the tracks ({e}). Nothing was changed."
+            ));
             return;
         }
         for id in ids {
@@ -6199,7 +8099,9 @@ impl App {
         }
         self.reload_all();
         if let Some(e) = err {
-            self.toast_err(format!("Restored {ok} track(s); some could not be restored ({e})."));
+            self.toast_err(format!(
+                "Restored {ok} track(s); some could not be restored ({e})."
+            ));
         } else if dup > 0 {
             self.toast(format!("Restored {ok} track(s). {dup} are in the collection again already and were left in the list."));
         } else {
@@ -6232,14 +8134,29 @@ impl App {
         self.list_dirty = true;
     }
 
-    pub(crate) fn apply_file_ratings(&mut self, changes: &crate::file_ratings::Validated) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.track_edit_blocked(), "Refresh the imported collection before reviewing file ratings again.");
-        let before = changes.proposals().iter().map(|p| {
-            self.track(p.target.id)
-                .filter(|t| t.path == p.target.path && t.rating == p.target.before)
-                .cloned()
-                .ok_or_else(|| anyhow::anyhow!("The library track or rating changed for {}. Review again.", p.target.title))
-        }).collect::<anyhow::Result<Vec<_>>>()?;
+    pub(crate) fn apply_file_ratings(
+        &mut self,
+        changes: &crate::file_ratings::Validated,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.track_edit_blocked(),
+            "Refresh the imported collection before reviewing file ratings again."
+        );
+        let before = changes
+            .proposals()
+            .iter()
+            .map(|p| {
+                self.track(p.target.id)
+                    .filter(|t| t.path == p.target.path && t.rating == p.target.before)
+                    .cloned()
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "The library track or rating changed for {}. Review again.",
+                            p.target.title
+                        )
+                    })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
         crate::file_ratings::apply(&self.db.conn, changes)?;
         for (p, before) in changes.proposals().iter().zip(before) {
             if let Some(t) = self.track_mut(p.target.id) {
@@ -6252,9 +8169,13 @@ impl App {
     }
 
     pub fn reload_tags_from_files(&mut self, ids: &[i64]) {
-        if self.track_edit_blocked() { return; }
+        if self.track_edit_blocked() {
+            return;
+        }
         for id in ids {
-            let Some(t) = self.track(*id).cloned() else { continue };
+            let Some(t) = self.track(*id).cloned() else {
+                continue;
+            };
             let mut fresh = crate::importer::read_track(std::path::Path::new(&t.path));
             fresh.id = t.id;
             fresh.date_added = t.date_added.clone();
@@ -6290,22 +8211,37 @@ impl App {
     pub fn scan_devices(&mut self) {
         let mut found: Vec<(String, String, String)> = vec![];
         if self.screenshot_devices.is_empty() {
-            let mount = std::process::Command::new("/sbin/mount").output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            let mount = std::process::Command::new("/sbin/mount")
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
             for line in mount.lines() {
                 // "/dev/disk4s1 on /Volumes/USB (msdos, local, nodev, nosuid, noowners)"
-                let Some((_, rest)) = line.split_once(" on ") else { continue };
-                let Some((mp, opts)) = rest.rsplit_once(" (") else { continue };
+                let Some((_, rest)) = line.split_once(" on ") else {
+                    continue;
+                };
+                let Some((mp, opts)) = rest.rsplit_once(" (") else {
+                    continue;
+                };
                 if !mp.starts_with("/Volumes/") {
                     continue;
                 }
                 let fs = opts.split(',').next().unwrap_or("").trim().to_string();
-                if !matches!(fs.as_str(), "msdos" | "exfat" | "hfs" | "apfs") || opts.contains("read-only") {
+                if !matches!(fs.as_str(), "msdos" | "exfat" | "hfs" | "apfs")
+                    || opts.contains("read-only")
+                {
                     continue;
                 }
                 let name = mp.trim_start_matches("/Volumes/").to_string();
                 let root = std::path::Path::new(mp);
                 // Skip app installer images unless they already hold a device library.
-                let installer = root.join("Applications").exists() || std::fs::read_dir(root).map(|d| d.flatten().any(|e| e.path().extension().map(|x| x == "app").unwrap_or(false))).unwrap_or(false);
+                let installer = root.join("Applications").exists()
+                    || std::fs::read_dir(root)
+                        .map(|d| {
+                            d.flatten()
+                                .any(|e| e.path().extension().map(|x| x == "app").unwrap_or(false))
+                        })
+                        .unwrap_or(false);
                 if name == "Recovery" || (installer && !root.join("PIONEER").exists()) {
                     continue;
                 }
@@ -6313,14 +8249,21 @@ impl App {
             }
             for extra in &self.prefs.devices_extra {
                 if std::path::Path::new(extra).is_dir() {
-                    let name = std::path::Path::new(extra).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                    let name = std::path::Path::new(extra)
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_default();
                     found.push((extra.clone(), name, "folder".into()));
                 }
             }
         } else {
             for device in &self.screenshot_devices {
                 let path = device.path();
-                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
                 found.push((path.to_string_lossy().into_owned(), name, "folder".into()));
             }
         }
@@ -6332,7 +8275,10 @@ impl App {
             // A different catalog may now occupy a previously connected mount point.
             // Resolve any unfinished write before displaying the catalog as usable.
             let mut recovery_error = None;
-            if self.screenshot.is_none() && self.export_job.is_none() && matches!(target, Ok((_, None))) {
+            if self.screenshot.is_none()
+                && self.export_job.is_none()
+                && matches!(target, Ok((_, None)))
+            {
                 match usb::recover_checked(p) {
                     Ok(Some(msg)) => {
                         self.toast(format!("{name}: {msg}"));
@@ -6344,14 +8290,29 @@ impl App {
             }
             let (layout, lib, write_blocker) = match target {
                 Ok((layout, _)) if recovery_error.is_some() => (Some(layout), None, recovery_error),
-                Ok((layout @ (DeviceLayout::Classic | DeviceLayout::Mixed), blocker)) => match usb::read_device(p) {
-                    Ok(lib) => (Some(layout), Some(lib), blocker),
-                    Err(e) => (Some(layout), None, Some(format!("Could not read the classic device catalog: {e}"))),
-                },
+                Ok((layout @ (DeviceLayout::Classic | DeviceLayout::Mixed), blocker)) => {
+                    match usb::read_device(p) {
+                        Ok(lib) => (Some(layout), Some(lib), blocker),
+                        Err(e) => (
+                            Some(layout),
+                            None,
+                            Some(format!("Could not read the classic device catalog: {e}")),
+                        ),
+                    }
+                }
                 Ok((layout, blocker)) => (Some(layout), None, blocker),
                 Err(e) => (None, None, Some(format!("{e}"))),
             };
-            devices.push(DeviceInfo { total: usb::total_space(p), free: usb::free_space(p), root, name, fs, layout, lib, write_blocker });
+            devices.push(DeviceInfo {
+                total: usb::total_space(p),
+                free: usb::free_space(p),
+                root,
+                name,
+                fs,
+                layout,
+                lib,
+                write_blocker,
+            });
         }
         self.menu_devices_signature = crate::menus::device_signature(&devices);
         self.devices = devices;
@@ -6376,7 +8337,12 @@ impl App {
         let roots: HashSet<String> = self.devices.iter().map(|d| d.root.clone()).collect();
         self.edits_checked.retain(|r| roots.contains(r));
         if self.screenshot.is_none() && self.dialogs.player_edits.is_none() {
-            let pending: Vec<String> = self.devices.iter().filter(|d| d.lib.is_some() && !self.edits_checked.contains(&d.root)).map(|d| d.root.clone()).collect();
+            let pending: Vec<String> = self
+                .devices
+                .iter()
+                .filter(|d| d.lib.is_some() && !self.edits_checked.contains(&d.root))
+                .map(|d| d.root.clone())
+                .collect();
             for root in pending {
                 self.edits_checked.insert(root.clone());
                 if self.check_player_cue_edits(&root, false) {
@@ -6389,45 +8355,85 @@ impl App {
     /// A device track's counterpart in the collection: the local file Recordbox exported, else
     /// the same title and artist.
     pub fn match_device_track(&self, source: &str, title: &str, artist: &str) -> Option<i64> {
-        let by_source = (!source.is_empty()).then(|| self.db.track_by_path(source)).flatten();
-        by_source.or_else(|| self.tracks.iter().find(|t| t.display_title().eq_ignore_ascii_case(title) && t.artist.eq_ignore_ascii_case(artist)).map(|t| t.id))
+        let by_source = (!source.is_empty())
+            .then(|| self.db.track_by_path(source))
+            .flatten();
+        by_source.or_else(|| {
+            self.tracks
+                .iter()
+                .find(|t| {
+                    t.display_title().eq_ignore_ascii_case(title)
+                        && t.artist.eq_ignore_ascii_case(artist)
+                })
+                .map(|t| t.id)
+        })
     }
 
     /// Compare the cues on a drive with what Recordbox last exported there and offer edits made
     /// on players for import. `asked`: the user chose the menu item (report when nothing is
     /// found, and include edits dismissed before). Returns whether the review dialog opened.
     pub fn check_player_cue_edits(&mut self, root: &str, asked: bool) -> bool {
-        let Some(dev) = self.devices.iter().find(|d| d.root == root) else { return false };
-        let Some(lib) = dev.lib.clone() else { return false };
+        let Some(dev) = self.devices.iter().find(|d| d.root == root) else {
+            return false;
+        };
+        let Some(lib) = dev.lib.clone() else {
+            return false;
+        };
         let device = dev.name.clone();
-        let dismissed: HashSet<String> = self.db.setting("dismissed_player_edits").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let dismissed: HashSet<String> = self
+            .db
+            .setting("dismissed_player_edits")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         let mut items = vec![];
         for edit in crate::export::usb::player_cue_edits(std::path::Path::new(root), &lib) {
             if !asked && dismissed.contains(&format!("{}\u{1f}{}", edit.file_path, edit.now)) {
                 continue;
             }
             // Cues are replaced, so only the exact local file Recordbox exported counts as a match.
-            let Some(track) = (!edit.source.is_empty()).then(|| self.db.track_by_path(&edit.source)).flatten() else { continue };
-            let Ok(cues) = self.db.cues(track) else { continue };
+            let Some(track) = (!edit.source.is_empty())
+                .then(|| self.db.track_by_path(&edit.source))
+                .flatten()
+            else {
+                continue;
+            };
+            let Ok(cues) = self.db.cues(track) else {
+                continue;
+            };
             let local = crate::export::anlz::local_cue_fingerprint(&cues);
             if local == edit.now {
                 continue;
             }
             // The export fingerprint covers A–H. An explicit I–P replacement has no
             // baseline for comparison, so ask before overwriting a local slot.
-            let conflict = local != edit.exported || edit.cues.iter().any(|incoming| {
-                incoming.kind == CueKind::Hot && (8..crate::cue_tools::SLOTS).contains(&incoming.slot)
-                    && cues.iter().any(|old| old.kind == CueKind::Hot && old.slot == incoming.slot)
+            let conflict = local != edit.exported
+                || edit.cues.iter().any(|incoming| {
+                    incoming.kind == CueKind::Hot
+                        && (8..crate::cue_tools::SLOTS).contains(&incoming.slot)
+                        && cues
+                            .iter()
+                            .any(|old| old.kind == CueKind::Hot && old.slot == incoming.slot)
+                });
+            items.push(PlayerEditItem {
+                track,
+                edit,
+                conflict,
+                pick: !conflict,
             });
-            items.push(PlayerEditItem { track, edit, conflict, pick: !conflict });
         }
         if items.is_empty() {
             if asked {
-                self.toast(format!("No cue changes made on players were found on {device}."));
+                self.toast(format!(
+                    "No cue changes made on players were found on {device}."
+                ));
             }
             return false;
         }
-        self.dialogs.player_edits = Some(PlayerEdits { root: root.to_string(), device, items });
+        self.dialogs.player_edits = Some(PlayerEdits {
+            root: root.to_string(),
+            device,
+            items,
+        });
         true
     }
 
@@ -6437,7 +8443,11 @@ impl App {
         let tx = self.db.conn.unchecked_transaction()?;
         let mut cleared = Vec::new();
         for old in self.db.cues(track)? {
-            if old.kind == CueKind::Hot && !incoming.iter().any(|c| c.kind == CueKind::Hot && c.slot == old.slot) {
+            if old.kind == CueKind::Hot
+                && !incoming
+                    .iter()
+                    .any(|c| c.kind == CueKind::Hot && c.slot == old.slot)
+            {
                 if (8..crate::cue_tools::SLOTS).contains(&old.slot) {
                     continue;
                 }
@@ -6446,7 +8456,11 @@ impl App {
             self.db.delete_cue(old.id)?;
         }
         for cue in incoming {
-            self.db.save_cue(&Cue { id: 0, track_id: track, ..cue.clone() })?;
+            self.db.save_cue(&Cue {
+                id: 0,
+                track_id: track,
+                ..cue.clone()
+            })?;
         }
         let saved = self.db.cues(track)?;
         tx.commit()?;
@@ -6459,7 +8473,9 @@ impl App {
 
     /// Apply the chosen tracks' player edits.
     pub fn apply_player_edits(&mut self, pe: &PlayerEdits) {
-        if self.track_edit_blocked() { return; }
+        if self.track_edit_blocked() {
+            return;
+        }
         let root = std::path::Path::new(&pe.root);
         let mut record = crate::export::usb::read_cue_record(root);
         let mut n = 0;
@@ -6477,22 +8493,38 @@ impl App {
         self.dismiss_player_edits(pe, failed != 0);
         self.list_dirty = true;
         if failed != 0 {
-            return self.toast_err(format!("Imported cue changes for {n} tracks from {}. Could not save {failed} tracks.", pe.device));
+            return self.toast_err(format!(
+                "Imported cue changes for {n} tracks from {}. Could not save {failed} tracks.",
+                pe.device
+            ));
         }
-        self.toast(format!("Imported cue changes for {n} track{} from {}.", if n == 1 { "" } else { "s" }, pe.device));
+        self.toast(format!(
+            "Imported cue changes for {n} track{} from {}.",
+            if n == 1 { "" } else { "s" },
+            pe.device
+        ));
     }
 
     /// Don't offer these edits again (until the cues on the drive change once more).
     pub fn dismiss_player_edits(&mut self, pe: &PlayerEdits, only_unpicked: bool) {
-        let mut dismissed: HashSet<String> = self.db.setting("dismissed_player_edits").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let mut dismissed: HashSet<String> = self
+            .db
+            .setting("dismissed_player_edits")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         for it in pe.items.iter().filter(|i| !only_unpicked || !i.pick) {
             dismissed.insert(format!("{}\u{1f}{}", it.edit.file_path, it.edit.now));
         }
-        self.db.set_setting("dismissed_player_edits", &serde_json::to_string(&dismissed).unwrap_or_default());
+        self.db.set_setting(
+            "dismissed_player_edits",
+            &serde_json::to_string(&dismissed).unwrap_or_default(),
+        );
     }
 
     /// Import each complete device play history and refresh only the affected local rows.
-    pub fn import_device_histories(&mut self) -> usize { self.copy_device_histories().len() }
+    pub fn import_device_histories(&mut self) -> usize {
+        self.copy_device_histories().len()
+    }
 
     fn copy_device_histories(&mut self) -> Vec<(String, u32)> {
         let mut copied = Vec::new();
@@ -6502,9 +8534,14 @@ impl App {
             let Some(lib) = &device.lib else { continue };
             for history in &lib.histories {
                 match device_history::import(&self.db, &device.name, lib, history) {
-                    Ok(Some(plays)) => { copied.push((device.root.clone(), history.id)); changed.extend(plays); }
+                    Ok(Some(plays)) => {
+                        copied.push((device.root.clone(), history.id));
+                        changed.extend(plays);
+                    }
                     Ok(None) => {}
-                    Err(e) => { error.get_or_insert(e); }
+                    Err(e) => {
+                        error.get_or_insert(e);
+                    }
                 }
             }
         }
@@ -6512,14 +8549,23 @@ impl App {
         if imported > 0 {
             for id in changed {
                 if let Some(saved) = self.db.track(id) {
-                    if let Some(t) = self.track_mut(id) { t.play_count = saved.play_count; }
+                    if let Some(t) = self.track_mut(id) {
+                        t.play_count = saved.play_count;
+                    }
                 }
             }
             self.reload_playlists();
             self.list_dirty = true;
-            self.toast(format!("Imported {imported} play histor{} into the Histories folder.", if imported == 1 { "y" } else { "ies" }));
+            self.toast(format!(
+                "Imported {imported} play histor{} into the Histories folder.",
+                if imported == 1 { "y" } else { "ies" }
+            ));
         }
-        if let Some(e) = error { self.toast_err(format!("Could not finish importing a device play history: {e}")); }
+        if let Some(e) = error {
+            self.toast_err(format!(
+                "Could not finish importing a device play history: {e}"
+            ));
+        }
         copied
     }
 
@@ -6540,21 +8586,33 @@ impl App {
         if self.export_job.is_some() {
             return self.toast_err("An export is already running.");
         }
-        let Some(lib) = self.devices.iter().find(|d| d.root == root).and_then(|d| d.lib.clone()) else {
+        let Some(lib) = self
+            .devices
+            .iter()
+            .find(|d| d.root == root)
+            .and_then(|d| d.lib.clone())
+        else {
             return self.toast_err("This device has no library to update.");
         };
         let dev_path = |id: u32| -> Vec<String> {
             let mut out = vec![];
             let mut cur = Some(id);
             while let Some(c) = cur.filter(|c| *c != 0) {
-                let Some(n) = lib.nodes.iter().find(|n| n.id == c) else { break };
+                let Some(n) = lib.nodes.iter().find(|n| n.id == c) else {
+                    break;
+                };
                 out.push(n.name.clone());
                 cur = Some(n.parent);
             }
             out.reverse();
             out
         };
-        let on_drive: HashSet<Vec<String>> = lib.nodes.iter().filter(|n| !n.folder).map(|n| dev_path(n.id)).collect();
+        let on_drive: HashSet<Vec<String>> = lib
+            .nodes
+            .iter()
+            .filter(|n| !n.folder)
+            .map(|n| dev_path(n.id))
+            .collect();
         let lib_path = |app: &App, id: i64| -> (Vec<String>, i64) {
             let mut out = vec![];
             let mut top = id;
@@ -6570,15 +8628,31 @@ impl App {
         };
         // Only the matched playlists, each under copies of its folders, so the drive's
         // structure is kept and nothing new is added.
-        fn insert(tree: &mut Vec<crate::export::usb::ExportNode>, path: &[String], tracks: Vec<i64>) {
+        fn insert(
+            tree: &mut Vec<crate::export::usb::ExportNode>,
+            path: &[String],
+            tracks: Vec<i64>,
+        ) {
             if path.len() == 1 {
-                tree.push(crate::export::usb::ExportNode { id: 0, name: path[0].clone(), folder: false, children: vec![], tracks });
+                tree.push(crate::export::usb::ExportNode {
+                    id: 0,
+                    name: path[0].clone(),
+                    folder: false,
+                    children: vec![],
+                    tracks,
+                });
                 return;
             }
             let i = match tree.iter().position(|n| n.folder && n.name == path[0]) {
                 Some(i) => i,
                 None => {
-                    tree.push(crate::export::usb::ExportNode { id: 0, name: path[0].clone(), folder: true, children: vec![], tracks: vec![] });
+                    tree.push(crate::export::usb::ExportNode {
+                        id: 0,
+                        name: path[0].clone(),
+                        folder: true,
+                        children: vec![],
+                        tracks: vec![],
+                    });
                     tree.len() - 1
                 }
             };
@@ -6586,17 +8660,30 @@ impl App {
         }
         let mut tree: Vec<crate::export::usb::ExportNode> = vec![];
         let mut matched = 0;
-        let playlists: Vec<(i64, NodeKind, Option<crate::smart::SmartRule>)> = self.nodes.iter().filter(|n| n.kind != NodeKind::Folder).map(|n| (n.id, n.kind.clone(), n.smart.clone())).collect();
+        let playlists: Vec<(i64, NodeKind, Option<crate::smart::SmartRule>)> = self
+            .nodes
+            .iter()
+            .filter(|n| n.kind != NodeKind::Folder)
+            .map(|n| (n.id, n.kind.clone(), n.smart.clone()))
+            .collect();
         for (id, kind, smart) in playlists {
             let (path, _) = lib_path(self, id);
             if on_drive.contains(&path) {
                 matched += 1;
-                let tracks = if kind == NodeKind::Smart { smart.as_ref().map(|r| self.smart_tracks(r)).unwrap_or_default() } else { self.db.playlist_tracks(id).unwrap_or_default() };
+                let tracks = if kind == NodeKind::Smart {
+                    smart
+                        .as_ref()
+                        .map(|r| self.smart_tracks(r))
+                        .unwrap_or_default()
+                } else {
+                    self.db.playlist_tracks(id).unwrap_or_default()
+                };
                 insert(&mut tree, &path, tracks);
             }
         }
         if tree.is_empty() {
-            return self.toast("None of this device's playlists are in your library under the same name.");
+            return self
+                .toast("None of this device's playlists are in your library under the same name.");
         }
         self.toast(format!("Updating {matched} playlist(s) on the device…"));
         self.start_export_nodes(root, tree, &[]);
@@ -6604,7 +8691,9 @@ impl App {
 
     /// Point a track at another file. Refused when another track already uses that file.
     pub fn relocate_track(&mut self, id: i64, path: &str) -> bool {
-        if crate::prefs_bridge::library_protected(self) { return false; }
+        if crate::prefs_bridge::library_protected(self) {
+            return false;
+        }
         let owner = match self.db.track_by_path_checked(path) {
             Ok(owner) => owner,
             Err(error) => {
@@ -6613,8 +8702,13 @@ impl App {
             }
         };
         if let Some(other) = owner.filter(|o| *o != id) {
-            let name = self.track(other).map(|t| t.display_title()).unwrap_or_default();
-            self.toast_err(format!("That file already belongs to \"{name}\" in your collection."));
+            let name = self
+                .track(other)
+                .map(|t| t.display_title())
+                .unwrap_or_default();
+            self.toast_err(format!(
+                "That file already belongs to \"{name}\" in your collection."
+            ));
             return false;
         }
         let Some(before) = self.db.track(id) else {
@@ -6646,7 +8740,11 @@ impl App {
         self.start_relocation_scan(vec![folder.to_path_buf()], None);
     }
 
-    pub(crate) fn start_relocation_scan(&mut self, folders: Vec<std::path::PathBuf>, selected: Option<Vec<i64>>) {
+    pub(crate) fn start_relocation_scan(
+        &mut self,
+        folders: Vec<std::path::PathBuf>,
+        selected: Option<Vec<i64>>,
+    ) {
         if self.relocate_rx.is_some() {
             return self.toast_err("Already searching for missing files.");
         }
@@ -6661,7 +8759,9 @@ impl App {
     }
 
     pub fn poll_relocate(&mut self) {
-        let Some(search) = &self.relocate_rx else { return };
+        let Some(search) = &self.relocate_rx else {
+            return;
+        };
         let by_name = match search.result.try_recv() {
             Ok(index) => index,
             Err(crossbeam_channel::TryRecvError::Empty) => return,
@@ -6683,14 +8783,41 @@ impl App {
             let n = app.node(id)?;
             match n.kind {
                 NodeKind::Folder => {
-                    let children: Vec<_> = app.nodes.iter().filter(|c| c.parent == id).filter_map(|c| build(app, c.id)).collect();
-                    Some(crate::export::usb::ExportNode { id, name: n.name.clone(), folder: true, children, tracks: vec![] })
+                    let children: Vec<_> = app
+                        .nodes
+                        .iter()
+                        .filter(|c| c.parent == id)
+                        .filter_map(|c| build(app, c.id))
+                        .collect();
+                    Some(crate::export::usb::ExportNode {
+                        id,
+                        name: n.name.clone(),
+                        folder: true,
+                        children,
+                        tracks: vec![],
+                    })
                 }
                 NodeKind::Smart => {
-                    let tracks = n.smart.as_ref().map(|r| app.smart_tracks(r)).unwrap_or_default();
-                    Some(crate::export::usb::ExportNode { id, name: n.name.clone(), folder: false, children: vec![], tracks })
+                    let tracks = n
+                        .smart
+                        .as_ref()
+                        .map(|r| app.smart_tracks(r))
+                        .unwrap_or_default();
+                    Some(crate::export::usb::ExportNode {
+                        id,
+                        name: n.name.clone(),
+                        folder: false,
+                        children: vec![],
+                        tracks,
+                    })
                 }
-                NodeKind::Playlist => Some(crate::export::usb::ExportNode { id, name: n.name.clone(), folder: false, children: vec![], tracks: app.db.playlist_tracks(id).unwrap_or_default() }),
+                NodeKind::Playlist => Some(crate::export::usb::ExportNode {
+                    id,
+                    name: n.name.clone(),
+                    folder: false,
+                    children: vec![],
+                    tracks: app.db.playlist_tracks(id).unwrap_or_default(),
+                }),
             }
         }
         // Children of a selected folder come with the folder.
@@ -6716,7 +8843,12 @@ impl App {
     }
 
     /// Export a prepared playlist tree (and extra tracks) to the drive at `root`.
-    pub fn start_export_nodes(&mut self, root: &str, nodes: Vec<crate::export::usb::ExportNode>, extra_tracks: &[i64]) {
+    pub fn start_export_nodes(
+        &mut self,
+        root: &str,
+        nodes: Vec<crate::export::usb::ExportNode>,
+        extra_tracks: &[i64],
+    ) {
         if self.export_job.is_some() {
             self.toast_err("An export is already running.");
             return;
@@ -6736,55 +8868,119 @@ impl App {
         for n in &nodes {
             collect(n, &mut track_ids);
         }
-        let names: HashMap<i64, (String, i64)> = self.mytags.iter().map(|t| (t.id, (t.name.clone(), t.parent))).collect();
+        let names: HashMap<i64, (String, i64)> = self
+            .mytags
+            .iter()
+            .map(|t| (t.id, (t.name.clone(), t.parent)))
+            .collect();
         let mut tracks = HashMap::new();
         let mut skipped: Vec<String> = vec![];
         let settings = self.analysis_settings();
         let mut ids: Vec<i64> = track_ids.into_iter().collect();
         ids.sort();
         for id in &ids {
-            let Some(t) = self.track(*id).cloned() else { continue };
+            let Some(t) = self.track(*id).cloned() else {
+                continue;
+            };
             // A missing track still goes to the export job: if the drive already has its file,
             // the drive's copy is kept in the playlists; otherwise the job reports it skipped.
             if !t.missing && !crate::export::usb::player_supported(&t.file_type) {
-                skipped.push(format!("{} (file type not supported by the players)", t.display_title()));
+                skipped.push(format!(
+                    "{} (file type not supported by the players)",
+                    t.display_title()
+                ));
                 continue;
             }
             let tags: Vec<(String, String)> = self
                 .track_tags
                 .get(id)
-                .map(|s| s.iter().filter_map(|x| names.get(x)).map(|(n, p)| (names.get(p).map(|c| c.0.clone()).unwrap_or_default(), n.clone())).collect())
+                .map(|s| {
+                    s.iter()
+                        .filter_map(|x| names.get(x))
+                        .map(|(n, p)| {
+                            (
+                                names.get(p).map(|c| c.0.clone()).unwrap_or_default(),
+                                n.clone(),
+                            )
+                        })
+                        .collect()
+                })
                 .unwrap_or_default();
             // rekordbox's own analysis of this file, when the library was synced from it.
             let grid = self.db.grid(*id);
-            let rb_anlz = self.db.rb_analysis_base(&t.path).filter(|b| b.with_extension("DAT").is_file());
+            let rb_anlz = self
+                .db
+                .rb_analysis_base(&t.path)
+                .filter(|b| b.with_extension("DAT").is_file());
             // Whether the grid still matches rekordbox's is worked out on the export thread.
-            tracks.insert(*id, crate::export::usb::ExportTrack { cues: self.db.cues(*id).unwrap_or_default(), grid, wave: self.db.wave(*id), track: t, tags, rb_anlz, grid_same: false, vocal: self.db.vocal(*id), phrases: self.stored_phrases(*id) });
+            tracks.insert(
+                *id,
+                crate::export::usb::ExportTrack {
+                    cues: self.db.cues(*id).unwrap_or_default(),
+                    grid,
+                    wave: self.db.wave(*id),
+                    track: t,
+                    tags,
+                    rb_anlz,
+                    grid_same: false,
+                    vocal: self.db.vocal(*id),
+                    phrases: self.stored_phrases(*id),
+                },
+            );
         }
         // Tracks without analysis are analysed by the export job itself (off the UI thread).
         let tag_categories: Vec<(String, Vec<String>)> = self
             .mytags
             .iter()
             .filter(|c| c.parent == 0)
-            .map(|c| (c.name.clone(), self.mytags.iter().filter(|t| t.parent == c.id).map(|t| t.name.clone()).collect()))
+            .map(|c| {
+                (
+                    c.name.clone(),
+                    self.mytags
+                        .iter()
+                        .filter(|t| t.parent == c.id)
+                        .map(|t| t.name.clone())
+                        .collect(),
+                )
+            })
             .collect();
-        let req = crate::export::usb::ExportRequest { root: std::path::PathBuf::from(root), nodes, tracks, tag_categories, skipped, analysis: settings, settings: self.prefs.usb_settings.clone(), browse: self.prefs.usb_browse.clone(), phrases: self.prefs.phrase_analysis, classic_phrase_estimator: self.prefs.classic_phrase_estimator, ..self.export_options(root) };
+        let req = crate::export::usb::ExportRequest {
+            root: std::path::PathBuf::from(root),
+            nodes,
+            tracks,
+            tag_categories,
+            skipped,
+            analysis: settings,
+            settings: self.prefs.usb_settings.clone(),
+            browse: self.prefs.usb_browse.clone(),
+            phrases: self.prefs.phrase_analysis,
+            classic_phrase_estimator: self.prefs.classic_phrase_estimator,
+            ..self.export_options(root)
+        };
         self.export_report = None;
         self.export_job = Some(spawn_export(req, self.ctx.clone()));
     }
 
     pub fn poll_export(&mut self) {
-        let Some(job) = self.export_job.as_mut() else { return };
+        let Some(job) = self.export_job.as_mut() else {
+            return;
+        };
         // USB analysis also publishes to library.db. Its bounded worker
         // channel preserves ordering until we can recheck file identities.
-        if self.library_write_pause.is_some() { return; }
+        if self.library_write_pause.is_some() {
+            return;
+        }
         let mut finished = None;
         let mut report = None;
         let mut analyzed = vec![];
         while let Ok(p) = job.rx.try_recv() {
             match p {
-                crate::export::usb::Progress::Step { done, total, text } => job.last = (done, total, text),
-                crate::export::usb::Progress::Analyzed(id, path, identity, r) => analyzed.push((id, path, identity, *r)),
+                crate::export::usb::Progress::Step { done, total, text } => {
+                    job.last = (done, total, text)
+                }
+                crate::export::usb::Progress::Analyzed(id, path, identity, r) => {
+                    analyzed.push((id, path, identity, *r))
+                }
                 crate::export::usb::Progress::Report(r) => report = Some(r),
                 crate::export::usb::Progress::Finished(r) => finished = Some(r),
             }
@@ -6793,11 +8989,16 @@ impl App {
             // The library worker owns explicit grid and key requests. Ignore a late USB result
             // if the source was relinked, replaced or locked while the export was running.
             if self.key_requested.contains_key(&id)
-                || !self.track(id).is_some_and(|t| t.analyzed != 3 && !t.grid_locked && !t.missing && t.path == path)
+                || !self.track(id).is_some_and(|t| {
+                    t.analyzed != 3 && !t.grid_locked && !t.missing && t.path == path
+                })
             {
                 continue;
             }
-            let (Some((size, modified)), Ok(metadata)) = (identity, std::fs::metadata(&path)) else { continue };
+            let (Some((size, modified)), Ok(metadata)) = (identity, std::fs::metadata(&path))
+            else {
+                continue;
+            };
             if metadata.len() == size && metadata.modified().ok() == Some(modified) {
                 self.apply_analysis_from(id, r, analysis_save::Origin::Usb(media_stamp(&metadata)));
             }
@@ -6856,14 +9057,19 @@ pub enum RelocationMatch<'a> {
 
 /// Classify the available same-named candidates. An unreadable candidate could
 /// still share the saved size, so the user must resolve that case manually.
-pub fn pick_relocation<'a>(candidates: &[(&'a std::path::Path, Option<u64>)], size: u64) -> RelocationMatch<'a> {
+pub fn pick_relocation<'a>(
+    candidates: &[(&'a std::path::Path, Option<u64>)],
+    size: u64,
+) -> RelocationMatch<'a> {
     if candidates.is_empty() {
         return RelocationMatch::NoMatch;
     }
     if candidates.iter().any(|(_, length)| length.is_none()) {
         return RelocationMatch::Unverified;
     }
-    let mut matching = candidates.iter().filter(|(_, length)| size == 0 || *length == Some(size));
+    let mut matching = candidates
+        .iter()
+        .filter(|(_, length)| size == 0 || *length == Some(size));
     match (matching.next(), matching.next()) {
         (Some((path, Some(length))), None) => RelocationMatch::Found(path, *length),
         (None, _) => RelocationMatch::SizeMismatch,
@@ -6875,9 +9081,17 @@ pub fn pick_relocation<'a>(candidates: &[(&'a std::path::Path, Option<u64>)], si
 /// Stored gains (library and trash) are measured against the target, so they shift by -2 dB
 /// with it. Everything happens in one transaction with the "done" flag; on error nothing
 /// changes and the caller tries again next launch. Returns the preferences to use.
-pub fn migrate_lufs_default(db: &Db, prefs: &Prefs, raw_prefs: Option<&str>) -> anyhow::Result<Prefs> {
+pub fn migrate_lufs_default(
+    db: &Db,
+    prefs: &Prefs,
+    raw_prefs: Option<&str>,
+) -> anyhow::Result<Prefs> {
     // Read from the raw text too, in case the preferences could not be parsed as a whole.
-    let was_old_default = prefs.target_lufs == -8.0 || raw_prefs.and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok()).and_then(|v| v.get("target_lufs").and_then(|x| x.as_f64())) == Some(-8.0);
+    let was_old_default = prefs.target_lufs == -8.0
+        || raw_prefs
+            .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
+            .and_then(|v| v.get("target_lufs").and_then(|x| x.as_f64()))
+            == Some(-8.0);
     let mut next = prefs.clone();
     if was_old_default {
         next.target_lufs = -10.0;
@@ -6890,9 +9104,15 @@ pub fn migrate_lufs_default(db: &Db, prefs: &Prefs, raw_prefs: Option<&str>) -> 
                 "UPDATE trash SET json = json_set(json, '$.track.gain_db', json_extract(json, '$.track.gain_db') - 2.0) WHERE json_extract(json, '$.track.analyzed') = 1 AND json_extract(json, '$.track.gain_db') IS NOT NULL",
                 [],
             )?;
-            db.conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('prefs', ?1)", [serde_json::to_string(&next)?])?;
+            db.conn.execute(
+                "INSERT OR REPLACE INTO settings(key,value) VALUES('prefs', ?1)",
+                [serde_json::to_string(&next)?],
+            )?;
         }
-        db.conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('lufs_default_migrated', '1')", [])?;
+        db.conn.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES('lufs_default_migrated', '1')",
+            [],
+        )?;
         Ok(())
     })();
     match r {
@@ -6915,7 +9135,12 @@ pub fn history_key(device: &str, name: &str, first_file: &str) -> String {
 
 /// Entries of `entries` an earlier version imported (its keys held the full entry list then):
 /// the longest recorded list that is a prefix of the current one.
-pub fn legacy_imported(old: &HashSet<String>, device: &str, name: &str, entries: &[u32]) -> Option<usize> {
+pub fn legacy_imported(
+    old: &HashSet<String>,
+    device: &str,
+    name: &str,
+    entries: &[u32],
+) -> Option<usize> {
     let prefix = format!("{device}\u{1f}{name}\u{1f}");
     old.iter()
         .filter_map(|k| k.strip_prefix(&prefix))
@@ -6933,7 +9158,10 @@ pub fn quantize_to(beats: &[Beat], t: f64, div: u8) -> f64 {
         return nearest_beat(beats, t).map(|b| b.time).unwrap_or(t);
     }
     let n = beats.len();
-    let i = beats.partition_point(|b| b.time <= t).saturating_sub(1).min(n - 2);
+    let i = beats
+        .partition_point(|b| b.time <= t)
+        .saturating_sub(1)
+        .min(n - 2);
     let (a, b) = (beats[i].time, beats[i + 1].time);
     let len = (b - a).max(1e-9);
     let steps = ((t - a) / len * div).round();
@@ -6942,7 +9170,12 @@ pub fn quantize_to(beats: &[Beat], t: f64, div: u8) -> f64 {
 
 /// Size and modification time (seconds) of an audio file, taken when it is analysed.
 pub fn media_stamp(m: &std::fs::Metadata) -> (i64, i64) {
-    let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let mtime = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     (m.len() as i64, mtime)
 }
 
@@ -6960,7 +9193,11 @@ pub fn loop_end_on_grid(beats: &[Beat], start: f64, n: f64) -> Option<f64> {
         return grid_jump(beats, start, n).filter(|e| *e > start);
     }
     let whole = n.floor();
-    let from = if whole > 0.0 { grid_jump(beats, start, whole)? } else { start };
+    let from = if whole > 0.0 {
+        grid_jump(beats, start, whole)?
+    } else {
+        start
+    };
     let next = grid_jump(beats, from, 1.0)?;
     Some(from + (next - from) * (n - whole)).filter(|e| *e > start)
 }
@@ -7027,229 +9264,381 @@ mod track_list_cache_tests {
 
     #[test]
     fn native_menu_model_caches_follow_track_edits_and_playlist_renames() -> anyhow::Result<()> {
-        isolated(concat!(module_path!(), "::native_menu_model_caches_follow_track_edits_and_playlist_renames"), |dir| {
-            let mut app = App::open_library(&Default::default(), None,
-                crate::DeckOptions { disable_play: true, disable_load: true });
-            let id = app.db.insert_track(&Track {
-                path: dir.join("not-present.wav").to_string_lossy().into_owned(),
-                ..Default::default()
-            })?;
-            assert!(app.reload_tracks());
-            assert!(app.any_missing_tracks());
-            assert!(app.any_missing_tracks());
-            app.track_mut(id).unwrap().missing = false;
-            assert!(!app.any_missing_tracks());
-            assert!(app.reload_tracks());
-            assert!(app.any_missing_tracks());
+        isolated(
+            concat!(
+                module_path!(),
+                "::native_menu_model_caches_follow_track_edits_and_playlist_renames"
+            ),
+            |dir| {
+                let mut app = App::open_library(
+                    &Default::default(),
+                    None,
+                    crate::DeckOptions {
+                        disable_play: true,
+                        disable_load: true,
+                    },
+                );
+                let id = app.db.insert_track(&Track {
+                    path: dir.join("not-present.wav").to_string_lossy().into_owned(),
+                    ..Default::default()
+                })?;
+                assert!(app.reload_tracks());
+                assert!(app.any_missing_tracks());
+                assert!(app.any_missing_tracks());
+                app.track_mut(id).unwrap().missing = false;
+                assert!(!app.any_missing_tracks());
+                assert!(app.reload_tracks());
+                assert!(app.any_missing_tracks());
 
-            let empty = app.menu_playlists_signature;
-            let node = app.db.create_node(0, "Opening", super::NodeKind::Playlist, None)?;
-            app.reload_playlists();
-            let opening = app.menu_playlists_signature;
-            assert_ne!(opening, empty);
-            app.reload_playlists();
-            assert_eq!(app.menu_playlists_signature, opening);
-            app.db.rename_node(node, "Closing")?;
-            app.reload_playlists();
-            assert_ne!(app.menu_playlists_signature, opening);
-            Ok(())
-        })
+                let empty = app.menu_playlists_signature;
+                let node = app
+                    .db
+                    .create_node(0, "Opening", super::NodeKind::Playlist, None)?;
+                app.reload_playlists();
+                let opening = app.menu_playlists_signature;
+                assert_ne!(opening, empty);
+                app.reload_playlists();
+                assert_eq!(app.menu_playlists_signature, opening);
+                app.db.rename_node(node, "Closing")?;
+                app.reload_playlists();
+                assert_ne!(app.menu_playlists_signature, opening);
+                Ok(())
+            },
+        )
     }
 
     #[test]
-    fn file_import_reports_partial_playlist_failure_and_recovers_after_disconnect() -> anyhow::Result<()> {
-        isolated(concat!(module_path!(), "::file_import_reports_partial_playlist_failure_and_recovers_after_disconnect"), |dir| {
-            let mut app = App::open_library(&Default::default(), None,
-                crate::DeckOptions { disable_play: true, disable_load: true });
-            app.prefs.auto_analysis = false;
-            let playlist = app.db.create_node(0, "Set", super::NodeKind::Playlist, None)?;
-            let file = Track { path: dir.join("test.wav").to_string_lossy().into_owned(), ..Default::default() };
-            app.db.conn.execute_batch("CREATE TEMP TRIGGER reject_playlist BEFORE INSERT ON playlist_tracks
-                BEGIN SELECT RAISE(ABORT, 'playlist unavailable'); END;")?;
-            for attempt in 0..3 {
-                let (tx, rx) = crossbeam_channel::unbounded();
-                app.importing = Some(rx);
-                app.import_to_playlist = Some(playlist);
-                app.import_count = 0;
-                if attempt != 1 {
-                    tx.send(Some(file.clone()))?;
-                    tx.send(None)?;
+    fn file_import_reports_partial_playlist_failure_and_recovers_after_disconnect(
+    ) -> anyhow::Result<()> {
+        isolated(
+            concat!(
+                module_path!(),
+                "::file_import_reports_partial_playlist_failure_and_recovers_after_disconnect"
+            ),
+            |dir| {
+                let mut app = App::open_library(
+                    &Default::default(),
+                    None,
+                    crate::DeckOptions {
+                        disable_play: true,
+                        disable_load: true,
+                    },
+                );
+                app.prefs.auto_analysis = false;
+                let playlist = app
+                    .db
+                    .create_node(0, "Set", super::NodeKind::Playlist, None)?;
+                let file = Track {
+                    path: dir.join("test.wav").to_string_lossy().into_owned(),
+                    ..Default::default()
+                };
+                app.db.conn.execute_batch(
+                    "CREATE TEMP TRIGGER reject_playlist BEFORE INSERT ON playlist_tracks
+                BEGIN SELECT RAISE(ABORT, 'playlist unavailable'); END;",
+                )?;
+                for attempt in 0..3 {
+                    let (tx, rx) = crossbeam_channel::unbounded();
+                    app.importing = Some(rx);
+                    app.import_to_playlist = Some(playlist);
+                    app.import_count = 0;
+                    if attempt != 1 {
+                        tx.send(Some(file.clone()))?;
+                        tx.send(None)?;
+                    }
+                    drop(tx);
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while app.importing.is_some() {
+                        anyhow::ensure!(
+                            std::time::Instant::now() < deadline,
+                            "stalled file import"
+                        );
+                        app.poll_import();
+                    }
+                    let id = app
+                        .db
+                        .track_by_path_checked(&file.path)?
+                        .expect("track was saved");
+                    let last = app.toasts.last().unwrap();
+                    if attempt < 2 {
+                        assert!(last.error && last.text.contains("Import incomplete"));
+                        assert!(app.db.playlist_tracks(playlist)?.is_empty());
+                    } else {
+                        assert!(!last.error);
+                        assert_eq!(app.db.playlist_tracks(playlist)?, [id]);
+                    }
+                    if attempt == 0 {
+                        assert_eq!(app.import_count, 1);
+                        app.db.conn.execute_batch("DROP TRIGGER reject_playlist;")?;
+                    }
                 }
-                drop(tx);
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-                while app.importing.is_some() {
-                    anyhow::ensure!(std::time::Instant::now() < deadline, "stalled file import");
-                    app.poll_import();
-                }
-                let id = app.db.track_by_path_checked(&file.path)?.expect("track was saved");
-                let last = app.toasts.last().unwrap();
-                if attempt < 2 {
-                    assert!(last.error && last.text.contains("Import incomplete"));
-                    assert!(app.db.playlist_tracks(playlist)?.is_empty());
-                } else {
-                    assert!(!last.error);
-                    assert_eq!(app.db.playlist_tracks(playlist)?, [id]);
-                }
-                if attempt == 0 {
-                    assert_eq!(app.import_count, 1);
-                    app.db.conn.execute_batch("DROP TRIGGER reject_playlist;")?;
-                }
-            }
-            Ok(())
-        })
+                Ok(())
+            },
+        )
     }
 
     #[test]
     fn import_batches_only_invalidate_the_playlist_that_gained_members() -> anyhow::Result<()> {
-        isolated(concat!(module_path!(), "::import_batches_only_invalidate_the_playlist_that_gained_members"), |dir| {
-            let mut app = App::open_library(&Default::default(), None,
-                crate::DeckOptions { disable_play: true, disable_load: true });
-            app.prefs.auto_analysis = false;
-            let target = app.db.create_node(0, "Target", super::NodeKind::Playlist, None)?;
-            let other = app.db.create_node(0, "Other", super::NodeKind::Playlist, None)?;
-            let first = Track { path: dir.join("first.wav").to_string_lossy().into_owned(), ..Default::default() };
-            let second = Track { path: dir.join("second.wav").to_string_lossy().into_owned(), ..Default::default() };
-            let third = Track { path: dir.join("third.wav").to_string_lossy().into_owned(), ..Default::default() };
-            let first_id = app.db.insert_track(&first)?;
-            let second_id = app.db.insert_track(&second)?;
-            let third_id = app.db.insert_track(&third)?;
-            app.db.set_playlist_tracks(target, &[first_id, first_id])?;
-            app.db.set_playlist_tracks(other, &[second_id])?;
-            app.reload_tracks();
-            app.reload_playlists();
-            app.import_to_playlist = Some(target);
-            let (tx, rx) = crossbeam_channel::unbounded();
-            app.importing = Some(rx);
-            app.view = super::View::Playlist(target);
-            app.list_dirty = false;
-            let signature = app.menu_playlists_signature;
+        isolated(
+            concat!(
+                module_path!(),
+                "::import_batches_only_invalidate_the_playlist_that_gained_members"
+            ),
+            |dir| {
+                let mut app = App::open_library(
+                    &Default::default(),
+                    None,
+                    crate::DeckOptions {
+                        disable_play: true,
+                        disable_load: true,
+                    },
+                );
+                app.prefs.auto_analysis = false;
+                let target = app
+                    .db
+                    .create_node(0, "Target", super::NodeKind::Playlist, None)?;
+                let other = app
+                    .db
+                    .create_node(0, "Other", super::NodeKind::Playlist, None)?;
+                let first = Track {
+                    path: dir.join("first.wav").to_string_lossy().into_owned(),
+                    ..Default::default()
+                };
+                let second = Track {
+                    path: dir.join("second.wav").to_string_lossy().into_owned(),
+                    ..Default::default()
+                };
+                let third = Track {
+                    path: dir.join("third.wav").to_string_lossy().into_owned(),
+                    ..Default::default()
+                };
+                let first_id = app.db.insert_track(&first)?;
+                let second_id = app.db.insert_track(&second)?;
+                let third_id = app.db.insert_track(&third)?;
+                app.db.set_playlist_tracks(target, &[first_id, first_id])?;
+                app.db.set_playlist_tracks(other, &[second_id])?;
+                app.reload_tracks();
+                app.reload_playlists();
+                app.import_to_playlist = Some(target);
+                let (tx, rx) = crossbeam_channel::unbounded();
+                app.importing = Some(rx);
+                app.view = super::View::Playlist(target);
+                app.list_dirty = false;
+                let signature = app.menu_playlists_signature;
 
-            tx.send(Some(first.clone()))?;
-            app.poll_import();
-            assert!(!app.list_dirty, "duplicate-only import should not rebuild the visible list");
-            assert_eq!(app.node_counts[&target], 2);
-            app.list_dirty = true;
-            tx.send(Some(first))?;
-            app.poll_import();
-            assert!(app.list_dirty, "a duplicate batch must not clear another change");
+                tx.send(Some(first.clone()))?;
+                app.poll_import();
+                assert!(
+                    !app.list_dirty,
+                    "duplicate-only import should not rebuild the visible list"
+                );
+                assert_eq!(app.node_counts[&target], 2);
+                app.list_dirty = true;
+                tx.send(Some(first))?;
+                app.poll_import();
+                assert!(
+                    app.list_dirty,
+                    "a duplicate batch must not clear another change"
+                );
 
-            app.view = super::View::Playlist(other);
-            app.list_dirty = false;
-            tx.send(Some(second))?;
-            app.poll_import();
-            assert!(!app.list_dirty, "membership did not change in the visible playlist");
-            assert_eq!(app.node_counts[&target], 3);
-            app.view = super::View::Playlist(target);
-            tx.send(Some(third))?;
-            app.poll_import();
-            assert!(app.list_dirty);
-            assert_eq!(app.node_counts[&target], 4);
-            assert_eq!(app.node_counts[&other], 1);
-            assert_eq!(app.menu_playlists_signature, signature);
-            assert_eq!(app.db.playlist_tracks(target)?, [first_id, first_id, second_id, third_id]);
+                app.view = super::View::Playlist(other);
+                app.list_dirty = false;
+                tx.send(Some(second))?;
+                app.poll_import();
+                assert!(
+                    !app.list_dirty,
+                    "membership did not change in the visible playlist"
+                );
+                assert_eq!(app.node_counts[&target], 3);
+                app.view = super::View::Playlist(target);
+                tx.send(Some(third))?;
+                app.poll_import();
+                assert!(app.list_dirty);
+                assert_eq!(app.node_counts[&target], 4);
+                assert_eq!(app.node_counts[&other], 1);
+                assert_eq!(app.menu_playlists_signature, signature);
+                assert_eq!(
+                    app.db.playlist_tracks(target)?,
+                    [first_id, first_id, second_id, third_id]
+                );
 
-            app.list_dirty = false;
-            tx.send(None)?;
-            app.poll_import();
-            assert!(!app.list_dirty);
-            assert!(app.import_to_playlist.is_none());
-            Ok(())
-        })
+                app.list_dirty = false;
+                tx.send(None)?;
+                app.poll_import();
+                assert!(!app.list_dirty);
+                assert!(app.import_to_playlist.is_none());
+                Ok(())
+            },
+        )
     }
 
     #[test]
     fn row_snapshots_follow_only_the_edited_track_until_reload() -> anyhow::Result<()> {
-        isolated(concat!(module_path!(), "::row_snapshots_follow_only_the_edited_track_until_reload"), |dir| {
-            let mut app = App::open_library(
-                &Default::default(),
-                None,
-                crate::DeckOptions { disable_play: true, disable_load: false },
-            );
-            let insert = |name: &str| {
-                app.db.insert_track(&Track {
-                    path: dir.join(format!("{name}.wav")).to_string_lossy().into_owned(),
-                    title: name.to_owned(),
-                    ..Default::default()
-                })
-            };
-            let first = insert("First")?;
-            let second = insert("Second")?;
-            assert!(app.reload_tracks());
+        isolated(
+            concat!(
+                module_path!(),
+                "::row_snapshots_follow_only_the_edited_track_until_reload"
+            ),
+            |dir| {
+                let mut app = App::open_library(
+                    &Default::default(),
+                    None,
+                    crate::DeckOptions {
+                        disable_play: true,
+                        disable_load: false,
+                    },
+                );
+                let insert = |name: &str| {
+                    app.db.insert_track(&Track {
+                        path: dir
+                            .join(format!("{name}.wav"))
+                            .to_string_lossy()
+                            .into_owned(),
+                        title: name.to_owned(),
+                        ..Default::default()
+                    })
+                };
+                let first = insert("First")?;
+                let second = insert("Second")?;
+                assert!(app.reload_tracks());
 
-            let original = app.row_track(first).unwrap();
-            let untouched = app.row_track(second).unwrap();
-            assert!(Arc::ptr_eq(&original, &app.row_track(first).unwrap()));
+                let original = app.row_track(first).unwrap();
+                let untouched = app.row_track(second).unwrap();
+                assert!(Arc::ptr_eq(&original, &app.row_track(first).unwrap()));
 
-            app.track_mut(first).unwrap().title = "Edited".into();
-            let edited = app.row_track(first).unwrap();
-            assert_eq!(edited.title, "Edited");
-            assert_eq!(original.title, "First");
-            assert!(Arc::ptr_eq(&untouched, &app.row_track(second).unwrap()));
+                app.track_mut(first).unwrap().title = "Edited".into();
+                let edited = app.row_track(first).unwrap();
+                assert_eq!(edited.title, "Edited");
+                assert_eq!(original.title, "First");
+                assert!(Arc::ptr_eq(&untouched, &app.row_track(second).unwrap()));
 
-            assert!(app.reload_tracks());
-            assert_eq!(app.row_track(first).unwrap().title, "First");
-            assert!(!Arc::ptr_eq(&untouched, &app.row_track(second).unwrap()));
-            Ok(())
-        })
+                assert!(app.reload_tracks());
+                assert_eq!(app.row_track(first).unwrap().title, "First");
+                assert!(!Arc::ptr_eq(&untouched, &app.row_track(second).unwrap()));
+                Ok(())
+            },
+        )
     }
 
     #[test]
-    fn failed_preview_reload_keeps_complete_previous_evidence_for_unchanged_tracks() -> anyhow::Result<()> {
-        isolated(concat!(module_path!(), "::failed_preview_reload_keeps_complete_previous_evidence_for_unchanged_tracks"), |dir| {
-            let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
-            let insert = |name: &str| {
-                app.db.insert_track(&Track {
-                    path: dir.join(format!("{name}.wav")).to_string_lossy().into_owned(),
-                    ..Default::default()
-                })
-            };
-            let good = insert("Good")?;
-            let malformed = insert("Malformed")?;
-            let rebound = insert("Rebound")?;
-            let removed = insert("Removed")?;
-            let wave = super::Waveform::default();
-            for (id, level) in [(good, 1), (malformed, 2), (rebound, 3), (removed, 4)] {
-                app.db.save_wave(id, &wave, &[level])?;
-            }
-            assert!(app.reload_all());
-            assert_eq!(app.previews.len(), 4);
+    fn failed_preview_reload_keeps_complete_previous_evidence_for_unchanged_tracks(
+    ) -> anyhow::Result<()> {
+        isolated(
+            concat!(
+                module_path!(),
+                "::failed_preview_reload_keeps_complete_previous_evidence_for_unchanged_tracks"
+            ),
+            |dir| {
+                let mut app = App::open_library(
+                    &Default::default(),
+                    None,
+                    crate::DeckOptions {
+                        disable_play: true,
+                        disable_load: true,
+                    },
+                );
+                let insert = |name: &str| {
+                    app.db.insert_track(&Track {
+                        path: dir
+                            .join(format!("{name}.wav"))
+                            .to_string_lossy()
+                            .into_owned(),
+                        ..Default::default()
+                    })
+                };
+                let good = insert("Good")?;
+                let malformed = insert("Malformed")?;
+                let rebound = insert("Rebound")?;
+                let removed = insert("Removed")?;
+                let wave = super::Waveform::default();
+                for (id, level) in [(good, 1), (malformed, 2), (rebound, 3), (removed, 4)] {
+                    app.db.save_wave(id, &wave, &[level])?;
+                }
+                assert!(app.reload_all());
+                assert_eq!(app.previews.len(), 4);
 
-            app.db.conn.execute("UPDATE wave_previews SET preview=x'09' WHERE track_id=?1", [good])?;
-            app.db.conn.execute("UPDATE wave_previews SET preview='unexpected text' WHERE track_id=?1", [malformed])?;
-            app.db.conn.execute("UPDATE tracks SET path=?2 WHERE id=?1", rusqlite::params![rebound, dir.join("Different.wav").to_string_lossy()])?;
-            app.db.trash_track(removed)?;
+                app.db.conn.execute(
+                    "UPDATE wave_previews SET preview=x'09' WHERE track_id=?1",
+                    [good],
+                )?;
+                app.db.conn.execute(
+                    "UPDATE wave_previews SET preview='unexpected text' WHERE track_id=?1",
+                    [malformed],
+                )?;
+                app.db.conn.execute(
+                    "UPDATE tracks SET path=?2 WHERE id=?1",
+                    rusqlite::params![rebound, dir.join("Different.wav").to_string_lossy()],
+                )?;
+                app.db.trash_track(removed)?;
 
-            assert!(app.reload_all());
-            assert_eq!(app.previews, std::collections::HashMap::from([(good, vec![1]), (malformed, vec![2])]));
-            assert!(app.toasts.iter().any(|toast| toast.error && toast.text.starts_with("Could not read waveform previews")));
-            assert!(app.track(rebound).is_some() && app.track(removed).is_none());
+                assert!(app.reload_all());
+                assert_eq!(
+                    app.previews,
+                    std::collections::HashMap::from([(good, vec![1]), (malformed, vec![2])])
+                );
+                assert!(app.toasts.iter().any(|toast| toast.error
+                    && toast.text.starts_with("Could not read waveform previews")));
+                assert!(app.track(rebound).is_some() && app.track(removed).is_none());
 
-            app.db.conn.execute("UPDATE wave_previews SET preview=x'08' WHERE track_id=?1", [malformed])?;
-            assert!(app.reload_all());
-            assert_eq!(app.previews.get(&good), Some(&vec![9]));
-            assert_eq!(app.previews.get(&malformed), Some(&vec![8]));
-            Ok(())
-        })
+                app.db.conn.execute(
+                    "UPDATE wave_previews SET preview=x'08' WHERE track_id=?1",
+                    [malformed],
+                )?;
+                assert!(app.reload_all());
+                assert_eq!(app.previews.get(&good), Some(&vec![9]));
+                assert_eq!(app.previews.get(&malformed), Some(&vec![8]));
+                Ok(())
+            },
+        )
     }
 
     #[test]
     fn appended_tracks_match_a_full_reload() -> anyhow::Result<()> {
-        isolated(concat!(module_path!(), "::appended_tracks_match_a_full_reload"), |dir| {
-            let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: false });
-            let present = dir.join("present.wav");
-            std::fs::write(&present, b"x")?;
-            let first = app.db.insert_track(&Track { path: dir.join("old.wav").to_string_lossy().into_owned(), title: "Old".into(), ..Default::default() })?;
-            assert!(app.reload_tracks());
-            let a = app.db.insert_track(&Track { path: present.to_string_lossy().into_owned(), title: "Present".into(), ..Default::default() })?;
-            let b = app.db.insert_track(&Track { path: dir.join("gone.wav").to_string_lossy().into_owned(), title: "Gone".into(), ..Default::default() })?;
-            app.append_tracks(&[a, b, first]);
-            let appended: Vec<(i64, String, bool)> = app.tracks.iter().map(|t| (t.id, t.title.clone(), t.missing)).collect();
-            assert_eq!(app.track(a).map(|t| t.missing), Some(false));
-            assert_eq!(app.track(b).map(|t| t.missing), Some(true));
-            assert!(app.reload_tracks());
-            let reloaded: Vec<(i64, String, bool)> = app.tracks.iter().map(|t| (t.id, t.title.clone(), t.missing)).collect();
-            assert_eq!(appended, reloaded);
-            Ok(())
-        })
+        isolated(
+            concat!(module_path!(), "::appended_tracks_match_a_full_reload"),
+            |dir| {
+                let mut app = App::open_library(
+                    &Default::default(),
+                    None,
+                    crate::DeckOptions {
+                        disable_play: true,
+                        disable_load: false,
+                    },
+                );
+                let present = dir.join("present.wav");
+                std::fs::write(&present, b"x")?;
+                let first = app.db.insert_track(&Track {
+                    path: dir.join("old.wav").to_string_lossy().into_owned(),
+                    title: "Old".into(),
+                    ..Default::default()
+                })?;
+                assert!(app.reload_tracks());
+                let a = app.db.insert_track(&Track {
+                    path: present.to_string_lossy().into_owned(),
+                    title: "Present".into(),
+                    ..Default::default()
+                })?;
+                let b = app.db.insert_track(&Track {
+                    path: dir.join("gone.wav").to_string_lossy().into_owned(),
+                    title: "Gone".into(),
+                    ..Default::default()
+                })?;
+                app.append_tracks(&[a, b, first]);
+                let appended: Vec<(i64, String, bool)> = app
+                    .tracks
+                    .iter()
+                    .map(|t| (t.id, t.title.clone(), t.missing))
+                    .collect();
+                assert_eq!(app.track(a).map(|t| t.missing), Some(false));
+                assert_eq!(app.track(b).map(|t| t.missing), Some(true));
+                assert!(app.reload_tracks());
+                let reloaded: Vec<(i64, String, bool)> = app
+                    .tracks
+                    .iter()
+                    .map(|t| (t.id, t.title.clone(), t.missing))
+                    .collect();
+                assert_eq!(appended, reloaded);
+                Ok(())
+            },
+        )
     }
 }

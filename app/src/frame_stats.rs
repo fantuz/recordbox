@@ -292,16 +292,22 @@ impl FrameStats {
         let Some(capture) = &mut self.capture else {
             return;
         };
-        let next = (at, frame.locks, frame.over_budget, frame.master_nonfinite_samples);
-        let (interval_ms, lock_deltas, over_budget_delta, master_nonfinite_delta) = match capture.last_row {
-            Some((last, locks, over, nonfinite)) => (
-                Some(at.saturating_duration_since(last).as_secs_f32() * 1000.0),
-                std::array::from_fn(|i| frame.locks[i].saturating_sub(locks[i])),
-                frame.over_budget.saturating_sub(over),
-                frame.master_nonfinite_samples.saturating_sub(nonfinite),
-            ),
-            None => (None, [0; 5], 0, 0),
-        };
+        let next = (
+            at,
+            frame.locks,
+            frame.over_budget,
+            frame.master_nonfinite_samples,
+        );
+        let (interval_ms, lock_deltas, over_budget_delta, master_nonfinite_delta) =
+            match capture.last_row {
+                Some((last, locks, over, nonfinite)) => (
+                    Some(at.saturating_duration_since(last).as_secs_f32() * 1000.0),
+                    std::array::from_fn(|i| frame.locks[i].saturating_sub(locks[i])),
+                    frame.over_budget.saturating_sub(over),
+                    frame.master_nonfinite_samples.saturating_sub(nonfinite),
+                ),
+                None => (None, [0; 5], 0, 0),
+            };
         let row = Row {
             elapsed_s: at.saturating_duration_since(capture.start).as_secs_f64(),
             interval_ms,

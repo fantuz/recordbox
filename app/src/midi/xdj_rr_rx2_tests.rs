@@ -276,14 +276,18 @@ fn both_models_route_play_and_retrigger_load_and_rx2_drives_its_short_jog_ring()
 fn compact_ddj_native_lamps_follow_load_events_and_real_loop_state() {
     for model in ["DDJ-200", "DDJ-400"] {
         let port = format!("MIDIIN ({model})");
-        let mut csv = format!("@file,1,{model}\nLoadedIndicator,Load,Indicator,,,,,,,9F00,9F01,,,,\n");
+        let mut csv =
+            format!("@file,1,{model}\nLoadedIndicator,Load,Indicator,,,,,,,9F00,9F01,,,,\n");
         if model == "DDJ-400" {
             csv.push_str("GetLoopActive,Loop,Indicator,,,,,,,9F04,9F05,,,,\n");
         }
         let map = MidiMap::load(&port, None, Some(csv.as_bytes())).unwrap();
         let (hub, _events) = new_hub(Path::new(""));
         let device = Device::mapped(&port, port.clone(), map, true, None);
-        device.seed_output(ports::Endpoint { name: port, id: model.into() });
+        device.seed_output(ports::Endpoint {
+            name: port,
+            id: model.into(),
+        });
         hub.devices.lock().push(device.clone());
         hub.routing.lock().performance = true;
         hub.engine_outputs();
@@ -292,8 +296,12 @@ fn compact_ddj_native_lamps_follow_load_events_and_real_loop_state() {
         hub.decks[1].lock().audio = Some(track.clone());
         hub.engine_outputs();
         assert_eq!(packets(&device), [[0x9f, 1, 127]], "{model}");
-        let state = feedback::Deck { loaded: true, audio: Some(Arc::downgrade(&track)), ..Default::default() };
-        device.load_illumination(2, true, &state, Instant::now()+Duration::from_secs(1));
+        let state = feedback::Deck {
+            loaded: true,
+            audio: Some(Arc::downgrade(&track)),
+            ..Default::default()
+        };
+        device.load_illumination(2, true, &state, Instant::now() + Duration::from_secs(1));
         assert_eq!(packets(&device), [[0x9f, 1, 0]], "{model}");
         hub.decks[1].lock().loop_range = Some((0.5, 1.0));
         hub.engine_outputs();
@@ -303,6 +311,8 @@ fn compact_ddj_native_lamps_follow_load_events_and_real_loop_state() {
             hub.decks[1].lock().loop_range = None;
             hub.engine_outputs();
             assert_eq!(packets(&device), [[0x9f, 5, 0]]);
-        } else { assert!(lit.is_empty()); }
+        } else {
+            assert!(lit.is_empty());
+        }
     }
 }

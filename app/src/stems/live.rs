@@ -25,22 +25,44 @@ pub struct Live {
 impl Live {
     /// A cheap preference check. An eligible setting still needs sufficient
     /// live GPU memory when the worker begins the actual separation.
-    pub fn preference_unavailable(hw: &Hardware, model: &ModelSpec, execution: SeparationDevice) -> Option<&'static str> {
+    pub fn preference_unavailable(
+        hw: &Hardware,
+        model: &ModelSpec,
+        execution: SeparationDevice,
+    ) -> Option<&'static str> {
         let gpu = super::gpu_capability();
-        if matches!(gpu.state, super::GpuState::Paused | super::GpuState::Unavailable | super::GpuState::CpuOnly) {
+        if matches!(
+            gpu.state,
+            super::GpuState::Paused | super::GpuState::Unavailable | super::GpuState::CpuOnly
+        ) {
             return Some(gpu.detail);
         }
-        if execution == SeparationDevice::Cpu { return Some("This job is set to CPU separation."); }
-        if !matches!(model.id, "htdemucs" | "htdemucs_ft") { return Some("This model does not provide a progressive preview."); }
+        if execution == SeparationDevice::Cpu {
+            return Some("This job is set to CPU separation.");
+        }
+        if !matches!(model.id, "htdemucs" | "htdemucs_ft") {
+            return Some("This model does not provide a progressive preview.");
+        }
         let required = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             32
-        } else if cfg!(all(feature = "cuda12", not(any(target_os = "macos", all(windows, feature = "directml"), all(target_os = "linux", feature = "vulkan"))))) {
+        } else if cfg!(all(
+            feature = "cuda12",
+            not(any(
+                target_os = "macos",
+                all(windows, feature = "directml"),
+                all(target_os = "linux", feature = "vulkan")
+            ))
+        )) {
             24
         } else {
             return Some("Progressive preview requires Apple silicon Metal or a CUDA 12 build.");
         };
         if !hw.ram_gb.is_finite() || hw.ram_gb * 1e9 < (required * GIB) as f64 {
-            return Some(if required == 32 { "Apple silicon preview needs at least 32 GiB of system memory." } else { "CUDA preview needs at least 24 GiB of system memory." });
+            return Some(if required == 32 {
+                "Apple silicon preview needs at least 32 GiB of system memory."
+            } else {
+                "CUDA preview needs at least 24 GiB of system memory."
+            });
         }
         super::backend::preview_device_limit()
     }
@@ -102,10 +124,13 @@ impl Live {
     /// graphs have loaded. On unified memory the final PCM and preview also compete
     /// with the GPU. Check the current driver budget again after each model load.
     pub(super) fn can_hold_quality_models(&self, remaining: usize) -> bool {
-        self.quality_hardware.as_ref().and_then(device_budget).is_some_and(|(free, scratch)| {
-            let required = quality_budget(scratch, self.len, self.limit, remaining);
-            free >= required
-        })
+        self.quality_hardware
+            .as_ref()
+            .and_then(device_budget)
+            .is_some_and(|(free, scratch)| {
+                let required = quality_budget(scratch, self.len, self.limit, remaining);
+                free >= required
+            })
     }
 
     /// An ordinary published prefix with deterministic samples for deck lifecycle tests.
@@ -149,7 +174,12 @@ impl Live {
 
     /// Copy a ready stereo range on a non-real-time caller, one slab at a time.
     /// Refuse partial ranges and leave the caller's vector unchanged on failure.
-    pub(crate) fn append_stereo_span(&self, source: usize, span: std::ops::Range<usize>, out: &mut Vec<f32>) -> bool {
+    pub(crate) fn append_stereo_span(
+        &self,
+        source: usize,
+        span: std::ops::Range<usize>,
+        out: &mut Vec<f32>,
+    ) -> bool {
         if source >= PLANES / 2 || span.is_empty() || span.end > self.ready_frames() {
             return false;
         }
@@ -271,10 +301,16 @@ impl Publication<'_> {
     }
 }
 
-fn quality_budget(scratch: u64, frames: usize, preview_limit: usize, remaining_models: usize) -> u64 {
+fn quality_budget(
+    scratch: u64,
+    frames: usize,
+    preview_limit: usize,
+    remaining_models: usize,
+) -> u64 {
     // Four stereo parts, their normalization weights, immutable preview,
     // one graph's packing allowance per unloaded specialist and one Metal staging slot.
-    scratch.saturating_add((frames as u64).saturating_mul(36))
+    scratch
+        .saturating_add((frames as u64).saturating_mul(36))
         .saturating_add((preview_limit as u64).saturating_mul(32))
         .saturating_add((remaining_models as u64).saturating_mul(GIB / 2))
         .saturating_add(GIB / 4)

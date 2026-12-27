@@ -1,5 +1,5 @@
 //! Optional playlist inspection on closed USB catalog copies.
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{bail, ensure, Context, Result};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

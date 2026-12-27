@@ -27,20 +27,30 @@ fn lane_sum(x: &[f64], from: usize, to: usize) -> f64 {
 
 fn norm003(x: &[f64]) -> Vec<f64> {
     let mx = max_val(x);
-    let f = if mx == 0.0 { 333.33333333333331 } else { 1.0 / mx };
-    x.iter().map(|v| {
-        let y = v * f;
-        if y == 0.0 {
-            0.003
-        } else {
-            y
-        }
-    }).collect()
+    let f = if mx == 0.0 {
+        333.33333333333331
+    } else {
+        1.0 / mx
+    };
+    x.iter()
+        .map(|v| {
+            let y = v * f;
+            if y == 0.0 {
+                0.003
+            } else {
+                y
+            }
+        })
+        .collect()
 }
 
 /// `SongStructureJudge` → (kinds per position, p6 flag). `p1`/`p2` get 0.003 written in place
 /// as the reference does.
-pub fn song_structure_judge(pos: &[i32], p1: &mut [f64], p2: &mut [f64]) -> Option<(Vec<i32>, i32)> {
+pub fn song_structure_judge(
+    pos: &[i32],
+    p1: &mut [f64],
+    p2: &mut [f64],
+) -> Option<(Vec<i32>, i32)> {
     let n = pos.len();
     let mut p6 = 1;
     if n == 2 {
@@ -72,7 +82,8 @@ pub fn song_structure_judge(pos: &[i32], p1: &mut [f64], p2: &mut [f64]) -> Opti
         let mut v73 = 0usize;
         loop {
             let mut skip = false;
-            if pos[v73 + 3] - pos[v73 + 2] <= 15 && g(&v271, v73 + 2) <= mean * 0.65000000000000002 {
+            if pos[v73 + 3] - pos[v73 + 2] <= 15 && g(&v271, v73 + 2) <= mean * 0.65000000000000002
+            {
                 skip = true;
             }
             if !skip {
@@ -105,7 +116,9 @@ pub fn song_structure_judge(pos: &[i32], p1: &mut [f64], p2: &mut [f64]) -> Opti
         }
     }
     if v280.len() >= 4 {
-        let cnt = (1..v280.len()).filter(|k| (v280[*k - 1] - v280[*k]).abs() >= 0.29999999999999999).count();
+        let cnt = (1..v280.len())
+            .filter(|k| (v280[*k - 1] - v280[*k]).abs() >= 0.29999999999999999)
+            .count();
         if cnt > 2 {
             p6 = 0;
         }
@@ -123,9 +136,17 @@ pub fn song_structure_judge(pos: &[i32], p1: &mut [f64], p2: &mut [f64]) -> Opti
         }
         v110[k] = p2[k] / p2[k - 1];
     }
-    let v116 = if p1.is_empty() { 0.0 } else { sum8(p1) / p1.len() as f64 };
+    let v116 = if p1.is_empty() {
+        0.0
+    } else {
+        sum8(p1) / p1.len() as f64
+    };
     let mut v118 = vec![0f64; v266];
-    let v120 = if v116 == 0.0 { 333.33333333333331 } else { 1.0 / v116 };
+    let v120 = if v116 == 0.0 {
+        333.33333333333331
+    } else {
+        1.0 / v116
+    };
     let mut v121 = 0.0;
     if v266 >= 3 {
         for k in 1..v108.max(1) {
@@ -152,7 +173,11 @@ pub fn song_structure_judge(pos: &[i32], p1: &mut [f64], p2: &mut [f64]) -> Opti
     }
     let v143 = v266 as i64 - 2;
     let v144 = v121 / (v266 as f64 - 2.0);
-    let v146 = if v144 == 0.0 { 333.33333333333331 } else { 1.0 / v144 };
+    let v146 = if v144 == 0.0 {
+        333.33333333333331
+    } else {
+        1.0 / v144
+    };
     let mut v142 = vec![0f64; v266];
     if v268 >= 3 {
         for k in 1..v108 {
@@ -172,13 +197,20 @@ pub fn song_structure_judge(pos: &[i32], p1: &mut [f64], p2: &mut [f64]) -> Opti
                 let v166 = v110[i];
                 let a = g(&v270, i);
                 let b = p1[i];
-                if (v166 > 4.0 && a > 0.80000000000000004 && b > 0.29999999999999999) || (v166 > 2.0 && a > 0.5 && b > 0.75) || (v166 > 1.2 && a > 0.65000000000000002 && b > 0.45000000000000001) {
+                if (v166 > 4.0 && a > 0.80000000000000004 && b > 0.29999999999999999)
+                    || (v166 > 2.0 && a > 0.5 && b > 0.75)
+                    || (v166 > 1.2 && a > 0.65000000000000002 && b > 0.45000000000000001)
+                {
                     p5[i] = 40;
                 }
                 if p5[i] != 0 {
                     continue;
                 }
-                let ok = if v166 <= 1.5 { a > 0.80000000000000004 && v142[i] > 1.25 } else { a > 0.80000000000000004 && v142[i] > 1.0 };
+                let ok = if v166 <= 1.5 {
+                    a > 0.80000000000000004 && v142[i] > 1.25
+                } else {
+                    a > 0.80000000000000004 && v142[i] > 1.0
+                };
                 if ok {
                     p5[i] = 40;
                 }
@@ -197,8 +229,16 @@ pub fn song_structure_judge(pos: &[i32], p1: &mut [f64], p2: &mut [f64]) -> Opti
     }
     let m4 = max_val(&v274);
     let m3 = max_val(&v273);
-    let v174 = if m4 == 0.0 { 333.33333333333331 } else { 1.0 / m4 };
-    let v175 = if m3 == 0.0 { 333.33333333333331 } else { 1.0 / m3 };
+    let v174 = if m4 == 0.0 {
+        333.33333333333331
+    } else {
+        1.0 / m4
+    };
+    let v175 = if m3 == 0.0 {
+        333.33333333333331
+    } else {
+        1.0 / m3
+    };
     if v266 >= 2 {
         for k in 0..v108 {
             if p5[k] == 40 {
@@ -207,7 +247,10 @@ pub fn song_structure_judge(pos: &[i32], p1: &mut [f64], p2: &mut [f64]) -> Opti
             }
         }
         for k in 0..v108 {
-            if p5[k] == 40 && ((v274[k] < 0.47999999999999998 && v118[k] < 1.1000000000000001) || (v273[k] < 0.47999999999999998 && v118[k] < 1.1000000000000001)) {
+            if p5[k] == 40
+                && ((v274[k] < 0.47999999999999998 && v118[k] < 1.1000000000000001)
+                    || (v273[k] < 0.47999999999999998 && v118[k] < 1.1000000000000001))
+            {
                 p5[k] = 0;
             }
         }
@@ -268,7 +311,10 @@ pub fn song_structure_judge(pos: &[i32], p1: &mut [f64], p2: &mut [f64]) -> Opti
             }
         }
         for k in 1..v108 {
-            if p5[k] == 0 && ((v269[k] > 1.0 && p5[k + 1] != 60) || (pos[k + 1] - pos[k] <= 31 && p5[k - 1] == 30 && p5[k + 1] == 30)) {
+            if p5[k] == 0
+                && ((v269[k] > 1.0 && p5[k + 1] != 60)
+                    || (pos[k + 1] - pos[k] <= 31 && p5[k - 1] == 30 && p5[k + 1] == 30))
+            {
                 p5[k] = 30;
             }
         }
@@ -341,7 +387,11 @@ pub fn song_structure_judge(pos: &[i32], p1: &mut [f64], p2: &mut [f64]) -> Opti
                     if b <= 0.69999999999999996 || v234 < 4 {
                         continue;
                     }
-                    p5[k] = if p5[k + 1] == 60 || p5[k + 1] == 50 { 50 } else { 30 };
+                    p5[k] = if p5[k + 1] == 60 || p5[k + 1] == 50 {
+                        50
+                    } else {
+                        30
+                    };
                 } else {
                     p5[k] = 40;
                 }
@@ -351,7 +401,11 @@ pub fn song_structure_judge(pos: &[i32], p1: &mut [f64], p2: &mut [f64]) -> Opti
     // LABEL_321
     if v266 >= 2 {
         for k in 0..v108 {
-            if p5[k] == 50 && p5[k + 1] != 60 && g(&v270, k) > 0.90000000000000002 && v110[k] > 0.90000000000000002 {
+            if p5[k] == 50
+                && p5[k + 1] != 60
+                && g(&v270, k) > 0.90000000000000002
+                && v110[k] > 0.90000000000000002
+            {
                 p5[k] = 30;
             }
         }

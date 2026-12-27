@@ -6,7 +6,14 @@ fn ch(k: i32) -> bool {
 
 /// `FeatureLastAdjust`: last fixes of the kinds (short choruses, build-up variants, outro) and
 /// of the fill beats.
-pub fn feature_last_adjust(pos: &[i32], k: &mut [i32], fills: &mut [i32], v198: &[i32], p4: i32, v269: &[f64]) {
+pub fn feature_last_adjust(
+    pos: &[i32],
+    k: &mut [i32],
+    fills: &mut [i32],
+    v198: &[i32],
+    p4: i32,
+    v269: &[f64],
+) {
     let n = k.len();
     let mut v17 = pos.to_vec();
     v17.push(*v198.last().unwrap_or(&0));
@@ -40,7 +47,13 @@ pub fn feature_last_adjust(pos: &[i32], k: &mut [i32], fills: &mut [i32], v198: 
                     if v21 == 50 {
                         v25 = 50;
                     }
-                    v19 = if !(330..=333).contains(&v21) && !(30..=33).contains(&v21) { v25 } else if v19 == 40 { 30 } else { 330 };
+                    v19 = if !(330..=333).contains(&v21) && !(30..=33).contains(&v21) {
+                        v25
+                    } else if v19 == 40 {
+                        30
+                    } else {
+                        330
+                    };
                 }
             }
         }
@@ -63,7 +76,13 @@ pub fn feature_last_adjust(pos: &[i32], k: &mut [i32], fills: &mut [i32], v198: 
                     v39 = if v39 & !1 == 40 { 60 } else { 61 };
                 } else if v35 != 0 && v41 == 2 {
                     let v45 = if v40 == 50 { 50 } else { k[i] };
-                    v39 = if !(330..=333).contains(&v40) && !(30..=33).contains(&v40) { v45 } else if v39 == 40 { 30 } else { 330 };
+                    v39 = if !(330..=333).contains(&v40) && !(30..=33).contains(&v40) {
+                        v45
+                    } else if v39 == 40 {
+                        30
+                    } else {
+                        330
+                    };
                 }
             }
             k[i] = v39;
@@ -101,7 +120,11 @@ pub fn feature_last_adjust(pos: &[i32], k: &mut [i32], fills: &mut [i32], v198: 
                 v54 = v47 == v46 as i64;
                 if (v46 as i64) <= n as i64 - 3 {
                     let v57 = k[v46 + 2];
-                    let v61 = if v57 == 440 { v47 == v46 as i64 } else { v57 != 441 || v47 == v46 as i64 };
+                    let v61 = if v57 == 440 {
+                        v47 == v46 as i64
+                    } else {
+                        v57 != 441 || v47 == v46 as i64
+                    };
                     if !(v57 == 40 || v57 == 41) {
                         v54 = v61;
                     }
@@ -188,7 +211,16 @@ const LABELS: [i32; 6] = [7, 2, 3, 4, 5, 6];
 /// `DataFortmatConvert`: the internal kind codes → the stored phrase columns. `rows` already
 /// has the beat (column 0) and the fill beat (column 10).
 #[allow(clippy::too_many_arguments)]
-pub fn data_format_convert(mood: i32, kinds: &[i32], v197: &[i32], v196: &[i32], v195: &[i32], v194: &[i32], v193: &mut [i32], rows: &mut [[i32; 11]]) {
+pub fn data_format_convert(
+    mood: i32,
+    kinds: &[i32],
+    v197: &[i32],
+    v196: &[i32],
+    v195: &[i32],
+    v194: &[i32],
+    v193: &mut [i32],
+    rows: &mut [[i32; 11]],
+) {
     let n = rows.len();
     let gi = |v: &[i32], i: usize| v.get(i).copied().unwrap_or(0);
     let kd = |i: usize| kinds.get(i).copied().unwrap_or(0);

@@ -27,7 +27,9 @@ pub fn beats_samples(n: usize, sr: f64, bpm: f64, first_ms: i32) -> Vec<i32> {
     let per = sr * 60.0 / bpm;
     let first = ((sr * 0.001).mul_add(first_ms as f64, 0.5)) as i32;
     let count = ((n as i32 - first) as f64 / per) as i32;
-    let mut v: Vec<i32> = (0..count.max(0)).map(|i| per.mul_add(i as f64, first as f64 + 1.5) as i32).collect();
+    let mut v: Vec<i32> = (0..count.max(0))
+        .map(|i| per.mul_add(i as f64, first as f64 + 1.5) as i32)
+        .collect();
     if let Some(l) = v.last_mut() {
         if *l > n as i32 {
             *l = n as i32;
@@ -66,14 +68,18 @@ impl RhythmState {
             self.lp[1].clear();
             self.lp[3] = self.lp[1];
             self.lp[3].clear();
-        } else if near(sr, 1378.115, 1378.135) || near(sr, 1499.99, 1500.01) || near(sr, 999.99, 1000.01) {
+        } else if near(sr, 1378.115, 1378.135)
+            || near(sr, 1499.99, 1500.01)
+            || near(sr, 999.99, 1000.01)
+        {
             self.mode = 2;
             self.lp[0].make2(0.0, 0.0, w * w, 1.0, w * 1.4142135623730951, w * w, sr);
             self.lp[0].clear();
         }
         let w2 = prewarp(62.831853071795862, sr);
         let r = if sr == 0.0 { 5512.5 } else { sr };
-        self.env.make2(0.0, 0.0, w2 * w2, 1.0, w2 * 1.4142135623730951, w2 * w2, r);
+        self.env
+            .make2(0.0, 0.0, w2 * w2, 1.0, w2 * 1.4142135623730951, w2 * w2, r);
         self.env.clear();
     }
 }
@@ -81,7 +87,15 @@ impl RhythmState {
 /// `RhythmPatternAnalyze`: per bar, which of its 16 sixteenth-note positions has an onset
 /// (low-passed 200 Hz envelope rises), after aligning the grid to the strongest onsets.
 /// Returns None where the reference fails.
-pub fn rhythm_pattern(st: &mut RhythmState, x: &[f64], bpm: f64, first_ms: i32, p3: i32, sr: f64, p5: i32) -> Option<Vec<u8>> {
+pub fn rhythm_pattern(
+    st: &mut RhythmState,
+    x: &[f64],
+    bpm: f64,
+    first_ms: i32,
+    p3: i32,
+    sr: f64,
+    p5: i32,
+) -> Option<Vec<u8>> {
     let v15 = sr * 60.0 / bpm + 0.5;
     let v16 = v15 as i32;
     if v16 == 0 {
@@ -93,7 +107,11 @@ pub fn rhythm_pattern(st: &mut RhythmState, x: &[f64], bpm: f64, first_ms: i32, 
     let v18 = v176 + v178;
     let v19 = (n - v18) / v16;
     let v20 = if v19 >= 0 { v19 } else { v19 + 3 };
-    let v22 = if p5 < 2 { f64::from_bits(0x3F1A36E2EB1C432D) } else { st.peak };
+    let v22 = if p5 < 2 {
+        f64::from_bits(0x3F1A36E2EB1C432D)
+    } else {
+        st.peak
+    };
     let v181 = st.shift;
     let mut v23 = vec![0f64; n as usize];
     match st.mode {
@@ -151,7 +169,11 @@ pub fn rhythm_pattern(st: &mut RhythmState, x: &[f64], bpm: f64, first_ms: i32, 
             }
             let (mut v38, mi) = max_idx(&v184);
             idx[v33] = mi as i32 + 1;
-            let v39 = if v172 == 0.0 { 0xFFFF } else { (idx[v33] as f64 * 0.25 * (1.0 / v25)) as i32 };
+            let v39 = if v172 == 0.0 {
+                0xFFFF
+            } else {
+                (idx[v33] as f64 * 0.25 * (1.0 / v25)) as i32
+            };
             v40 = v27 + v27 * v39;
             let v41 = if v40 + v18 < n { v40 + v18 } else { n };
             let v42 = v40 + v18;
@@ -300,7 +322,13 @@ pub fn rhythm_pattern(st: &mut RhythmState, x: &[f64], bpm: f64, first_ms: i32, 
     let v155 = v25 + v25;
     let v156 = v25;
     let v154 = v25 * 3.0;
-    let m = |p: f64| -> f64 { max_val(crate::phrase_rb_dsp::win(&v23, p as i32 as i64 - 1, v173 as i64)) };
+    let m = |p: f64| -> f64 {
+        max_val(crate::phrase_rb_dsp::win(
+            &v23,
+            p as i32 as i64 - 1,
+            v173 as i64,
+        ))
+    };
     for v79 in 0..v29 {
         let v85 = v172.mul_add(v79 as f64, 1.0);
         let v86 = v85 + v156;
@@ -349,7 +377,14 @@ pub fn rhythm_pattern(st: &mut RhythmState, x: &[f64], bpm: f64, first_ms: i32, 
 }
 
 /// `LowPowerAnalyze16` → per-bar low-band (100 Hz) energy (+1008), from quarter-beat energies.
-pub fn low_power16(lp: &mut Filter, x: &[f64], bpm: f64, first_ms: i32, sr: f64, beats: &[i32]) -> Option<Vec<f64>> {
+pub fn low_power16(
+    lp: &mut Filter,
+    x: &[f64],
+    bpm: f64,
+    first_ms: i32,
+    sr: f64,
+    beats: &[i32],
+) -> Option<Vec<f64>> {
     let _ = first_ms;
     let mut v61 = vec![0f64; x.len()];
     lp.filter2(x, &mut v61);
@@ -362,7 +397,11 @@ pub fn low_power16(lp: &mut Filter, x: &[f64], bpm: f64, first_ms: i32, sr: f64,
         if len < 0 {
             return None;
         }
-        Some(square_sum8(crate::phrase_rb_dsp::win(&v61, s as i64 - 1, len as i64)))
+        Some(square_sum8(crate::phrase_rb_dsp::win(
+            &v61,
+            s as i64 - 1,
+            len as i64,
+        )))
     };
     for k in 0..p5 {
         let v18 = beats[k];
@@ -435,7 +474,9 @@ pub fn four_kicks(rhythm: &[u8], bar_power: &[f64]) -> bool {
             let x = k + 1;
             if x & 0x7FFFFFFA == 2 {
                 let bar = (v17 - 1) + 8 * g + k;
-                if bar >= 1 && (pat(bar as usize, &[2, 6, 10, 14]) || pat(bar as usize, &[0, 4, 8, 12])) {
+                if bar >= 1
+                    && (pat(bar as usize, &[2, 6, 10, 14]) || pat(bar as usize, &[0, 4, 8, 12]))
+                {
                     hit = true;
                 }
             }
@@ -497,16 +538,35 @@ pub fn sorted_bars(env: &[f64], beats: &[i32]) -> Option<Vec<SortedBar>> {
             return None;
         }
         let w = crate::phrase_rb_dsp::win(env, s as i64 - 1, len as i64);
-        let mut p: Vec<(f64, i32)> = w.iter().enumerate().map(|(i, v)| (*v, i as i32 + 1)).collect();
-        p.sort_by(|a, b| if a.0 > b.0 { std::cmp::Ordering::Less } else if b.0 > a.0 { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal });
-        out.push(SortedBar { val: p.iter().map(|x| x.0).collect(), idx: p.iter().map(|x| x.1).collect() });
+        let mut p: Vec<(f64, i32)> = w
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (*v, i as i32 + 1))
+            .collect();
+        p.sort_by(|a, b| {
+            if a.0 > b.0 {
+                std::cmp::Ordering::Less
+            } else if b.0 > a.0 {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        });
+        out.push(SortedBar {
+            val: p.iter().map(|x| x.0).collect(),
+            idx: p.iter().map(|x| x.1).collect(),
+        });
     }
     Some(out)
 }
 
 /// Stable ascending sort of an int array, returning the 1-based original positions.
 pub fn sort_ascend_idx(v: &mut [i32]) -> Vec<i32> {
-    let mut p: Vec<(i32, i32)> = v.iter().enumerate().map(|(i, x)| (*x, i as i32 + 1)).collect();
+    let mut p: Vec<(i32, i32)> = v
+        .iter()
+        .enumerate()
+        .map(|(i, x)| (*x, i as i32 + 1))
+        .collect();
     p.sort_by(|a, b| a.0.cmp(&b.0));
     for (d, s) in v.iter_mut().zip(&p) {
         *d = s.0;
@@ -516,7 +576,16 @@ pub fn sort_ascend_idx(v: &mut [i32]) -> Vec<i32> {
 
 /// `DetectSnarePositionsForGenre` → (+528, +560, +592, +596).
 #[allow(clippy::too_many_arguments)]
-pub fn snare_for_genre(sr: f64, bpm: f64, first_ms: i32, beats: &[i32], p6: i32, p7: bool, rhythm: &[u8], bars: &[SortedBar]) -> Option<(Vec<i32>, Vec<f64>, i32, i32)> {
+pub fn snare_for_genre(
+    sr: f64,
+    bpm: f64,
+    first_ms: i32,
+    beats: &[i32],
+    p6: i32,
+    p7: bool,
+    rhythm: &[u8],
+    bars: &[SortedBar],
+) -> Option<(Vec<i32>, Vec<f64>, i32, i32)> {
     let v25 = if p6 >= 0 { p6 } else { p6 + 7 };
     let v26 = v25 & !7;
     let nn = v26.max(0) as usize;
@@ -586,7 +655,10 @@ pub fn snare_for_genre(sr: f64, bpm: f64, first_ms: i32, beats: &[i32], p6: i32,
             let mut v69 = true;
             for v66 in 0..v62 {
                 let v70 = lc(v66, &loc);
-                if v70 != 0 && ((v67 >= v70 - v60 && v67 <= v70 + v60) || (v68 >= v70 - v60 && v68 <= v70 + v60)) {
+                if v70 != 0
+                    && ((v67 >= v70 - v60 && v67 <= v70 + v60)
+                        || (v68 >= v70 - v60 && v68 <= v70 + v60))
+                {
                     v69 = true;
                     break;
                 }
@@ -596,7 +668,10 @@ pub fn snare_for_genre(sr: f64, bpm: f64, first_ms: i32, beats: &[i32], p6: i32,
             let mut v78 = true;
             for v75 in 0..v62 {
                 let v79 = lc(v75, &loc);
-                if v79 != 0 && ((v76 >= v79 - v31 && v76 <= v79 + v60) || (v77 >= v79 - v31 && v77 <= v79 + v60)) {
+                if v79 != 0
+                    && ((v76 >= v79 - v31 && v76 <= v79 + v60)
+                        || (v77 >= v79 - v31 && v77 <= v79 + v60))
+                {
                     v78 = true;
                     break;
                 }
@@ -607,7 +682,10 @@ pub fn snare_for_genre(sr: f64, bpm: f64, first_ms: i32, beats: &[i32], p6: i32,
                 let r = |i: i32| rhythm.get(i as usize).copied().unwrap_or(0);
                 if v84 >= 6 && v84 + 5 < rhythm.len() as i32 {
                     let v85 = r(v84 - 4);
-                    if (v85 != 1 || r(v84 + 2) != 1) && (r(v84 - 6) != 1 || r(v84 + 5) != 1) && (v85 != 1 || r(v84 + 4) != 1) {
+                    if (v85 != 1 || r(v84 + 2) != 1)
+                        && (r(v84 - 6) != 1 || r(v84 + 5) != 1)
+                        && (v85 != 1 || r(v84 + 4) != 1)
+                    {
                         loc[v57] = 0;
                         v54[v57] = 0.0;
                     } else if r(v84) == 1 {
@@ -704,19 +782,38 @@ pub fn bar_position(x: &[f64], bpm: f64, first_ms: i32, sr: f64) -> i32 {
             }
         }
     }
-    let v22 = if v17 == 0 { v18 * 0.00036281179138321996 } else { v18 / v17 as f64 };
+    let v22 = if v17 == 0 {
+        v18 * 0.00036281179138321996
+    } else {
+        v18 / v17 as f64
+    };
     (v22 + 0.5) as i32 + 1
 }
 
 /// `Sub_Main_B` with corrections off. `dec` is stage A's decimated audio (at most 210 s).
 #[cfg(test)]
 #[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
-pub fn sub_main_b(dec: &[f64], sr2: f64, bpm: f64, first_ms: i32, first_bar: i32) -> Option<StageB> {
+pub fn sub_main_b(
+    dec: &[f64],
+    sr2: f64,
+    bpm: f64,
+    first_ms: i32,
+    first_bar: i32,
+) -> Option<StageB> {
     sub_main_b_cancellable(dec, sr2, bpm, first_ms, first_bar, &|| false)
 }
 
-pub fn sub_main_b_cancellable(dec: &[f64], sr2: f64, bpm: f64, first_ms: i32, first_bar: i32, cancelled: &dyn Fn() -> bool) -> Option<StageB> {
-    if cancelled() { return None; }
+pub fn sub_main_b_cancellable(
+    dec: &[f64],
+    sr2: f64,
+    bpm: f64,
+    first_ms: i32,
+    first_bar: i32,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<StageB> {
+    if cancelled() {
+        return None;
+    }
     let n210 = dec.len().min((sr2 * 210.0) as i32 as usize);
     let p0a = &dec[..n210];
     let beats = beats_samples(p0a.len(), sr2, bpm, first_ms);
@@ -724,23 +821,39 @@ pub fn sub_main_b_cancellable(dec: &[f64], sr2: f64, bpm: f64, first_ms: i32, fi
     let mut rs = RhythmState::default();
     rs.init(0.0, 0, 0.0001, sr2);
     let rhythm = rhythm_pattern(&mut rs, p0a, bpm, first_ms, 1, sr2, 1)?;
-    if cancelled() { return None; }
+    if cancelled() {
+        return None;
+    }
     let mut lp = Filter::default();
     let w = prewarp(628.31853071795865, sr2);
     lp.make2(0.0, 0.0, w * w, 1.0, w * 1.4142135623730951, w * w, sr2);
     lp.clear();
     let bar_power = low_power16(&mut lp, dec, bpm, first_ms, sr2, &beats)?;
     let p3 = four_kicks(&rhythm, &bar_power);
-    if cancelled() { return None; }
+    if cancelled() {
+        return None;
+    }
     let env = snare_filter(p0a, sr2);
     let bars = sorted_bars(&env, &beats)?;
     if beats.len() / 8 == 0 {
         return None;
     }
-    if cancelled() { return None; }
-    let (m528, m560, f592, f596) = snare_for_genre(sr2, bpm, first_ms, &beats, p6, p3, &rhythm, &bars)?;
+    if cancelled() {
+        return None;
+    }
+    let (m528, m560, f592, f596) =
+        snare_for_genre(sr2, bpm, first_ms, &beats, p6, p3, &rhythm, &bars)?;
     let f520 = beatpos_flag(&rhythm, p6);
     let n30 = dec.len().min((sr2 * 30.0) as i32 as usize);
     let f600 = bar_position(&dec[..n30], bpm, first_ms, sr2);
-    Some(StageB { first_ms, first_bar, f520, m528, m560, f592, f596, f600 })
+    Some(StageB {
+        first_ms,
+        first_bar,
+        f520,
+        m528,
+        m560,
+        f592,
+        f596,
+        f600,
+    })
 }

@@ -76,7 +76,10 @@ pub fn value(t: &Track, c: Col, alnum: bool) -> String {
 
 /// Supported fields whose written value differs between two versions of a track.
 pub fn changed(a: &Track, b: &Track, alnum: bool) -> Vec<Col> {
-    FIELDS.into_iter().filter(|c| value(a, *c, alnum) != value(b, *c, alnum)).collect()
+    FIELDS
+        .into_iter()
+        .filter(|c| value(a, *c, alnum) != value(b, *c, alnum))
+        .collect()
 }
 
 fn set(tag: &mut Tag, c: Col, v: &str) {
@@ -141,22 +144,32 @@ fn set(tag: &mut Tag, c: Col, v: &str) {
 pub fn write(path: &Path, fields: &[(Col, String)]) -> Result<(i64, i64), String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if crate::rbimport::discovery::cloud::is_online_only_metadata(&meta) {
-        return Err(format!("{} is only stored online; download it first.", path.display()));
+        return Err(format!(
+            "{} is only stored online; download it first.",
+            path.display()
+        ));
     }
     if meta.permissions().readonly() {
         return Err(format!("{} is read-only.", path.display()));
     }
     let mut tagged = lofty::read_from_path(path).map_err(|e| format!("{}: {e}", path.display()))?;
     // Same choice as the importer: the primary tag, else the first one present.
-    let kind = tagged.primary_tag().or_else(|| tagged.first_tag()).map(|t| t.tag_type()).unwrap_or_else(|| tagged.primary_tag_type());
+    let kind = tagged
+        .primary_tag()
+        .or_else(|| tagged.first_tag())
+        .map(|t| t.tag_type())
+        .unwrap_or_else(|| tagged.primary_tag_type());
     if tagged.tag(kind).is_none() {
         tagged.insert_tag(Tag::new(kind));
     }
-    let tag = tagged.tag_mut(kind).ok_or_else(|| format!("{}: this file type can't hold tags.", path.display()))?;
+    let tag = tagged
+        .tag_mut(kind)
+        .ok_or_else(|| format!("{}: this file type can't hold tags.", path.display()))?;
     for (c, v) in fields {
         set(tag, *c, v);
     }
-    tag.save_to_path(path, WriteOptions::default()).map_err(|e| format!("{}: {e}", path.display()))?;
+    tag.save_to_path(path, WriteOptions::default())
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let after = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(crate::app::media_stamp(&after))
 }
@@ -202,7 +215,11 @@ impl TagWriter {
             self.jobs = Some(jtx);
             self.done = Some(drx);
         }
-        self.jobs.as_ref().unwrap().send(job).map_err(|e| e.to_string())?;
+        self.jobs
+            .as_ref()
+            .unwrap()
+            .send(job)
+            .map_err(|e| e.to_string())?;
         self.pending += 1;
         Ok(())
     }
@@ -224,7 +241,11 @@ pub fn queue(app: &mut App, ids: &[i64], cols: &[Col]) {
             skipped += usize::from(!ok);
             ok
         })
-        .map(|t| Job { id: t.id, path: t.path.clone(), fields: cols.iter().map(|c| (*c, value(t, *c, alnum))).collect() })
+        .map(|t| Job {
+            id: t.id,
+            path: t.path.clone(),
+            fields: cols.iter().map(|c| (*c, value(t, *c, alnum))).collect(),
+        })
         .collect();
     for job in jobs {
         let ctx = app.ctx.clone();
@@ -247,7 +268,9 @@ pub fn after_edit(app: &mut App, ids: &[i64], cols: &[Col]) {
 
 /// Called once per frame.
 pub fn poll(app: &mut App) {
-    let Some(rx) = app.ext.tag_writer.done.clone() else { return };
+    let Some(rx) = app.ext.tag_writer.done.clone() else {
+        return;
+    };
     while let Ok((id, r)) = rx.try_recv() {
         app.ext.tag_writer.pending = app.ext.tag_writer.pending.saturating_sub(1);
         match r {
@@ -275,13 +298,32 @@ mod tests {
 
     #[test]
     fn values_and_changes() {
-        let a = Track { title: "A".into(), bpm: 126.0, key: crate::model::parse_key("8A"), year: 2020, ..Default::default() };
+        let a = Track {
+            title: "A".into(),
+            bpm: 126.0,
+            key: crate::model::parse_key("8A"),
+            year: 2020,
+            ..Default::default()
+        };
         assert_eq!(value(&a, Col::Bpm, true), "126");
-        assert_eq!(value(&Track { bpm: 125.504, ..Default::default() }, Col::Bpm, true), "125.5");
+        assert_eq!(
+            value(
+                &Track {
+                    bpm: 125.504,
+                    ..Default::default()
+                },
+                Col::Bpm,
+                true
+            ),
+            "125.5"
+        );
         assert_eq!(value(&a, Col::Key, true), "8A");
         assert_eq!(value(&a, Col::Key, false), "Am");
         assert_eq!(value(&Track::default(), Col::Year, true), "");
-        let b = Track { genre: "Techno".into(), ..a.clone() };
+        let b = Track {
+            genre: "Techno".into(),
+            ..a.clone()
+        };
         assert_eq!(changed(&a, &b, true), vec![Col::Genre]);
         assert!(!writable(Col::Rating));
     }
@@ -322,10 +364,24 @@ mod tests {
             (Col::Key, "8A".to_string()),
         ];
         let stamp = write(&p, &fields).unwrap();
-        assert_eq!(stamp, crate::app::media_stamp(&std::fs::metadata(&p).unwrap()));
+        assert_eq!(
+            stamp,
+            crate::app::media_stamp(&std::fs::metadata(&p).unwrap())
+        );
         let t = crate::importer::read_track(&p);
-        assert_eq!((t.title.as_str(), t.artist.as_str(), t.genre.as_str(), t.label.as_str()), ("Night Drive", "Ané", "Techno", "Label X"));
-        assert_eq!((t.year, t.bpm, t.key), (2019, 126.0, crate::model::parse_key("8A")));
+        assert_eq!(
+            (
+                t.title.as_str(),
+                t.artist.as_str(),
+                t.genre.as_str(),
+                t.label.as_str()
+            ),
+            ("Night Drive", "Ané", "Techno", "Label X")
+        );
+        assert_eq!(
+            (t.year, t.bpm, t.key),
+            (2019, 126.0, crate::model::parse_key("8A"))
+        );
         // Clearing a field removes it.
         write(&p, &[(Col::Label, String::new())]).unwrap();
         let t = crate::importer::read_track(&p);

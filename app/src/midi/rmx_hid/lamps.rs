@@ -738,7 +738,11 @@ mod tests {
         let closed = feedback.frame();
         release.send(()).unwrap();
         finished.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(feedback.frame(), closed, "a late packet changed a stopped frame");
+        assert_eq!(
+            feedback.frame(),
+            closed,
+            "a late packet changed a stopped frame"
+        );
         assert_eq!(port.writes().len(), 2);
     }
 

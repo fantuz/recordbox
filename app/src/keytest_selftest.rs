@@ -123,7 +123,13 @@ struct Run {
 static RUN: parking_lot::Mutex<Option<Run>> = parking_lot::Mutex::new(None);
 
 fn mods_of(sc: &Shortcut) -> egui::Modifiers {
-    egui::Modifiers { alt: sc.alt, ctrl: sc.ctrl, shift: sc.shift, mac_cmd: sc.cmd, command: sc.cmd }
+    egui::Modifiers {
+        alt: sc.alt,
+        ctrl: sc.ctrl,
+        shift: sc.shift,
+        mac_cmd: sc.cmd,
+        command: sc.cmd,
+    }
 }
 
 /// What the commands change, compact: the decks, the mixer, effects, sampler, view.
@@ -134,11 +140,32 @@ fn state(a: &App) -> String {
         let (pos, playing, lr, bend, rev, sr) = {
             let s = a.player.decks[n as usize].lock();
             let sr = s.audio.as_ref().map(|x| x.sr as f64).unwrap_or(1.0);
-            (s.pos / sr, s.playing, s.loop_range, s.bend, s.dk.reverse, sr)
+            (
+                s.pos / sr,
+                s.playing,
+                s.loop_range,
+                s.bend,
+                s.dk.reverse,
+                sr,
+            )
         };
         let _ = sr;
-        let hots = d.cues.iter().filter(|c| c.kind == crate::model::CueKind::Hot).count();
-        let title = d.track.and_then(|t| a.track(t)).map(|t| t.title.chars().take(14).collect::<String>().replace(' ', "_")).unwrap_or_default();
+        let hots = d
+            .cues
+            .iter()
+            .filter(|c| c.kind == crate::model::CueKind::Hot)
+            .count();
+        let title = d
+            .track
+            .and_then(|t| a.track(t))
+            .map(|t| {
+                t.title
+                    .chars()
+                    .take(14)
+                    .collect::<String>()
+                    .replace(' ', "_")
+            })
+            .unwrap_or_default();
         v.push(format!(
             "D{} title={} play={} pos={:.2} cue={:.2} prev={} loop={:?} hot={} tempo={:+.4} bend={:+.3} mt={} key={:+} sync={} rev={} pad={:?}",
             n + 1,
@@ -159,13 +186,33 @@ fn state(a: &App) -> String {
         ));
     }
     let m = &a.px.mix;
-    let smp_play = crate::sampler::SAMPLER.lock().as_ref().map(|e| e.slot_state(0, a.prefs.sampler.bank as usize).0).unwrap_or(false);
+    let smp_play = crate::sampler::SAMPLER
+        .lock()
+        .as_ref()
+        .map(|e| e.slot_state(0, a.prefs.sampler.bank as usize).0)
+        .unwrap_or(false);
     let (tv, topen) = match a.view {
-        View::Playlist(id) => (a.node(id).map(|n| n.name.replace(' ', "_")).unwrap_or_default(), a.expanded.contains(&id)),
+        View::Playlist(id) => (
+            a.node(id)
+                .map(|n| n.name.replace(' ', "_"))
+                .unwrap_or_default(),
+            a.expanded.contains(&id),
+        ),
         _ => (format!("{:?}", a.view).replace(' ', "_"), false),
     };
-    v.push(format!("tree focus={} sel={} open={}", a.dialogs.ext.focus_tree, tv, topen));
-    v.push(format!("smp1 loaded={} playing={} | msg text={:?}", a.sampler_loaded(a.prefs.sampler.bank as usize * 16), smp_play, a.toasts.last().map(|t| t.text.replace(' ', "_")).unwrap_or_default()));
+    v.push(format!(
+        "tree focus={} sel={} open={}",
+        a.dialogs.ext.focus_tree, tv, topen
+    ));
+    v.push(format!(
+        "smp1 loaded={} playing={} | msg text={:?}",
+        a.sampler_loaded(a.prefs.sampler.bank as usize * 16),
+        smp_play,
+        a.toasts
+            .last()
+            .map(|t| t.text.replace(' ', "_"))
+            .unwrap_or_default()
+    ));
     v.push(format!("mix fader2={:.3} xf={:.3} cue1={} | fx fx1assign1={} fx1on1={} fx2slot1={:?} cfx={} | smp bank={} | rec level={:.2} | mpl silent={} | view zoom={} vol={:.2} column={} perf4={} vert={} | edit zoom={} browser={} sel={:?}",
         m[1].fader, a.px.crossfader, m[0].cue, a.px.fx[0].params.assign[0], a.px.fx[0].params.slots[0].on, a.px.fx[1].params.slots[0].kind, a.px.cfx_kind, a.prefs.sampler.bank, a.prefs.rec.level, a.mixx.mpl.silent_on.iter().map(|x| *x as u8).map(|x| x.to_string()).collect::<String>(), a.prefs.zoom, a.player.state.lock().volume, a.prefs.bx.column_view, a.prefs.perf_four, a.prefs.perf_lay.vertical, a.edit.zoom, a.prefs.edit.show_browser, a.edit.project.as_ref().and_then(|p| p.session.selection.range()).map(|r| format!("{:.1}-{:.1}", r.0, r.1)).unwrap_or_default()));
     v.join(" | ")
@@ -178,7 +225,12 @@ fn changes(a: &str, b: &str) -> String {
             .map(|seg| {
                 let mut it = seg.split(' ');
                 let head = it.next().unwrap_or("").to_string();
-                let kv = it.map(|t| match t.split_once('=') { Some((k, v)) => (k.to_string(), v.to_string()), None => (t.to_string(), String::new()) }).collect();
+                let kv = it
+                    .map(|t| match t.split_once('=') {
+                        Some((k, v)) => (k.to_string(), v.to_string()),
+                        None => (t.to_string(), String::new()),
+                    })
+                    .collect();
                 (head, kv)
             })
             .collect()
@@ -202,7 +254,11 @@ fn changes(a: &str, b: &str) -> String {
             out.push(format!("{head} gone"));
         }
     }
-    if out.is_empty() { "nothing changed".into() } else { out.join(" ") }
+    if out.is_empty() {
+        "nothing changed".into()
+    } else {
+        out.join(" ")
+    }
 }
 
 impl App {
@@ -212,7 +268,11 @@ impl App {
     }
 
     pub fn shot_key_events(&mut self, frame: u32, raw: &mut egui::RawInput) {
-        if !std::env::var("PREPDECK_SHOT_PLAYER").map(|v| v.split(',').any(|x| x.trim() == "keytest")).unwrap_or(false) || frame < 80 {
+        if !std::env::var("PREPDECK_SHOT_PLAYER")
+            .map(|v| v.split(',').any(|x| x.trim() == "keytest"))
+            .unwrap_or(false)
+            || frame < 80
+        {
             return;
         }
         raw.focused = true;
@@ -258,7 +318,10 @@ impl App {
                         return;
                     }
                     self.rebuild_list();
-                    if let Some(i) = self.list.iter().position(|t| Some(*t) != self.deck_of(1).track && self.track(*t).map(|x| !x.missing).unwrap_or(false)) {
+                    if let Some(i) = self.list.iter().position(|t| {
+                        Some(*t) != self.deck_of(1).track
+                            && self.track(*t).map(|x| !x.missing).unwrap_or(false)
+                    }) {
                         self.set_anchor(i);
                         self.selected.clear();
                         self.selected.insert(self.list[i]);
@@ -270,15 +333,35 @@ impl App {
                 }
                 1 => {
                     let p = title_point(self);
-                    raw.events.push(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-                    raw.events.push(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+                    raw.events.push(egui::Event::PointerButton {
+                        pos: p,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Default::default(),
+                    });
+                    raw.events.push(egui::Event::PointerButton {
+                        pos: p,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Default::default(),
+                    });
                     run.title_click = 2;
                     run.wait = 20;
                 }
                 _ => {
                     let after = state(self);
-                    eprintln!("keytest: click on deck 2's title area with \"{}\" selected -> {}", self.anchor_id.and_then(|t| self.track(t)).map(|t| t.title.clone()).unwrap_or_default(), changes(&run.before, &after));
-                    eprintln!("keytest: done, {} key presses sent, {} changed something", run.acted, run.changed);
+                    eprintln!(
+                        "keytest: click on deck 2's title area with \"{}\" selected -> {}",
+                        self.anchor_id
+                            .and_then(|t| self.track(t))
+                            .map(|t| t.title.clone())
+                            .unwrap_or_default(),
+                        changes(&run.before, &after)
+                    );
+                    eprintln!(
+                        "keytest: done, {} key presses sent, {} changed something",
+                        run.acted, run.changed
+                    );
                     run.done = true;
                 }
             }
@@ -297,13 +380,24 @@ impl App {
                     if mode == 2 {
                         crate::keycmd::release_all(self);
                     }
-                    eprintln!("keytest: == {} mode, mapping \"{}\"", Mode::of(mode).name(), keys::current(&self.prefs, Mode::of(mode)));
+                    eprintln!(
+                        "keytest: == {} mode, mapping \"{}\"",
+                        Mode::of(mode).name(),
+                        keys::current(&self.prefs, Mode::of(mode))
+                    );
                     run.wait = 30;
                     return;
                 }
                 if id == 8 || id == 9 {
                     if id == 8 {
-                        let folder = self.nodes.iter().find(|n| n.kind == crate::model::NodeKind::Folder && self.nodes.iter().any(|c| c.parent == n.id)).map(|n| n.id);
+                        let folder = self
+                            .nodes
+                            .iter()
+                            .find(|n| {
+                                n.kind == crate::model::NodeKind::Folder
+                                    && self.nodes.iter().any(|c| c.parent == n.id)
+                            })
+                            .map(|n| n.id);
                         match folder {
                             Some(f) => {
                                 self.expanded.remove(&f);
@@ -311,7 +405,9 @@ impl App {
                                 self.set_view(View::Playlist(f));
                                 self.dialogs.ext.focus_tree = true;
                             }
-                            None => eprintln!("keytest: {what}: no folder with playlists in this library"),
+                            None => eprintln!(
+                                "keytest: {what}: no folder with playlists in this library"
+                            ),
                         }
                     } else {
                         self.dialogs.ext.focus_tree = false;
@@ -319,7 +415,11 @@ impl App {
                         self.side = SideMode::Collection;
                         self.set_view(View::Collection);
                         self.rebuild_list();
-                        if let Some(i) = self.deck_of(0).track.and_then(|t| self.list.iter().position(|x| *x == t)) {
+                        if let Some(i) = self
+                            .deck_of(0)
+                            .track
+                            .and_then(|t| self.list.iter().position(|x| *x == t))
+                        {
                             self.set_anchor(i);
                             self.selected.clear();
                             self.selected.insert(self.list[i]);
@@ -331,9 +431,19 @@ impl App {
                     return;
                 }
                 if (20..=22).contains(&id) {
-                    let key = [egui::Key::ArrowRight, egui::Key::ArrowLeft, egui::Key::ArrowDown][(id - 20) as usize];
+                    let key = [
+                        egui::Key::ArrowRight,
+                        egui::Key::ArrowLeft,
+                        egui::Key::ArrowDown,
+                    ][(id - 20) as usize];
                     run.before = state(self);
-                    raw.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+                    raw.events.push(egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    });
                     run.key = Some((key, Default::default()));
                     run.acted += 1;
                     eprintln!("keytest: {what}: key pressed");
@@ -356,10 +466,23 @@ impl App {
                 if id == 3 {
                     self.prefs.rb.library_protection = true;
                     let sel: Vec<i64> = self.anchor_id.into_iter().collect();
-                    let before = sel.first().and_then(|t| self.track(*t)).map(|t| t.comment.clone()).unwrap_or_default();
+                    let before = sel
+                        .first()
+                        .and_then(|t| self.track(*t))
+                        .map(|t| t.comment.clone())
+                        .unwrap_or_default();
                     let ok = self.edit_field(&sel, Col::Comments, "keytest");
-                    let after = sel.first().and_then(|t| self.track(*t)).map(|t| t.comment.clone()).unwrap_or_default();
-                    eprintln!("keytest: {what}: edit accepted {ok}, comment {:?} -> {:?}, message {:?}", before, after, self.toasts.last().map(|t| t.text.clone()));
+                    let after = sel
+                        .first()
+                        .and_then(|t| self.track(*t))
+                        .map(|t| t.comment.clone())
+                        .unwrap_or_default();
+                    eprintln!(
+                        "keytest: {what}: edit accepted {ok}, comment {:?} -> {:?}, message {:?}",
+                        before,
+                        after,
+                        self.toasts.last().map(|t| t.text.clone())
+                    );
                     self.prefs.rb.library_protection = false;
                     run.at += 1;
                     return;
@@ -368,7 +491,19 @@ impl App {
                     // Auto Cue on deck 2, and a track without memory cues loaded there.
                     if run.sub_wait == 0 {
                         self.prefs.rb.auto_cue_deck[1] = true;
-                        let cand = self.list.iter().copied().find(|t| Some(*t) != self.deck_of(1).track && self.track(*t).map(|x| !x.missing && x.duration > 60.0).unwrap_or(false) && !self.db.cues(*t).unwrap_or_default().iter().any(|c| c.kind == crate::model::CueKind::Memory));
+                        let cand = self.list.iter().copied().find(|t| {
+                            Some(*t) != self.deck_of(1).track
+                                && self
+                                    .track(*t)
+                                    .map(|x| !x.missing && x.duration > 60.0)
+                                    .unwrap_or(false)
+                                && !self
+                                    .db
+                                    .cues(*t)
+                                    .unwrap_or_default()
+                                    .iter()
+                                    .any(|c| c.kind == crate::model::CueKind::Memory)
+                        });
                         match cand {
                             Some(t) => self.with_deck(1, |a| a.load_track_here(t)),
                             None => {
@@ -383,7 +518,14 @@ impl App {
                         run.sub_wait += 1;
                         return;
                     }
-                    let first = d.audio.as_ref().and_then(|a| crate::prefs_bridge::auto_cue_frame(&a.samples, a.sr, crate::prefs_bridge::auto_cue_db(self.prefs.rb.auto_cue_level)).map(|f| f as f64 / a.sr as f64));
+                    let first = d.audio.as_ref().and_then(|a| {
+                        crate::prefs_bridge::auto_cue_frame(
+                            &a.samples,
+                            a.sr,
+                            crate::prefs_bridge::auto_cue_db(self.prefs.rb.auto_cue_level),
+                        )
+                        .map(|f| f as f64 / a.sr as f64)
+                    });
                     let grid = d.beats.first().map(|b| b.time);
                     eprintln!("keytest: {what}: \"{}\" cue point {:.3} s (first sound at -60 dB {:?}, first beat {:?})", d.track.and_then(|t| self.track(t)).map(|t| t.title.clone()).unwrap_or_default(), d.cue_point, first, grid);
                     self.prefs.rb.auto_cue_deck[1] = false;
@@ -394,7 +536,12 @@ impl App {
                 if id == 5 {
                     if run.sub_wait == 0 {
                         self.prefs.rb.auto_play = true;
-                        run.before = self.deck_of(0).track.and_then(|t| self.track(t)).map(|t| t.title.clone()).unwrap_or_default();
+                        run.before = self
+                            .deck_of(0)
+                            .track
+                            .and_then(|t| self.track(t))
+                            .map(|t| t.title.clone())
+                            .unwrap_or_default();
                         self.with_deck(0, |a| {
                             let d = a.deck.duration;
                             a.seek((d - 0.4).max(0.0));
@@ -402,12 +549,20 @@ impl App {
                         });
                     }
                     let playing = self.player.decks[0].lock().playing;
-                    let title = self.deck_of(0).track.and_then(|t| self.track(t)).map(|t| t.title.clone()).unwrap_or_default();
+                    let title = self
+                        .deck_of(0)
+                        .track
+                        .and_then(|t| self.track(t))
+                        .map(|t| t.title.clone())
+                        .unwrap_or_default();
                     if (title == run.before || !playing) && run.sub_wait < 900 {
                         run.sub_wait += 1;
                         return;
                     }
-                    eprintln!("keytest: {what}: deck 1 had {:?}, now {:?}, playing {} (after {} frames)", run.before, title, playing, run.sub_wait);
+                    eprintln!(
+                        "keytest: {what}: deck 1 had {:?}, now {:?}, playing {} (after {} frames)",
+                        run.before, title, playing, run.sub_wait
+                    );
                     self.prefs.rb.auto_play = false;
                     self.with_deck(0, |a| a.set_playing(false));
                     run.sub_wait = 0;
@@ -424,9 +579,17 @@ impl App {
                         run.sub_wait += 1;
                         return;
                     }
-                    eprintln!("keytest: {what}: project open: {}", self.edit.project.is_some());
+                    eprintln!(
+                        "keytest: {what}: project open: {}",
+                        self.edit.project.is_some()
+                    );
                     // EDIT's own user mapping: a copy of its preset with F1 for BEAT SELECT 4.
-                    keys::copy(&mut self.prefs, Mode::Edit, keys::EDIT_PRESET.0, "keytest edit");
+                    keys::copy(
+                        &mut self.prefs,
+                        Mode::Edit,
+                        keys::EDIT_PRESET.0,
+                        "keytest edit",
+                    );
                     keys::select(&mut self.prefs, Mode::Edit, "keytest edit");
                     if let Some(r) = keys::commands(Mode::Edit).iter().find(|r| r.id == 0xcc0e) {
                         keys::assign(&mut self.prefs, Mode::Edit, "keytest edit", r, "F1");
@@ -441,7 +604,10 @@ impl App {
                         run.sub_wait += 1;
                         return;
                     }
-                    eprintln!("keytest: {what}: deck 3 read: {}", self.deck_of(2).audio.is_some());
+                    eprintln!(
+                        "keytest: {what}: deck 3 read: {}",
+                        self.deck_of(2).audio.is_some()
+                    );
                     run.sub_wait = 0;
                     run.at += 1;
                     return;
@@ -456,7 +622,10 @@ impl App {
                 let m = Mode::of(mode);
                 let rows = keys::commands(m);
                 let Some(row) = rows.iter().find(|r| r.id == id) else {
-                    eprintln!("keytest: {what}: command {id:x} is not listed in {}", m.name());
+                    eprintln!(
+                        "keytest: {what}: command {id:x} is not listed in {}",
+                        m.name()
+                    );
                     run.at += 1;
                     return;
                 };
@@ -469,16 +638,32 @@ impl App {
                 run.before = state(self);
                 let mods = mods_of(&sc);
                 raw.modifiers = mods;
-                raw.events.push(egui::Event::Key { key: sc.key, physical_key: None, pressed: true, repeat: false, modifiers: mods });
+                raw.events.push(egui::Event::Key {
+                    key: sc.key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: mods,
+                });
                 run.key = Some((sc.key, mods));
                 run.acted += 1;
-                eprintln!("keytest: {what} [{}]: key \"{}\" pressed", crate::ui_prefs_keys::stored_to_juce(&sc.name()), k);
+                eprintln!(
+                    "keytest: {what} [{}]: key \"{}\" pressed",
+                    crate::ui_prefs_keys::stored_to_juce(&sc.name()),
+                    k
+                );
                 run.sub = if held { 10 } else { 1 };
             }
             1 => {
                 if let Some((key, mods)) = run.key {
                     raw.modifiers = mods;
-                    raw.events.push(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: mods });
+                    raw.events.push(egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: false,
+                        repeat: false,
+                        modifiers: mods,
+                    });
                 }
                 raw.modifiers = Default::default();
                 run.sub = 2;
@@ -504,7 +689,13 @@ impl App {
                 eprintln!("keytest:     held -> {}", changes(&run.before, &mid));
                 run.before = mid;
                 if let Some((key, mods)) = run.key {
-                    raw.events.push(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: mods });
+                    raw.events.push(egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: false,
+                        repeat: false,
+                        modifiers: mods,
+                    });
                 }
                 raw.modifiers = Default::default();
                 eprintln!("keytest:     released");
@@ -522,7 +713,17 @@ impl App {
         self.set_app_mode(1);
         self.prefs.perf_four = false;
         self.rebuild_list();
-        let ids: Vec<i64> = self.list.iter().copied().filter(|t| self.track(*t).map(|x| !x.missing && x.duration > 60.0).unwrap_or(false)).take(2).collect();
+        let ids: Vec<i64> = self
+            .list
+            .iter()
+            .copied()
+            .filter(|t| {
+                self.track(*t)
+                    .map(|x| !x.missing && x.duration > 60.0)
+                    .unwrap_or(false)
+            })
+            .take(2)
+            .collect();
         for (n, id) in ids.iter().enumerate() {
             self.with_deck(n as u8, |a| a.load_track_here(*id));
         }
@@ -555,7 +756,13 @@ impl App {
         self.px.cfx_kind = 0;
         self.px.cfx_user = false;
         // A sample on slot 1 for the sampler's key.
-        if let Some(id) = self.list.iter().copied().filter(|t| !ids.contains(t) && self.track(*t).map(|x| !x.missing).unwrap_or(false)).nth(0) {
+        if let Some(id) = self
+            .list
+            .iter()
+            .copied()
+            .filter(|t| !ids.contains(t) && self.track(*t).map(|x| !x.missing).unwrap_or(false))
+            .nth(0)
+        {
             self.sampler_load(0, id);
         }
         // EXPORT uses rekordbox's Export preset, EDIT its own.
@@ -567,7 +774,10 @@ impl App {
 /// EXPORT: the Export preset is chosen when EXPORT is entered (the key mapping is one per
 /// mode family, so the run switches it at the mode change).
 pub fn mode_mapping(app: &mut App, mode: u8) {
-    if !std::env::var("PREPDECK_SHOT_PLAYER").map(|v| v.split(',').any(|x| x.trim() == "keytest")).unwrap_or(false) {
+    if !std::env::var("PREPDECK_SHOT_PLAYER")
+        .map(|v| v.split(',').any(|x| x.trim() == "keytest"))
+        .unwrap_or(false)
+    {
         return;
     }
     let want = match mode {
@@ -575,7 +785,9 @@ pub fn mode_mapping(app: &mut App, mode: u8) {
         2 => keys::EDIT_PRESET.0,
         _ => "keytest",
     };
-    if keys::current(&app.prefs, Mode::of(mode)) != want && app.prefs.rb.key_mappings.contains_key("keytest") {
+    if keys::current(&app.prefs, Mode::of(mode)) != want
+        && app.prefs.rb.key_mappings.contains_key("keytest")
+    {
         keys::select(&mut app.prefs, Mode::of(mode), want);
     }
 }

@@ -8,7 +8,9 @@ pub(super) fn inline_edit_wait(started: f64, now: f64) -> Option<Duration> {
     let remaining = started + EDIT_GRACE_S - now;
     if remaining > 0.0 {
         let wait = Duration::from_secs_f64(remaining);
-        if !wait.is_zero() { return Some(wait); }
+        if !wait.is_zero() {
+            return Some(wait);
+        }
     }
     None
 }
@@ -23,6 +25,10 @@ mod tests {
         assert_eq!(inline_edit_wait(0.0, 0.1), Some(Duration::from_millis(230)));
         assert_eq!(inline_edit_wait(0.0, 0.33), None);
         assert_eq!(inline_edit_wait(0.0, 0.34), None);
-        assert_eq!(inline_edit_wait(-1.0, 0.0), None, "a deliberate double-click edit is immediate");
+        assert_eq!(
+            inline_edit_wait(-1.0, 0.0),
+            None,
+            "a deliberate double-click edit is immediate"
+        );
     }
 }

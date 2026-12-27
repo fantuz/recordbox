@@ -43,7 +43,10 @@ pub(super) fn dstr_path(s: &str) -> Result<Vec<u8>> {
     } else {
         2 * s.encode_utf16().take(MAX_ROW_BYTES / 2 + 1).count()
     };
-    ensure!(body <= MAX_ROW_BYTES - 4, "device path is too long for one DeviceSQL row");
+    ensure!(
+        body <= MAX_ROW_BYTES - 4,
+        "device path is too long for one DeviceSQL row"
+    );
     Ok(encode_text(s))
 }
 
@@ -87,7 +90,11 @@ fn encode_utf16(s: &str, max_units: usize) -> Vec<u8> {
 /// `DeviceSQLString` ISRC variant; e.g. `90 12 00 00 03 "DEOQ91710032" 00` in a real export).
 /// An empty ISRC is the ordinary empty string.
 pub fn dstr_isrc(s: &str) -> Vec<u8> {
-    let s: String = s.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(64).collect();
+    let s: String = s
+        .chars()
+        .filter(|c| c.is_ascii() && !c.is_ascii_control())
+        .take(64)
+        .collect();
     if s.is_empty() {
         return dstr("");
     }
@@ -118,7 +125,9 @@ fn isrc_body(body: &[u8]) -> Option<&[u8]> {
         return None;
     }
     let text = &body[1..body.len() - 1];
-    text.iter().all(|b| (0x20..0x7f).contains(b)).then_some(text)
+    text.iter()
+        .all(|b| (0x20..0x7f).contains(b))
+        .then_some(text)
 }
 
 /// Decode a DeviceSQL string at `data[pos..]`.
@@ -147,7 +156,10 @@ pub fn read_dstr(data: &[u8], pos: usize) -> String {
             if let Some(text) = isrc_body(body) {
                 return String::from_utf8_lossy(text).to_string();
             }
-            let units: Vec<u16> = body.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let units: Vec<u16> = body
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
             String::from_utf16_lossy(&units)
         }
         _ => String::new(),
@@ -263,7 +275,11 @@ fn get_u32(b: &[u8], at: usize) -> u32 {
 
 /// Serialize a whole database. Pages are allocated table by table: index page, data pages,
 /// then an empty "candidate" page, all written to the file (blank pages are zero-filled).
-pub fn write_database(tables: &[TableSpec], header_unknown: u32, sequence: u32) -> anyhow::Result<Vec<u8>> {
+pub fn write_database(
+    tables: &[TableSpec],
+    header_unknown: u32,
+    sequence: u32,
+) -> anyhow::Result<Vec<u8>> {
     ensure!(
         tables.len() <= 64,
         "too many DeviceSQL table descriptors for the supported layout"
@@ -363,7 +379,11 @@ pub fn write_database(tables: &[TableSpec], header_unknown: u32, sequence: u32) 
         put_u32(pg, 16, 1);
         pg[27] = 0x64;
         let ix = 0x20;
-        let entries: Vec<u32> = if t.index_entries { p.data.iter().map(|d| d << 3).collect() } else { vec![] };
+        let entries: Vec<u32> = if t.index_entries {
+            p.data.iter().map(|d| d << 3).collect()
+        } else {
+            vec![]
+        };
         put_u16(pg, ix, 0x1fff);
         put_u16(pg, ix + 2, 0x1fff);
         put_u16(pg, ix + 4, 0x03ec);
@@ -390,11 +410,21 @@ pub fn write_database(tables: &[TableSpec], header_unknown: u32, sequence: u32) 
             let base = pi as usize * PAGE;
             let pg = &mut out[base..base + PAGE];
             let n = rows_idx.len();
-            let available = (PAGE - HEAP_START).checked_sub(groups_bytes(n))
-                .ok_or_else(|| anyhow::anyhow!("row directory of table {} exceeds a database page", t.page_type))?;
+            let available = (PAGE - HEAP_START)
+                .checked_sub(groups_bytes(n))
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "row directory of table {} exceeds a database page",
+                        t.page_type
+                    )
+                })?;
             put_u32(pg, 4, pi);
             put_u32(pg, 8, t.page_type);
-            let nextp = if k + 1 < p.data.len() { p.data[k + 1] } else { p.empty };
+            let nextp = if k + 1 < p.data.len() {
+                p.data[k + 1]
+            } else {
+                p.empty
+            };
             put_u32(pg, 12, nextp);
             put_u32(pg, 16, seq);
             seq += 1;
@@ -409,8 +439,12 @@ pub fn write_database(tables: &[TableSpec], header_unknown: u32, sequence: u32) 
                 let mut row = tables_row(t, r, ri);
                 let len = (row.len() + 3) & !3;
                 row.resize(len, 0);
-                let end = used.checked_add(len).filter(|&end| end <= available)
-                    .ok_or_else(|| anyhow::anyhow!("rows of table {} exceed a database page", t.page_type))?;
+                let end = used
+                    .checked_add(len)
+                    .filter(|&end| end <= available)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("rows of table {} exceed a database page", t.page_type)
+                    })?;
                 pg[HEAP_START + used..HEAP_START + end].copy_from_slice(&row);
                 offsets.push(used as u16);
                 used = end;
@@ -444,7 +478,15 @@ pub fn write_database(tables: &[TableSpec], header_unknown: u32, sequence: u32) 
             pg.copy_from_slice(raw);
             put_u32(pg, 4, pi);
             put_u32(pg, 8, t.page_type);
-            put_u32(pg, 12, if k + 1 < p.data.len() { p.data[k + 1] } else { p.empty });
+            put_u32(
+                pg,
+                12,
+                if k + 1 < p.data.len() {
+                    p.data[k + 1]
+                } else {
+                    p.empty
+                },
+            );
         }
     }
     Ok(out)
@@ -498,7 +540,12 @@ pub fn blank_page(page_type: u32) -> Vec<u8> {
 /// lists the rows this change touched (observed: old and new row). Returns false, leaving the
 /// page untouched, when the row does not fit.
 pub fn append_row(pg: &mut [u8], row: &[u8], retire_others: bool) -> bool {
-    if pg.len() != PAGE || pg[27] & 0x40 != 0 || row.is_empty() || row.len() > MAX_ROW_BYTES || row_directory(pg).is_err() {
+    if pg.len() != PAGE
+        || pg[27] & 0x40 != 0
+        || row.is_empty()
+        || row.len() > MAX_ROW_BYTES
+        || row_directory(pg).is_err()
+    {
         return false;
     }
     let packed = pg[24] as usize | (pg[25] as usize) << 8 | (pg[26] as usize) << 16;
@@ -533,14 +580,26 @@ pub fn append_row(pg: &mut [u8], row: &[u8], retire_others: bool) -> bool {
     put_u16(pg, gbase - 6 - 2 * k, used as u16);
     let flags = get_u16(pg, gbase - 4) | (1 << k);
     put_u16(pg, gbase - 4, flags);
-    put_u16(pg, gbase - 2, if retire_others { touched[g] | (1 << k) } else { get_u16(pg, gbase - 2) | (1 << k) });
+    put_u16(
+        pg,
+        gbase - 2,
+        if retire_others {
+            touched[g] | (1 << k)
+        } else {
+            get_u16(pg, gbase - 2) | (1 << k)
+        },
+    );
     let (n, present) = (n + 1, present + 1);
     let packed = (n & 0x1fff) | ((present & 0x7ff) << 13);
     pg[24] = packed as u8;
     pg[25] = (packed >> 8) as u8;
     pg[26] = (packed >> 16) as u8;
     put_u16(pg, 30, (used + len) as u16);
-    put_u16(pg, 28, (PAGE - HEAP_START - used - len - groups_bytes(n)) as u16);
+    put_u16(
+        pg,
+        28,
+        (PAGE - HEAP_START - used - len - groups_bytes(n)) as u16,
+    );
     true
 }
 
@@ -689,8 +748,10 @@ impl Database {
                 );
                 for at in (60..60 + 4 * count).step_by(4) {
                     // The low three bits are native index flags.
-                    ensure!(documented_target(get_u32(page, at) >> 3, false),
-                        "index references an unavailable data page in DeviceSQL table {t}");
+                    ensure!(
+                        documented_target(get_u32(page, at) >> 3, false),
+                        "index references an unavailable data page in DeviceSQL table {t}"
+                    );
                 }
             }
             directory.insert(t, table);
@@ -1133,7 +1194,15 @@ mod tests {
     use super::*;
     #[test]
     fn strings_roundtrip() {
-        for s in ["", "Pink", "Ünïcødé ✓", &"x".repeat(200), &"x".repeat(126), &"x".repeat(127), &"x".repeat(255)] {
+        for s in [
+            "",
+            "Pink",
+            "Ünïcødé ✓",
+            &"x".repeat(200),
+            &"x".repeat(126),
+            &"x".repeat(127),
+            &"x".repeat(255),
+        ] {
             let e = dstr(s);
             assert_eq!(read_dstr(&e, 0), s);
         }
@@ -1141,12 +1210,25 @@ mod tests {
     }
     #[test]
     fn database_roundtrip() {
-        let rows: Vec<Vec<u8>> = (0..40u32).map(|i| {
-            let mut fixed = vec![0x60, 0, 0, 0];
-            fixed.extend_from_slice(&(i + 1).to_le_bytes());
-            row_with_strings(&fixed, &[dstr(&format!("Artist {i}"))], false)
-        }).collect();
-        let db = write_database(&[TableSpec { page_type: 2, rows, index_entries: false, index_shift: true, ..Default::default() }], 5, 3).unwrap();
+        let rows: Vec<Vec<u8>> = (0..40u32)
+            .map(|i| {
+                let mut fixed = vec![0x60, 0, 0, 0];
+                fixed.extend_from_slice(&(i + 1).to_le_bytes());
+                row_with_strings(&fixed, &[dstr(&format!("Artist {i}"))], false)
+            })
+            .collect();
+        let db = write_database(
+            &[TableSpec {
+                page_type: 2,
+                rows,
+                index_entries: false,
+                index_shift: true,
+                ..Default::default()
+            }],
+            5,
+            3,
+        )
+        .unwrap();
         let parsed = Database::parse(db).unwrap();
         let rows = parsed.rows(2);
         assert_eq!(rows.len(), 40);
@@ -1285,22 +1367,45 @@ mod table_census {
     #[test]
     #[ignore]
     fn row_counts() {
-        let root = dirs::home_dir().unwrap().join("Developer/rekordbox-rea/analysis/format-oracles");
+        let root = dirs::home_dir()
+            .unwrap()
+            .join("Developer/rekordbox-rea/analysis/format-oracles");
         let mut stack = vec![root];
         while let Some(d) = stack.pop() {
-            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            let Ok(rd) = std::fs::read_dir(&d) else {
+                continue;
+            };
             for e in rd.flatten() {
                 let p = e.path();
                 if p.is_dir() {
                     stack.push(p);
-                } else if p.file_name().map(|n| n == "export.pdb" || n == "exportExt.pdb").unwrap_or(false) {
-                    let Ok(db) = super::Database::parse(std::fs::read(&p).unwrap()) else { continue };
-                    let counts: Vec<String> = (0..30).filter_map(|t| { let n = db.rows(t).len(); (n > 0).then(|| format!("{t}:{n}")) }).collect();
+                } else if p
+                    .file_name()
+                    .map(|n| n == "export.pdb" || n == "exportExt.pdb")
+                    .unwrap_or(false)
+                {
+                    let Ok(db) = super::Database::parse(std::fs::read(&p).unwrap()) else {
+                        continue;
+                    };
+                    let counts: Vec<String> = (0..30)
+                        .filter_map(|t| {
+                            let n = db.rows(t).len();
+                            (n > 0).then(|| format!("{t}:{n}"))
+                        })
+                        .collect();
                     for (h, o) in db.rows(19) {
                         let r = db.row_bytes(h, o);
                         println!("  table19 head {:?}", &r[..32.min(r.len())]);
                     }
-                    println!("{} -> {}", p.display().to_string().split("format-oracles/").nth(1).unwrap_or(""), counts.join(" "));
+                    println!(
+                        "{} -> {}",
+                        p.display()
+                            .to_string()
+                            .split("format-oracles/")
+                            .nth(1)
+                            .unwrap_or(""),
+                        counts.join(" ")
+                    );
                 }
             }
         }

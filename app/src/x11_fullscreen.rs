@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt, EventMask, GetPropertyReply, Window,
+    Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt, EventMask,
+    GetPropertyReply, Window,
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
@@ -33,7 +34,9 @@ fn session_id() -> egui::Id {
 }
 
 pub(super) fn install(cc: &eframe::CreationContext<'_>) {
-    let Ok(handle) = cc.window_handle() else { return };
+    let Ok(handle) = cc.window_handle() else {
+        return;
+    };
     let main = match handle.as_raw() {
         RawWindowHandle::Xlib(h) => match Window::try_from(h.window) {
             Ok(id) => id,
@@ -59,7 +62,9 @@ fn session(ctx: &egui::Context) -> Option<Arc<Session>> {
 
 impl Session {
     fn desktop(&self) -> Option<&Desktop> {
-        self.desktop.get_or_init(|| Desktop::connect(self.main)).as_ref()
+        self.desktop
+            .get_or_init(|| Desktop::connect(self.main))
+            .as_ref()
     }
 }
 
@@ -82,7 +87,8 @@ impl Desktop {
             atoms._NET_CLIENT_LIST,
         ];
         if !required.iter().all(|a| supported.contains(a))
-            || desktop.words(main, atoms._NET_WM_PID, AtomEnum::CARDINAL, 1)? != [std::process::id()]
+            || desktop.words(main, atoms._NET_WM_PID, AtomEnum::CARDINAL, 1)?
+                != [std::process::id()]
         {
             return None;
         }
@@ -127,7 +133,14 @@ impl Desktop {
         // xfwm4 can append a zero word. The first WINDOW is the active client.
         let reply = self
             .connection
-            .get_property(false, self.root, self.atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW, 0, 1)
+            .get_property(
+                false,
+                self.root,
+                self.atoms._NET_ACTIVE_WINDOW,
+                AtomEnum::WINDOW,
+                0,
+                1,
+            )
             .ok()?
             .reply()
             .ok()?;
@@ -138,7 +151,8 @@ impl Desktop {
         let mut cached = self.cached_main_fullscreen.lock().ok()?;
         // Drain available notifications without waiting for the WM or scheduling redraws.
         while let Some(event) = self.connection.poll_for_event().ok()? {
-            if matches!(event, Event::PropertyNotify(e) if e.window == main && e.atom == self.atoms._NET_WM_STATE) {
+            if matches!(event, Event::PropertyNotify(e) if e.window == main && e.atom == self.atoms._NET_WM_STATE)
+            {
                 *cached = None;
             }
         }
@@ -149,29 +163,53 @@ impl Desktop {
     }
 
     fn library(&self, main: Window) -> Option<Window> {
-        let clients = self.words(self.root, self.atoms._NET_CLIENT_LIST, AtomEnum::WINDOW, 1024)?;
+        let clients = self.words(
+            self.root,
+            self.atoms._NET_CLIENT_LIST,
+            AtomEnum::WINDOW,
+            1024,
+        )?;
         // Pipeline PID lookups: a remote X11 display still needs only one round trip for the list.
         let mut pending = Vec::new();
         for window in clients.into_iter().filter(|&w| w != main) {
             let pid = self
                 .connection
-                .get_property(false, window, self.atoms._NET_WM_PID, AtomEnum::CARDINAL, 0, 1)
+                .get_property(
+                    false,
+                    window,
+                    self.atoms._NET_WM_PID,
+                    AtomEnum::CARDINAL,
+                    0,
+                    1,
+                )
                 .ok()?;
             pending.push((window, pid));
         }
         let mut library = None;
         for (window, pid) in pending {
             let Ok(pid) = pid.reply() else { continue }; // A client may have just closed.
-            if pid.bytes_after != 0 || pid.value32().and_then(|mut words| words.next()) != Some(std::process::id()) {
+            if pid.bytes_after != 0
+                || pid.value32().and_then(|mut words| words.next()) != Some(std::process::id())
+            {
                 continue;
             }
             let name = self
                 .connection
-                .get_property(false, window, self.atoms._NET_WM_NAME, self.atoms.UTF8_STRING, 0, 64)
+                .get_property(
+                    false,
+                    window,
+                    self.atoms._NET_WM_NAME,
+                    self.atoms.UTF8_STRING,
+                    0,
+                    64,
+                )
                 .ok()?
                 .reply()
                 .ok()?;
-            if name.format == 8 && name.bytes_after == 0 && name.value == crate::DetachedLibrary::TITLE.as_bytes() {
+            if name.format == 8
+                && name.bytes_after == 0
+                && name.value == crate::DetachedLibrary::TITLE.as_bytes()
+            {
                 if library.is_some() {
                     return None;
                 }
@@ -187,7 +225,13 @@ impl Desktop {
             32,
             window,
             self.atoms._NET_WM_STATE,
-            [u32::from(fullscreen), self.atoms._NET_WM_STATE_FULLSCREEN, 0, 1, 0],
+            [
+                u32::from(fullscreen),
+                self.atoms._NET_WM_STATE_FULLSCREEN,
+                0,
+                1,
+                0,
+            ],
         );
         self.connection
             .send_event(
@@ -220,8 +264,12 @@ pub(super) fn main_fullscreen(ctx: &egui::Context) -> Option<bool> {
 
 /// Returns true when X11 handled the shortcut. Never focus a window that lost the keyboard.
 pub(super) fn toggle(ctx: &egui::Context, origin: egui::ViewportId, detached: bool) -> bool {
-    let Some(session) = session(ctx) else { return false };
-    let Some(desktop) = session.desktop() else { return false };
+    let Some(session) = session(ctx) else {
+        return false;
+    };
+    let Some(desktop) = session.desktop() else {
+        return false;
+    };
     let main = session.main;
     let in_library = origin == crate::DetachedLibrary::id();
     if origin != egui::ViewportId::ROOT && !(detached && in_library) {
@@ -274,6 +322,9 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(active_client(&reply), Some(window));
-        assert_eq!(active_client(&GetPropertyReply::default()), Some(x11rb::NONE));
+        assert_eq!(
+            active_client(&GetPropertyReply::default()),
+            Some(x11rb::NONE)
+        );
     }
 }

@@ -23,7 +23,9 @@ impl Retry {
     /// The gap before the next look. Each call without `connected()` in between counts as
     /// another look that found nothing.
     pub(super) fn delay(&mut self) -> Duration {
-        let wait = FIRST.saturating_mul(1u32 << self.absent.min(5)).min(LONGEST);
+        let wait = FIRST
+            .saturating_mul(1u32 << self.absent.min(5))
+            .min(LONGEST);
         self.absent = self.absent.saturating_add(1);
         wait
     }

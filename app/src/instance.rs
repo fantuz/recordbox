@@ -21,7 +21,12 @@ pub enum Claim {
 
 pub fn claim(data: &Path) -> Claim {
     let file = std::fs::create_dir_all(data).and_then(|()| {
-        OpenOptions::new().read(true).write(true).create(true).truncate(false).open(data.join(FILE))
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(data.join(FILE))
     });
     let file = match file {
         Ok(file) => file,
@@ -56,7 +61,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE);
         std::fs::create_dir_all(dir.path()).unwrap();
-        let first = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).unwrap();
+        let first = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .unwrap();
         first.try_lock().unwrap();
         assert!(matches!(claim(dir.path()), Claim::Busy));
         drop(first);

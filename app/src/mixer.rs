@@ -36,14 +36,31 @@ pub fn trim_gain(pos: f32) -> f32 {
         return 0.0;
     }
     // (knob step, dB below the top of the table)
-    const PTS: [(f32, f32); 12] = [(1.0, -86.8), (4.0, -78.3), (8.0, -64.3), (16.0, -40.6), (32.0, -30.3), (64.0, -17.1), (96.0, -11.9), (127.0, -8.79), (160.0, -6.36), (192.0, -4.52), (224.0, -2.01), (255.0, 0.0)];
+    const PTS: [(f32, f32); 12] = [
+        (1.0, -86.8),
+        (4.0, -78.3),
+        (8.0, -64.3),
+        (16.0, -40.6),
+        (32.0, -30.3),
+        (64.0, -17.1),
+        (96.0, -11.9),
+        (127.0, -8.79),
+        (160.0, -6.36),
+        (192.0, -4.52),
+        (224.0, -2.01),
+        (255.0, 0.0),
+    ];
     db(through(&PTS, k) + 8.79)
 }
 
 /// What the TRIM knob shows, in dB (-inf at the left end).
 pub fn trim_db(pos: f32) -> f32 {
     let g = trim_gain(pos);
-    if g <= 0.0 { f32::NEG_INFINITY } else { 20.0 * g.log10() }
+    if g <= 0.0 {
+        f32::NEG_INFINITY
+    } else {
+        20.0 * g.log10()
+    }
 }
 
 /// Channel fader (0 = bottom, 1 = top) to gain. `curve`: Preferences > Controller > Mixer >
@@ -54,9 +71,41 @@ pub fn channel_fader_gain(pos: f32, curve: u8) -> f32 {
         return 0.0;
     }
     // (fader step, dB)
-    const LINEAR: [(f32, f32); 13] = [(6.0, -100.0), (16.0, -87.9), (32.0, -82.5), (64.0, -72.5), (128.0, -55.4), (256.0, -31.2), (384.0, -17.8), (512.0, -12.0), (640.0, -8.94), (768.0, -5.88), (900.0, -2.73), (1000.0, -0.33), (1023.0, 0.0)];
-    const EXPONENTIAL: [(f32, f32); 8] = [(6.0, -100.0), (128.0, -54.9), (256.0, -33.3), (512.0, -19.1), (768.0, -9.37), (900.0, -4.34), (1000.0, -0.6), (1023.0, 0.0)];
-    const LOGARITHMIC: [(f32, f32); 8] = [(6.0, -100.0), (128.0, -28.2), (256.0, -16.0), (512.0, -7.13), (768.0, -2.82), (900.0, -1.22), (1000.0, -0.2), (1023.0, 0.0)];
+    const LINEAR: [(f32, f32); 13] = [
+        (6.0, -100.0),
+        (16.0, -87.9),
+        (32.0, -82.5),
+        (64.0, -72.5),
+        (128.0, -55.4),
+        (256.0, -31.2),
+        (384.0, -17.8),
+        (512.0, -12.0),
+        (640.0, -8.94),
+        (768.0, -5.88),
+        (900.0, -2.73),
+        (1000.0, -0.33),
+        (1023.0, 0.0),
+    ];
+    const EXPONENTIAL: [(f32, f32); 8] = [
+        (6.0, -100.0),
+        (128.0, -54.9),
+        (256.0, -33.3),
+        (512.0, -19.1),
+        (768.0, -9.37),
+        (900.0, -4.34),
+        (1000.0, -0.6),
+        (1023.0, 0.0),
+    ];
+    const LOGARITHMIC: [(f32, f32); 8] = [
+        (6.0, -100.0),
+        (128.0, -28.2),
+        (256.0, -16.0),
+        (512.0, -7.13),
+        (768.0, -2.82),
+        (900.0, -1.22),
+        (1000.0, -0.2),
+        (1023.0, 0.0),
+    ];
     db(match curve {
         0 => through(&EXPONENTIAL, p),
         2 => through(&LOGARITHMIC, p),
@@ -80,8 +129,36 @@ pub fn shelf_db(pos: f32) -> f32 {
 /// MID of the equalizer: knob to (gain in dB, the peaking filter's Q argument).
 pub fn mid_db_q(pos: f32) -> (f32, f32) {
     let k = (pos.clamp(0.0, 1.0) * 255.0).round();
-    const GAIN: [(f32, f32); 13] = [(0.0, -26.38), (16.0, -17.08), (32.0, -11.06), (64.0, -4.26), (100.0, -1.35), (120.0, -0.21), (126.0, 0.0), (129.0, 0.0), (140.0, 0.44), (160.0, 1.38), (200.0, 3.12), (230.0, 4.65), (255.0, 6.0)];
-    const Q: [(f32, f32); 13] = [(0.0, 2.297), (16.0, 0.788), (32.0, 0.394), (64.0, 0.18), (100.0, 0.129), (120.0, 0.113), (126.0, 0.11), (129.0, 0.11), (140.0, 0.116), (160.0, 0.129), (200.0, 0.158), (230.0, 0.188), (255.0, 0.22)];
+    const GAIN: [(f32, f32); 13] = [
+        (0.0, -26.38),
+        (16.0, -17.08),
+        (32.0, -11.06),
+        (64.0, -4.26),
+        (100.0, -1.35),
+        (120.0, -0.21),
+        (126.0, 0.0),
+        (129.0, 0.0),
+        (140.0, 0.44),
+        (160.0, 1.38),
+        (200.0, 3.12),
+        (230.0, 4.65),
+        (255.0, 6.0),
+    ];
+    const Q: [(f32, f32); 13] = [
+        (0.0, 2.297),
+        (16.0, 0.788),
+        (32.0, 0.394),
+        (64.0, 0.18),
+        (100.0, 0.129),
+        (120.0, 0.113),
+        (126.0, 0.11),
+        (129.0, 0.11),
+        (140.0, 0.116),
+        (160.0, 0.129),
+        (200.0, 0.158),
+        (230.0, 0.188),
+        (255.0, 0.22),
+    ];
     (through(&GAIN, k), through(&Q, k))
 }
 
@@ -90,7 +167,11 @@ pub fn mid_db_q(pos: f32) -> (f32, f32) {
 /// straight line to full at the centre and full from there on, so the centre has both.
 pub fn cue_master_balance(mix: f32) -> f32 {
     let i = (mix.clamp(0.0, 1.0) * 255.0).round();
-    if i <= 2.0 { 0.0 } else { ((i - 2.0) / 122.0).min(1.0) }
+    if i <= 2.0 {
+        0.0
+    } else {
+        ((i - 2.0) / 122.0).min(1.0)
+    }
 }
 
 /// Headphones LEVEL knob to gain: silent at the left end, -15.7 dB at the centre, 0 dB at the
@@ -100,7 +181,19 @@ pub fn headphones_level(pos: f32) -> f32 {
     if k < 3.0 {
         return 0.0;
     }
-    const PTS: [(f32, f32); 11] = [(3.0, -124.8), (8.0, -84.3), (16.0, -65.2), (32.0, -48.0), (64.0, -31.6), (96.0, -22.2), (127.0, -15.7), (160.0, -10.5), (191.0, -6.4), (224.0, -2.8), (255.0, 0.0)];
+    const PTS: [(f32, f32); 11] = [
+        (3.0, -124.8),
+        (8.0, -84.3),
+        (16.0, -65.2),
+        (32.0, -48.0),
+        (64.0, -31.6),
+        (96.0, -22.2),
+        (127.0, -15.7),
+        (160.0, -10.5),
+        (191.0, -6.4),
+        (224.0, -2.8),
+        (255.0, 0.0),
+    ];
     db(through(&PTS, k))
 }
 
@@ -117,13 +210,22 @@ pub struct Biquad {
 
 impl Biquad {
     pub fn unity() -> Biquad {
-        Biquad { b0: 1.0, ..Default::default() }
+        Biquad {
+            b0: 1.0,
+            ..Default::default()
+        }
     }
 
     /// Coefficients from analog numerator and denominator polynomials `p0 + p1 s + p2 s^2`
     /// (bilinear transform at sample rate `rate`). The filter's history is kept.
     fn set(&mut self, rate: f64, num: [f64; 3], den: [f64; 3]) {
-        let b = |p: [f64; 3]| [p[0] / (rate * rate) + 2.0 * p[1] / rate + 4.0 * p[2], 2.0 * p[0] / (rate * rate) - 8.0 * p[2], p[0] / (rate * rate) - 2.0 * p[1] / rate + 4.0 * p[2]];
+        let b = |p: [f64; 3]| {
+            [
+                p[0] / (rate * rate) + 2.0 * p[1] / rate + 4.0 * p[2],
+                2.0 * p[0] / (rate * rate) - 8.0 * p[2],
+                p[0] / (rate * rate) - 2.0 * p[1] / rate + 4.0 * p[2],
+            ]
+        };
         let (n, d) = (b(num), b(den));
         self.b0 = n[0] / d[0];
         self.b1 = n[1] / d[0];
@@ -138,18 +240,30 @@ impl Biquad {
 
     pub fn peaking(&mut self, rate: f64, freq: f64, gain_db: f64, q: f64) {
         let (k, a) = (Self::k(rate, freq), 10f64.powf(gain_db / 20.0));
-        self.set(rate, [k * k, (k / q) * a.max(1.0), 1.0], [k * k, (k / q) / a.min(1.0), 1.0]);
+        self.set(
+            rate,
+            [k * k, (k / q) * a.max(1.0), 1.0],
+            [k * k, (k / q) / a.min(1.0), 1.0],
+        );
     }
 
     pub fn high_shelf(&mut self, rate: f64, freq: f64, gain_db: f64, r: f64) {
         let (k, a) = (Self::k(rate, freq), 10f64.powf(gain_db / 20.0));
-        let (kn, kd) = if a < 1.0 { (k / a.sqrt(), k) } else { (k, k * a.sqrt()) };
+        let (kn, kd) = if a < 1.0 {
+            (k / a.sqrt(), k)
+        } else {
+            (k, k * a.sqrt())
+        };
         self.set(rate, [a * kn * kn, a * r * kn, a], [kd * kd, r * kd, 1.0]);
     }
 
     pub fn low_shelf(&mut self, rate: f64, freq: f64, gain_db: f64, r: f64) {
         let (k, a) = (Self::k(rate, freq), 10f64.powf(gain_db / 20.0));
-        let (kn, kd) = if a < 1.0 { (k * a.sqrt(), k) } else { (k, k / a.sqrt()) };
+        let (kn, kd) = if a < 1.0 {
+            (k * a.sqrt(), k)
+        } else {
+            (k, k / a.sqrt())
+        };
         self.set(rate, [kn * kn, r * kn, 1.0], [kd * kd, r * kd, 1.0]);
     }
 
@@ -194,7 +308,13 @@ impl Eq3 {
     }
 
     pub fn new() -> Eq3 {
-        Eq3 { bands: [Biquad::unity(); 3], made: ([-1.0; 3], 0), cur: [0.5; 3], nxs: false, made_nxs: false }
+        Eq3 {
+            bands: [Biquad::unity(); 3],
+            made: ([-1.0; 3], 0),
+            cur: [0.5; 3],
+            nxs: false,
+            made_nxs: false,
+        }
     }
 
     /// Before a block: move toward the knob positions (low, mid, high) and remake the filters
@@ -206,7 +326,9 @@ impl Eq3 {
         let rate = rate.max(1);
         let step = (frames as f32 / (0.02 * rate as f32)).min(1.0);
         for (c, k) in self.cur.iter_mut().zip(knobs) {
-            if !c.is_finite() { *c = 0.5; }
+            if !c.is_finite() {
+                *c = 0.5;
+            }
             if k.is_finite() {
                 *c += (k.clamp(0.0, 1.0) - *c).clamp(-step, step);
             }
@@ -219,7 +341,14 @@ impl Eq3 {
                 // rekordbox's `Equalizer`: high, mid, low in series, all three with the MID
                 // knob's gain law; the Q argument is 0.0802 (0.1103 for MID) times the gain
                 // or its inverse, whichever is over 1 (its Q tables follow that exactly).
-                for (band, (freq, q0, knob)) in [(13000.0, 0.0802, 2usize), (1000.0, 0.1103, 1), (70.0, 0.0802, 0)].into_iter().enumerate() {
+                for (band, (freq, q0, knob)) in [
+                    (13000.0, 0.0802, 2usize),
+                    (1000.0, 0.1103, 1),
+                    (70.0, 0.0802, 0),
+                ]
+                .into_iter()
+                .enumerate()
+                {
                     let g = mid_db_q(self.cur[knob]).0 as f64;
                     let a = 10f64.powf(g / 20.0);
                     self.bands[band].peaking(r, freq, g, q0 * a.max(1.0 / a));
@@ -276,12 +405,21 @@ pub struct Limiter {
 }
 
 impl Default for Limiter {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Limiter {
     pub const fn new() -> Limiter {
-        Limiter { gain: 1.0, hold: 0, rate: 0, attack: 1.0, release: 1.0, hold_len: 0 }
+        Limiter {
+            gain: 1.0,
+            hold: 0,
+            rate: 0,
+            attack: 1.0,
+            release: 1.0,
+            hold_len: 0,
+        }
     }
 
     fn prepare(&mut self, rate: u32) {
@@ -685,7 +823,11 @@ impl Default for MasterLimiter {
 /// What a level meter shows from one reading to the next (rekordbox: read every 36 ms, a
 /// higher peak shows at once, otherwise the level falls 2 dB per reading).
 pub fn meter_fall(shown_db: f32, peak: f32, seconds: f32) -> f32 {
-    let new = if peak > 0.0 { 20.0 * peak.min(1.0).log10() } else { -120.0 };
+    let new = if peak > 0.0 {
+        20.0 * peak.min(1.0).log10()
+    } else {
+        -120.0
+    };
     new.max(shown_db - 2.0 * seconds / 0.036).max(-120.0)
 }
 
@@ -710,8 +852,16 @@ mod tests {
         assert_eq!(trim_gain(0.0), 0.0);
         assert!((trim_db(0.5)).abs() < 0.1);
         assert!((trim_db(1.0) - 8.79).abs() < 0.01);
-        assert!((shelf_db(0.0) + 26.0).abs() < 0.01 && shelf_db(0.5) == 0.0 && (shelf_db(1.0) - 6.0).abs() < 0.01);
-        assert!((mid_db_q(0.0).0 + 26.38).abs() < 0.01 && mid_db_q(0.5).0 == 0.0 && (mid_db_q(1.0).0 - 6.0).abs() < 0.01);
+        assert!(
+            (shelf_db(0.0) + 26.0).abs() < 0.01
+                && shelf_db(0.5) == 0.0
+                && (shelf_db(1.0) - 6.0).abs() < 0.01
+        );
+        assert!(
+            (mid_db_q(0.0).0 + 26.38).abs() < 0.01
+                && mid_db_q(0.5).0 == 0.0
+                && (mid_db_q(1.0).0 - 6.0).abs() < 0.01
+        );
         for curve in 0..3 {
             assert_eq!(channel_fader_gain(0.0, curve), 0.0);
             assert!((channel_fader_gain(1.0, curve) - 1.0).abs() < 1e-6);
@@ -724,7 +874,10 @@ mod tests {
         }
         // Linear curve: -12 dB at half way; the exponential curve is lower there, the logarithmic higher.
         assert!((20.0 * channel_fader_gain(0.5, 1).log10() + 12.0).abs() < 0.2);
-        assert!(channel_fader_gain(0.5, 0) < channel_fader_gain(0.5, 1) && channel_fader_gain(0.5, 2) > channel_fader_gain(0.5, 1));
+        assert!(
+            channel_fader_gain(0.5, 0) < channel_fader_gain(0.5, 1)
+                && channel_fader_gain(0.5, 2) > channel_fader_gain(0.5, 1)
+        );
     }
 
     #[test]
@@ -791,7 +944,9 @@ mod tests {
     #[test]
     fn limiter_holds_the_output_at_full_scale() {
         let mut lim = Limiter::new();
-        let mut buf: Vec<f32> = (0..48000 * 2).map(|i| ((i / 2) as f32 * 0.05).sin() * 2.0).collect();
+        let mut buf: Vec<f32> = (0..48000 * 2)
+            .map(|i| ((i / 2) as f32 * 0.05).sin() * 2.0)
+            .collect();
         lim.process(&mut buf, 2, 48000, true);
         // After the first few milliseconds the 6 dB overshoot is gone.
         let peak = buf[4800..].iter().fold(0.0f32, |a, b| a.max(b.abs()));
@@ -810,12 +965,18 @@ mod tests {
         // a 5 ms +1 dB over a -0.5 dBFS sine stayed about 1 dB down, every sample changed.
         // That now reaches recordings, headphones and the Export master.
         for rate in [44_100u32, 48_000, 96_000] {
-            let sine = |amp: f32, i: usize| amp * (std::f32::consts::TAU * 220.0 * i as f32 / rate as f32).sin();
+            let sine = |amp: f32, i: usize| {
+                amp * (std::f32::consts::TAU * 220.0 * i as f32 / rate as f32).sin()
+            };
             let over = rate as usize / 200; // 5 ms
             let n = rate as usize * 2;
             let input: Vec<f32> = (0..n)
                 .flat_map(|i| {
-                    let v = if i < over { sine(1.122, i) } else { sine(0.944, i) };
+                    let v = if i < over {
+                        sine(1.122, i)
+                    } else {
+                        sine(0.944, i)
+                    };
                     [v, -v]
                 })
                 .collect();
@@ -827,8 +988,15 @@ mod tests {
             assert!(out.iter().all(|v| v.abs() <= 1.0));
             // After the hold and release (well under a second) the audio is untouched.
             let settled = rate as usize * 2;
-            let changed = out[settled..].iter().zip(&input[settled..]).filter(|(a, b)| a != b).count();
-            assert_eq!(changed, 0, "{rate} Hz: {changed} samples still changed a second after the over");
+            let changed = out[settled..]
+                .iter()
+                .zip(&input[settled..])
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(
+                changed, 0,
+                "{rate} Hz: {changed} samples still changed a second after the over"
+            );
         }
     }
 

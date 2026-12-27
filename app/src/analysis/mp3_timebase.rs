@@ -17,7 +17,9 @@ pub fn lead_frames(path: &str) -> usize {
     if !path.to_ascii_lowercase().ends_with(".mp3") {
         return 0;
     }
-    let Ok(f) = std::fs::File::open(path) else { return 0 };
+    let Ok(f) = std::fs::File::open(path) else {
+        return 0;
+    };
     read_lead(f).unwrap_or(0)
 }
 
@@ -25,12 +27,23 @@ fn id3_span(header: &[u8]) -> Option<usize> {
     if header.len() < 10 || &header[..3] != b"ID3" || header[4] == 0xff {
         return None;
     }
-    let valid_flags = match header[3] { 2 => 0xc0, 3 => 0xe0, 4 => 0xf0, _ => return None };
+    let valid_flags = match header[3] {
+        2 => 0xc0,
+        3 => 0xe0,
+        4 => 0xf0,
+        _ => return None,
+    };
     if header[5] & !valid_flags != 0 || header[6..10].iter().any(|byte| byte & 0x80 != 0) {
         return None;
     }
-    let size = header[6..10].iter().fold(0usize, |size, byte| (size << 7) | usize::from(*byte));
-    let footer = if header[3] == 4 && header[5] & 0x10 != 0 { 10 } else { 0 };
+    let size = header[6..10]
+        .iter()
+        .fold(0usize, |size, byte| (size << 7) | usize::from(*byte));
+    let footer = if header[3] == 4 && header[5] & 0x10 != 0 {
+        10
+    } else {
+        0
+    };
     Some(10 + size + footer)
 }
 
@@ -46,7 +59,9 @@ fn read_lead(mut input: impl std::io::Read + std::io::Seek) -> std::io::Result<u
             input.seek(SeekFrom::Current(-(header.len() as i64)))?;
             break;
         };
-        if tags == 32 { return Ok(0); }
+        if tags == 32 {
+            return Ok(0);
+        }
         tags += 1;
         input.seek(SeekFrom::Current((size - header.len()) as i64))?;
     }
@@ -54,19 +69,29 @@ fn read_lead(mut input: impl std::io::Read + std::io::Seek) -> std::io::Result<u
     (&mut input).take(8192).read_to_end(&mut data)?;
     // The largest supported frame is 1441 bytes. A candidate in the
     // first 4 KiB has both lookahead headers in an 8 KiB buffer.
-    if let Some(lead) = scan(&data, 4096) { return Ok(lead); }
+    if let Some(lead) = scan(&data, 4096) {
+        return Ok(lead);
+    }
     let remaining = (4 << 20) - data.len();
     input.take(remaining as u64).read_to_end(&mut data)?;
     Ok(lead_frames_in(&data))
 }
 
-const BR1: [u32; 15] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+const BR1: [u32; 15] = [
+    0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+];
 const BR2: [u32; 15] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
 const SR1: [u32; 3] = [44100, 48000, 32000];
 const SR2: [u32; 3] = [22050, 24000, 16000];
 
 fn valid(h: &[u8]) -> bool {
-    h.len() >= 4 && h[0] == 0xFF && h[1] >= 0xF0 && (h[1] >> 1) & 3 != 0 && h[2] >= 0x10 && h[2] >> 4 != 15 && (h[2] >> 2) & 3 != 3
+    h.len() >= 4
+        && h[0] == 0xFF
+        && h[1] >= 0xF0
+        && (h[1] >> 1) & 3 != 0
+        && h[2] >= 0x10
+        && h[2] >> 4 != 15
+        && (h[2] >> 2) & 3 != 3
 }
 
 /// The header bits the scan compares between neighbouring frames.
@@ -83,7 +108,11 @@ fn frame(h: &[u8]) -> Option<(usize, usize, bool)> {
     let br = if m1 { BR1 } else { BR2 }[(h[2] >> 4) as usize] as f64 * 1000.0;
     let sr = if m1 { SR1 } else { SR2 }[((h[2] >> 2) & 3) as usize] as f64;
     let spf = if m1 { 1152 } else { 576 };
-    Some((((spf / 8) as f64 * br / sr) as usize + ((h[2] >> 1) & 1) as usize, spf, m1))
+    Some((
+        ((spf / 8) as f64 * br / sr) as usize + ((h[2] >> 1) & 1) as usize,
+        spf,
+        m1,
+    ))
 }
 
 pub fn lead_frames_in(d: &[u8]) -> usize {
@@ -106,7 +135,10 @@ fn scan(d: &[u8], max_start: usize) -> Option<usize> {
         let mut q = p + len;
         let mut ok = true;
         for _ in 0..2 {
-            match d.get(q..q + 4).and_then(|h2| frame(h2).filter(|_| masked(h2) == masked(h))) {
+            match d
+                .get(q..q + 4)
+                .and_then(|h2| frame(h2).filter(|_| masked(h2) == masked(h)))
+            {
                 Some((l2, _, _)) => q += l2,
                 None => {
                     ok = false;
@@ -125,7 +157,8 @@ fn scan(d: &[u8], max_start: usize) -> Option<usize> {
             (false, true) => 9,
         };
         let tag = d.get(p + 4 + side..p + 4 + side + 8).unwrap_or(&[]);
-        let info = tag.len() == 8 && (&tag[..4] == b"Info" || (&tag[..4] == b"Xing" && tag[7] & 1 != 0));
+        let info =
+            tag.len() == 8 && (&tag[..4] == b"Info" || (&tag[..4] == b"Xing" && tag[7] & 1 != 0));
         let vbri = d.get(p + 36..p + 40) == Some(b"VBRI");
         return Some(if info || vbri { spf } else { 0 });
     }
@@ -141,15 +174,21 @@ pub(crate) fn complete_before_ape(mut data: &[u8], rate: u32, frames: usize) -> 
         return false;
     }
     while let Some(size) = id3_span(data) {
-        let Some(rest) = data.get(size..) else { return false };
+        let Some(rest) = data.get(size..) else {
+            return false;
+        };
         data = rest;
     }
     for _ in 0..frames / 1152 {
-        let Some((size, 1152, true)) = frame(data) else { return false };
+        let Some((size, 1152, true)) = frame(data) else {
+            return false;
+        };
         if SR1[((data[2] >> 2) & 3) as usize] != rate {
             return false;
         }
-        let Some(rest) = data.get(size..) else { return false };
+        let Some(rest) = data.get(size..) else {
+            return false;
+        };
         data = rest;
     }
     if data.len() >= 128 && data[data.len() - 128..].starts_with(b"TAG") {
@@ -233,7 +272,9 @@ mod tests {
         data.extend(b"ID3\x03\x00\x00\x00\x00\x00\x03abc");
         let audio = data.len();
         data.extend(frame_bytes(0x64, Some(b"Info")));
-        for _ in 0..16 { data.extend(frame_bytes(0x64, None)); }
+        for _ in 0..16 {
+            data.extend(frame_bytes(0x64, None));
+        }
         assert_eq!(id3_span(&header), Some(size + 20));
         assert_eq!(lead_frames_in(&data), 1152);
         let mut file = Cursor::new(data);
@@ -257,7 +298,7 @@ mod tests {
     #[test]
     fn info_frame_counts_only_when_it_matches_the_audio_frames() {
         let js = 0x64; // joint stereo, as the audio frames of most files
-        // LAME: the Info frame has the audio frames' channel mode -> one frame of lead.
+                       // LAME: the Info frame has the audio frames' channel mode -> one frame of lead.
         let mut lame = frame_bytes(js, Some(b"Info"));
         for _ in 0..4 {
             lame.extend(frame_bytes(js, None));

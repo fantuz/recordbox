@@ -99,7 +99,10 @@ mod tests {
         );
         src.g.set([0.0, 0.0, 0.0, 0.0, 1.0]);
         let (_, dry) = src.read::<true>(1024.0, 1.0, [1.0, 1.0, 1.0, 0.0]);
-        assert_eq!(dry, [0.0; 2], "muted parts must not reappear on the dry bus");
+        assert_eq!(
+            dry, [0.0; 2],
+            "muted parts must not reappear on the dry bus"
+        );
     }
 
     #[test]
@@ -143,7 +146,10 @@ mod tests {
                 let mut effect = 0.0;
                 for i in (8192..got.len()).step_by(2) {
                     effect += (original[i] - filtered[i]).abs();
-                    assert!((got[i] - filtered[i]).abs() < 2e-5, "strip {strip} vocal {i}");
+                    assert!(
+                        (got[i] - filtered[i]).abs() < 2e-5,
+                        "strip {strip} vocal {i}"
+                    );
                     assert!(
                         (got[i + 1] - original[i + 1]).abs() < 2e-5,
                         "strip {strip} drums {i}"
@@ -206,7 +212,11 @@ mod tests {
                 } else {
                     1.0
                 };
-                let expected = if silent { 0.0 } else { gain * mix[512 * block + i] };
+                let expected = if silent {
+                    0.0
+                } else {
+                    gain * mix[512 * block + i]
+                };
                 assert!((out[2 * i] + dry[2 * i] - expected).abs() < 1e-6);
             }
             if block == 1 {

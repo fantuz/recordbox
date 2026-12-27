@@ -85,7 +85,12 @@ fn find_run(c: &[f64], d: &[f64], cnt: usize, thr: f64, need: i64) -> Option<(i6
 
 /// Stretches where the interval error `e` stays above `thr` (two in a row to start one):
 /// 128 (start, end) pairs, 1-based as the original keeps them, zero after the last.
-fn outlier_segments(e: &[f64], n: usize, thr: f64, first_variant: bool) -> ([i32; 128], [i32; 128], bool) {
+fn outlier_segments(
+    e: &[f64],
+    n: usize,
+    thr: f64,
+    first_variant: bool,
+) -> ([i32; 128], [i32; 128], bool) {
     let mut starts = [0i32; 128];
     let mut ends = [0i32; 128];
     let mut any = false;
@@ -138,7 +143,13 @@ fn outlier_segments(e: &[f64], n: usize, thr: f64, first_variant: bool) -> ([i32
 
 /// Whether the good stretches between outlier segments sit half a beat apart more often than
 /// not (`v2600` / `v2666` of the original).
-fn half_beat_conflict(starts: &[i32; 128], ends: &[i32; 128], count: usize, list: &[BeatInfo], period: f64) -> bool {
+fn half_beat_conflict(
+    starts: &[i32; 128],
+    ends: &[i32; 128],
+    count: usize,
+    list: &[BeatInfo],
+    period: f64,
+) -> bool {
     if count == 0 {
         return false;
     }
@@ -177,7 +188,18 @@ pub const OUT_OF_RANGE: &str = "rekordbox reads past its beat list here; recordb
 /// Returns (last, first, reference beat, its position, its number) = v2737, v2738, v2739,
 /// v2741, v2742.
 #[allow(clippy::too_many_arguments)]
-fn conflict_range(env: &Uba, list: &[BeatInfo], offset: i32, bpm: f32, st10: &[i32; 128], en10: &[i32; 128], count10: usize, st20: &[i32; 128], en20: &[i32; 128], count20: usize) -> (i64, i64, i64, i32, i32) {
+fn conflict_range(
+    env: &Uba,
+    list: &[BeatInfo],
+    offset: i32,
+    bpm: f32,
+    st10: &[i32; 128],
+    en10: &[i32; 128],
+    count10: usize,
+    st20: &[i32; 128],
+    en20: &[i32; 128],
+    count20: usize,
+) -> (i64, i64, i64, i32, i32) {
     let len = list.len();
     let m = len.saturating_sub(1); // v2731
     let mut low = vec![0f64; len];
@@ -203,7 +225,9 @@ fn conflict_range(env: &Uba, list: &[BeatInfo], offset: i32, bpm: f32, st10: &[i
     }
     let mut v2739 = 0usize;
     if len >= 2 {
-        v2739 = (0..m).find(|&k| low[k] > 0.6 || (k != 0 && low[k] > 0.2 && d[k] > 0.1)).unwrap_or(0);
+        v2739 = (0..m)
+            .find(|&k| low[k] > 0.6 || (k != 0 && low[k] > 0.2 && d[k] > 0.1))
+            .unwrap_or(0);
     }
     let at = v2739 as i32;
     let v2741 = list[v2739].pos;
@@ -224,7 +248,11 @@ fn conflict_range(env: &Uba, list: &[BeatInfo], offset: i32, bpm: f32, st10: &[i
         }
     }
     let v3957 = st20[0];
-    let (mut v2822, mut v2823) = if v3957 >= at { (v3957, 0) } else { (v2818, v2817) };
+    let (mut v2822, mut v2823) = if v3957 >= at {
+        (v3957, 0)
+    } else {
+        (v2818, v2817)
+    };
     if v3957 < at && count20 != 0 {
         let last = en20[count20 - 1];
         if last <= at {
@@ -248,7 +276,11 @@ fn conflict_range(env: &Uba, list: &[BeatInfo], offset: i32, bpm: f32, st10: &[i
         }
     }
     let v2830 = (at + 16).min(len as i32 - 1);
-    let (v2737, v2738) = if (v2826 | v2825) != 0 { (v2825, v2826) } else { (v2830, at) };
+    let (v2737, v2738) = if (v2826 | v2825) != 0 {
+        (v2825, v2826)
+    } else {
+        (v2830, at)
+    };
     (v2737 as i64, v2738 as i64, v2739 as i64, v2741, v2742)
 }
 
@@ -257,8 +289,14 @@ pub fn analyze_focus(env: &Uba, inp: &FocusInput) -> Result<FocusOutput, &'stati
     analyze_focus_cancellable(env, inp, &|| false)
 }
 
-pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: &dyn Fn() -> bool) -> Result<FocusOutput, &'static str> {
-    if cancelled() { return Err(NO_INPUT); }
+pub(super) fn analyze_focus_cancellable(
+    env: &Uba,
+    inp: &FocusInput,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<FocusOutput, &'static str> {
+    if cancelled() {
+        return Err(NO_INPUT);
+    }
     let a3 = inp.legacy_count;
     let a4 = inp.legacy_bpm100;
     let a6 = inp.madmom.len() as i32;
@@ -296,20 +334,42 @@ pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: 
             #[cfg(test)]
             csv[0].push(format!("{:.3}, {}", (v87 as f32) as f64, bpm as u32));
         }
-        list.push(BeatInfo { pos, zero: 0, interval: v87 as f32, num, minus1: -1, flag: false });
+        list.push(BeatInfo {
+            pos,
+            zero: 0,
+            interval: v87 as f32,
+            num,
+            minus1: -1,
+            flag: false,
+        });
     }
     if inp.hendou || v81 != 4 {
-        let out = super::focus2::analyze_cancellable(list, inp.sr, a7, bpm72, inp.total, cancelled)?;
+        let out =
+            super::focus2::analyze_cancellable(list, inp.sr, a7, bpm72, inp.total, cancelled)?;
         let bpm100 = (out.bpm72 * 100.0 + 0.5) as i32;
-        let beats = out.list.iter().map(|b| (b.pos, b.num, (6_000_000.0f32 / b.interval + 0.5) as i32)).collect();
-        return Ok(FocusOutput { beats, bpm100, adaptive: true, flag, #[cfg(test)] csv });
+        let beats = out
+            .list
+            .iter()
+            .map(|b| (b.pos, b.num, (6_000_000.0f32 / b.interval + 0.5) as i32))
+            .collect();
+        return Ok(FocusOutput {
+            beats,
+            bpm100,
+            adaptive: true,
+            flag,
+            #[cfg(test)]
+            csv,
+        });
     }
     let n = a6 as usize;
     let sr = inp.sr as f64;
     let total = inp.total;
     // 1. beat times in whole ms, intervals, their changes
     let inv_sr = 1.0 / sr;
-    let t: Vec<f64> = ml.iter().map(|b| ((b.0 as f64 * 1000.0) * inv_sr).round() * 0.001).collect();
+    let t: Vec<f64> = ml
+        .iter()
+        .map(|b| ((b.0 as f64 * 1000.0) * inv_sr).round() * 0.001)
+        .collect();
     let mut d = vec![0f64; n];
     for i in 0..n - 1 {
         d[i] = (t[i + 1] - t[i]).mul_add(1000.0, 0.5).trunc();
@@ -330,7 +390,9 @@ pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: 
     for i in 0..cnt {
         c[i] = (d[i] - d[i + 1]).abs();
     }
-    let run = find_run(&c, &d, cnt, 11.0, v2233).or_else(|| find_run(&c, &d, cnt, 20.0, v2233)).or_else(|| find_run(&c, &d, cnt, 30.0, v2233));
+    let run = find_run(&c, &d, cnt, 11.0, v2233)
+        .or_else(|| find_run(&c, &d, cnt, 20.0, v2233))
+        .or_else(|| find_run(&c, &d, cnt, 30.0, v2233));
     let (start, v2308, run_len, run_sum) = match run {
         Some((s, e, r, sum)) => (s, if s < 0 { -1 } else { e }, r, sum),
         None => {
@@ -452,7 +514,11 @@ pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: 
                 lens20[k] = v2426 - v2425 + 1;
             }
             let (v2431, v2432): (i64, f64);
-            let lo = if v2425 == 1 { tms[0] } else { tms[(v2425 - 2) as usize] };
+            let lo = if v2425 == 1 {
+                tms[0]
+            } else {
+                tms[(v2425 - 2) as usize]
+            };
             if v2426 as usize >= n {
                 v2431 = ((tms[n - 1] - lo) * inv).round() as i64;
                 v2432 = v2319;
@@ -525,13 +591,24 @@ pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: 
     let v3957 = st20[0];
     // the focus list takes the repaired length
     while fixed.len() > list.len() {
-        list.push(BeatInfo { pos: v3978, zero: 0, interval: v87 as f32, num: v3969, minus1: -1, flag: false });
+        list.push(BeatInfo {
+            pos: v3978,
+            zero: 0,
+            interval: v87 as f32,
+            num: v3969,
+            minus1: -1,
+            flag: false,
+        });
     }
     // The midpoints between outlier stretches index the original network beats, even
     // when repairing the gaps shortens the list. analyzeFocus still reads those original
     // positions in both conflict votes. Vote before truncating.
     let count10 = st10.iter().position(|&x| x == 0).unwrap_or(0);
-    let count20 = if v3957 != 0 { (1..128).find(|&k| st20[k] == 0).unwrap_or(0) } else { 0 };
+    let count20 = if v3957 != 0 {
+        (1..128).find(|&k| st20[k] == 0).unwrap_or(0)
+    } else {
+        0
+    };
     let v2600 = half_beat_conflict(&st10, &en10, count10, &list, v3967);
     let v2666 = half_beat_conflict(&st20, &en20, count20, &list, v3967);
     let conflict = v2600 || v2666;
@@ -553,13 +630,16 @@ pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: 
     if conflict {
         // the steady stretches disagree by half a beat: take the stretch where the low band
         // first gets loud instead of the run (decompile from LABEL_3584 on, 0x10117...)
-        let r = conflict_range(env, &list, inp.offset, bpm72, &st10, &en10, count10, &st20, &en20, count20);
+        let r = conflict_range(
+            env, &list, inp.offset, bpm72, &st10, &en10, count10, &st20, &en20, count20,
+        );
         v2737 = r.0;
         v2738 = r.1;
         v2739 = r.2;
         v2741 = r.3;
         v2742 = r.4;
-        if v2738 < 0 || v2737 < v2738 || v2737 as usize >= len || v2739 < 0 || v2739 as usize >= len {
+        if v2738 < 0 || v2737 < v2738 || v2737 as usize >= len || v2739 < 0 || v2739 as usize >= len
+        {
             return Err(OUT_OF_RANGE);
         }
     } else {
@@ -569,9 +649,17 @@ pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: 
     // positions from the repaired times
     {
         let k = sr * 0.001;
-        let pairs = if fixed.len() >= 2 { fixed.len() & !1 } else { 0 };
+        let pairs = if fixed.len() >= 2 {
+            fixed.len() & !1
+        } else {
+            0
+        };
         for (i, x) in fixed.iter().enumerate() {
-            let p = if i < pairs { ((x * 1000.0).round() * k) as i64 as i32 } else { ((x * 1000.0).round() * 0.001 * sr) as i32 };
+            let p = if i < pairs {
+                ((x * 1000.0).round() * k) as i64 as i32
+            } else {
+                ((x * 1000.0).round() * 0.001 * sr) as i32
+            };
             list[i].pos = p;
             list[i].interval = 0.0;
         }
@@ -642,11 +730,20 @@ pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: 
         }
         let v2896 = ((v2737 + v2738) / 2) as usize;
         let v2898 = list[v2896].num as i64;
-        v2739 = if v2898 == 1 { v2896 as i64 } else { v2896 as i64 - v2898 + 1 };
+        v2739 = if v2898 == 1 {
+            v2896 as i64
+        } else {
+            v2896 as i64 - v2898 + 1
+        };
         if v2739 < 0 || v2739 as usize >= len {
             return Err(OUT_OF_RANGE);
         }
-        let pos = |i: i64| list.get(i as usize).or_else(|| stale.get(i as usize - len)).map(|b| b.pos).unwrap_or(0) as f64;
+        let pos = |i: i64| {
+            list.get(i as usize)
+                .or_else(|| stale.get(i as usize - len))
+                .map(|b| b.pos)
+                .unwrap_or(0) as f64
+        };
         let v2900 = pos(v2739);
         let (mut v2901, mut v2902) = (0f64, 0f64);
         for i in 0..v2738.max(0) {
@@ -723,9 +820,17 @@ pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: 
             i += 1;
         }
         let v2939 = v2738 + len as i64 - v2737 - 1;
-        let v2940 = if v2939 != 0 { v2902 / v2939 as f64 } else { 0.0 };
+        let v2940 = if v2939 != 0 {
+            v2902 / v2939 as f64
+        } else {
+            0.0
+        };
         if v2940 > v3967 * 0.3 && (v2939 as f64) / (len as f64) > 0.5 {
-            v2891 = if v2901 > 0.0 { v3967 * 0.5 } else { v3967 * -0.5 };
+            v2891 = if v2901 > 0.0 {
+                v3967 * 0.5
+            } else {
+                v3967 * -0.5
+            };
         }
     }
     // the grid through the run: mean offset of the run's beats from an ideal grid
@@ -736,7 +841,11 @@ pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: 
         let mut diffs = Vec::with_capacity(count);
         for i in v2738..=v2737 {
             let ideal = v3967.mul_add((i - v2739) as f64, pos_ref);
-            let p = list.get(i as usize).or_else(|| stale.get(i as usize - len)).map(|b| b.pos).unwrap_or(0);
+            let p = list
+                .get(i as usize)
+                .or_else(|| stale.get(i as usize - len))
+                .map(|b| b.pos)
+                .unwrap_or(0);
             diffs.push(p as f64 - ideal);
         }
         // 8 lanes over all but the last 1..8 values, then the rest in order
@@ -793,8 +902,12 @@ pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: 
     // 4. extend to the start and the end of the track
     // A valid tempo must yield a finite period within the public analysis
     // range (1–1000 BPM). Avoid expanding a model's malformed interval.
-    if !(sr * 60.0 / 1000.0..=sr * 60.0).contains(&v3967) { return Err(OUT_OF_RANGE); }
-    if list[0].pos > total || list[len-1].pos < 0 { return Err(OUT_OF_RANGE); }
+    if !(sr * 60.0 / 1000.0..=sr * 60.0).contains(&v3967) {
+        return Err(OUT_OF_RANGE);
+    }
+    if list[0].pos > total || list[len - 1].pos < 0 {
+        return Err(OUT_OF_RANGE);
+    }
     let v3027 = (list[0].pos as f64 / v3967) as i32;
     let v3029 = (len - 1).min(list.len() - 1);
     let v3030 = list[v3029].pos;
@@ -811,7 +924,14 @@ pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: 
             let num = if r >= 0 { r + 1 } else { r + 5 } as i32;
             #[cfg(test)]
             csv[3].push(format!("{:.3}", interval as f64));
-            leading.push(BeatInfo { pos: p, zero: 0, interval, num, minus1: -1, flag: false });
+            leading.push(BeatInfo {
+                pos: p,
+                zero: 0,
+                interval,
+                num,
+                minus1: -1,
+                flag: false,
+            });
         }
         leading.reverse();
         leading.append(&mut list);
@@ -828,7 +948,14 @@ pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: 
             let num = cmod4(k as i64 + base.num as i64 - 1) as i32 + 1;
             #[cfg(test)]
             csv[4].push(format!("{:.3}", interval as f64));
-            list.push(BeatInfo { pos: p, zero: 0, interval, num, minus1: -1, flag: false });
+            list.push(BeatInfo {
+                pos: p,
+                zero: 0,
+                interval,
+                num,
+                minus1: -1,
+                flag: false,
+            });
         }
     }
     let mut refine = UbaRefine::new(env);
@@ -836,8 +963,18 @@ pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: 
     // 5. the bar-phase vote on the band integrals (beat numbers only)
     super::vote::bar_phase_vote(env, bpm72, inp.sr, &mut list);
     let bpm100 = ((bpm72 * 100.0) + 0.5) as i32;
-    let beats = list.iter().map(|b| (b.pos, b.num, ((6000000.0f32 / b.interval) + 0.5) as i32)).collect();
-    Ok(FocusOutput { beats, bpm100, adaptive: false, flag, #[cfg(test)] csv })
+    let beats = list
+        .iter()
+        .map(|b| (b.pos, b.num, ((6000000.0f32 / b.interval) + 0.5) as i32))
+        .collect();
+    Ok(FocusOutput {
+        beats,
+        bpm100,
+        adaptive: false,
+        flag,
+        #[cfg(test)]
+        csv,
+    })
 }
 
 #[cfg(test)]
@@ -858,15 +995,25 @@ mod tests {
         let mut ms = 20;
         let model: Vec<_> = (0..80)
             .map(|i| {
-                let interval = if i < 40 || (71..76).contains(&i) { 500 } else { 250 };
+                let interval = if i < 40 || (71..76).contains(&i) {
+                    500
+                } else {
+                    250
+                };
                 let row = (ms * sr / 1000, i % 4 + 1, 6000000 / interval);
                 ms += interval;
                 row
             })
             .collect();
         let input = FocusInput {
-            sr, total, offset: 0, hendou: false, legacy_bpm100: 12000,
-            legacy_count: 80, madmom: &model, madmom_bpm: 12000,
+            sr,
+            total,
+            offset: 0,
+            hendou: false,
+            legacy_bpm100: 12000,
+            legacy_count: 80,
+            madmom: &model,
+            madmom_bpm: 12000,
         };
         let out = analyze_focus(&env, &input).unwrap();
         assert_eq!(out.beats.len(), 80);

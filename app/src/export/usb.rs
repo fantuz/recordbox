@@ -2,15 +2,15 @@
 //! already there, copies audio into /Contents, writes analysis files and rewrites
 //! /PIONEER/rekordbox/export.pdb and exportExt.pdb.
 
-use super::usb_target as target;
-pub use target::{check_export_target, inspect_target, DeviceLayout};
 use super::anlz;
 use super::pdb::{self, dstr, dstr_ucs2, row_with_strings, Database, TableSpec};
+use super::usb_target as target;
 use crate::model::*;
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+pub use target::{check_export_target, inspect_target, DeviceLayout};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct DevTrack {
@@ -132,35 +132,62 @@ pub const FIXED_SORTS: [u16; 2] = [0x19, 0x1a];
 impl Default for UsbBrowse {
     fn default() -> Self {
         let order = |rows: &[[u8; 8]], vis: usize, pos: usize| -> Vec<u16> {
-            let mut v: Vec<(u8, u16)> = rows.iter().filter(|r| r[vis] != 1).map(|r| (r[pos], u16::from_le_bytes([r[0], r[1]]))).collect();
+            let mut v: Vec<(u8, u16)> = rows
+                .iter()
+                .filter(|r| r[vis] != 1)
+                .map(|r| (r[pos], u16::from_le_bytes([r[0], r[1]])))
+                .collect();
             v.sort();
             v.into_iter().map(|x| x.1).collect()
         };
-        UsbBrowse { categories: order(&MENU, 5, 6), sorts: order(&TABLE18, 4, 5) }
+        UsbBrowse {
+            categories: order(&MENU, 5, 6),
+            sorts: order(&TABLE18, 4, 5),
+        }
     }
 }
 
 impl UsbBrowse {
     /// Every category the Category page can offer (id, name).
     pub fn all_categories() -> Vec<(u16, &'static str)> {
-        MENU.iter().map(|r| u16::from_le_bytes([r[0], r[1]])).filter_map(|id| column_name(id).map(|n| (id, n))).collect()
+        MENU.iter()
+            .map(|r| u16::from_le_bytes([r[0], r[1]]))
+            .filter_map(|id| column_name(id).map(|n| (id, n)))
+            .collect()
     }
     pub fn all_sorts() -> Vec<(u16, &'static str)> {
-        TABLE18.iter().map(|r| u16::from_le_bytes([r[0], r[1]])).filter_map(|id| column_name(id).map(|n| (id, n))).collect()
+        TABLE18
+            .iter()
+            .map(|r| u16::from_le_bytes([r[0], r[1]]))
+            .filter_map(|id| column_name(id).map(|n| (id, n)))
+            .collect()
     }
     /// Fixed entries first, in the original's order, then the user's choices.
     pub fn normalized(&self) -> UsbBrowse {
-        let mut c: Vec<u16> = self.categories.iter().copied().filter(|id| MENU.iter().any(|r| u16::from_le_bytes([r[0], r[1]]) == *id)).collect();
+        let mut c: Vec<u16> = self
+            .categories
+            .iter()
+            .copied()
+            .filter(|id| MENU.iter().any(|r| u16::from_le_bytes([r[0], r[1]]) == *id))
+            .collect();
         for f in FIXED_CATEGORIES {
             if !c.contains(&f) {
                 c.push(f);
             }
         }
         let mut s: Vec<u16> = FIXED_SORTS.to_vec();
-        s.extend(self.sorts.iter().copied().filter(|id| !FIXED_SORTS.contains(id) && TABLE18.iter().any(|r| u16::from_le_bytes([r[0], r[1]]) == *id)));
+        s.extend(self.sorts.iter().copied().filter(|id| {
+            !FIXED_SORTS.contains(id)
+                && TABLE18
+                    .iter()
+                    .any(|r| u16::from_le_bytes([r[0], r[1]]) == *id)
+        }));
         c.dedup();
         s.dedup();
-        UsbBrowse { categories: c, sorts: s }
+        UsbBrowse {
+            categories: c,
+            sorts: s,
+        }
     }
 }
 
@@ -194,11 +221,17 @@ pub fn player_supported(ext: &str) -> bool {
 
 /// The drive carries rekordbox's newer OneLibrary catalogue (exportLibrary.db).
 pub fn has_onelibrary(root: &Path) -> bool {
-    matches!(DeviceLayout::inspect(root), Ok(DeviceLayout::OneLibrary | DeviceLayout::Mixed))
+    matches!(
+        DeviceLayout::inspect(root),
+        Ok(DeviceLayout::OneLibrary | DeviceLayout::Mixed)
+    )
 }
 
 pub fn pdb_path(root: &Path) -> PathBuf {
-    target::Catalogs::inspect(root).ok().and_then(|c| c.main).unwrap_or_else(|| root.join("PIONEER/rekordbox/export.pdb"))
+    target::Catalogs::inspect(root)
+        .ok()
+        .and_then(|c| c.main)
+        .unwrap_or_else(|| root.join("PIONEER/rekordbox/export.pdb"))
 }
 
 fn sidecar_path(root: &Path) -> PathBuf {
@@ -211,12 +244,19 @@ fn cue_record_path(root: &Path) -> PathBuf {
 
 /// Cue fingerprints of the tracks Recordbox last wrote to this drive, by media path.
 pub fn read_cue_record(root: &Path) -> HashMap<String, String> {
-    std::fs::read_to_string(cue_record_path(root)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    std::fs::read_to_string(cue_record_path(root))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
 }
 
 /// Update the drive's cue record (Recordbox's own folder; players never read it).
 pub fn write_cue_record(root: &Path, record: &HashMap<String, String>) -> Result<()> {
-    write_private(root, "cues.json", &serde_json::to_vec_pretty(&record.iter().collect::<BTreeMap<_, _>>())?)
+    write_private(
+        root,
+        "cues.json",
+        &serde_json::to_vec_pretty(&record.iter().collect::<BTreeMap<_, _>>())?,
+    )
 }
 
 pub(super) fn check_preference_target(root: &Path) -> Result<DeviceLayout> {
@@ -232,7 +272,10 @@ pub(super) fn write_private(root: &Path, name: &str, bytes: &[u8]) -> Result<()>
     let path = root.join(".Recordbox").join(name);
     target::confined(root, &path)?;
     target::confined(root, &tmp_for(&path))?;
-    anyhow::ensure!(target::managed_file(root, &path), "Unknown private USB record");
+    anyhow::ensure!(
+        target::managed_file(root, &path),
+        "Unknown private USB record"
+    );
     std::fs::create_dir_all(root.join(".Recordbox"))?;
     write_atomic(&path, bytes)
 }
@@ -257,15 +300,22 @@ pub fn player_cue_edits(root: &Path, lib: &DeviceLibrary) -> Vec<PlayerCueEdit> 
     let record = read_cue_record(root);
     // An edit made on a player rewrites the analysis file, so only files newer than the record
     // (with FAT's 2-second timestamp resolution as margin) need reading.
-    let since = std::fs::metadata(cue_record_path(root)).and_then(|m| m.modified()).ok().map(|t| t + std::time::Duration::from_secs(2));
+    let since = std::fs::metadata(cue_record_path(root))
+        .and_then(|m| m.modified())
+        .ok()
+        .map(|t| t + std::time::Duration::from_secs(2));
     let newer = |p: &Path| match (since, std::fs::metadata(p).and_then(|m| m.modified())) {
         (Some(s), Ok(m)) => m > s,
         _ => true,
     };
     let mut out = vec![];
     for t in lib.tracks.values() {
-        let Some(exported) = record.get(&t.file_path) else { continue };
-        let Some(base) = anlz_base(&t.analyze_path) else { continue };
+        let Some(exported) = record.get(&t.file_path) else {
+            continue;
+        };
+        let Some(base) = anlz_base(&t.analyze_path) else {
+            continue;
+        };
         let b = root.join(base.trim_start_matches('/'));
         if !newer(&b.with_extension("EXT")) && !newer(&b.with_extension("DAT")) {
             continue;
@@ -278,7 +328,15 @@ pub fn player_cue_edits(root: &Path, lib: &DeviceLibrary) -> Vec<PlayerCueEdit> 
         let cues = anlz::parse_cues(&ext, &dat);
         let now = anlz::cue_fingerprint(&cues);
         if &now != exported {
-            out.push(PlayerCueEdit { file_path: t.file_path.clone(), source: t.source.clone(), title: t.title.clone(), artist: t.artist.clone(), cues, exported: exported.clone(), now });
+            out.push(PlayerCueEdit {
+                file_path: t.file_path.clone(),
+                source: t.source.clone(),
+                title: t.title.clone(),
+                artist: t.artist.clone(),
+                cues,
+                exported: exported.clone(),
+                now,
+            });
         }
     }
     out.sort_by(|a, b| a.title.cmp(&b.title));
@@ -311,7 +369,10 @@ fn referenced_files(root: &Path, lib: &DeviceLibrary) -> std::collections::HashS
         }
         if !t.artwork_path.is_empty() {
             let a = root.join(t.artwork_path.trim_start_matches('/'));
-            if let (Some(stem), Some(ext)) = (a.file_stem().map(|x| x.to_string_lossy().to_string()), a.extension().map(|x| x.to_string_lossy().to_string())) {
+            if let (Some(stem), Some(ext)) = (
+                a.file_stem().map(|x| x.to_string_lossy().to_string()),
+                a.extension().map(|x| x.to_string_lossy().to_string()),
+            ) {
                 used.insert(asset_key(&a.with_file_name(format!("{stem}_m.{ext}"))));
             }
             used.insert(asset_key(&a));
@@ -325,14 +386,25 @@ fn referenced_files(root: &Path, lib: &DeviceLibrary) -> std::collections::HashS
 /// Nothing is listed while an interrupted export's journal is still on the drive.
 pub fn unused_files(root: &Path, lib: &DeviceLibrary) -> Vec<(PathBuf, u64)> {
     // OneLibrary can reference files outside export.pdb. Playlist inspection cannot establish that a file is unused.
-    if journal_dir(root).join("journal.log").exists() || !matches!(check_export_target(root), Ok(DeviceLayout::Classic)) {
+    if journal_dir(root).join("journal.log").exists()
+        || !matches!(check_export_target(root), Ok(DeviceLayout::Classic))
+    {
         return vec![];
     }
     let used = referenced_files(root, lib);
     let mut out = vec![];
-    let mut stack: Vec<PathBuf> = [root.join("Contents"), root.join("PIONEER").join("USBANLZ"), root.join("PIONEER").join("Artwork")].into_iter().filter(|d| d.is_dir()).collect();
+    let mut stack: Vec<PathBuf> = [
+        root.join("Contents"),
+        root.join("PIONEER").join("USBANLZ"),
+        root.join("PIONEER").join("Artwork"),
+    ]
+    .into_iter()
+    .filter(|d| d.is_dir())
+    .collect();
     while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
         for e in rd.flatten() {
             let p = e.path();
             let Ok(ft) = e.file_type() else { continue };
@@ -355,9 +427,13 @@ pub fn unused_files(root: &Path, lib: &DeviceLibrary) -> Vec<(PathBuf, u64)> {
 /// Delete the given unused files (re-checked against the drive's current library) and then
 /// any folders left empty. Returns how many files were deleted.
 pub fn delete_unused(root: &Path, files: &[PathBuf]) -> Result<usize> {
-    anyhow::ensure!(check_export_target(root)? == DeviceLayout::Classic, "Cleanup needs a classic-only device catalog");
+    anyhow::ensure!(
+        check_export_target(root)? == DeviceLayout::Classic,
+        "Cleanup needs a classic-only device catalog"
+    );
     let lib = read_device(root)?;
-    let still: std::collections::HashSet<PathBuf> = unused_files(root, &lib).into_iter().map(|f| f.0).collect();
+    let still: std::collections::HashSet<PathBuf> =
+        unused_files(root, &lib).into_iter().map(|f| f.0).collect();
     let mut n = 0;
     for f in files.iter().filter(|f| still.contains(*f)) {
         target::confined(root, f)?;
@@ -365,7 +441,11 @@ pub fn delete_unused(root: &Path, files: &[PathBuf]) -> Result<usize> {
             n += 1;
             let mut dir = f.parent().map(Path::to_path_buf);
             while let Some(d) = dir {
-                if d == root.join("Contents") || d == root.join("PIONEER").join("USBANLZ") || d == root.join("PIONEER").join("Artwork") || !d.starts_with(root) {
+                if d == root.join("Contents")
+                    || d == root.join("PIONEER").join("USBANLZ")
+                    || d == root.join("PIONEER").join("Artwork")
+                    || !d.starts_with(root)
+                {
                     break;
                 }
                 if std::fs::remove_dir(&d).is_err() {
@@ -392,7 +472,10 @@ pub fn migrate_app_dir(root: &Path) {
 pub fn read_device(root: &Path) -> Result<DeviceLibrary> {
     let catalogs = target::Catalogs::inspect(root)?;
     let Some(main) = catalogs.main.as_ref() else {
-        anyhow::ensure!(catalogs.layout() == DeviceLayout::Empty, "OneLibrary (Device Library Plus) is present without a readable classic catalog");
+        anyhow::ensure!(
+            catalogs.layout() == DeviceLayout::Empty,
+            "OneLibrary (Device Library Plus) is present without a readable classic catalog"
+        );
         return Ok(DeviceLibrary::default());
     };
     let mut lib = parse_pdb(std::fs::read(main)?)?;
@@ -407,7 +490,8 @@ pub fn read_device(root: &Path) -> Result<DeviceLibrary> {
         }
     }
     if let Some(ext) = catalogs.ext {
-        read_ext_tags(std::fs::read(ext)?, &mut lib).context("reading the extended classic USB catalog")?;
+        read_ext_tags(std::fs::read(ext)?, &mut lib)
+            .context("reading the extended classic USB catalog")?;
     }
     Ok(lib)
 }
@@ -422,7 +506,11 @@ pub fn parse_pdb(bytes: Vec<u8>) -> Result<DeviceLibrary> {
         let r = db.row_bytes(h, o);
         let sub = pdb::rd_u16(r, 0);
         let id = pdb::rd_u32(r, 4);
-        let name = if sub & 4 != 0 { pdb::row_string(r, 8, 0, true) } else { pdb::row_string(r, 8, 0, false) };
+        let name = if sub & 4 != 0 {
+            pdb::row_string(r, 8, 0, true)
+        } else {
+            pdb::row_string(r, 8, 0, false)
+        };
         names.insert((2, id), name);
     }
     let mut album_artist: HashMap<u32, u32> = HashMap::new();
@@ -449,7 +537,13 @@ pub fn parse_pdb(bytes: Vec<u8>) -> Result<DeviceLibrary> {
         let r = db.row_bytes(h, o);
         names.insert((13, pdb::rd_u32(r, 0)), pdb::read_dstr(r, 4));
     }
-    let nm = |t: u32, id: u32| -> String { if id == 0 { String::new() } else { names.get(&(t, id)).cloned().unwrap_or_default() } };
+    let nm = |t: u32, id: u32| -> String {
+        if id == 0 {
+            String::new()
+        } else {
+            names.get(&(t, id)).cloned().unwrap_or_default()
+        }
+    };
     let mut lib = DeviceLibrary::default();
     for (h, o) in db.rows(0) {
         let r = db.row_bytes(h, o);
@@ -478,7 +572,10 @@ pub fn parse_pdb(bytes: Vec<u8>) -> Result<DeviceLibrary> {
             bpm100: pdb::rd_u32(r, 0x38),
             genre: nm(1, pdb::rd_u32(r, 0x3c)),
             album: nm(3, album_id),
-            album_artist: album_artist.get(&album_id).map(|a| nm(2, *a)).unwrap_or_default(),
+            album_artist: album_artist
+                .get(&album_id)
+                .map(|a| nm(2, *a))
+                .unwrap_or_default(),
             artist: nm(2, pdb::rd_u32(r, 0x44)),
             disc_no: pdb::rd_u16(r, 0x4c),
             play_count: pdb::rd_u16(r, 0x4e),
@@ -517,22 +614,35 @@ pub fn parse_pdb(bytes: Vec<u8>) -> Result<DeviceLibrary> {
     let mut entries: HashMap<u32, Vec<(u32, u32)>> = HashMap::new();
     for (h, o) in db.rows(8) {
         let r = db.row_bytes(h, o);
-        entries.entry(pdb::rd_u32(r, 8)).or_default().push((pdb::rd_u32(r, 0), pdb::rd_u32(r, 4)));
+        entries
+            .entry(pdb::rd_u32(r, 8))
+            .or_default()
+            .push((pdb::rd_u32(r, 0), pdb::rd_u32(r, 4)));
     }
     for n in lib.nodes.iter_mut() {
         if let Some(mut e) = entries.remove(&n.id) {
             e.sort();
-            n.entries = e.into_iter().map(|x| x.1).filter(|t| lib.tracks.contains_key(t)).collect();
+            n.entries = e
+                .into_iter()
+                .map(|x| x.1)
+                .filter(|t| lib.tracks.contains_key(t))
+                .collect();
         }
     }
     for (h, o) in db.rows(11) {
         let r = db.row_bytes(h, o);
-        lib.histories.push(DevHistory { id: pdb::rd_u32(r, 0), name: pdb::read_dstr(r, 4), entries: vec![] });
+        lib.histories.push(DevHistory {
+            id: pdb::rd_u32(r, 0),
+            name: pdb::read_dstr(r, 4),
+            entries: vec![],
+        });
     }
     let mut hent: HashMap<u32, Vec<(u32, u32)>> = HashMap::new();
     for (h, o) in db.rows(12) {
         let r = db.row_bytes(h, o);
-        hent.entry(pdb::rd_u32(r, 4)).or_default().push((pdb::rd_u32(r, 8), pdb::rd_u32(r, 0)));
+        hent.entry(pdb::rd_u32(r, 4))
+            .or_default()
+            .push((pdb::rd_u32(r, 8), pdb::rd_u32(r, 0)));
     }
     for hh in lib.histories.iter_mut() {
         if let Some(mut e) = hent.remove(&hh.id) {
@@ -541,9 +651,20 @@ pub fn parse_pdb(bytes: Vec<u8>) -> Result<DeviceLibrary> {
         }
     }
     // Colour names (id at 5, name at 8).
-    let mut colors: Vec<(u8, String)> = db.rows(6).into_iter().map(|(h, o)| db.row_bytes(h, o)).filter(|r| r.len() > 8).map(|r| (r[5], pdb::read_dstr(r, 8))).collect();
+    let mut colors: Vec<(u8, String)> = db
+        .rows(6)
+        .into_iter()
+        .map(|(h, o)| db.row_bytes(h, o))
+        .filter(|r| r.len() > 8)
+        .map(|r| (r[5], pdb::read_dstr(r, 8)))
+        .collect();
     colors.sort();
-    if colors.len() == 8 && colors.iter().enumerate().all(|(i, c)| c.0 as usize == i + 1) {
+    if colors.len() == 8
+        && colors
+            .iter()
+            .enumerate()
+            .all(|(i, c)| c.0 as usize == i + 1)
+    {
         lib.color_names = colors.into_iter().map(|c| c.1).collect();
     }
     // Tables Recordbox does not manage, kept page by page.
@@ -601,14 +722,30 @@ fn read_ext_tags(bytes: Vec<u8>, lib: &mut DeviceLibrary) -> Result<()> {
             name: pdb::row_string(r, 0x1c, 0, wide),
         });
     }
-    let cat_name: HashMap<u32, String> = tags.iter().filter(|t| t.cat).map(|t| (t.id, t.name.clone())).collect();
+    let cat_name: HashMap<u32, String> = tags
+        .iter()
+        .filter(|t| t.cat)
+        .map(|t| (t.id, t.name.clone()))
+        .collect();
     let by_id: HashMap<u32, String> = tags
         .iter()
         .filter(|t| !t.cat)
-        .map(|t| (t.id, tag_key(cat_name.get(&t.parent).map(String::as_str).unwrap_or(""), &t.name)))
+        .map(|t| {
+            (
+                t.id,
+                tag_key(
+                    cat_name.get(&t.parent).map(String::as_str).unwrap_or(""),
+                    &t.name,
+                ),
+            )
+        })
         .collect();
     for t in &tags {
-        let key = if t.cat { t.name.clone() } else { by_id.get(&t.id).cloned().unwrap_or_default() };
+        let key = if t.cat {
+            t.name.clone()
+        } else {
+            by_id.get(&t.id).cloned().unwrap_or_default()
+        };
         lib.tag_ids.insert(key, t.id);
     }
     let mut cats: Vec<&T> = tags.iter().filter(|t| t.cat).collect();
@@ -618,15 +755,23 @@ fn read_ext_tags(bytes: Vec<u8>, lib: &mut DeviceLibrary) -> Result<()> {
         .map(|c| {
             let mut kids: Vec<&T> = tags.iter().filter(|t| !t.cat && t.parent == c.id).collect();
             kids.sort_by_key(|t| t.pos);
-            (c.name.clone(), kids.iter().map(|t| t.name.clone()).collect())
+            (
+                c.name.clone(),
+                kids.iter().map(|t| t.name.clone()).collect(),
+            )
         })
         .collect();
     for (h, o) in db.rows(4) {
         let r = db.row_bytes(h, o);
         let track = pdb::rd_u32(r, 4);
         let tag = pdb::rd_u32(r, 8);
-        let t = lib.tracks.get_mut(&track).with_context(|| format!("Unknown track {track} in extended USB tag memberships"))?;
-        let name = by_id.get(&tag).with_context(|| format!("Unknown tag {tag} in extended USB tag memberships"))?;
+        let t = lib
+            .tracks
+            .get_mut(&track)
+            .with_context(|| format!("Unknown track {track} in extended USB tag memberships"))?;
+        let name = by_id
+            .get(&tag)
+            .with_context(|| format!("Unknown tag {tag} in extended USB tag memberships"))?;
         t.tags.push(name.clone());
     }
     Ok(())
@@ -657,14 +802,31 @@ fn sanitize_fs(s: &str, decomposed: bool) -> String {
     if decomposed {
         // HFS+ uses Apple's variant of NFD, which leaves U+2000–2FFF, U+F900–FAFF and
         // U+2F800–2FAFF composed.
-        out.chars().flat_map(|c| if matches!(c as u32, 0x2000..=0x2fff | 0xf900..=0xfaff | 0x2f800..=0x2faff) { vec![c] } else { c.to_string().nfd().collect() }).collect()
+        out.chars()
+            .flat_map(|c| {
+                if matches!(c as u32, 0x2000..=0x2fff | 0xf900..=0xfaff | 0x2f800..=0x2faff) {
+                    vec![c]
+                } else {
+                    c.to_string().nfd().collect()
+                }
+            })
+            .collect()
     } else {
         out
     }
 }
 
 fn sanitize_nfc(s: &str) -> String {
-    let mut out: String = s.chars().map(|c| if "/\\:?*\"<>|~".contains(c) || c.is_control() { '_' } else { c }).collect();
+    let mut out: String = s
+        .chars()
+        .map(|c| {
+            if "/\\:?*\"<>|~".contains(c) || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
     out = out.trim().to_string();
     if out.ends_with('.') {
         out.pop();
@@ -715,8 +877,14 @@ fn file_candidate(stem: &str, ext: &str, suffix: Option<u32>) -> String {
         Some(n) => format!("-{n}"),
         None => String::new(),
     };
-    let dot_ext = if ext.is_empty() { String::new() } else { format!(".{ext}") };
-    let room = 48usize.saturating_sub(tail.chars().count() + dot_ext.chars().count()).max(1);
+    let dot_ext = if ext.is_empty() {
+        String::new()
+    } else {
+        format!(".{ext}")
+    };
+    let room = 48usize
+        .saturating_sub(tail.chars().count() + dot_ext.chars().count())
+        .max(1);
     let st = cap(stem, room);
     format!("{st}{tail}{dot_ext}")
 }
@@ -747,17 +915,27 @@ pub struct ExportTrack {
 impl ExportTrack {
     /// USB preparation fills gaps. Carry the saved grid into key detection and
     /// keep tag spellings, manual choices and analysis locks in both snapshots.
-    fn preparation_settings(&self, base: &crate::analysis::AnalysisSettings) -> crate::analysis::AnalysisSettings {
+    fn preparation_settings(
+        &self,
+        base: &crate::analysis::AnalysisSettings,
+    ) -> crate::analysis::AnalysisSettings {
         let mut settings = base.clone();
         settings.do_grid &= !self.track.grid_locked && self.grid.is_none();
-        settings.do_key &= !self.track.grid_locked && !self.track.key_manual
-            && self.track.key < 0 && self.track.key_text.trim().is_empty();
+        settings.do_key &= !self.track.grid_locked
+            && !self.track.key_manual
+            && self.track.key < 0
+            && self.track.key_text.trim().is_empty();
         settings
     }
 
     /// rekordbox's own phrase section can be used (its grid is unchanged and it has one).
     fn has_rb_phrases(&self) -> bool {
-        self.phrases.is_none() && self.grid_same && self.rb_anlz.as_ref().is_some_and(|b| anlz::read_pssi(&b.with_extension("EXT")).is_some())
+        self.phrases.is_none()
+            && self.grid_same
+            && self
+                .rb_anlz
+                .as_ref()
+                .is_some_and(|b| anlz::read_pssi(&b.with_extension("EXT")).is_some())
     }
 }
 
@@ -792,11 +970,20 @@ pub struct ExportReport {
 }
 
 pub enum Progress {
-    Step { done: usize, total: usize, text: String },
+    Step {
+        done: usize,
+        total: usize,
+        text: String,
+    },
     /// Sent once, just before `Finished(Ok)`.
     Report(ExportReport),
     /// The library checks the original path and file metadata before storing this result.
-    Analyzed(i64, String, Option<(u64, std::time::SystemTime)>, Box<Result<crate::analysis::AnalysisResult, String>>),
+    Analyzed(
+        i64,
+        String,
+        Option<(u64, std::time::SystemTime)>,
+        Box<Result<crate::analysis::AnalysisResult, String>>,
+    ),
     Finished(Result<String, String>),
 }
 
@@ -869,7 +1056,15 @@ fn remove_file_and_empty_dirs(root: &Path, f: &Path) {
 }
 
 fn prune_empty_parents(root: &Path, f: &Path) {
-    let keep = [root.to_path_buf(), root.join("Contents"), root.join("PIONEER"), root.join(".PIONEER"), root.join("PIONEER").join("USBANLZ"), root.join("PIONEER").join("Artwork"), root.join(".Recordbox")];
+    let keep = [
+        root.to_path_buf(),
+        root.join("Contents"),
+        root.join("PIONEER"),
+        root.join(".PIONEER"),
+        root.join("PIONEER").join("USBANLZ"),
+        root.join("PIONEER").join("Artwork"),
+        root.join(".Recordbox"),
+    ];
     let mut dir = f.parent().map(Path::to_path_buf);
     while let Some(d) = dir {
         if keep.contains(&d) || !d.starts_with(root) || std::fs::remove_dir(&d).is_err() {
@@ -911,16 +1106,32 @@ impl Created {
         let mixed = check_export_target(root)? == DeviceLayout::Mixed;
         let dir = journal_dir(root);
         target::confined(root, &dir)?;
-        anyhow::ensure!(!dir.join("journal.log").exists(), "An earlier USB export needs recovery before writing");
+        anyhow::ensure!(
+            !dir.join("journal.log").exists(),
+            "An earlier USB export needs recovery before writing"
+        );
 
         std::fs::create_dir_all(&dir)?;
         let log = std::fs::File::create_new(dir.join("journal.log"))?;
-        let mut c = Created { root: root.to_path_buf(), dir, log: Some(log), files: vec![], replaced: vec![], publishing: false, committed: false, mixed, doomed: vec![] };
+        let mut c = Created {
+            root: root.to_path_buf(),
+            dir,
+            log: Some(log),
+            files: vec![],
+            replaced: vec![],
+            publishing: false,
+            committed: false,
+            mixed,
+            doomed: vec![],
+        };
         c.line(if mixed { "B\tmixed" } else { "B" }, true)?;
         Ok(c)
     }
     fn rel(&self, p: &Path) -> String {
-        p.strip_prefix(&self.root).unwrap_or(p).to_string_lossy().to_string()
+        p.strip_prefix(&self.root)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .to_string()
     }
     fn line(&mut self, l: &str, sync: bool) -> Result<()> {
         use std::io::Write;
@@ -936,7 +1147,11 @@ impl Created {
     /// A new file this export is about to write.
     fn note_created(&mut self, p: &Path) -> Result<()> {
         target::confined(&self.root, p)?;
-        anyhow::ensure!(target::managed_file(&self.root, p) && !p.exists(), "Expected an unused USB filename: {}", p.display());
+        anyhow::ensure!(
+            target::managed_file(&self.root, p) && !p.exists(),
+            "Expected an unused USB filename: {}",
+            p.display()
+        );
         self.files.push(p.to_path_buf());
         let l = format!("C\t{}", self.rel(p));
         // Durable before the file exists, so a crash can't leave an unlisted file.
@@ -946,7 +1161,11 @@ impl Created {
     fn will_replace(&mut self, p: &Path) -> Result<()> {
         target::confined(&self.root, p)?;
         target::confined(&self.root, &tmp_for(p))?;
-        anyhow::ensure!(target::managed_file(&self.root, p), "Cannot replace an unmanaged USB file: {}", p.display());
+        anyhow::ensure!(
+            target::managed_file(&self.root, p),
+            "Cannot replace an unmanaged USB file: {}",
+            p.display()
+        );
         anyhow::ensure!(!self.mixed || p.starts_with(self.root.join(".Recordbox")) || !p.exists(),
             "Existing file {} may be shared with OneLibrary. Choose a classic-only drive to replace it.", p.display());
         if !p.is_file() {
@@ -956,8 +1175,15 @@ impl Created {
         target::confined(&self.root, &backup)?;
         anyhow::ensure!(!backup.exists(), "USB journal backup already exists");
         std::fs::copy(p, &backup)?;
-        std::fs::File::options().write(true).open(&backup)?.sync_all()?;
-        let l = format!("R\t{}\t{}", self.rel(p), backup.file_name().unwrap_or_default().to_string_lossy());
+        std::fs::File::options()
+            .write(true)
+            .open(&backup)?
+            .sync_all()?;
+        let l = format!(
+            "R\t{}\t{}",
+            self.rel(p),
+            backup.file_name().unwrap_or_default().to_string_lossy()
+        );
         self.line(&l, true)?;
         self.replaced.push((p.to_path_buf(), backup));
         Ok(())
@@ -966,7 +1192,10 @@ impl Created {
     /// analysis and artwork). Listed durably first, so the deletion is finished after a crash.
     fn will_delete(&mut self, p: &Path) -> Result<()> {
         target::confined(&self.root, p)?;
-        anyhow::ensure!(!self.mixed && target::managed_file(&self.root, p), "File deletion requires a managed file on a classic-only drive");
+        anyhow::ensure!(
+            !self.mixed && target::managed_file(&self.root, p),
+            "File deletion requires a managed file on a classic-only drive"
+        );
         let l = format!("D\t{}", self.rel(p));
         self.doomed.push(p.to_path_buf());
         self.line(&l, true)
@@ -1033,14 +1262,20 @@ pub(crate) fn recover_checked(root: &Path) -> Result<Option<&'static str>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    anyhow::ensure!(metadata.len() <= 32 * 1024 * 1024, "USB recovery journal is too large");
+    anyhow::ensure!(
+        metadata.len() <= 32 * 1024 * 1024,
+        "USB recovery journal is too large"
+    );
     let text = std::fs::read_to_string(log)?;
     let mut records = vec![];
     let mut published = false;
     let mut lines = text.lines();
     let header = lines.next().unwrap_or("");
     // An interrupted creation can leave the journal empty before any file is touched.
-    anyhow::ensure!(matches!(header, "" | "B" | "B\tmixed"), "Unknown USB recovery journal format");
+    anyhow::ensure!(
+        matches!(header, "" | "B" | "B\tmixed"),
+        "Unknown USB recovery journal format"
+    );
     for line in lines {
         let parts: Vec<_> = line.split('\t').collect();
         if parts.as_slice() == ["P"] {
@@ -1052,10 +1287,20 @@ pub(crate) fn recover_checked(root: &Path) -> Result<Option<&'static str>> {
         let (kind, raw, backup) = match parts.as_slice() {
             [kind @ ("C" | "D"), path] => (*kind, *path, None),
             ["R", path, backup] => {
-                anyhow::ensure!(backup.strip_prefix('r').is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|d| d.is_ascii_digit())), "Unknown USB journal backup");
+                anyhow::ensure!(
+                    backup
+                        .strip_prefix('r')
+                        .is_some_and(|digits| !digits.is_empty()
+                            && digits.bytes().all(|d| d.is_ascii_digit())),
+                    "Unknown USB journal backup"
+                );
                 let copy = dir.join(backup);
                 target::confined(root, &copy)?;
-                anyhow::ensure!(copy.is_file(), "Missing USB recovery backup {}", copy.display());
+                anyhow::ensure!(
+                    copy.is_file(),
+                    "Missing USB recovery backup {}",
+                    copy.display()
+                );
                 ("R", *path, Some(copy))
             }
             _ => anyhow::bail!("Incomplete or unrecognized USB recovery record"),
@@ -1063,7 +1308,10 @@ pub(crate) fn recover_checked(root: &Path) -> Result<Option<&'static str>> {
         let path = root.join(raw.replace('\\', "/"));
         target::confined(root, &path)?;
         target::confined(root, &tmp_for(&path))?;
-        anyhow::ensure!(target::managed_file(root, &path), "Unrecognized USB recovery destination");
+        anyhow::ensure!(
+            target::managed_file(root, &path),
+            "Unrecognized USB recovery destination"
+        );
         anyhow::ensure!(layout != DeviceLayout::Mixed || path.starts_with(root.join(".Recordbox")) || (header == "B\tmixed" && kind == "C"),
             "The interrupted operation touched files which may now be shared with OneLibrary; its journal is retained");
         records.push((kind, path, backup));
@@ -1076,7 +1324,9 @@ pub(crate) fn recover_checked(root: &Path) -> Result<Option<&'static str>> {
     }
     if published {
         for path in &catalogs {
-            if tmp_for(path).exists() { publish_tmp(path)?; }
+            if tmp_for(path).exists() {
+                publish_tmp(path)?;
+            }
         }
         for (kind, path, _) in records {
             if kind == "D" {
@@ -1094,11 +1344,16 @@ pub(crate) fn recover_checked(root: &Path) -> Result<Option<&'static str>> {
             }
             remove_if_present(&tmp_for(&path))?;
         }
-        for path in &catalogs { remove_if_present(&tmp_for(path))?; }
+        for path in &catalogs {
+            remove_if_present(&tmp_for(path))?;
+        }
     }
     std::fs::remove_dir_all(&dir)?;
-    Ok(Some(if published { "An interrupted export to this device has been completed." }
-        else { "An interrupted export to this device has been undone." }))
+    Ok(Some(if published {
+        "An interrupted export to this device has been completed."
+    } else {
+        "An interrupted export to this device has been undone."
+    }))
 }
 
 pub(crate) fn sha256_file(p: &Path) -> Result<[u8; 32]> {
@@ -1136,8 +1391,14 @@ fn next_anlz_name(dir: &Path, reserved: Option<&i32>) -> String {
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if name.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("ANLZ")) {
-                let stem = Path::new(&name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            if name
+                .get(..4)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ANLZ"))
+            {
+                let stem = Path::new(&name)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
                 let v = parse_anlz_suffix(stem.get(4..).unwrap_or(""));
                 max = max.max(v);
             }
@@ -1151,7 +1412,9 @@ fn next_anlz_name(dir: &Path, reserved: Option<&i32>) -> String {
 
 /// "/PIONEER/USBANLZ/P016/0000875E/ANLZ0000.DAT" -> "/PIONEER/USBANLZ/P016/0000875E/ANLZ0000".
 pub fn anlz_base(analyze_path: &str) -> Option<String> {
-    if !pdb::device_relative_path(analyze_path) { return None; }
+    if !pdb::device_relative_path(analyze_path) {
+        return None;
+    }
     let (base, extension) = analyze_path.rsplit_once('.')?;
     let mut segments = base.strip_prefix('/')?.split('/');
     let pioneer = segments.next()?;
@@ -1159,7 +1422,8 @@ pub fn anlz_base(analyze_path: &str) -> Option<String> {
     (extension.eq_ignore_ascii_case("dat")
         && (pioneer.eq_ignore_ascii_case("PIONEER") || pioneer.eq_ignore_ascii_case(".PIONEER"))
         && directory.eq_ignore_ascii_case("USBANLZ")
-        && segments.next().is_some()).then(|| base.to_owned())
+        && segments.next().is_some())
+    .then(|| base.to_owned())
 }
 
 /// Copy the drive's current databases to /.Recordbox/backup before they are replaced,
@@ -1183,7 +1447,18 @@ fn backup_device_db(root: &Path) {
         }
     }
     if let Ok(rd) = std::fs::read_dir(&dir) {
-        let mut stamps: Vec<String> = rd.flatten().filter_map(|e| e.file_name().to_string_lossy().split('-').take(2).collect::<Vec<_>>().join("-").into()).collect();
+        let mut stamps: Vec<String> = rd
+            .flatten()
+            .filter_map(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .split('-')
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join("-")
+                    .into()
+            })
+            .collect();
         stamps.sort();
         stamps.dedup();
         while stamps.len() > 5 {
@@ -1206,17 +1481,29 @@ fn sync_dir(dir: &Path) {
 fn copy_durable(src: &Path, dest: &Path, created: &mut Created) -> Result<()> {
     target::confined(&created.root, dest)?;
     anyhow::ensure!(!created.mixed || !dest.exists(), "An existing audio file may be shared with OneLibrary. Choose a classic-only drive to replace it.");
-    let tmp = dest.with_file_name(format!("{}.part", dest.file_name().unwrap_or_default().to_string_lossy()));
+    let tmp = dest.with_file_name(format!(
+        "{}.part",
+        dest.file_name().unwrap_or_default().to_string_lossy()
+    ));
     created.note_created(&tmp)?;
     let n = std::fs::copy(src, &tmp)?;
-    std::fs::File::options().write(true).open(&tmp)?.sync_all()?;
+    std::fs::File::options()
+        .write(true)
+        .open(&tmp)?
+        .sync_all()?;
     let want = std::fs::metadata(src)?.len();
     if n != want || std::fs::metadata(&tmp)?.len() != want {
-        return Err(anyhow!("copy of {} is incomplete ({n} of {want} bytes)", src.display()));
+        return Err(anyhow!(
+            "copy of {} is incomplete ({n} of {want} bytes)",
+            src.display()
+        ));
     }
     // Byte-for-byte check of what reached the drive.
     if sha256_file(src)? != sha256_file(&tmp)? {
-        return Err(anyhow!("copy of {} does not match the original; the drive may be failing", src.display()));
+        return Err(anyhow!(
+            "copy of {} does not match the original; the drive may be failing",
+            src.display()
+        ));
     }
     // An existing file (a changed track copied again) is kept in the journal until the export
     // commits; a new one is listed so an undone export removes it.
@@ -1301,7 +1588,11 @@ pub fn run_guarded(f: impl FnOnce() -> Result<String>) -> std::result::Result<St
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(r) => r.map_err(|e| e.to_string()),
         Err(p) => {
-            let what = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "unknown error".into());
+            let what = p
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown error".into());
             Err(format!("The export failed because of an internal error ({what}). The device library was not changed, and files copied by this export were removed."))
         }
     }
@@ -1310,7 +1601,9 @@ pub fn run_guarded(f: impl FnOnce() -> Result<String>) -> std::result::Result<St
 /// Whether the local file differs from the drive's copy: another size, or modified more than
 /// FAT's two-second timestamp step after the copy was written.
 fn source_changed(src: &Path, dest: &Path) -> bool {
-    let (Ok(a), Ok(b)) = (std::fs::metadata(src), std::fs::metadata(dest)) else { return false };
+    let (Ok(a), Ok(b)) = (std::fs::metadata(src), std::fs::metadata(dest)) else {
+        return false;
+    };
     if a.len() != b.len() {
         return true;
     }
@@ -1323,8 +1616,13 @@ fn source_changed(src: &Path, dest: &Path) -> bool {
 /// Directory entries a FAT32 folder already uses: each file takes one short entry plus one
 /// long-name entry per 13 UTF-16 units of its name; a folder holds 65,536 entries at most.
 fn fat_dir_entries(dir: &Path) -> usize {
-    let Ok(rd) = std::fs::read_dir(dir) else { return 2 };
-    2 + rd.flatten().map(|e| fat_name_entries(&e.file_name().to_string_lossy())).sum::<usize>()
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 2;
+    };
+    2 + rd
+        .flatten()
+        .map(|e| fat_name_entries(&e.file_name().to_string_lossy()))
+        .sum::<usize>()
 }
 
 fn fat_name_entries(name: &str) -> usize {
@@ -1335,22 +1633,41 @@ pub const FAT_DIR_MAX_ENTRIES: usize = 65_536;
 
 /// Why FAT32 cannot take this file at `usb_path` (None when it can): the 4 GB file size
 /// limit, a name or path longer than 255 UTF-16 units, or a full folder.
-pub fn fat32_reason(root: &Path, usb_path: &str, size: u64, dir_entries: &mut HashMap<PathBuf, usize>) -> Option<String> {
+pub fn fat32_reason(
+    root: &Path,
+    usb_path: &str,
+    size: u64,
+    dir_entries: &mut HashMap<PathBuf, usize>,
+) -> Option<String> {
     if size > u32::MAX as u64 {
         return Some("larger than 4 GB, too big for a FAT32 drive".into());
     }
     let name = usb_path.rsplit('/').next().unwrap_or("");
-    if name.encode_utf16().count() > 255 || usb_path.split('/').any(|c| c.encode_utf16().count() > 255) {
-        return Some("file or folder name longer than 255 characters, too long for a FAT32 drive".into());
+    if name.encode_utf16().count() > 255
+        || usb_path.split('/').any(|c| c.encode_utf16().count() > 255)
+    {
+        return Some(
+            "file or folder name longer than 255 characters, too long for a FAT32 drive".into(),
+        );
     }
     if usb_path.encode_utf16().count() > 255 {
-        return Some("path longer than 255 characters, too long for players reading a FAT32 drive".into());
+        return Some(
+            "path longer than 255 characters, too long for players reading a FAT32 drive".into(),
+        );
     }
-    let dir = root.join(usb_path.trim_start_matches('/')).parent().map(Path::to_path_buf).unwrap_or_default();
-    let used = *dir_entries.entry(dir.clone()).or_insert_with(|| fat_dir_entries(&dir));
+    let dir = root
+        .join(usb_path.trim_start_matches('/'))
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let used = *dir_entries
+        .entry(dir.clone())
+        .or_insert_with(|| fat_dir_entries(&dir));
     let need = fat_name_entries(name);
     if used + need > FAT_DIR_MAX_ENTRIES {
-        return Some("its folder on the drive is full (a FAT32 folder holds 65,536 entries)".into());
+        return Some(
+            "its folder on the drive is full (a FAT32 folder holds 65,536 entries)".into(),
+        );
     }
     dir_entries.insert(dir, used + need);
     None
@@ -1361,7 +1678,12 @@ pub fn fat32_reason(root: &Path, usb_path: &str, size: u64, dir_entries: &mut Ha
 /// or nothing (num_rows: 640 ten-character dates, 3,246 empty).
 pub fn normalize_date(s: &str) -> String {
     let s = s.trim();
-    let digits: Vec<String> = s.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).take(3).map(|p| p.to_string()).collect();
+    let digits: Vec<String> = s
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|p| !p.is_empty())
+        .take(3)
+        .map(|p| p.to_string())
+        .collect();
     if digits.len() < 3 {
         // "20240417"
         let d: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -1370,7 +1692,11 @@ pub fn normalize_date(s: &str) -> String {
         }
         return String::new();
     }
-    let (y, m, d) = (digits[0].parse::<u32>().unwrap_or(0), digits[1].parse::<u32>().unwrap_or(0), digits[2].parse::<u32>().unwrap_or(0));
+    let (y, m, d) = (
+        digits[0].parse::<u32>().unwrap_or(0),
+        digits[1].parse::<u32>().unwrap_or(0),
+        digits[2].parse::<u32>().unwrap_or(0),
+    );
     if digits[0].len() != 4 || !(1..=12).contains(&m) || !(1..=31).contains(&d) || y == 0 {
         return String::new();
     }
@@ -1386,9 +1712,12 @@ pub fn row_tempo(grid: Option<&BeatGrid>, duration: f64, fallback: f64) -> u32 {
         // finite list can have long gaps that distort a duration-based average.
         Some(g) if (0.01..=655.35).contains(&fallback) && g.has_listed_beats() => fallback,
         Some(g) if g.anchors.len() > 1 => {
-            let beats = g.beats(duration.max(g.anchors.last().map(|a| a.time + 1.0).unwrap_or(0.0)));
+            let beats =
+                g.beats(duration.max(g.anchors.last().map(|a| a.time + 1.0).unwrap_or(0.0)));
             match (beats.first(), beats.last()) {
-                (Some(a), Some(b)) if beats.len() > 1 && b.time > a.time => (beats.len() - 1) as f64 * 60.0 / (b.time - a.time),
+                (Some(a), Some(b)) if beats.len() > 1 && b.time > a.time => {
+                    (beats.len() - 1) as f64 * 60.0 / (b.time - a.time)
+                }
                 _ => g.first_bpm(),
             }
         }
@@ -1419,23 +1748,43 @@ pub fn row_key_name(t: &Track) -> String {
 /// the content path rekordbox's rules give this track (artist/album folders, file name, with
 /// or without a "-N" suffix), compared without regard to case or normalisation. Several
 /// candidates are narrowed by title and artist.
-fn foreign_row(lib: &DeviceLibrary, root: &Path, t: &Track, src: &Path, src_len: u64, taken: &std::collections::HashSet<u32>) -> Option<u32> {
+fn foreign_row(
+    lib: &DeviceLibrary,
+    root: &Path,
+    t: &Track,
+    src: &Path,
+    src_len: u64,
+    taken: &std::collections::HashSet<u32>,
+) -> Option<u32> {
     let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
     let stem = sanitize(src.file_stem().and_then(|s| s.to_str()).unwrap_or("track"));
     let dir = path_key(&media_dir(&t.artist, &t.album));
     let cands: Vec<&DevTrack> = lib
         .tracks
         .values()
-        .filter(|d| d.source.is_empty() && !taken.contains(&d.id) && d.file_size as u64 == src_len.min(u32::MAX as u64))
+        .filter(|d| {
+            d.source.is_empty()
+                && !taken.contains(&d.id)
+                && d.file_size as u64 == src_len.min(u32::MAX as u64)
+        })
         .filter(|d| {
             let key = path_key(&d.file_path);
-            let Some((ddir, dname)) = key.rsplit_once('/') else { return false };
-            ddir == dir && (std::iter::once(None).chain((1..=99).map(Some))).any(|n| path_key(&file_candidate(&stem, ext, n)) == dname)
+            let Some((ddir, dname)) = key.rsplit_once('/') else {
+                return false;
+            };
+            ddir == dir
+                && (std::iter::once(None).chain((1..=99).map(Some)))
+                    .any(|n| path_key(&file_candidate(&stem, ext, n)) == dname)
         })
         .filter(|d| root.join(d.file_path.trim_start_matches('/')).is_file())
         .collect();
     let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
-    cands.iter().find(|d| same(&d.title, &t.display_title()) && same(&d.artist, &t.artist)).or_else(|| cands.iter().find(|d| same(&d.title, &t.display_title()))).or_else(|| (cands.len() == 1).then(|| &cands[0])).map(|d| d.id)
+    cands
+        .iter()
+        .find(|d| same(&d.title, &t.display_title()) && same(&d.artist, &t.artist))
+        .or_else(|| cands.iter().find(|d| same(&d.title, &t.display_title())))
+        .or_else(|| (cands.len() == 1).then(|| &cands[0]))
+        .map(|d| d.id)
 }
 
 fn short_list(items: &[String], n: usize) -> String {
@@ -1446,9 +1795,13 @@ fn short_list(items: &[String], n: usize) -> String {
     s
 }
 
-pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &std::sync::atomic::AtomicBool) -> Result<String> {
-    use std::sync::atomic::Ordering::Relaxed;
+pub fn run_export(
+    mut req: ExportRequest,
+    progress: &dyn Fn(Progress),
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<String> {
     use sha2::Digest;
+    use std::sync::atomic::Ordering::Relaxed;
     let root = req.root.clone();
     if !root.is_dir() {
         return Err(anyhow!("The device is not available"));
@@ -1457,7 +1810,11 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
     recover_before_write(&root)?;
     let mut lib = match read_device(&root) {
         Ok(l) => l,
-        Err(e) => return Err(anyhow!("Device library is corrupted ({e}). Nothing was changed.")),
+        Err(e) => {
+            return Err(anyhow!(
+                "Device library is corrupted ({e}). Nothing was changed."
+            ))
+        }
     };
     let mut skipped: Vec<String> = std::mem::take(&mut req.skipped);
     // Tracks whose grid is still the one rekordbox analysed can use its phrases/extended grid.
@@ -1467,109 +1824,205 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
             et.grid_same = false;
         }
         if let (Some(b), Some(g)) = (&et.rb_anlz, &et.grid) {
-            et.grid_same = crate::export::anlz::grid_pair::matches_source(&b.with_extension("DAT"), g);
+            et.grid_same =
+                crate::export::anlz::grid_pair::matches_source(&b.with_extension("DAT"), g);
         }
     }
 
     // Tracks without analysis are analysed first (as the original does when exporting),
     // here on the export thread so the window stays responsive.
     // (Tracks whose file is missing are not analysed: they can only keep a copy already on the drive.)
-    let needs: Vec<i64> = req.tracks.values()
-        .filter(|t| (t.wave.is_none() || (req.analysis.do_grid && !t.track.grid_locked && t.grid.is_none())) && Path::new(&t.track.path).is_file())
-        .map(|t| t.track.id).collect();
+    let needs: Vec<i64> = req
+        .tracks
+        .values()
+        .filter(|t| {
+            (t.wave.is_none() || (req.analysis.do_grid && !t.track.grid_locked && t.grid.is_none()))
+                && Path::new(&t.track.path).is_file()
+        })
+        .map(|t| t.track.id)
+        .collect();
     let mut preparation_failures = HashMap::new();
     let n_needs = needs.len();
     for (i, id) in needs.into_iter().enumerate() {
         if cancel.load(Relaxed) {
-            return Err(anyhow!("Export was stopped. The device library was not changed."));
+            return Err(anyhow!(
+                "Export was stopped. The device library was not changed."
+            ));
         }
-        let Some(et) = req.tracks.get_mut(&id) else { continue };
-        progress(Progress::Step { done: i, total: n_needs, text: format!("Analyzing {}", et.track.display_title()) });
+        let Some(et) = req.tracks.get_mut(&id) else {
+            continue;
+        };
+        progress(Progress::Step {
+            done: i,
+            total: n_needs,
+            text: format!("Analyzing {}", et.track.display_title()),
+        });
         let stopped = || cancel.load(Relaxed);
         let settings = et.preparation_settings(&req.analysis);
         let identity = crate::analysis::audio_identity(&et.track.path);
         let saved = et.grid.as_ref().map(|g| (g, et.track.bpm));
-        let analysis = if et.grid.as_ref().is_some_and(|g| !crate::analysis::valid_saved_grid(g)) {
+        let analysis = if et
+            .grid
+            .as_ref()
+            .is_some_and(|g| !crate::analysis::valid_saved_grid(g))
+        {
             Err(anyhow!("The saved beat grid has invalid timing"))
         } else {
             crate::analysis::analyze_file_bounded_with_grid(
-                &et.track.path, &settings, crate::jobs::analysis_memory_budget(), false, stopped, saved,
-            ).and_then(|result| {
-                anyhow::ensure!(crate::analysis::audio_identity(&et.track.path) == identity, "The audio file changed during analysis");
+                &et.track.path,
+                &settings,
+                crate::jobs::analysis_memory_budget(),
+                false,
+                stopped,
+                saved,
+            )
+            .and_then(|result| {
+                anyhow::ensure!(
+                    crate::analysis::audio_identity(&et.track.path) == identity,
+                    "The audio file changed during analysis"
+                );
                 Ok(result)
             })
         };
-        if stopped() { return Err(anyhow!("Export was stopped. The device library was not changed.")); }
+        if stopped() {
+            return Err(anyhow!(
+                "Export was stopped. The device library was not changed."
+            ));
+        }
         let res = match analysis {
             Ok(res) => res,
             Err(error) => {
                 // A partial sync must not delete anything based on an incomplete playlist.
                 if !req.remove_nodes.is_empty() && req.delete_unreferenced {
-                    return Err(anyhow!("Could not prepare {} ({error}). The device library was not changed.", et.track.display_title()));
+                    return Err(anyhow!(
+                        "Could not prepare {} ({error}). The device library was not changed.",
+                        et.track.display_title()
+                    ));
                 }
                 preparation_failures.insert(id, error.to_string());
                 continue;
             }
         };
-        if et.grid.is_none() { et.grid = res.grid.clone(); }
-        if et.wave.is_none() { et.wave = Some(res.wave.clone()); }
+        if et.grid.is_none() {
+            et.grid = res.grid.clone();
+        }
+        if et.wave.is_none() {
+            et.wave = Some(res.wave.clone());
+        }
         // The device row is built from this snapshot before the library refreshes.
         if settings.do_key && (0..24).contains(&res.key) {
             et.track.set_key(res.key);
         }
         et.track.raw_samples = res.raw_samples;
         et.track.sample_rate = res.sample_rate;
-        if et.track.duration <= 0.0 { et.track.duration = res.duration; }
-        if et.track.bpm <= 0.0 { et.track.bpm = res.bpm; }
-        if et.vocal.is_none() { et.vocal = res.vocal.clone(); }
-        progress(Progress::Analyzed(id, et.track.path.clone(), identity, Box::new(Ok(res))));
+        if et.track.duration <= 0.0 {
+            et.track.duration = res.duration;
+        }
+        if et.track.bpm <= 0.0 {
+            et.track.bpm = res.bpm;
+        }
+        if et.vocal.is_none() {
+            et.vocal = res.vocal.clone();
+        }
+        progress(Progress::Analyzed(
+            id,
+            et.track.path.clone(),
+            identity,
+            Box::new(Ok(res)),
+        ));
     }
 
     // Phrases for tracks without rekordbox's own (computed on the track's grid).
     // Phrases edited by the user are written as they are.
-    let mut phrases: HashMap<i64, crate::phrase::Structure> = req.tracks.values().filter_map(|t| t.phrases.clone().map(|p| (t.track.id, p))).collect();
+    let mut phrases: HashMap<i64, crate::phrase::Structure> = req
+        .tracks
+        .values()
+        .filter_map(|t| t.phrases.clone().map(|p| (t.track.id, p)))
+        .collect();
     let mut todo = Vec::new();
     if req.phrases {
-        for track in req.tracks.values().filter(|t| t.grid.is_some() && t.phrases.is_none() && !preparation_failures.contains_key(&t.track.id)) {
-            if cancel.load(Relaxed) { return Err(anyhow!("Export was stopped. The device library was not changed.")); }
-            if !track.has_rb_phrases() { todo.push(track.track.id); }
+        for track in req.tracks.values().filter(|t| {
+            t.grid.is_some()
+                && t.phrases.is_none()
+                && !preparation_failures.contains_key(&t.track.id)
+        }) {
+            if cancel.load(Relaxed) {
+                return Err(anyhow!(
+                    "Export was stopped. The device library was not changed."
+                ));
+            }
+            if !track.has_rb_phrases() {
+                todo.push(track.track.id);
+            }
         }
     }
     let n_todo = todo.len();
     let mut inferred_phrases = 0;
     for (i, id) in todo.into_iter().enumerate() {
         if cancel.load(Relaxed) {
-            return Err(anyhow!("Export was stopped. The device library was not changed."));
+            return Err(anyhow!(
+                "Export was stopped. The device library was not changed."
+            ));
         }
-        let Some(et) = req.tracks.get(&id) else { continue };
-        progress(Progress::Step { done: i, total: n_todo, text: format!("Analyzing phrases of {}", et.track.display_title()) });
+        let Some(et) = req.tracks.get(&id) else {
+            continue;
+        };
+        progress(Progress::Step {
+            done: i,
+            total: n_todo,
+            text: format!("Analyzing phrases of {}", et.track.display_title()),
+        });
         let stopped = || cancel.load(Relaxed);
         let Some(grid) = &et.grid else { continue };
         // A corrupt anchor can expand to an arbitrarily large beat list. Only
         // expand a finite, ordered grid within this optional inference budget.
-        if grid.anchors.len() > crate::phrase::MAX_BEATS || grid.anchors.windows(2).any(|a| a[0].time >= a[1].time)
-            || grid.anchors.iter().any(|a| !(0.0..=crate::phrase::MAX_ANALYSIS_SECONDS as f64).contains(&a.time)
-                || !(1.0..=1000.0).contains(&a.bpm) || !(1..=4).contains(&a.beat)) {
+        if grid.anchors.len() > crate::phrase::MAX_BEATS
+            || grid.anchors.windows(2).any(|a| a[0].time >= a[1].time)
+            || grid.anchors.iter().any(|a| {
+                !(0.0..=crate::phrase::MAX_ANALYSIS_SECONDS as f64).contains(&a.time)
+                    || !(1.0..=1000.0).contains(&a.bpm)
+                    || !(1..=4).contains(&a.beat)
+            })
+        {
             continue;
         }
-        if let Ok(d) = crate::audio::decode_bounded(&et.track.path, crate::phrase::MAX_ANALYSIS_SECONDS, stopped) {
+        if let Ok(d) = crate::audio::decode_bounded(
+            &et.track.path,
+            crate::phrase::MAX_ANALYSIS_SECONDS,
+            stopped,
+        ) {
             let beats = grid.beats(d.duration());
-            if let Some(st) = crate::phrase::analyze_audio(&d, &beats, crate::phrase::key_input(&et.track), req.classic_phrase_estimator, &stopped) {
+            if let Some(st) = crate::phrase::analyze_audio(
+                &d,
+                &beats,
+                crate::phrase::key_input(&et.track),
+                req.classic_phrase_estimator,
+                &stopped,
+            ) {
                 phrases.insert(id, st);
                 inferred_phrases += 1;
             }
         }
     }
     if cancel.load(Relaxed) {
-        return Err(anyhow!("Export was stopped. The device library was not changed."));
+        return Err(anyhow!(
+            "Export was stopped. The device library was not changed."
+        ));
     }
 
     // Space check.
     let need: u64 = req
         .tracks
         .values()
-        .filter(|t| !preparation_failures.contains_key(&t.track.id) && !lib.tracks.values().any(|d| d.source == t.track.path))
-        .map(|t| std::fs::metadata(&t.track.path).map(|m| m.len()).unwrap_or(0))
+        .filter(|t| {
+            !preparation_failures.contains_key(&t.track.id)
+                && !lib.tracks.values().any(|d| d.source == t.track.path)
+        })
+        .map(|t| {
+            std::fs::metadata(&t.track.path)
+                .map(|m| m.len())
+                .unwrap_or(0)
+        })
         .sum();
     if let Some(free) = free_space(&root) {
         if need + 50_000_000 > free {
@@ -1608,12 +2061,26 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
             return Err(anyhow!("Export was stopped. The device library was not changed, and files copied by this export were removed."));
         }
         let t = &et.track;
-        progress(Progress::Step { done: i, total, text: format!("Transferring {} ({} remaining)", t.display_title(), total - i) });
+        progress(Progress::Step {
+            done: i,
+            total,
+            text: format!(
+                "Transferring {} ({} remaining)",
+                t.display_title(),
+                total - i
+            ),
+        });
         let src = Path::new(&t.path);
         if !src.exists() {
             // Missing here, but the drive may still hold its copy: keep that in the playlists
             // (the drive's row, file and analysis stay as they are).
-            let on_drive = lib.tracks.values().find(|d| d.source == t.path && root.join(d.file_path.trim_start_matches('/')).exists()).map(|d| d.id);
+            let on_drive = lib
+                .tracks
+                .values()
+                .find(|d| {
+                    d.source == t.path && root.join(d.file_path.trim_start_matches('/')).exists()
+                })
+                .map(|d| d.id);
             match on_drive {
                 Some(dev_id) => {
                     map.insert(t.id, dev_id);
@@ -1622,15 +2089,25 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
             }
             continue;
         }
-        let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_string();
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_string();
         if !player_supported(&ext) {
-            skipped.push(format!("{} (file type not supported by the players)", t.display_title()));
+            skipped.push(format!(
+                "{} (file type not supported by the players)",
+                t.display_title()
+            ));
             continue;
         }
         let src_len = std::fs::metadata(src).map(|m| m.len()).unwrap_or(0);
         // FAT32 cannot hold a file of 4 GB or more; exFAT and HFS+ can.
         if fat32 && src_len > u32::MAX as u64 {
-            skipped.push(format!("{} (larger than 4 GB, too big for a FAT32 drive)", t.display_title()));
+            skipped.push(format!(
+                "{} (larger than 4 GB, too big for a FAT32 drive)",
+                t.display_title()
+            ));
             continue;
         }
         // Already on the device?
@@ -1641,11 +2118,18 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
             .values()
             .filter(|d| d.source == t.path && !taken.contains(&d.id))
             .find(on_drive)
-            .or_else(|| lib.tracks.values().find(|d| d.source == t.path && !taken.contains(&d.id)))
+            .or_else(|| {
+                lib.tracks
+                    .values()
+                    .find(|d| d.source == t.path && !taken.contains(&d.id))
+            })
             .map(|d| (d.id, d.file_path.clone()))
             // A track rekordbox itself exported to this drive (no Recordbox record of it): the
             // row with this track's content path and file size is updated in place.
-            .or_else(|| foreign_row(&lib, &root, t, src, src_len, &taken).map(|id| (id, lib.tracks[&id].file_path.clone())));
+            .or_else(|| {
+                foreign_row(&lib, &root, t, src, src_len, &taken)
+                    .map(|id| (id, lib.tracks[&id].file_path.clone()))
+            });
         if let Some(reason) = preparation_failures.get(&t.id) {
             // A failed refresh must not replace the device's sound, grid or cue files.
             // Keep a proven existing copy in the selected playlists.
@@ -1656,10 +2140,21 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
                     map.insert(t.id, *id);
                     taken.insert(*id);
                     true
-                } else { false }
-            } else { false };
-            let prior = if kept { "; previous device copy kept" } else { "" };
-            skipped.push(format!("{} (analysis failed: {reason}{prior})", t.display_title()));
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            let prior = if kept {
+                "; previous device copy kept"
+            } else {
+                ""
+            };
+            skipped.push(format!(
+                "{} (analysis failed: {reason}{prior})",
+                t.display_title()
+            ));
             continue;
         }
         let mut protects_embedding = false;
@@ -1667,7 +2162,9 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
             let current = &lib.tracks[id];
             if let Some(base) = anlz_base(&current.analyze_path) {
                 protects_embedding = has_device_embedding(
-                    &root, &root.join(base.trim_start_matches('/')), &mut embedding_folders,
+                    &root,
+                    &root.join(base.trim_start_matches('/')),
+                    &mut embedding_folders,
                 )?;
             }
             if protects_embedding {
@@ -1700,10 +2197,12 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
                 let dest = root.join(p.trim_start_matches('/'));
                 target::confined(&root, &dest)?;
                 // An embedded track already had its complete audio checked above.
-                let recopy = !protects_embedding && req.recopy_changed && source_changed(src, &dest);
+                let recopy =
+                    !protects_embedding && req.recopy_changed && source_changed(src, &dest);
                 // FAT timestamps are coarse. A newer local copy with identical bytes
                 // can reuse the shared file even when OneLibrary is also on the drive.
-                let same_shared_file = recopy && layout == DeviceLayout::Mixed
+                let same_shared_file = recopy
+                    && layout == DeviceLayout::Mixed
                     && std::fs::metadata(&dest)?.len() == src_len
                     && sha256_file(src)? == sha256_file(&dest)?;
                 if recopy && !same_shared_file {
@@ -1720,7 +2219,10 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
                 // the track's ID, playlists and analysis path.
                 let dest = root.join(p.trim_start_matches('/'));
                 target::confined(&root, &dest)?;
-                anyhow::ensure!(target::managed_file(&root, &dest), "Cannot create audio outside the existing managed USB layout");
+                anyhow::ensure!(
+                    target::managed_file(&root, &dest),
+                    "Cannot create audio outside the existing managed USB layout"
+                );
                 std::fs::create_dir_all(dest.parent().unwrap())?;
                 copy_durable(src, &dest, &mut created)?;
                 report.copied += 1;
@@ -1734,7 +2236,14 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
                 let mut n = 0;
                 let usb = loop {
                     let name = file_candidate(&stem, &ext, suffix);
-                    let cand = format!("{dir}/{}", if decomposed { sanitize_fs(&name, true) } else { name });
+                    let cand = format!(
+                        "{dir}/{}",
+                        if decomposed {
+                            sanitize_fs(&name, true)
+                        } else {
+                            name
+                        }
+                    );
                     if !root.join(cand.trim_start_matches('/')).exists() {
                         break cand;
                     }
@@ -1749,7 +2258,10 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
                 }
                 let dest = root.join(usb.trim_start_matches('/'));
                 target::confined(&root, &dest)?;
-                anyhow::ensure!(target::managed_file(&root, &dest), "Cannot create audio outside the existing managed USB layout");
+                anyhow::ensure!(
+                    target::managed_file(&root, &dest),
+                    "Cannot create audio outside the existing managed USB layout"
+                );
                 std::fs::create_dir_all(dest.parent().unwrap())?;
                 copy_durable(src, &dest, &mut created)?;
                 report.copied += 1;
@@ -1762,20 +2274,35 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
         sources.insert(usb_path.clone(), t.path.clone());
         // Analysis files: a track already on the device keeps its analysis path; a new one
         // gets the next free number in its hashed folder.
-        let full_len = if t.raw_samples > 0 && t.sample_rate > 0 { t.raw_samples as f64 / t.sample_rate as f64 } else { t.duration };
-        let beats = et.grid.as_ref().map(|g| {
-            let end = full_len.max(t.duration);
-            // A supplied closing marker may be up to one millisecond past the
-            // last sample. Only extend a finite list, never a tempo segment.
-            let limit = g.anchors.last().map(|b| b.time)
-                .filter(|&last| last > end && last <= end + 0.001 && g.has_listed_beats())
-                .unwrap_or(end);
-            g.beats(limit)
-        }).unwrap_or_default();
+        let full_len = if t.raw_samples > 0 && t.sample_rate > 0 {
+            t.raw_samples as f64 / t.sample_rate as f64
+        } else {
+            t.duration
+        };
+        let beats = et
+            .grid
+            .as_ref()
+            .map(|g| {
+                let end = full_len.max(t.duration);
+                // A supplied closing marker may be up to one millisecond past the
+                // last sample. Only extend a finite list, never a tempo segment.
+                let limit = g
+                    .anchors
+                    .last()
+                    .map(|b| b.time)
+                    .filter(|&last| last > end && last <= end + 0.001 && g.has_listed_beats())
+                    .unwrap_or(end);
+                g.beats(limit)
+            })
+            .unwrap_or_default();
         let wave = et.wave.clone().unwrap_or_default();
-        let mut sections = et.rb_anlz.as_ref().map(|base| {
-            anlz::grid_pair::cached_sections(base, et.grid.as_ref().filter(|_| et.grid_same))
-        }).unwrap_or_default();
+        let mut sections = et
+            .rb_anlz
+            .as_ref()
+            .map(|base| {
+                anlz::grid_pair::cached_sections(base, et.grid.as_ref().filter(|_| et.grid_same))
+            })
+            .unwrap_or_default();
         // The user's own phrases (PHRASE EDIT) are written, not rekordbox's for this file.
         if et.phrases.is_some() {
             sections.remove("PSSI");
@@ -1785,16 +2312,39 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
         if let Some(b) = anlz_base(&prev.analyze_path) {
             let b = root.join(b.trim_start_matches('/'));
             for e in ["DAT", "EXT", "2EX"] {
-                if let Some(bytes) = anlz::device_companion(&b.with_extension(e), &prev.file_path)? {
+                if let Some(bytes) = anlz::device_companion(&b.with_extension(e), &prev.file_path)?
+                {
                     device.insert(e, anlz::section_list(&bytes));
                 }
             }
         }
         // Without "including cue points" a track that is already on the drive keeps its cues.
-        let device_cues: Option<Vec<Cue>> = (req.keep_device_cues && lib.tracks.contains_key(&dev_id)).then(|| anlz::parse_cues(device.get("EXT").map(Vec::as_slice).unwrap_or(&[]), device.get("DAT").map(Vec::as_slice).unwrap_or(&[]))).filter(|_| device.values().any(|l| !l.is_empty()));
+        let device_cues: Option<Vec<Cue>> = (req.keep_device_cues
+            && lib.tracks.contains_key(&dev_id))
+        .then(|| {
+            anlz::parse_cues(
+                device.get("EXT").map(Vec::as_slice).unwrap_or(&[]),
+                device.get("DAT").map(Vec::as_slice).unwrap_or(&[]),
+            )
+        })
+        .filter(|_| device.values().any(|l| !l.is_empty()));
         let cues: &[Cue] = device_cues.as_deref().unwrap_or(&et.cues);
-        let ov = anlz::Overrides { sections, grid_same: et.grid_same, pssi: phrases.get(&t.id).map(crate::phrase::pssi), device, pvdi: et.vocal.as_deref().map(anlz::pvdi) };
-        let files = anlz::build_with(&usb_path, &beats, &wave, cues, t.raw_samples, t.sample_rate, Some(&ov));
+        let ov = anlz::Overrides {
+            sections,
+            grid_same: et.grid_same,
+            pssi: phrases.get(&t.id).map(crate::phrase::pssi),
+            device,
+            pvdi: et.vocal.as_deref().map(anlz::pvdi),
+        };
+        let files = anlz::build_with(
+            &usb_path,
+            &beats,
+            &wave,
+            cues,
+            t.raw_samples,
+            t.sample_rate,
+            Some(&ov),
+        );
         let bpm100 = row_tempo(et.grid.as_ref(), full_len.max(t.duration), t.bpm);
         if protects_embedding {
             anyhow::ensure!(
@@ -1814,35 +2364,70 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
         };
         let base_fs = root.join(base.trim_start_matches('/'));
         target::confined(&root, &base_fs)?;
-        anyhow::ensure!(target::managed_file(&root, &base_fs), "Cannot create analysis outside the existing managed USB layout");
+        anyhow::ensure!(
+            target::managed_file(&root, &base_fs),
+            "Cannot create analysis outside the existing managed USB layout"
+        );
         std::fs::create_dir_all(base_fs.parent().unwrap())?;
-        for (ext_name, data) in [("DAT", &files.dat), ("EXT", &files.ext), ("2EX", &files.ex2)] {
+        for (ext_name, data) in [
+            ("DAT", &files.dat),
+            ("EXT", &files.ext),
+            ("2EX", &files.ex2),
+        ] {
             let path = base_fs.with_extension(ext_name);
             target::confined(&root, &path)?;
-            if layout == DeviceLayout::Mixed && path.is_file() && sha256_file(&path)? == <[u8;32]>::from(sha2::Sha256::digest(data)) { continue; }
+            if layout == DeviceLayout::Mixed
+                && path.is_file()
+                && sha256_file(&path)? == <[u8; 32]>::from(sha2::Sha256::digest(data))
+            {
+                continue;
+            }
             created.will_replace(&path)?;
             write_atomic(&path, data)?;
         }
         // A desktop .3EX belongs to its native track identity. No verified USB
         // writer or cross-library ID mapping exists for that embedding.
-        cue_record.insert(usb_path.clone(), anlz::cue_fingerprint(&anlz::parse_cues(&anlz::section_list(&files.ext), &anlz::section_list(&files.dat))));
+        cue_record.insert(
+            usb_path.clone(),
+            anlz::cue_fingerprint(&anlz::parse_cues(
+                &anlz::section_list(&files.ext),
+                &anlz::section_list(&files.dat),
+            )),
+        );
         // Artwork: one file per distinct picture. Tracks showing the same picture (an album)
         // share one artwork row, as real exports do (num_rows: 2,178 artwork rows for 3,886
         // tracks); the picture is recognised by the hash of the local artwork file, recorded
         // per drive in /.Recordbox/artwork.json.
         let artwork_path = if !t.artwork.is_empty() && Path::new(&t.artwork).exists() {
-            let hash = sha256_file(Path::new(&t.artwork)).map(hex).unwrap_or_default();
+            let hash = sha256_file(Path::new(&t.artwork))
+                .map(hex)
+                .unwrap_or_default();
             let on_drive = |rel: &str| root.join(rel.trim_start_matches('/')).is_file();
-            let known = artwork_record.get(&hash).filter(|rel| !hash.is_empty() && on_drive(rel)).cloned();
+            let known = artwork_record
+                .get(&hash)
+                .filter(|rel| !hash.is_empty() && on_drive(rel))
+                .cloned();
             match known {
                 Some(rel) => rel,
                 None => {
                     // This track's own file is reused only when no other track shows it, else
                     // the next number is taken.
-                    let shared = |p: &str| lib.tracks.values().any(|o| o.id != dev_id && o.artwork_path == p);
-                    let own = layout != DeviceLayout::Mixed && !prev.artwork_path.is_empty() && prev.artwork_path.starts_with("/PIONEER/Artwork/") && !shared(&prev.artwork_path);
-                    let rel = if own { prev.artwork_path.clone() } else { free_artwork_name(&root, &lib) };
-                    let written = write_artwork(&root, &rel, &t.artwork, &mut created).unwrap_or_default();
+                    let shared = |p: &str| {
+                        lib.tracks
+                            .values()
+                            .any(|o| o.id != dev_id && o.artwork_path == p)
+                    };
+                    let own = layout != DeviceLayout::Mixed
+                        && !prev.artwork_path.is_empty()
+                        && prev.artwork_path.starts_with("/PIONEER/Artwork/")
+                        && !shared(&prev.artwork_path);
+                    let rel = if own {
+                        prev.artwork_path.clone()
+                    } else {
+                        free_artwork_name(&root, &lib)
+                    };
+                    let written =
+                        write_artwork(&root, &rel, &t.artwork, &mut created).unwrap_or_default();
                     if !written.is_empty() && !hash.is_empty() {
                         artwork_record.retain(|_, v| *v != written);
                         artwork_record.insert(hash, written.clone());
@@ -1853,7 +2438,11 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
         } else {
             String::new()
         };
-        let row_duration = if t.raw_samples > 0 && t.sample_rate > 0 && t.duration <= 0.0 { full_len } else { t.duration };
+        let row_duration = if t.raw_samples > 0 && t.sample_rate > 0 && t.duration <= 0.0 {
+            full_len
+        } else {
+            t.duration
+        };
         let dt = DevTrack {
             id: dev_id,
             title: t.display_title(),
@@ -1882,15 +2471,28 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
             color: t.color.min(8),
             bitrate: t.bitrate,
             sample_rate: t.sample_rate,
-            sample_depth: if t.bit_depth > 0 { t.bit_depth as u16 } else { 16 },
-            file_size: std::fs::metadata(root.join(usb_path.trim_start_matches('/'))).map(|m| m.len()).unwrap_or(src_len).min(u32::MAX as u64) as u32,
+            sample_depth: if t.bit_depth > 0 {
+                t.bit_depth as u16
+            } else {
+                16
+            },
+            file_size: std::fs::metadata(root.join(usb_path.trim_start_matches('/')))
+                .map(|m| m.len())
+                .unwrap_or(src_len)
+                .min(u32::MAX as u64) as u32,
             file_type: file_type_code(&ext),
             file_path: usb_path.clone(),
             analyze_path: format!("{base}.DAT"),
-            date_added: Some(normalize_date(&t.date_added)).filter(|d| !d.is_empty()).unwrap_or_else(|| today.clone()),
+            date_added: Some(normalize_date(&t.date_added))
+                .filter(|d| !d.is_empty())
+                .unwrap_or_else(|| today.clone()),
             release_date: normalize_date(&t.release_date),
             analyze_date: today.clone(),
-            artwork_path: if artwork_path.is_empty() { prev.artwork_path.clone() } else { artwork_path },
+            artwork_path: if artwork_path.is_empty() {
+                prev.artwork_path.clone()
+            } else {
+                artwork_path
+            },
             play_count: prev.play_count,
             autoload: t.autoload_hotcue,
             source: t.path.clone(),
@@ -1905,7 +2507,11 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
     }
 
     // Playlists: merge by path of names (same name under same parent is replaced).
-    progress(Progress::Step { done: total, total, text: "Write to the device".into() });
+    progress(Progress::Step {
+        done: total,
+        total,
+        text: "Write to the device".into(),
+    });
     let mut node_ids = read_node_record(&root);
     let mut claimed: std::collections::HashSet<u32> = std::collections::HashSet::new();
     for n in &req.nodes {
@@ -1919,7 +2525,10 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
         let orphaned = drop_nodes(&mut lib, &req.remove_nodes);
         report.removed_lists = before - lib.nodes.len();
         if req.delete_unreferenced {
-            let gone: Vec<u32> = orphaned.into_iter().filter(|t| !lib.nodes.iter().any(|n| n.entries.contains(t))).collect();
+            let gone: Vec<u32> = orphaned
+                .into_iter()
+                .filter(|t| !lib.nodes.iter().any(|n| n.entries.contains(t)))
+                .collect();
             report.removed_tracks = gone.iter().filter(|t| lib.tracks.contains_key(t)).count();
             doomed_files = remove_tracks(&mut lib, &root, &gone);
         }
@@ -1930,11 +2539,16 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
     }
     if let Some(names) = &req.color_names {
         if names.len() == 8 {
-            lib.color_names = names.iter().map(|n| pdb::clip_chars(n.trim(), 63).to_string()).collect();
+            lib.color_names = names
+                .iter()
+                .map(|n| pdb::clip_chars(n.trim(), 63).to_string())
+                .collect();
         }
     }
     if lib.nodes.len() > 1000 {
-        return Err(anyhow!("The number of lists and folders cannot exceed 1000 on one USB device."));
+        return Err(anyhow!(
+            "The number of lists and folders cannot exceed 1000 on one USB device."
+        ));
     }
     // My Tag categories: the app's current configuration.
     if !req.tag_categories.is_empty() {
@@ -1951,23 +2565,45 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
     // Journaled, so an undone export also puts these back.
     created.will_replace(&sidecar_path(&root))?;
     // Sorted, so the same content always gives the same bytes.
-    write_atomic(&sidecar_path(&root), &serde_json::to_vec_pretty(&sources.iter().collect::<BTreeMap<_, _>>())?)?;
+    write_atomic(
+        &sidecar_path(&root),
+        &serde_json::to_vec_pretty(&sources.iter().collect::<BTreeMap<_, _>>())?,
+    )?;
     cue_record.retain(|path, _| lib.tracks.values().any(|t| &t.file_path == path));
     created.will_replace(&cue_record_path(&root))?;
-    write_atomic(&cue_record_path(&root), &serde_json::to_vec_pretty(&cue_record.iter().collect::<BTreeMap<_, _>>())?)?;
+    write_atomic(
+        &cue_record_path(&root),
+        &serde_json::to_vec_pretty(&cue_record.iter().collect::<BTreeMap<_, _>>())?,
+    )?;
     artwork_record.retain(|_, rel| lib.tracks.values().any(|t| &t.artwork_path == rel));
     created.will_replace(&artwork_record_path(&root))?;
-    write_atomic(&artwork_record_path(&root), &serde_json::to_vec_pretty(&artwork_record)?)?;
+    write_atomic(
+        &artwork_record_path(&root),
+        &serde_json::to_vec_pretty(&artwork_record)?,
+    )?;
     created.will_replace(&node_record_path(&root))?;
-    write_atomic(&node_record_path(&root), &serde_json::to_vec_pretty(&node_ids.iter().map(|(k, v)| (k.to_string(), *v)).collect::<BTreeMap<String, u32>>())?)?;
+    write_atomic(
+        &node_record_path(&root),
+        &serde_json::to_vec_pretty(
+            &node_ids
+                .iter()
+                .map(|(k, v)| (k.to_string(), *v))
+                .collect::<BTreeMap<String, u32>>(),
+        )?,
+    )?;
     // Player settings, as rekordbox writes them with every export: part of the journaled
     // export, and a failure to write them fails it.
     std::fs::create_dir_all(root.join("PIONEER"))?;
     if layout != DeviceLayout::Mixed {
-        for (name, bytes) in req.settings.merged_onto_drive(&root.join("PIONEER")).files() {
+        for (name, bytes) in req
+            .settings
+            .merged_onto_drive(&root.join("PIONEER"))
+            .files()
+        {
             let p = root.join("PIONEER").join(name);
             created.will_replace(&p)?;
-            write_atomic(&p, &bytes).map_err(|e| anyhow!("writing the player settings file {name}: {e}"))?;
+            write_atomic(&p, &bytes)
+                .map_err(|e| anyhow!("writing the player settings file {name}: {e}"))?;
         }
     }
     backup_device_db(&root);
@@ -1981,33 +2617,68 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
     report.tracks_on_device = lib.tracks.len();
     report.playlists_on_device = lib.nodes.iter().filter(|n| !n.folder).count();
     progress(Progress::Report(report));
-    let mut msg = format!("Export completed: {} tracks, {} playlists on the device", lib.tracks.len(), lib.nodes.iter().filter(|n| !n.folder).count());
+    let mut msg = format!(
+        "Export completed: {} tracks, {} playlists on the device",
+        lib.tracks.len(),
+        lib.nodes.iter().filter(|n| !n.folder).count()
+    );
     if inferred_phrases < n_todo {
-        msg.push_str(&format!(". Generated phrases for {inferred_phrases} of {n_todo} tracks that needed them"));
+        msg.push_str(&format!(
+            ". Generated phrases for {inferred_phrases} of {n_todo} tracks that needed them"
+        ));
     }
     if layout == DeviceLayout::Mixed {
         msg.push_str(". Note: this drive also has OneLibrary (Device Library Plus). These edits apply to its classic device catalog. Recordbox preserved existing shared files and player settings.");
     }
     if !skipped.is_empty() {
-        msg.push_str(&format!(". {} track(s) were not exported: {}", skipped.len(), short_list(&skipped, 5)));
+        msg.push_str(&format!(
+            ". {} track(s) were not exported: {}",
+            skipped.len(),
+            short_list(&skipped, 5)
+        ));
     }
     Ok(msg)
 }
 
-fn merge_node(lib: &mut DeviceLibrary, parent: u32, n: &ExportNode, map: &HashMap<i64, u32>, node_ids: &mut HashMap<i64, u32>, claimed: &mut std::collections::HashSet<u32>) {
+fn merge_node(
+    lib: &mut DeviceLibrary,
+    parent: u32,
+    n: &ExportNode,
+    map: &HashMap<i64, u32>,
+    node_ids: &mut HashMap<i64, u32>,
+    claimed: &mut std::collections::HashSet<u32>,
+) {
     // The device node this library playlist became last time (same parent, same kind), else a
     // node of the same name that no other playlist of this export or of the record owns. Two
     // playlists with one name in one folder therefore stay two device playlists.
-    let free = |x: &DevNode, claimed: &std::collections::HashSet<u32>| x.parent == parent && x.folder == n.folder && !claimed.contains(&x.id);
-    let by_identity = (n.id != 0).then(|| node_ids.get(&n.id).copied()).flatten().filter(|d| lib.nodes.iter().any(|x| x.id == *d && free(x, claimed)));
-    let owned_by_other = |x: &DevNode| n.id != 0 && node_ids.iter().any(|(k, v)| *v == x.id && *k != n.id);
-    let existing = by_identity.or_else(|| lib.nodes.iter().find(|x| free(x, claimed) && x.name == n.name && !owned_by_other(x)).map(|x| x.id));
+    let free = |x: &DevNode, claimed: &std::collections::HashSet<u32>| {
+        x.parent == parent && x.folder == n.folder && !claimed.contains(&x.id)
+    };
+    let by_identity = (n.id != 0)
+        .then(|| node_ids.get(&n.id).copied())
+        .flatten()
+        .filter(|d| lib.nodes.iter().any(|x| x.id == *d && free(x, claimed)));
+    let owned_by_other =
+        |x: &DevNode| n.id != 0 && node_ids.iter().any(|(k, v)| *v == x.id && *k != n.id);
+    let existing = by_identity.or_else(|| {
+        lib.nodes
+            .iter()
+            .find(|x| free(x, claimed) && x.name == n.name && !owned_by_other(x))
+            .map(|x| x.id)
+    });
     let id = match existing {
         Some(id) => id,
         None => {
             let id = lib.nodes.iter().map(|x| x.id).max().unwrap_or(0) + 1;
             let seq = lib.nodes.iter().filter(|x| x.parent == parent).count() as u32;
-            lib.nodes.push(DevNode { id, parent, name: n.name.clone(), folder: n.folder, seq, entries: vec![] });
+            lib.nodes.push(DevNode {
+                id,
+                parent,
+                name: n.name.clone(),
+                folder: n.folder,
+                seq,
+                entries: vec![],
+            });
             id
         }
     };
@@ -2019,7 +2690,11 @@ fn merge_node(lib: &mut DeviceLibrary, parent: u32, n: &ExportNode, map: &HashMa
         // A playlist renamed in the library keeps its device copy, under the new name.
         node.name = n.name.clone();
         if !n.folder {
-            node.entries = n.tracks.iter().filter_map(|t| map.get(t).copied()).collect();
+            node.entries = n
+                .tracks
+                .iter()
+                .filter_map(|t| map.get(t).copied())
+                .collect();
         }
     }
     for c in &n.children {
@@ -2037,13 +2712,21 @@ fn artwork_record_path(root: &Path) -> PathBuf {
 
 /// Which device node each library playlist/folder became (library ID -> device node ID).
 pub fn read_node_record(root: &Path) -> HashMap<i64, u32> {
-    let m: HashMap<String, u32> = std::fs::read_to_string(node_record_path(root)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    m.into_iter().filter_map(|(k, v)| k.parse::<i64>().ok().map(|k| (k, v))).collect()
+    let m: HashMap<String, u32> = std::fs::read_to_string(node_record_path(root))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    m.into_iter()
+        .filter_map(|(k, v)| k.parse::<i64>().ok().map(|k| (k, v)))
+        .collect()
 }
 
 /// Artwork files Recordbox wrote to this drive, by SHA-256 of the local picture.
 fn read_artwork_record(root: &Path) -> BTreeMap<String, String> {
-    std::fs::read_to_string(artwork_record_path(root)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    std::fs::read_to_string(artwork_record_path(root))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
 }
 
 pub(crate) fn hex(b: [u8; 32]) -> String {
@@ -2066,18 +2749,33 @@ fn drop_nodes(lib: &mut DeviceLibrary, ids: &[u32]) -> Vec<u32> {
     let mut i = 0;
     while i < doomed.len() {
         let p = doomed[i];
-        let kids: Vec<u32> = lib.nodes.iter().filter(|n| n.parent == p && !doomed.contains(&n.id)).map(|n| n.id).collect();
+        let kids: Vec<u32> = lib
+            .nodes
+            .iter()
+            .filter(|n| n.parent == p && !doomed.contains(&n.id))
+            .map(|n| n.id)
+            .collect();
         doomed.extend(kids);
         i += 1;
     }
-    let mut tracks: Vec<u32> = lib.nodes.iter().filter(|n| doomed.contains(&n.id)).flat_map(|n| n.entries.clone()).collect();
+    let mut tracks: Vec<u32> = lib
+        .nodes
+        .iter()
+        .filter(|n| doomed.contains(&n.id))
+        .flat_map(|n| n.entries.clone())
+        .collect();
     tracks.sort_unstable();
     tracks.dedup();
     lib.nodes.retain(|n| !doomed.contains(&n.id));
     // Sequence numbers of the remaining siblings close up.
     let parents: std::collections::BTreeSet<u32> = lib.nodes.iter().map(|n| n.parent).collect();
     for p in parents {
-        let mut sibs: Vec<(u32, u32)> = lib.nodes.iter().filter(|n| n.parent == p).map(|n| (n.seq, n.id)).collect();
+        let mut sibs: Vec<(u32, u32)> = lib
+            .nodes
+            .iter()
+            .filter(|n| n.parent == p)
+            .map(|n| (n.seq, n.id))
+            .collect();
         sibs.sort();
         for (k, (_, id)) in sibs.into_iter().enumerate() {
             if let Some(n) = lib.nodes.iter_mut().find(|n| n.id == id) {
@@ -2098,7 +2796,9 @@ pub fn remove_tracks(lib: &mut DeviceLibrary, root: &Path, ids: &[u32]) -> Vec<P
     let mut gone: Vec<PathBuf> = vec![];
     let mut art: Vec<String> = vec![];
     for id in ids {
-        let Some(dt) = lib.tracks.remove(id) else { continue };
+        let Some(dt) = lib.tracks.remove(id) else {
+            continue;
+        };
         if !dt.file_path.is_empty() {
             gone.push(root.join(dt.file_path.trim_start_matches('/')));
         }
@@ -2121,9 +2821,14 @@ pub fn remove_tracks(lib: &mut DeviceLibrary, root: &Path, ids: &[u32]) -> Vec<P
     art.sort();
     art.dedup();
     for a in art {
-        if !lib.tracks.values().any(|t| t.artwork_path == a) && (a.starts_with("/PIONEER/Artwork/") || a.starts_with("/.PIONEER/Artwork/")) {
+        if !lib.tracks.values().any(|t| t.artwork_path == a)
+            && (a.starts_with("/PIONEER/Artwork/") || a.starts_with("/.PIONEER/Artwork/"))
+        {
             let p = root.join(a.trim_start_matches('/'));
-            if let (Some(stem), Some(ext)) = (p.file_stem().map(|x| x.to_string_lossy().to_string()), p.extension().map(|x| x.to_string_lossy().to_string())) {
+            if let (Some(stem), Some(ext)) = (
+                p.file_stem().map(|x| x.to_string_lossy().to_string()),
+                p.extension().map(|x| x.to_string_lossy().to_string()),
+            ) {
                 gone.push(p.with_file_name(format!("{stem}_m.{ext}")));
             }
             gone.push(p);
@@ -2145,20 +2850,27 @@ pub const ANLZ_EXTS: [&str; 4] = ["DAT", "EXT", "2EX", "3EX"];
 /// the files deleted only then; the deletions are listed in the journal ("D" lines), so one
 /// cut short by a crash or a pulled drive is finished the next time the drive is seen, and an
 /// interruption before publication changes nothing.
-pub fn change_device(root: &Path, change: impl FnOnce(&mut DeviceLibrary) -> Result<Vec<PathBuf>>) -> Result<DeviceLibrary> {
+pub fn change_device(
+    root: &Path,
+    change: impl FnOnce(&mut DeviceLibrary) -> Result<Vec<PathBuf>>,
+) -> Result<DeviceLibrary> {
     change_device_with(root, |lib| Ok((change(lib)?, vec![])))
 }
 
 /// [`change_device`] that also writes files (player settings) inside the same journal:
 /// `change` returns (files to delete afterwards, files to write as (path, bytes)). The files
 /// are written before the databases are published and restored if the change is undone.
-pub fn change_device_with(root: &Path, change: impl FnOnce(&mut DeviceLibrary) -> Result<(Vec<PathBuf>, Vec<(PathBuf, Vec<u8>)>)>) -> Result<DeviceLibrary> {
+pub fn change_device_with(
+    root: &Path,
+    change: impl FnOnce(&mut DeviceLibrary) -> Result<(Vec<PathBuf>, Vec<(PathBuf, Vec<u8>)>)>,
+) -> Result<DeviceLibrary> {
     if !root.is_dir() {
         return Err(anyhow!("The device is not available"));
     }
     let layout = check_export_target(root)?;
     recover_before_write(root)?;
-    let mut lib = read_device(root).map_err(|e| anyhow!("Device library is corrupted ({e}). Nothing was changed."))?;
+    let mut lib = read_device(root)
+        .map_err(|e| anyhow!("Device library is corrupted ({e}). Nothing was changed."))?;
     let (gone, write) = change(&mut lib)?;
     anyhow::ensure!(layout != DeviceLayout::Mixed || (gone.is_empty() && write.is_empty()),
         "This drive has both catalogs. Classic catalog edits are supported; shared files and player settings are protected.");
@@ -2188,7 +2900,10 @@ pub fn remove_node(root: &Path, node_id: u32, delete_tracks: bool) -> Result<()>
         if !delete_tracks {
             return Ok(vec![]);
         }
-        let gone: Vec<u32> = removed.into_iter().filter(|t| !lib.nodes.iter().any(|n| n.entries.contains(t))).collect();
+        let gone: Vec<u32> = removed
+            .into_iter()
+            .filter(|t| !lib.nodes.iter().any(|n| n.entries.contains(t)))
+            .collect();
         Ok(remove_tracks(lib, root, &gone))
     })
     .map(|_| ())
@@ -2232,7 +2947,10 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
 }
 
 fn tmp_for(path: &Path) -> PathBuf {
-    path.with_file_name(format!("{}.tmp_write", path.file_name().unwrap_or_default().to_string_lossy()))
+    path.with_file_name(format!(
+        "{}.tmp_write",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ))
 }
 
 fn write_tmp(path: &Path, data: &[u8]) -> Result<()> {
@@ -2267,12 +2985,20 @@ fn artwork_number(rel: &str) -> Option<u32> {
 /// The next artwork file name: one above the highest number the library uses (numbers are
 /// not reused in real exports), skipping any file already on the drive.
 fn free_artwork_name(root: &Path, lib: &DeviceLibrary) -> String {
-    let top = lib.tracks.values().filter_map(|t| artwork_number(&t.artwork_path)).max().unwrap_or(0);
+    let top = lib
+        .tracks
+        .values()
+        .filter_map(|t| artwork_number(&t.artwork_path))
+        .max()
+        .unwrap_or(0);
     (top + 1..)
         .map(artwork_rel)
         .find(|rel| {
             let p = root.join(rel.trim_start_matches('/'));
-            let m = p.with_file_name(format!("{}_m.jpg", p.file_stem().unwrap_or_default().to_string_lossy()));
+            let m = p.with_file_name(format!(
+                "{}_m.jpg",
+                p.file_stem().unwrap_or_default().to_string_lossy()
+            ));
             !p.exists() && !m.exists()
         })
         .unwrap()
@@ -2282,15 +3008,22 @@ fn free_artwork_name(root: &Path, lib: &DeviceLibrary) -> String {
 fn write_artwork(root: &Path, rel: &str, src: &str, created: &mut Created) -> Result<String> {
     let img = image::open(src)?;
     let small_p = root.join(rel.trim_start_matches('/'));
-    let stem = small_p.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+    let stem = small_p
+        .file_stem()
+        .map(|x| x.to_string_lossy().to_string())
+        .unwrap_or_default();
     let big_p = small_p.with_file_name(format!("{stem}_m.jpg"));
     target::confined(root, &small_p)?;
     std::fs::create_dir_all(small_p.parent().unwrap())?;
     created.will_replace(&small_p)?;
     created.will_replace(&big_p)?;
-    let small = img.resize_to_fill(80, 80, image::imageops::FilterType::Triangle).to_rgb8();
+    let small = img
+        .resize_to_fill(80, 80, image::imageops::FilterType::Triangle)
+        .to_rgb8();
     small.save(&small_p)?;
-    let big = img.resize_to_fill(240, 240, image::imageops::FilterType::Triangle).to_rgb8();
+    let big = img
+        .resize_to_fill(240, 240, image::imageops::FilterType::Triangle)
+        .to_rgb8();
     big.save(&big_p)?;
     Ok(rel.to_string())
 }
@@ -2313,7 +3046,10 @@ struct Interner {
 }
 impl Interner {
     fn new() -> Self {
-        Interner { ids: HashMap::new(), order: vec![] }
+        Interner {
+            ids: HashMap::new(),
+            order: vec![],
+        }
     }
     fn id(&mut self, s: &str) -> u32 {
         if s.trim().is_empty() {
@@ -2488,7 +3224,11 @@ fn history_row(tracks: usize, label: &str, index_in_page: usize) -> Vec<u8> {
 fn history_table(lib: &DeviceLibrary) -> TableSpec {
     let mut pages = lib.raw_tables.get(&19).cloned().unwrap_or_default();
     if pages.is_empty() {
-        return TableSpec { page_type: 19, rows: vec![history_row(lib.tracks.len(), &lib.device_name, 0)], ..Default::default() };
+        return TableSpec {
+            page_type: 19,
+            rows: vec![history_row(lib.tracks.len(), &lib.device_name, 0)],
+            ..Default::default()
+        };
     }
     let count = pages.len();
     for pg in pages.iter_mut().take(count - 1) {
@@ -2496,30 +3236,51 @@ fn history_table(lib: &DeviceLibrary) -> TableSpec {
     }
     let last = pages.last_mut().unwrap();
     let n = pdb::page_rows(last).len();
-    if !pdb::append_row(last, &history_row(lib.tracks.len(), &lib.device_name, n), true) {
+    if !pdb::append_row(
+        last,
+        &history_row(lib.tracks.len(), &lib.device_name, n),
+        true,
+    ) {
         pdb::retire_rows(last);
         let mut pg = pdb::blank_page(19);
-        pdb::append_row(&mut pg, &history_row(lib.tracks.len(), &lib.device_name, 0), false);
+        pdb::append_row(
+            &mut pg,
+            &history_row(lib.tracks.len(), &lib.device_name, 0),
+            false,
+        );
         pages.push(pg);
     }
-    TableSpec { page_type: 19, raw_pages: pages, ..Default::default() }
+    TableSpec {
+        page_type: 19,
+        raw_pages: pages,
+        ..Default::default()
+    }
 }
 
 /// Protect player paths exactly. Shorten free-text fields when the row would exceed its page.
 fn track_row(fixed: &[u8], texts: &[String]) -> Result<Vec<u8>> {
     let mut limits = [pdb::MAX_STRING_CHARS; 21];
     loop {
-        let strings: Vec<Vec<u8>> = texts.iter().enumerate().map(|(i, t)| match i {
-            0 => Ok(pdb::dstr_isrc(t)),
-            14 | 19 | 20 => pdb::dstr_path(t),
-            _ => Ok(dstr(pdb::clip_chars(t, limits[i]))),
-        }).collect::<Result<_>>()?;
+        let strings: Vec<Vec<u8>> = texts
+            .iter()
+            .enumerate()
+            .map(|(i, t)| match i {
+                0 => Ok(pdb::dstr_isrc(t)),
+                14 | 19 | 20 => pdb::dstr_path(t),
+                _ => Ok(dstr(pdb::clip_chars(t, limits[i]))),
+            })
+            .collect::<Result<_>>()?;
         let row = row_with_strings(fixed, &strings, true);
         if row.len() <= pdb::MAX_ROW_BYTES {
             return Ok(row);
         }
         // Never the paths (14 analysis, 19 file name, 20 file path): players open files by them.
-        let Some(longest) = (1..21).filter(|i| ![14, 19, 20].contains(i)).max_by_key(|&i| texts[i].chars().count().min(limits[i])) else { anyhow::bail!("Track paths exceed a classic catalog page") };
+        let Some(longest) = (1..21)
+            .filter(|i| ![14, 19, 20].contains(i))
+            .max_by_key(|&i| texts[i].chars().count().min(limits[i]))
+        else {
+            anyhow::bail!("Track paths exceed a classic catalog page")
+        };
         let now = texts[longest].chars().count().min(limits[longest]);
         if now == 0 {
             anyhow::bail!("Track paths exceed a classic catalog page");
@@ -2548,7 +3309,11 @@ pub fn try_build_export_pdb(lib: &DeviceLibrary) -> Result<Vec<u8>> {
         let composer = artists.id(&t.composer);
         let orig = artists.id(&t.original_artist);
         let remixer = artists.id(&t.remixer);
-        let aa = if t.album_artist.trim().is_empty() { artist } else { artists.id(&t.album_artist) };
+        let aa = if t.album_artist.trim().is_empty() {
+            artist
+        } else {
+            artists.id(&t.album_artist)
+        };
         let album = if t.album.trim().is_empty() {
             0
         } else {
@@ -2578,10 +3343,20 @@ pub fn try_build_export_pdb(lib: &DeviceLibrary) -> Result<Vec<u8>> {
         f.extend_from_slice(&h.to_le_bytes());
         f.extend_from_slice(&db_u3.to_le_bytes());
         f.extend_from_slice(&db_u4.to_le_bytes());
-        for v in [art, key, orig, label, remixer, t.bitrate, t.track_no, t.bpm100, genre, album, artist, t.id] {
+        for v in [
+            art, key, orig, label, remixer, t.bitrate, t.track_no, t.bpm100, genre, album, artist,
+            t.id,
+        ] {
             f.extend_from_slice(&v.to_le_bytes());
         }
-        for v in [t.disc_no, t.play_count, t.year, t.sample_depth, t.duration, 0x29u16] {
+        for v in [
+            t.disc_no,
+            t.play_count,
+            t.year,
+            t.sample_depth,
+            t.duration,
+            0x29u16,
+        ] {
             f.extend_from_slice(&v.to_le_bytes());
         }
         f.push(t.color);
@@ -2595,15 +3370,33 @@ pub fn try_build_export_pdb(lib: &DeviceLibrary) -> Result<Vec<u8>> {
                 f[range.clone()].copy_from_slice(&t.raw_head[range]);
             }
         }
-        let fname = Path::new(&t.file_path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let fname = Path::new(&t.file_path)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
         // String slots Recordbox does not manage keep the drive's value (ISRC, slots 2–4, 6,
         // 8, 9, 13, 18).
-        let keep = |i: usize, default: &str| -> String { t.raw_strings.get(i).cloned().unwrap_or_else(|| default.to_string()) };
+        let keep = |i: usize, default: &str| -> String {
+            t.raw_strings
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| default.to_string())
+        };
         // Defaults of a new row, from the newest real exports (rekordcrate num_rows, 2024,
         // 3,886 rows; fragmede 2024): slots 2 and 3 are counters that start at "1" (3,008 and
         // 3,885 rows hold "1") and slot 6 ("publish track information") is "ON" in every row.
         // The 2022 demo export's "3"/"3"/"" was a drive exported three times by an older version.
-        let (s0, s2, s3, s4, s6, s8, s9, s13, s18) = (keep(0, ""), keep(2, "1"), keep(3, "1"), keep(4, ""), keep(6, "ON"), keep(8, ""), keep(9, ""), keep(13, ""), keep(18, ""));
+        let (s0, s2, s3, s4, s6, s8, s9, s13, s18) = (
+            keep(0, ""),
+            keep(2, "1"),
+            keep(3, "1"),
+            keep(4, ""),
+            keep(6, "ON"),
+            keep(8, ""),
+            keep(9, ""),
+            keep(13, ""),
+            keep(18, ""),
+        );
         // Slot 0 is the ISRC and is written in its own string form.
         let texts: Vec<String> = vec![
             s0,
@@ -2651,8 +3444,18 @@ pub fn try_build_export_pdb(lib: &DeviceLibrary) -> Result<Vec<u8>> {
             row_with_strings(&f, &[dstr(name)], false)
         })
         .collect();
-    let genre_rows = genres.order.iter().enumerate().map(|(i, n)| simple_row(i as u32 + 1, n)).collect();
-    let label_rows = labels.order.iter().enumerate().map(|(i, n)| simple_row(i as u32 + 1, n)).collect();
+    let genre_rows = genres
+        .order
+        .iter()
+        .enumerate()
+        .map(|(i, n)| simple_row(i as u32 + 1, n))
+        .collect();
+    let label_rows = labels
+        .order
+        .iter()
+        .enumerate()
+        .map(|(i, n)| simple_row(i as u32 + 1, n))
+        .collect();
     let key_rows = keys
         .order
         .iter()
@@ -2665,7 +3468,11 @@ pub fn try_build_export_pdb(lib: &DeviceLibrary) -> Result<Vec<u8>> {
         })
         .collect();
     // Colour names: the drive's (or the user's, set by the export) when there are eight.
-    let color_names: Vec<String> = if lib.color_names.len() == 8 { lib.color_names.clone() } else { COLOR_NAMES[1..].iter().map(|s| s.to_string()).collect() };
+    let color_names: Vec<String> = if lib.color_names.len() == 8 {
+        lib.color_names.clone()
+    } else {
+        COLOR_NAMES[1..].iter().map(|s| s.to_string()).collect()
+    };
     let color_rows = color_names
         .iter()
         .enumerate()
@@ -2678,11 +3485,16 @@ pub fn try_build_export_pdb(lib: &DeviceLibrary) -> Result<Vec<u8>> {
             r
         })
         .collect();
-    let artwork_rows = artwork.order.iter().enumerate().map(|(i, name)| {
-        let mut row = (i as u32 + 1).to_le_bytes().to_vec();
-        row.extend(pdb::dstr_path(name)?);
-        Ok(row)
-    }).collect::<Result<_>>()?;
+    let artwork_rows = artwork
+        .order
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let mut row = (i as u32 + 1).to_le_bytes().to_vec();
+            row.extend(pdb::dstr_path(name)?);
+            Ok(row)
+        })
+        .collect::<Result<_>>()?;
     let tree_rows = lib
         .nodes
         .iter()
@@ -2707,7 +3519,11 @@ pub fn try_build_export_pdb(lib: &DeviceLibrary) -> Result<Vec<u8>> {
             entry_rows.push(r);
         }
     }
-    let hist_rows = lib.histories.iter().map(|h| simple_row(h.id, &h.name)).collect();
+    let hist_rows = lib
+        .histories
+        .iter()
+        .map(|h| simple_row(h.id, &h.name))
+        .collect();
     let mut hent_rows = vec![];
     for h in &lib.histories {
         for (i, t) in h.entries.iter().enumerate() {
@@ -2730,14 +3546,38 @@ pub fn try_build_export_pdb(lib: &DeviceLibrary) -> Result<Vec<u8>> {
         .collect();
     let (menu_rows, t18_rows) = browse_tables(lib);
 
-    let t = |page_type: u32, rows: Vec<Vec<u8>>| TableSpec { page_type, rows, ..Default::default() };
+    let t = |page_type: u32, rows: Vec<Vec<u8>>| TableSpec {
+        page_type,
+        rows,
+        ..Default::default()
+    };
     // Tables Recordbox does not manage (9, 10, 14, 15): the drive's pages, unchanged.
-    let kept = |page_type: u32| TableSpec { page_type, raw_pages: lib.raw_tables.get(&page_type).cloned().unwrap_or_default(), ..Default::default() };
+    let kept = |page_type: u32| TableSpec {
+        page_type,
+        raw_pages: lib.raw_tables.get(&page_type).cloned().unwrap_or_default(),
+        ..Default::default()
+    };
     let tables = vec![
-        TableSpec { page_type: 0, rows: track_rows, index_entries: true, index_shift: true, ..Default::default() },
+        TableSpec {
+            page_type: 0,
+            rows: track_rows,
+            index_entries: true,
+            index_shift: true,
+            ..Default::default()
+        },
         t(1, genre_rows),
-        TableSpec { page_type: 2, rows: artist_rows, index_shift: true, ..Default::default() },
-        TableSpec { page_type: 3, rows: album_rows, index_shift: true, ..Default::default() },
+        TableSpec {
+            page_type: 2,
+            rows: artist_rows,
+            index_shift: true,
+            ..Default::default()
+        },
+        TableSpec {
+            page_type: 3,
+            rows: album_rows,
+            index_shift: true,
+            ..Default::default()
+        },
         t(4, label_rows),
         t(5, key_rows),
         t(6, color_rows),
@@ -2750,7 +3590,11 @@ pub fn try_build_export_pdb(lib: &DeviceLibrary) -> Result<Vec<u8>> {
         t(13, artwork_rows),
         kept(14),
         kept(15),
-        if lib.raw_tables.contains_key(&16) { kept(16) } else { t(16, col_rows) },
+        if lib.raw_tables.contains_key(&16) {
+            kept(16)
+        } else {
+            t(16, col_rows)
+        },
         t(17, menu_rows),
         t(18, t18_rows),
         history_table(lib),
@@ -2813,7 +3657,12 @@ pub fn try_build_export_ext(lib: &DeviceLibrary) -> Result<Vec<u8>> {
     for t in lib.tracks.values() {
         for tg in &t.tags {
             // Older sidecars stored bare tag names; match those by name in any category.
-            let id = tag_ids.get(tg).or_else(|| tag_ids.iter().find(|(k, _)| k.rsplit('\u{1f}').next() == Some(tg.as_str())).map(|(_, v)| v));
+            let id = tag_ids.get(tg).or_else(|| {
+                tag_ids
+                    .iter()
+                    .find(|(k, _)| k.rsplit('\u{1f}').next() == Some(tg.as_str()))
+                    .map(|(_, v)| v)
+            });
             if let Some(id) = id {
                 let mut r = vec![];
                 r.extend(0u32.to_le_bytes());
@@ -2827,26 +3676,48 @@ pub fn try_build_export_ext(lib: &DeviceLibrary) -> Result<Vec<u8>> {
     let t7 = {
         let mut r = vec![0u8, 7, 0, 0];
         r.extend([0u8; 20]);
-        r.extend([0x81, 0xfa, 0xe7, 0x05, 0x03, 0x22, 0x23, 0x24, 0x25, 0x26, 3, 3, 3, 3, 3]);
+        r.extend([
+            0x81, 0xfa, 0xe7, 0x05, 0x03, 0x22, 0x23, 0x24, 0x25, 0x26, 3, 3, 3, 3, 3,
+        ]);
         r.resize(60, 0);
         r
     };
-    let t = |page_type: u32, rows: Vec<Vec<u8>>| TableSpec { page_type, rows, ..Default::default() };
-    let kept = |page_type: u32| TableSpec { page_type, raw_pages: lib.raw_ext_tables.get(&page_type).cloned().unwrap_or_default(), ..Default::default() };
+    let t = |page_type: u32, rows: Vec<Vec<u8>>| TableSpec {
+        page_type,
+        rows,
+        ..Default::default()
+    };
+    let kept = |page_type: u32| TableSpec {
+        page_type,
+        raw_pages: lib
+            .raw_ext_tables
+            .get(&page_type)
+            .cloned()
+            .unwrap_or_default(),
+        ..Default::default()
+    };
     let tables = vec![
         kept(0),
         kept(1),
         kept(2),
-        TableSpec { page_type: 3, rows: tag_rows, index_shift: true, ..Default::default() },
+        TableSpec {
+            page_type: 3,
+            rows: tag_rows,
+            index_shift: true,
+            ..Default::default()
+        },
         t(4, tt_rows),
         kept(5),
         kept(6),
-        if lib.raw_ext_tables.contains_key(&7) { kept(7) } else { t(7, vec![t7]) },
+        if lib.raw_ext_tables.contains_key(&7) {
+            kept(7)
+        } else {
+            t(7, vec![t7])
+        },
         kept(8),
     ];
     pdb::write_database(&tables, 5, 6)
 }
-
 
 /// Write both databases under the export's journal: fully written and flushed, then "P",
 /// then the two renames.
@@ -2860,10 +3731,21 @@ fn write_device_journaled(root: &Path, lib: &DeviceLibrary, created: &mut Create
     let main = try_build_export_pdb(lib)?;
     let check = parse_pdb(main.clone())?;
     if check.tracks.len() != lib.tracks.len() {
-        return Err(anyhow!("internal check failed: wrote {} tracks, read back {}", lib.tracks.len(), check.tracks.len()));
+        return Err(anyhow!(
+            "internal check failed: wrote {} tracks, read back {}",
+            lib.tracks.len(),
+            check.tracks.len()
+        ));
     }
-    anyhow::ensure!(lib.tracks.iter().all(|(id, t)| check.tracks.get(id).is_some_and(|saved| saved.file_path == t.file_path && saved.analyze_path == t.analyze_path && saved.artwork_path == t.artwork_path)),
-        "USB track paths could not be represented exactly in the classic catalog");
+    anyhow::ensure!(
+        lib.tracks.iter().all(|(id, t)| check
+            .tracks
+            .get(id)
+            .is_some_and(|saved| saved.file_path == t.file_path
+                && saved.analyze_path == t.analyze_path
+                && saved.artwork_path == t.artwork_path)),
+        "USB track paths could not be represented exactly in the classic catalog"
+    );
     let ext = try_build_export_ext(lib)?;
     let mut checked = check;
     read_ext_tags(ext.clone(), &mut checked).context("invalid generated extended catalog")?;
@@ -2880,19 +3762,41 @@ fn write_device_journaled(root: &Path, lib: &DeviceLibrary, created: &mut Create
 mod tests {
     #[test]
     fn usb_analysis_respects_track_and_detector_settings() {
-        let blank = Track { key: -1, ..Default::default() };
+        let blank = Track {
+            key: -1,
+            ..Default::default()
+        };
         let mut item = ExportTrack {
-            track: blank.clone(), grid: None, wave: None, cues: vec![], tags: vec![],
-            rb_anlz: None, grid_same: false, vocal: None, phrases: None,
+            track: blank.clone(),
+            grid: None,
+            wave: None,
+            cues: vec![],
+            tags: vec![],
+            rb_anlz: None,
+            grid_same: false,
+            vocal: None,
+            phrases: None,
         };
         let mut settings = crate::analysis::AnalysisSettings::default();
         assert!(item.preparation_settings(&settings).do_key);
         assert!(item.preparation_settings(&settings).do_grid);
         for track in [
-            Track { key: 0, ..blank.clone() },
-            Track { key_text: "custom".into(), ..blank.clone() },
-            Track { key_manual: true, ..blank.clone() },
-            Track { grid_locked: true, ..blank.clone() },
+            Track {
+                key: 0,
+                ..blank.clone()
+            },
+            Track {
+                key_text: "custom".into(),
+                ..blank.clone()
+            },
+            Track {
+                key_manual: true,
+                ..blank.clone()
+            },
+            Track {
+                grid_locked: true,
+                ..blank.clone()
+            },
         ] {
             item.track = track;
             let selected = item.preparation_settings(&settings);
@@ -2920,12 +3824,43 @@ mod tests {
             let tb = &b.tracks[id];
             assert_eq!(ta.raw_strings, tb.raw_strings, "strings of track {id}");
             for range in [0x04..0x08, 0x14..0x1c, 0x56..0x58] {
-                assert_eq!(ta.raw_head[range.clone()], tb.raw_head[range.clone()], "header bytes {range:?} of track {id}");
+                assert_eq!(
+                    ta.raw_head[range.clone()],
+                    tb.raw_head[range.clone()],
+                    "header bytes {range:?} of track {id}"
+                );
             }
             let ids = [0x0c, 0x1c, 0x20, 0x24, 0x28, 0x2c, 0x3c, 0x40, 0x44, 0x48];
-            let diff: Vec<usize> = (0..0x5c).filter(|&i| i != 2 && i != 3 && !ids.iter().any(|&o| i >= o && i < o + 4) && ta.raw_head[i] != tb.raw_head[i]).collect();
-            assert!(diff.is_empty(), "track {id}: header bytes {diff:x?} changed");
-            assert_eq!((ta.title.clone(), ta.artist.clone(), ta.album.clone(), ta.genre.clone(), ta.bpm100, ta.key_name.clone()), (tb.title.clone(), tb.artist.clone(), tb.album.clone(), tb.genre.clone(), tb.bpm100, tb.key_name.clone()));
+            let diff: Vec<usize> = (0..0x5c)
+                .filter(|&i| {
+                    i != 2
+                        && i != 3
+                        && !ids.iter().any(|&o| i >= o && i < o + 4)
+                        && ta.raw_head[i] != tb.raw_head[i]
+                })
+                .collect();
+            assert!(
+                diff.is_empty(),
+                "track {id}: header bytes {diff:x?} changed"
+            );
+            assert_eq!(
+                (
+                    ta.title.clone(),
+                    ta.artist.clone(),
+                    ta.album.clone(),
+                    ta.genre.clone(),
+                    ta.bpm100,
+                    ta.key_name.clone()
+                ),
+                (
+                    tb.title.clone(),
+                    tb.artist.clone(),
+                    tb.album.clone(),
+                    tb.genre.clone(),
+                    tb.bpm100,
+                    tb.key_name.clone()
+                )
+            );
         }
     }
 
@@ -2938,8 +3873,16 @@ mod tests {
         let real = pdb::Database::parse(bytes.clone()).unwrap();
         let ours = pdb::Database::parse(build_export_pdb(&parse_pdb(bytes).unwrap())).unwrap();
         for t in [6u32, 16, 17, 18, 19] {
-            let a: Vec<Vec<u8>> = real.rows(t).into_iter().map(|(h, o)| real.row_bytes(h, o).to_vec()).collect();
-            let b: Vec<Vec<u8>> = ours.rows(t).into_iter().map(|(h, o)| ours.row_bytes(h, o).to_vec()).collect();
+            let a: Vec<Vec<u8>> = real
+                .rows(t)
+                .into_iter()
+                .map(|(h, o)| real.row_bytes(h, o).to_vec())
+                .collect();
+            let b: Vec<Vec<u8>> = ours
+                .rows(t)
+                .into_iter()
+                .map(|(h, o)| ours.row_bytes(h, o).to_vec())
+                .collect();
             assert_eq!(a.len(), b.len(), "table {t} row count");
             for (i, (x, y)) in a.iter().zip(&b).enumerate() {
                 // Rows are compared over the shorter length (row_bytes runs to the heap's end).
@@ -2959,7 +3902,12 @@ mod tests {
                     }
                 }
                 let diff: Vec<usize> = (0..n).filter(|&k| x[k] != y[k]).collect();
-                assert!(diff.is_empty(), "table {t} row {i}: bytes {diff:?} differ (rekordbox {:?}, recordbox {:?})", diff.iter().map(|&k| x[k]).collect::<Vec<_>>(), diff.iter().map(|&k| y[k]).collect::<Vec<_>>());
+                assert!(
+                    diff.is_empty(),
+                    "table {t} row {i}: bytes {diff:?} differ (rekordbox {:?}, recordbox {:?})",
+                    diff.iter().map(|&k| x[k]).collect::<Vec<_>>(),
+                    diff.iter().map(|&k| y[k]).collect::<Vec<_>>()
+                );
             }
         }
     }
@@ -3002,7 +3950,10 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         assert_eq!(next_anlz_name(&d, Some(&0)), "ANLZ0001");
         let _ = std::fs::remove_dir_all(&base);
-        assert_eq!(anlz_base("/PIONEER/USBANLZ/P016/0000875E/ANLZ0003.DAT").as_deref(), Some("/PIONEER/USBANLZ/P016/0000875E/ANLZ0003"));
+        assert_eq!(
+            anlz_base("/PIONEER/USBANLZ/P016/0000875E/ANLZ0003.DAT").as_deref(),
+            Some("/PIONEER/USBANLZ/P016/0000875E/ANLZ0003")
+        );
         assert_eq!(anlz_base("/Contents/x.DAT"), None);
     }
 
@@ -3010,7 +3961,10 @@ mod tests {
     #[test]
     fn media_paths_follow_rules() {
         assert_eq!(media_dir("", ""), "/Contents/UnknownArtist/UnknownAlbum");
-        assert_eq!(media_dir("AC/DC", "Back: In ~ Black?"), "/Contents/AC_DC/Back_ In _ Black_");
+        assert_eq!(
+            media_dir("AC/DC", "Back: In ~ Black?"),
+            "/Contents/AC_DC/Back_ In _ Black_"
+        );
         let f = file_candidate(&"x".repeat(80), "mp3", None);
         assert_eq!(f.chars().count(), 48);
         assert!(file_candidate("song", "mp3", Some(2)).ends_with("song-2.mp3"));
@@ -3039,12 +3993,32 @@ mod tests {
                 },
             );
         }
-        lib.nodes.push(DevNode { id: 1, parent: 0, name: "Folder".into(), folder: true, seq: 0, entries: vec![] });
-        lib.nodes.push(DevNode { id: 2, parent: 1, name: "Set".into(), folder: false, seq: 0, entries: vec![3, 1, 2] });
+        lib.nodes.push(DevNode {
+            id: 1,
+            parent: 0,
+            name: "Folder".into(),
+            folder: true,
+            seq: 0,
+            entries: vec![],
+        });
+        lib.nodes.push(DevNode {
+            id: 2,
+            parent: 1,
+            name: "Set".into(),
+            folder: false,
+            seq: 0,
+            entries: vec![3, 1, 2],
+        });
         lib.tag_categories = vec![("Genre".into(), vec!["Techno".into()])];
         let bytes = build_export_pdb(&lib);
-        let _ = std::fs::write(std::env::temp_dir().join("recordbox_sample_export.pdb"), &bytes);
-        let _ = std::fs::write(std::env::temp_dir().join("recordbox_sample_exportExt.pdb"), build_export_ext(&lib));
+        let _ = std::fs::write(
+            std::env::temp_dir().join("recordbox_sample_export.pdb"),
+            &bytes,
+        );
+        let _ = std::fs::write(
+            std::env::temp_dir().join("recordbox_sample_exportExt.pdb"),
+            build_export_ext(&lib),
+        );
         let back = parse_pdb(bytes).unwrap();
         assert_eq!(back.tracks.len(), 60);
         assert_eq!(back.tracks[&5].title, "Track 5 – ünïcode");
@@ -3052,7 +4026,10 @@ mod tests {
         assert_eq!(back.tracks[&5].album, "Album 0");
         assert_eq!(back.tracks[&5].key_name, "Am");
         assert_eq!(back.nodes.len(), 2);
-        assert_eq!(back.nodes.iter().find(|n| n.id == 2).unwrap().entries, vec![3, 1, 2]);
+        assert_eq!(
+            back.nodes.iter().find(|n| n.id == 2).unwrap().entries,
+            vec![3, 1, 2]
+        );
         let ext = build_export_ext(&lib);
         let mut l2 = back.clone();
         read_ext_tags(ext, &mut l2).unwrap();
@@ -3063,26 +4040,66 @@ mod tests {
     /// A cue moved on a player (the drive's analysis file rewritten) is found; an untouched one is not.
     #[test]
     fn finds_cues_changed_on_players() {
-        let root = std::env::temp_dir().join(format!("recordbox_player_edits_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("recordbox_player_edits_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let base = "/PIONEER/USBANLZ/P000/00000001/ANLZ0000";
-        let dir = root.join(base.trim_start_matches('/')).parent().unwrap().to_path_buf();
+        let dir = root
+            .join(base.trim_start_matches('/'))
+            .parent()
+            .unwrap()
+            .to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
-        let w = Waveform { frames: vec![[10; 8]; 50] };
-        let cue = |start: f64| Cue { id: 0, track_id: 0, kind: CueKind::Hot, slot: 0, start, end: None, color: 0, comment: String::new(), active_loop: false };
+        let w = Waveform {
+            frames: vec![[10; 8]; 50],
+        };
+        let cue = |start: f64| Cue {
+            id: 0,
+            track_id: 0,
+            kind: CueKind::Hot,
+            slot: 0,
+            start,
+            end: None,
+            color: 0,
+            comment: String::new(),
+            active_loop: false,
+        };
         let write = |cues: &[Cue]| {
             let f = anlz::build("/Contents/a.mp3", &[], &w, cues, 0, 44100);
             let b = root.join(base.trim_start_matches('/'));
             std::fs::write(b.with_extension("DAT"), &f.dat).unwrap();
             std::fs::write(b.with_extension("EXT"), &f.ext).unwrap();
-            anlz::cue_fingerprint(&anlz::parse_cues(&anlz::section_list(&f.ext), &anlz::section_list(&f.dat)))
+            anlz::cue_fingerprint(&anlz::parse_cues(
+                &anlz::section_list(&f.ext),
+                &anlz::section_list(&f.dat),
+            ))
         };
         let fp = write(&[cue(1.0)]);
         let mut lib = DeviceLibrary::default();
-        lib.tracks.insert(1, DevTrack { id: 1, title: "A".into(), file_path: "/Contents/a.mp3".into(), analyze_path: format!("{base}.DAT"), ..Default::default() });
-        write_cue_record(&root, &HashMap::from([("/Contents/a.mp3".to_string(), fp.clone())])).unwrap();
+        lib.tracks.insert(
+            1,
+            DevTrack {
+                id: 1,
+                title: "A".into(),
+                file_path: "/Contents/a.mp3".into(),
+                analyze_path: format!("{base}.DAT"),
+                ..Default::default()
+            },
+        );
+        write_cue_record(
+            &root,
+            &HashMap::from([("/Contents/a.mp3".to_string(), fp.clone())]),
+        )
+        .unwrap();
         // As if the export had happened a minute ago.
-        let backdate = |p: &Path| std::fs::File::options().write(true).open(p).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+        let backdate = |p: &Path| {
+            std::fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+                .unwrap()
+        };
         backdate(&cue_record_path(&root));
         assert!(player_cue_edits(&root, &lib).is_empty());
         assert_eq!(fp, anlz::local_cue_fingerprint(&[cue(1.0)]));
@@ -3115,18 +4132,48 @@ mod tests {
         // Spelled differently on the drive (decomposed accent, other case): still used.
         mk("Contents/A/Cafe\u{301}.mp3");
         let mut lib = DeviceLibrary::default();
-        lib.tracks.insert(2, DevTrack { id: 2, file_path: "/Contents/A/CAFÉ.mp3".into(), ..Default::default() });
-        lib.tracks.insert(1, DevTrack { id: 1, file_path: "/Contents/A/kept.mp3".into(), analyze_path: "/PIONEER/USBANLZ/P001/0000AAAA/ANLZ0000.DAT".into(), artwork_path: "/PIONEER/Artwork/00001/a1.jpg".into(), ..Default::default() });
-        assert!(unused_files(&root, &lib).is_empty(), "no cleanup before a classic catalog is present");
+        lib.tracks.insert(
+            2,
+            DevTrack {
+                id: 2,
+                file_path: "/Contents/A/CAFÉ.mp3".into(),
+                ..Default::default()
+            },
+        );
+        lib.tracks.insert(
+            1,
+            DevTrack {
+                id: 1,
+                file_path: "/Contents/A/kept.mp3".into(),
+                analyze_path: "/PIONEER/USBANLZ/P001/0000AAAA/ANLZ0000.DAT".into(),
+                artwork_path: "/PIONEER/Artwork/00001/a1.jpg".into(),
+                ..Default::default()
+            },
+        );
+        assert!(
+            unused_files(&root, &lib).is_empty(),
+            "no cleanup before a classic catalog is present"
+        );
         std::fs::create_dir_all(root.join("PIONEER/rekordbox")).unwrap();
-        std::fs::write(root.join("PIONEER/rekordbox/export.pdb"), build_export_pdb(&lib)).unwrap();
+        std::fs::write(
+            root.join("PIONEER/rekordbox/export.pdb"),
+            build_export_pdb(&lib),
+        )
+        .unwrap();
         let found: Vec<PathBuf> = unused_files(&root, &lib).into_iter().map(|f| f.0).collect();
-        assert_eq!(found, { let mut v = vec![orphan.clone(), orphan_anlz.clone()]; v.sort(); v });
+        assert_eq!(found, {
+            let mut v = vec![orphan.clone(), orphan_anlz.clone()];
+            v.sort();
+            v
+        });
         // Deletion re-reads the drive catalog before removing the reviewed files.
         let n = delete_unused(&root, &found).unwrap();
         assert_eq!(n, 2);
         assert!(!root.join("Contents/B").exists() && !root.join("PIONEER/USBANLZ/P002").exists());
-        assert!(root.join("Contents/A/kept.mp3").exists() && root.join("PIONEER/Artwork/00001/a1_m.jpg").exists());
+        assert!(
+            root.join("Contents/A/kept.mp3").exists()
+                && root.join("PIONEER/Artwork/00001/a1_m.jpg").exists()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3135,14 +4182,27 @@ mod tests {
         let root = std::env::temp_dir().join(format!("recordbox_rename_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(".PrepDeck/journal")).unwrap();
-        std::fs::write(root.join(".PrepDeck/cues.json"), b"{\"/Contents/a.mp3\":\"x\"}").unwrap();
+        std::fs::write(
+            root.join(".PrepDeck/cues.json"),
+            b"{\"/Contents/a.mp3\":\"x\"}",
+        )
+        .unwrap();
         // An unfinished export's journal must still be found after the move.
         std::fs::write(root.join(".PrepDeck/journal/journal.log"), b"B\n").unwrap();
-        assert_eq!(read_cue_record(&root).len(), 0, "nothing read before the move");
+        assert_eq!(
+            read_cue_record(&root).len(),
+            0,
+            "nothing read before the move"
+        );
         let undone = recover_device(&root);
         assert!(undone.is_some(), "the old folder's journal was recovered");
         assert!(!root.join(".PrepDeck").exists() && root.join(".Recordbox").is_dir());
-        assert_eq!(read_cue_record(&root).get("/Contents/a.mp3").map(String::as_str), Some("x"));
+        assert_eq!(
+            read_cue_record(&root)
+                .get("/Contents/a.mp3")
+                .map(String::as_str),
+            Some("x")
+        );
         // A drive that already has the new folder is left alone.
         std::fs::create_dir_all(root.join(".PrepDeck")).unwrap();
         migrate_app_dir(&root);
@@ -3159,8 +4219,18 @@ mod tests {
         // a2_m.jpg exists on the drive (from rekordbox); a1 is used by a track in the library.
         std::fs::write(dir.join("a2_m.jpg"), b"x").unwrap();
         let mut lib = DeviceLibrary::default();
-        lib.tracks.insert(9, DevTrack { id: 9, artwork_path: "/PIONEER/Artwork/00001/a1.jpg".into(), ..Default::default() });
-        assert_eq!(free_artwork_name(&root, &lib), "/PIONEER/Artwork/00001/a3.jpg");
+        lib.tracks.insert(
+            9,
+            DevTrack {
+                id: 9,
+                artwork_path: "/PIONEER/Artwork/00001/a1.jpg".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            free_artwork_name(&root, &lib),
+            "/PIONEER/Artwork/00001/a3.jpg"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

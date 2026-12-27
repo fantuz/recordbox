@@ -17,7 +17,15 @@ fn review_controller() -> Arc<Device> {
         ("Slip", 0x9024),
         ("SemitoneUp", 0x9030),
     ] {
-        let row = Row::new(name, "", Kind::Button, [None, Some(code), None, None, None], [None; 5], Opts::default(), "");
+        let row = Row::new(
+            name,
+            "",
+            Kind::Button,
+            [None, Some(code), None, None, None],
+            [None; 5],
+            Opts::default(),
+            "",
+        );
         map.add_row(&row, true, false);
     }
     Device::mapped("Review", "port".into(), map, false, None)
@@ -45,8 +53,11 @@ fn restore(app: &mut App, hub: &Arc<Hub>) {
 
 #[test]
 fn a_page_press_reaches_the_next_jump_pad_without_a_frame() {
-    const TEST: &str = "midi::hidden_order_tests::a_page_press_reaches_the_next_jump_pad_without_a_frame";
-    let Some((mut app, hub)) = super::tests::isolated_performance(TEST) else { return };
+    const TEST: &str =
+        "midi::hidden_order_tests::a_page_press_reaches_the_next_jump_pad_without_a_frame";
+    let Some((mut app, hub)) = super::tests::isolated_performance(TEST) else {
+        return;
+    };
     let sr = two_playing_decks(&mut app, &hub);
     app.prefs.pads.beat_jump_page[0] = 1;
     *hub.snap.lock() = snapshot(&app);
@@ -60,13 +71,19 @@ fn a_page_press_reaches_the_next_jump_pad_without_a_frame() {
     assert!((moved - 0.0625).abs() < 1e-9, "jumped {moved} s");
     restore(&mut app, &hub);
     assert_eq!(app.prefs.pads.beat_jump_page[0], 2);
-    assert!((hub.decks[0].lock().pos / sr - before - 0.0625).abs() < 1e-9, "nothing replayed");
+    assert!(
+        (hub.decks[0].lock().pos / sr - before - 0.0625).abs() < 1e-9,
+        "nothing replayed"
+    );
 }
 
 #[test]
 fn a_queued_quantize_press_holds_back_a_loop_press_without_a_frame() {
-    const TEST: &str = "midi::hidden_order_tests::a_queued_quantize_press_holds_back_a_loop_press_without_a_frame";
-    let Some((mut app, hub)) = super::tests::isolated_performance(TEST) else { return };
+    const TEST: &str =
+        "midi::hidden_order_tests::a_queued_quantize_press_holds_back_a_loop_press_without_a_frame";
+    let Some((mut app, hub)) = super::tests::isolated_performance(TEST) else {
+        return;
+    };
     let sr = two_playing_decks(&mut app, &hub);
     let dev = review_controller();
     let queue = app.midi.rx.as_ref().unwrap().clone();
@@ -77,13 +94,18 @@ fn a_queued_quantize_press_holds_back_a_loop_press_without_a_frame() {
     hub.drain_hidden(&queue);
     restore(&mut app, &hub);
     assert!(!app.prefs.quantize);
-    assert_eq!(app.deck.loop_in, Some(crate::deck::on_frame(10.3, sr as u32)));
+    assert_eq!(
+        app.deck.loop_in,
+        Some(crate::deck::on_frame(10.3, sr as u32))
+    );
 }
 
 #[test]
 fn interface_only_presses_expire_instead_of_replaying_after_a_hidden_window() {
     const TEST: &str = "midi::hidden_order_tests::interface_only_presses_expire_instead_of_replaying_after_a_hidden_window";
-    let Some((mut app, hub)) = super::tests::isolated_performance(TEST) else { return };
+    let Some((mut app, hub)) = super::tests::isolated_performance(TEST) else {
+        return;
+    };
     two_playing_decks(&mut app, &hub);
     let dev = review_controller();
     let queue = app.midi.rx.as_ref().unwrap().clone();
@@ -120,10 +142,18 @@ fn the_hidden_drain_keeps_the_queue_order_when_a_press_arrives_during_it() {
             hub.drain_hidden(&queue);
         }
     });
-    let order: Vec<u64> = queue.try_iter().filter_map(|event| match event {
-        UiEvent::Control { seq, .. } => Some(seq),
-        _ => None,
-    }).collect();
+    let order: Vec<u64> = queue
+        .try_iter()
+        .filter_map(|event| match event {
+            UiEvent::Control { seq, .. } => Some(seq),
+            _ => None,
+        })
+        .collect();
     let swapped = order.windows(2).filter(|pair| pair[0] > pair[1]).count();
-    assert_eq!(swapped, 0, "{swapped} newer presses overtook older queued ones ({} queued)", order.len());
+    assert_eq!(
+        swapped,
+        0,
+        "{swapped} newer presses overtook older queued ones ({} queued)",
+        order.len()
+    );
 }

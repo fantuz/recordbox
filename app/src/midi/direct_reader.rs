@@ -88,7 +88,10 @@ impl Session<'_> {
     }
 
     #[cfg(feature = "rmx-hid")]
-    pub(super) fn claim_output(&self, hook: Arc<dyn OutputShutdown>) -> Result<OutputLease, String> {
+    pub(super) fn claim_output(
+        &self,
+        hook: Arc<dyn OutputShutdown>,
+    ) -> Result<OutputLease, String> {
         let mut slot = self.0.output_shutdown.lock();
         if !self.active() {
             return Err("the reader session ended".into());

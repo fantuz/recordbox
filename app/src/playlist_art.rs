@@ -23,13 +23,21 @@ pub fn setting_key(id: i64) -> String {
 }
 
 fn plain_entry(path: &Path, directory: bool) -> bool {
-    let Ok(m) = path.symlink_metadata() else { return false };
+    let Ok(m) = path.symlink_metadata() else {
+        return false;
+    };
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if m.file_attributes() & 0x400 != 0 { return false; }
+        if m.file_attributes() & 0x400 != 0 {
+            return false;
+        }
     }
-    if directory { m.is_dir() } else { m.is_file() }
+    if directory {
+        m.is_dir()
+    } else {
+        m.is_file()
+    }
 }
 
 fn managed_art(root: &Path, id: i64, stored: &str) -> Option<PathBuf> {
@@ -40,11 +48,14 @@ fn managed_art(root: &Path, id: i64, stored: &str) -> Option<PathBuf> {
     } else {
         // Earlier upstream libraries recorded absolute paths for their local copies.
         let legacy = root.join("playlist_artwork");
-        if path.parent()? != legacy { return None; }
+        if path.parent()? != legacy {
+            return None;
+        }
         (legacy, format!("{id}-"))
     };
     let token = stem.strip_prefix(&prefix)?;
-    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_alphanumeric())
+    if token.is_empty()
+        || !token.bytes().all(|b| b.is_ascii_alphanumeric())
         || !matches!(path.extension()?.to_str()?, "jpg" | "jpeg" | "png")
         || !plain_entry(&dir, true)
     {
@@ -54,15 +65,33 @@ fn managed_art(root: &Path, id: i64, stored: &str) -> Option<PathBuf> {
     plain_entry(&file, false).then_some(file)
 }
 
-fn replace_art(db: &mut crate::db::Db, root: &Path, id: i64, src: Option<&Path>) -> anyhow::Result<()> {
+fn replace_art(
+    db: &mut crate::db::Db,
+    root: &Path,
+    id: i64,
+    src: Option<&Path>,
+) -> anyhow::Result<()> {
     let new_file = if let Some(src) = src {
-        let ext = src.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
-        anyhow::ensure!(matches!(ext.as_str(), "jpg" | "jpeg" | "png"), "Choose a JPEG or PNG picture.");
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        anyhow::ensure!(
+            matches!(ext.as_str(), "jpg" | "jpeg" | "png"),
+            "Choose a JPEG or PNG picture."
+        );
         anyhow::ensure!(src.is_file(), "The selected picture is unavailable.");
         let dir = root.join("artwork");
         std::fs::create_dir_all(&dir)?;
-        anyhow::ensure!(plain_entry(&dir, true), "The artwork directory must be a local directory.");
-        let mut temp = tempfile::Builder::new().prefix(&format!("playlist-{id}-")).suffix(&format!(".{ext}")).tempfile_in(dir)?;
+        anyhow::ensure!(
+            plain_entry(&dir, true),
+            "The artwork directory must be a local directory."
+        );
+        let mut temp = tempfile::Builder::new()
+            .prefix(&format!("playlist-{id}-"))
+            .suffix(&format!(".{ext}"))
+            .tempfile_in(dir)?;
         std::io::copy(&mut std::fs::File::open(src)?, temp.as_file_mut())?;
         temp.as_file_mut().sync_all()?;
         Some(temp.into_temp_path().keep()?)
@@ -71,10 +100,22 @@ fn replace_art(db: &mut crate::db::Db, root: &Path, id: i64, src: Option<&Path>)
     };
     let key = setting_key(id);
     let mut update = || -> anyhow::Result<Option<String>> {
-        let tx = db.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let previous = tx.query_row("SELECT value FROM settings WHERE key=?1", [&key], |r| r.get(0)).optional()?;
-        let name = new_file.as_ref().and_then(|p| p.file_name()?.to_str()).unwrap_or("");
-        tx.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?1,?2)", params![key, name])?;
+        let tx = db
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let previous = tx
+            .query_row("SELECT value FROM settings WHERE key=?1", [&key], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let name = new_file
+            .as_ref()
+            .and_then(|p| p.file_name()?.to_str())
+            .unwrap_or("");
+        tx.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES(?1,?2)",
+            params![key, name],
+        )?;
         tx.commit()?;
         Ok(previous)
     };
@@ -86,7 +127,9 @@ fn replace_art(db: &mut crate::db::Db, root: &Path, id: i64, src: Option<&Path>)
             Ok(())
         }
         Err(e) => {
-            if let Some(unused) = new_file { let _ = std::fs::remove_file(unused); }
+            if let Some(unused) = new_file {
+                let _ = std::fs::remove_file(unused);
+            }
             Err(e)
         }
     }
@@ -99,7 +142,10 @@ impl App {
     }
 
     pub fn playlist_art_set(&mut self, id: i64, src: &Path) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.prefs.rb.library_protection, "Library Protection is enabled.");
+        anyhow::ensure!(
+            !self.prefs.rb.library_protection,
+            "Library Protection is enabled."
+        );
         replace_art(&mut self.db, &crate::db::data_dir(), id, Some(src))
     }
 
@@ -113,7 +159,9 @@ impl App {
 
     /// "Add Artwork" / "Change Artwork": the file panel, then the picture is stored.
     pub fn playlist_art_choose(&mut self, id: i64) {
-        let mut d = rfd::FileDialog::new().set_title("Select Artwork").add_filter("*.jpg;*.jpeg;*.png", &["jpg", "jpeg", "png"]);
+        let mut d = rfd::FileDialog::new()
+            .set_title("Select Artwork")
+            .add_filter("*.jpg;*.jpeg;*.png", &["jpg", "jpeg", "png"]);
         if let Some(pics) = dirs_pictures() {
             d = d.set_directory(pics);
         }
@@ -126,7 +174,9 @@ impl App {
 }
 
 fn dirs_pictures() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Pictures")).filter(|p| p.is_dir())
+    std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join("Pictures"))
+        .filter(|p| p.is_dir())
 }
 
 /// The playlist menu's artwork items (called from `ui_library_ext::node_menu`).
@@ -146,9 +196,17 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui, id: i64) {
                 let [tw, th] = tex.size();
                 let k = (100.0 / tw.max(1) as f32).min(100.0 / th.max(1) as f32);
                 let size = egui::vec2(tw as f32 * k, th as f32 * k);
-                let area = egui::Rect::from_min_size(egui::pos2(r.center().x - 50.0, r.min.y + 10.0), egui::vec2(100.0, 100.0));
+                let area = egui::Rect::from_min_size(
+                    egui::pos2(r.center().x - 50.0, r.min.y + 10.0),
+                    egui::vec2(100.0, 100.0),
+                );
                 let img = egui::Rect::from_center_size(area.center(), size);
-                ui.painter().image(tex.id(), img, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                ui.painter().image(
+                    tex.id(),
+                    img,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
             }
             if ui.button("Change Artwork").clicked() {
                 ui.close_menu();
@@ -181,7 +239,10 @@ mod tests {
         assert!(super::replace_art(&mut db, root, 5, Some(&src)).is_err());
         assert_eq!(db.setting(&super::setting_key(5)).unwrap(), saved);
         assert_eq!(std::fs::read(&copy).unwrap(), b"original");
-        assert_eq!(std::fs::read_dir(copy.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read_dir(copy.parent().unwrap()).unwrap().count(),
+            1
+        );
         db.conn.execute_batch("DROP TRIGGER reject_art").unwrap();
         super::replace_art(&mut db, root, 5, None).unwrap();
         assert!(!copy.exists());

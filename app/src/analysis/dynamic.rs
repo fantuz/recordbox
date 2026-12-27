@@ -18,9 +18,16 @@ const HOP_S: f64 = 2.0;
 
 /// Tempo (BPM of the first segment) and a grid with as many anchors as the tempo needs.
 /// A track whose tempo is steady comes back with the same single-anchor grid as Normal mode.
-pub fn tempo_and_grid_dynamic(mono: &[f32], sr: f64, bpm_min: f64, bpm_max: f64) -> (f64, Option<BeatGrid>) {
+pub fn tempo_and_grid_dynamic(
+    mono: &[f32],
+    sr: f64,
+    bpm_min: f64,
+    bpm_max: f64,
+) -> (f64, Option<BeatGrid>) {
     let (bpm0, grid0) = tempo_and_grid(mono, sr, bpm_min, bpm_max);
-    let Some(grid0) = grid0 else { return (bpm0, None) };
+    let Some(grid0) = grid0 else {
+        return (bpm0, None);
+    };
     let duration = mono.len() as f64 / sr;
     let mut o = onsets(mono, sr);
     normalize(&mut o.all);
@@ -34,7 +41,11 @@ pub fn tempo_and_grid_dynamic(mono: &[f32], sr: f64, bpm_min: f64, bpm_max: f64)
     let mut frames = track_beats(&env, &periods, fps);
     // Beats sit on the kick: when the low band is clearly stronger halfway between the tracked
     // beats, the tracker locked onto the off-beat, and every beat moves to the midpoint.
-    let low_at = |f: f64| (-2..=2).map(|d| super::interp(&o.low, f + d as f64)).fold(0f32, f32::max) as f64;
+    let low_at = |f: f64| {
+        (-2..=2)
+            .map(|d| super::interp(&o.low, f + d as f64))
+            .fold(0f32, f32::max) as f64
+    };
     let (mut on, mut off) = (0.0, 0.0);
     for w in frames.windows(2) {
         on += low_at(w[0]);
@@ -49,7 +60,12 @@ pub fn tempo_and_grid_dynamic(mono: &[f32], sr: f64, bpm_min: f64, bpm_max: f64)
     }
     // Beats placed before the music starts (or after it ends) have nothing under them.
     let peak = env.iter().cloned().fold(0f32, f32::max).max(1e-9);
-    let strong = |f: &f64| (-2..=2).map(|d| super::interp(&env, f + d as f64)).fold(0f32, f32::max) > 0.08 * peak;
+    let strong = |f: &f64| {
+        (-2..=2)
+            .map(|d| super::interp(&env, f + d as f64))
+            .fold(0f32, f32::max)
+            > 0.08 * peak
+    };
     let lead = frames.iter().position(strong).unwrap_or(0);
     let tail = frames.iter().rposition(strong).unwrap_or(frames.len() - 1);
     let frames = &frames[lead..=tail.max(lead)];
@@ -77,27 +93,47 @@ pub fn tempo_and_grid_dynamic(mono: &[f32], sr: f64, bpm_min: f64, bpm_max: f64)
     }
     // A steady track stays steady: when one tempo already explains four beats in five, the
     // rest are stretches with nothing to track (breakdowns, intros), not tempo changes.
-    let explained = times.iter().filter(|t| crate::model::nearest_beat(&const_beats, **t).map(|b| (b.time - **t).abs() < 0.02).unwrap_or(false)).count();
+    let explained = times
+        .iter()
+        .filter(|t| {
+            crate::model::nearest_beat(&const_beats, **t)
+                .map(|b| (b.time - **t).abs() < 0.02)
+                .unwrap_or(false)
+        })
+        .count();
     if explained * 5 >= times.len() * 4 {
         return (bpm0, Some(grid0));
     }
-    let segs = bridge_drift(merge_similar(&times, merge_short(&times, segments(&times, FIT_TOL)), FIT_TOL));
+    let segs = bridge_drift(merge_similar(
+        &times,
+        merge_short(&times, segments(&times, FIT_TOL)),
+        FIT_TOL,
+    ));
     // Runs at the track's overall tempo that together hold 85 % of the beats: the short
     // remainder is the tracker wandering where there was nothing to follow.
-    let at_main: usize = segs.iter().filter(|s| ((60.0 / s.2) / bpm0 - 1.0).abs() < 0.0015).map(|s| s.1 - s.0 + 1).sum();
+    let at_main: usize = segs
+        .iter()
+        .filter(|s| ((60.0 / s.2) / bpm0 - 1.0).abs() < 0.0015)
+        .map(|s| s.1 - s.0 + 1)
+        .sum();
     if at_main * 100 >= times.len() * 85 {
         return (bpm0, Some(grid0));
     }
     if segs.len() <= 1 {
         // One tempo explains every beat: Normal mode's grid has the finer phase.
-        let fits = segs.first().map(|s| (60.0 / s.2 - bpm0).abs() < 0.5).unwrap_or(true);
+        let fits = segs
+            .first()
+            .map(|s| (60.0 / s.2 - bpm0).abs() < 0.5)
+            .unwrap_or(true);
         if fits {
             return (bpm0, Some(grid0));
         }
     }
     // Bar position: the strongest section changes vote for the beat that starts a bar.
     let votes = structure_votes(mono, sr, &times);
-    let mut down = (0..4).max_by(|a, b| votes[*a].partial_cmp(&votes[*b]).unwrap()).unwrap_or(0);
+    let mut down = (0..4)
+        .max_by(|a, b| votes[*a].partial_cmp(&votes[*b]).unwrap())
+        .unwrap_or(0);
     if votes.iter().all(|v| *v == 0.0) {
         // Too short to vote: keep Normal mode's bar position for the nearest beat.
         if let Some(b) = crate::model::nearest_beat(&const_beats, times[0]) {
@@ -108,7 +144,11 @@ pub fn tempo_and_grid_dynamic(mono: &[f32], sr: f64, bpm_min: f64, bpm_max: f64)
     for (start, _end, period, t0) in &segs {
         let bpm = ((60.0 / period) * 100.0).round() / 100.0;
         let beat = ((start + 4 - down) % 4) as u8 + 1;
-        anchors.push(GridAnchor { time: t0.max(0.0), bpm, beat });
+        anchors.push(GridAnchor {
+            time: t0.max(0.0),
+            bpm,
+            beat,
+        });
     }
     // The first anchor's bar position must hold when beats are extended back to time zero,
     // which `BeatGrid::beats` does by itself.
@@ -181,7 +221,9 @@ fn local_periods(env: &[f32], fps: f64, bpm_min: f64, bpm_max: f64, global: f64)
         cost = next;
         back.push(bk);
     }
-    let mut j = (0..n).max_by(|a, b| cost[*a].partial_cmp(&cost[*b]).unwrap()).unwrap_or(0);
+    let mut j = (0..n)
+        .max_by(|a, b| cost[*a].partial_cmp(&cost[*b]).unwrap())
+        .unwrap_or(0);
     let mut path = vec![j; scores.len()];
     for k in (0..back.len()).rev() {
         j = back[k][j];
@@ -197,7 +239,11 @@ fn local_periods(env: &[f32], fps: f64, bpm_min: f64, bpm_max: f64, global: f64)
             }
             let (a, b, c) = (scores[k][j - 1], scores[k][j], scores[k][j + 1]);
             let d = a - 2.0 * b + c;
-            let off = if d.abs() > 1e-12 { (0.5 * (a - c) / d).clamp(-0.5, 0.5) } else { 0.0 };
+            let off = if d.abs() > 1e-12 {
+                (0.5 * (a - c) / d).clamp(-0.5, 0.5)
+            } else {
+                0.0
+            };
             lags[j] as f64 + off
         })
         .collect();
@@ -250,14 +296,21 @@ fn track_beats(env: &[f32], periods: &[f64], fps: f64) -> Vec<f64> {
     // End on the best frame within the last period.
     let last_p = periods[n - 1].ceil() as usize;
     let from = n.saturating_sub(last_p.max(1));
-    let mut t = (from..n).max_by(|a, b| score[*a].partial_cmp(&score[*b]).unwrap()).unwrap_or(n - 1);
+    let mut t = (from..n)
+        .max_by(|a, b| score[*a].partial_cmp(&score[*b]).unwrap())
+        .unwrap_or(n - 1);
     let mut frames = vec![];
     loop {
         // Position between frames from the envelope's shape around the chosen frame.
         let f = if t > 0 && t + 1 < n {
             let (a, b, c) = (env[t - 1] as f64, env[t] as f64, env[t + 1] as f64);
             let d = a - 2.0 * b + c;
-            t as f64 + if d < -1e-9 { (0.5 * (a - c) / d).clamp(-0.5, 0.5) } else { 0.0 }
+            t as f64
+                + if d < -1e-9 {
+                    (0.5 * (a - c) / d).clamp(-0.5, 0.5)
+                } else {
+                    0.0
+                }
         } else {
             t as f64
         };
@@ -286,7 +339,11 @@ fn fit(ts: &[f64], a: usize, b: usize) -> (f64, f64, f64) {
     }
     let slope = if sxx > 0.0 { sxy / sxx } else { 0.0 };
     let t0 = my - slope * mx;
-    let dev = ts[a..=b].iter().enumerate().map(|(k, t)| (t - (t0 + slope * k as f64)).abs()).fold(0.0, f64::max);
+    let dev = ts[a..=b]
+        .iter()
+        .enumerate()
+        .map(|(k, t)| (t - (t0 + slope * k as f64)).abs())
+        .fold(0.0, f64::max);
     (slope, t0, dev)
 }
 
@@ -335,12 +392,17 @@ pub fn segments(ts: &[f64], tol: f64) -> Vec<(usize, usize, f64, f64)> {
 
 /// Runs shorter than 8 beats are tracking noise more often than music: each joins the
 /// neighbour whose tempo is closer, and the joined run is fitted again.
-fn merge_short(ts: &[f64], mut segs: Vec<(usize, usize, f64, f64)>) -> Vec<(usize, usize, f64, f64)> {
+fn merge_short(
+    ts: &[f64],
+    mut segs: Vec<(usize, usize, f64, f64)>,
+) -> Vec<(usize, usize, f64, f64)> {
     loop {
         if segs.len() < 2 {
             return segs;
         }
-        let Some(i) = (0..segs.len()).find(|&i| segs[i].1 - segs[i].0 + 1 < 8) else { return segs };
+        let Some(i) = (0..segs.len()).find(|&i| segs[i].1 - segs[i].0 + 1 < 8) else {
+            return segs;
+        };
         let near = |j: usize| (segs[j].2 / segs[i].2).ln().abs();
         let j = if i == 0 {
             1
@@ -353,7 +415,11 @@ fn merge_short(ts: &[f64], mut segs: Vec<(usize, usize, f64, f64)>) -> Vec<(usiz
         };
         let (a, b) = (i.min(j), i.max(j));
         // The longer run's tempo is kept; the short one's beats only extend its range.
-        let keep = if segs[a].1 - segs[a].0 >= segs[b].1 - segs[b].0 { a } else { b };
+        let keep = if segs[a].1 - segs[a].0 >= segs[b].1 - segs[b].0 {
+            a
+        } else {
+            b
+        };
         let (start, end) = (segs[a].0, segs[b].1);
         let period = segs[keep].2;
         let t0 = segs[keep].3 - (segs[keep].0 - start) as f64 * period;
@@ -392,7 +458,11 @@ fn bridge_drift(mut segs: Vec<(usize, usize, f64, f64)>) -> Vec<(usize, usize, f
 
 /// Neighbouring runs that one tempo explains nearly as well (within 1.5 x the tolerance)
 /// become one run: tracking jitter must not look like a tempo change.
-fn merge_similar(ts: &[f64], mut segs: Vec<(usize, usize, f64, f64)>, tol: f64) -> Vec<(usize, usize, f64, f64)> {
+fn merge_similar(
+    ts: &[f64],
+    mut segs: Vec<(usize, usize, f64, f64)>,
+    tol: f64,
+) -> Vec<(usize, usize, f64, f64)> {
     let mut i = 0;
     while i + 1 < segs.len() {
         let f = fit(ts, segs[i].0, segs[i + 1].1);
@@ -421,7 +491,9 @@ mod tests {
             for i in 0..(0.08 * sr) as usize {
                 if start + i < n {
                     let env = (-(i as f64) / (0.015 * sr)).exp();
-                    v[start + i] += (amp * env * (2.0 * std::f64::consts::PI * 60.0 * i as f64 / sr).sin()) as f32;
+                    v[start + i] +=
+                        (amp * env * (2.0 * std::f64::consts::PI * 60.0 * i as f64 / sr).sin())
+                            as f32;
                 }
             }
             if let Some(next) = times.get(k + 1) {
@@ -441,7 +513,11 @@ mod tests {
         truth
             .iter()
             .filter(|t| **t > skip && **t < secs - skip)
-            .map(|t| crate::model::nearest_beat(&beats, *t).map(|b| (b.time - t).abs()).unwrap_or(9.0))
+            .map(|t| {
+                crate::model::nearest_beat(&beats, *t)
+                    .map(|b| (b.time - t).abs())
+                    .unwrap_or(9.0)
+            })
             .fold(0.0, f64::max)
     }
 
@@ -449,7 +525,10 @@ mod tests {
     fn steady_track_keeps_one_anchor() {
         let sr = 22050.0;
         let p = 60.0 / 126.0;
-        let times: Vec<f64> = (0..).map(|k| 0.2 + k as f64 * p).take_while(|t| *t < 60.0).collect();
+        let times: Vec<f64> = (0..)
+            .map(|k| 0.2 + k as f64 * p)
+            .take_while(|t| *t < 60.0)
+            .collect();
         let x = clicks(&times, 60.0, sr);
         let (bpm, g) = tempo_and_grid_dynamic(&x, sr, 70.0, 180.0);
         let g = g.unwrap();
@@ -475,7 +554,11 @@ mod tests {
         let g = g.unwrap();
         assert!(g.anchors.len() >= 2, "anchors {:?}", g.anchors);
         assert!((g.anchors[0].bpm - 120.0).abs() < 0.3, "{:?}", g.anchors);
-        assert!((g.anchors.last().unwrap().bpm - 132.0).abs() < 0.3, "{:?}", g.anchors);
+        assert!(
+            (g.anchors.last().unwrap().bpm - 132.0).abs() < 0.3,
+            "{:?}",
+            g.anchors
+        );
         let err = worst_error(&g, &times, 80.0, 3.0);
         assert!(err < 0.03, "worst beat error {err}");
     }
@@ -484,19 +567,28 @@ mod tests {
     fn precision_keeps_a_tempo_step_and_bar_positions() {
         let sr = 22_050.0;
         let mut t = 0.198;
-        let times: Vec<_> = (0..148).map(|i| {
-            let beat = t;
-            t += 60.0 / if i < 76 { 120.0 } else { 132.0 };
-            beat
-        }).collect();
+        let times: Vec<_> = (0..148)
+            .map(|i| {
+                let beat = t;
+                t += 60.0 / if i < 76 { 120.0 } else { 132.0 };
+                beat
+            })
+            .collect();
         let seconds = t + 0.1;
         let x = clicks(&times, seconds, sr);
-        let mut opts = super::super::AnalysisSettings { use_recordbox_estimator: true, dynamic: true, ..Default::default() };
+        let mut opts = super::super::AnalysisSettings {
+            use_recordbox_estimator: true,
+            dynamic: true,
+            ..Default::default()
+        };
         let normal = super::super::grid_from_mono(&x, sr, &opts).1.unwrap();
         opts.high_precision = true;
         let refined = super::super::grid_from_mono(&x, sr, &opts).1.unwrap();
         assert!(refined.anchors.len() >= 2);
-        assert_eq!(normal.anchors.iter().map(|a| a.beat).collect::<Vec<_>>(), refined.anchors.iter().map(|a| a.beat).collect::<Vec<_>>());
+        assert_eq!(
+            normal.anchors.iter().map(|a| a.beat).collect::<Vec<_>>(),
+            refined.anchors.iter().map(|a| a.beat).collect::<Vec<_>>()
+        );
         assert!((refined.first_bpm() - 120.0).abs() < 0.3);
         assert!((refined.anchors.last().unwrap().bpm - 132.0).abs() < 0.3);
         let before = worst_error(&normal, &times, seconds, 3.0);
@@ -542,12 +634,24 @@ mod real_files {
     #[test]
     #[ignore]
     fn dynamic_anchor_census() {
-        let Ok(f) = std::env::var("PREPDECK_GT") else { return };
-        let n: usize = std::env::var("PREPDECK_N").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
+        let Ok(f) = std::env::var("PREPDECK_GT") else {
+            return;
+        };
+        let n: usize = std::env::var("PREPDECK_N")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(20);
         let text = std::fs::read_to_string(f).unwrap();
         let (mut one, mut many) = (0, 0);
-        for p in text.lines().filter_map(|l| l.split('\t').next()).step_by(5).take(n) {
-            let Ok(dec) = crate::audio::decode_file(p) else { continue };
+        for p in text
+            .lines()
+            .filter_map(|l| l.split('\t').next())
+            .step_by(5)
+            .take(n)
+        {
+            let Ok(dec) = crate::audio::decode_file(p) else {
+                continue;
+            };
             let mono = dec.mono();
             let (bpm, g) = super::tempo_and_grid_dynamic(&mono, dec.sr as f64, 70.0, 180.0);
             let a = g.map(|g| g.anchors).unwrap_or_default();
@@ -555,7 +659,14 @@ mod real_files {
                 one += 1;
             } else {
                 many += 1;
-                eprintln!("{} anchors, first bpm {bpm:.2}: {:?} :: {p}", a.len(), a.iter().map(|x| (x.time as i64, x.bpm)).take(8).collect::<Vec<_>>());
+                eprintln!(
+                    "{} anchors, first bpm {bpm:.2}: {:?} :: {p}",
+                    a.len(),
+                    a.iter()
+                        .map(|x| (x.time as i64, x.bpm))
+                        .take(8)
+                        .collect::<Vec<_>>()
+                );
             }
         }
         eprintln!("one tempo: {one}, several: {many}");

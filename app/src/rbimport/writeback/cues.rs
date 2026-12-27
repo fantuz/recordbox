@@ -51,7 +51,9 @@ impl CueView {
     /// rule the collection XML route applies to rekordbox's whole-second Length (#210).
     pub(crate) fn within_length(&self, length_s: i64) -> bool {
         let limit = length_s.saturating_mul(1000);
-        self.0.iter().all(|(p, _)| p.start < limit && p.end.is_none_or(|end| end <= limit))
+        self.0
+            .iter()
+            .all(|(p, _)| p.start < limit && p.end.is_none_or(|end| end <= limit))
     }
 
     pub(crate) fn summary(&self) -> String {
@@ -1342,11 +1344,21 @@ mod tests {
     #[test]
     fn hotcue_default_display_does_not_write_a_color_when_renaming() -> Result<()> {
         let c = fixture()?;
-        c.execute("UPDATE djmdCue SET Color=255, ColorTableIndex=0 WHERE ID='pad'", [])?;
-        c.execute("UPDATE contentCue SET Cues=json_set(Cues,'$[0].Color',255,'$[0].ColorTableIndex',0)", [])?;
+        c.execute(
+            "UPDATE djmdCue SET Color=255, ColorTableIndex=0 WHERE ID='pad'",
+            [],
+        )?;
+        c.execute(
+            "UPDATE contentCue SET Cues=json_set(Cues,'$[0].Color',255,'$[0].ColorTableIndex',0)",
+            [],
+        )?;
         let base = read(&c, "song")?;
         let mut target = base.view();
-        let (_, pad) = target.0.iter_mut().find(|(position, _)| position.slot == 0).unwrap();
+        let (_, pad) = target
+            .0
+            .iter_mut()
+            .find(|(position, _)| position.slot == 0)
+            .unwrap();
         assert_eq!(pad.color, 22);
         pad.comment = "Named, not recoloured".into();
         let patch = plan(&base, &target)?;
@@ -1356,7 +1368,8 @@ mod tests {
         let mut usn = 5;
         apply(&c, "song", &base, &patch, &mut usn, "now")?;
         let stored: (i64, i64) = c.query_row(
-            "SELECT Color, ColorTableIndex FROM djmdCue WHERE ID='pad'", [],
+            "SELECT Color, ColorTableIndex FROM djmdCue WHERE ID='pad'",
+            [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         assert_eq!(stored, (255, 0));
@@ -1850,7 +1863,16 @@ mod tests {
             &reviewed,
             &select(&reviewed),
         )?;
-        let copy = read(&native(&receipt.backup.as_ref().expect("retained by default").join("master.db"))?, "10")?;
+        let copy = read(
+            &native(
+                &receipt
+                    .backup
+                    .as_ref()
+                    .expect("retained by default")
+                    .join("master.db"),
+            )?,
+            "10",
+        )?;
         assert_eq!(copy.view.0[0].1.comment, "First");
         let written = read(&native(&master)?, "10")?;
         assert_eq!(written.view.0[0].1.comment, "Refrain");
@@ -2003,7 +2025,13 @@ mod tests {
             .collect();
         assert_eq!(selected.len(), 2, "{:#?}", reviewed.rows);
         let receipt = writeback::apply(&dest, &source, &reviewed, &selected)?;
-        let old = native(&receipt.backup.as_ref().expect("retained by default").join("master.db"))?;
+        let old = native(
+            &receipt
+                .backup
+                .as_ref()
+                .expect("retained by default")
+                .join("master.db"),
+        )?;
         assert_eq!(read(&old, &content)?, baseline);
         let rating = |db: &Connection| {
             db.query_row(

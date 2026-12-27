@@ -100,7 +100,8 @@ impl Uem {
             let cnt = upto - self.filled;
             for i in 0..cnt.max(0) {
                 let k = (done + i) as usize;
-                self.buf[(self.filled + i) as usize] = ((s[2 * k + 1] as f64) + (s[2 * k] as f64)) * 0.5;
+                self.buf[(self.filled + i) as usize] =
+                    ((s[2 * k + 1] as f64) + (s[2 * k] as f64)) * 0.5;
             }
             self.consumed += cnt;
             self.filled = upto;
@@ -224,7 +225,11 @@ impl Uem {
                     inpk = true;
                 }
             }
-            let avg: i16 = if cnt == 0 { 0 } else { ((sum as i64) / (cnt as i64)) as i16 };
+            let avg: i16 = if cnt == 0 {
+                0
+            } else {
+                ((sum as i64) / (cnt as i64)) as i16
+            };
             for i in 1..nenv {
                 if avg > self.pk[i as usize] {
                     self.pk[i as usize] = 0;
@@ -247,7 +252,9 @@ impl Uem {
                         if g2 > c135 && g2 <= c165 {
                             n3 += 1;
                             l3.push(p0);
-                        } else if g2 > ti(f64::from_bits(0x3ffc_cccc_cccc_cccd)) && g2 <= ti(f64::from_bits(0x4001_9999_9999_999a)) {
+                        } else if g2 > ti(f64::from_bits(0x3ffc_cccc_cccc_cccd))
+                            && g2 <= ti(f64::from_bits(0x4001_9999_9999_999a))
+                        {
                             n3 += 1;
                             l3.push(p0);
                         }
@@ -324,7 +331,8 @@ impl Uem {
                     return;
                 }
                 let j = nearest(grid, p0 - v211).max(0);
-                votes[(j & 3) as usize] = (self.pk[p0 as usize] as f64) + (self.pk[p0 as usize] as f64);
+                votes[(j & 3) as usize] =
+                    (self.pk[p0 as usize] as f64) + (self.pk[p0 as usize] as f64);
             };
             let v224 = if peaks.len() >= 2 { peaks[1] - p0 } else { 0 };
             if v224 >= v220 && v224 <= v221 {
@@ -375,7 +383,11 @@ impl Uem {
                 }
             }
         }
-        let extra: Option<&[i32]> = if n3 < 11 { (n15 >= 81 && !l15.is_empty()).then_some(&l15[..]) } else { Some(&l3[..]) };
+        let extra: Option<&[i32]> = if n3 < 11 {
+            (n15 >= 81 && !l15.is_empty()).then_some(&l15[..])
+        } else {
+            Some(&l3[..])
+        };
         if let Some(l) = extra {
             for p in l {
                 if !grid.is_empty() {

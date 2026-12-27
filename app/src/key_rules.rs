@@ -22,7 +22,6 @@
 //! mode argument is always 1, so only table rows 2 and 3 are used), the 4000 Hz rate, and
 //! segment modes ≥ 2 (which zero the three lowest octave weights).
 
-
 /// Semitone offsets of the seven scale degrees: major, natural minor.
 const SCALE: [[usize; 7]; 2] = [[0, 2, 4, 5, 7, 9, 11], [0, 2, 3, 5, 7, 8, 10]];
 
@@ -43,7 +42,9 @@ const NONE: i32 = 24;
 
 /// Position of each key on the harmonic-mixing wheel: minors 0..11, majors 12..23, a step of
 /// one being a fifth; a major and its relative minor are 12 apart.
-const WHEEL: [i32; 24] = [22, 17, 12, 19, 14, 21, 16, 23, 18, 13, 20, 15, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10, 5, 0];
+const WHEEL: [i32; 24] = [
+    22, 17, 12, 19, 14, 21, 16, 23, 18, 13, 20, 15, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10, 5, 0,
+];
 
 fn is_minor(key: i32) -> bool {
     key >= 12
@@ -62,7 +63,11 @@ fn parallel(a: i32, b: i32) -> bool {
 /// Indices of `v` by descending value, equal values in ascending index order.
 fn order_desc(v: &[f32]) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..v.len()).collect();
-    idx.sort_by(|&a, &b| v[b].partial_cmp(&v[a]).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(&b)));
+    idx.sort_by(|&a, &b| {
+        v[b].partial_cmp(&v[a])
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.cmp(&b))
+    });
     idx
 }
 
@@ -77,7 +82,10 @@ struct Ranking {
 impl Ranking {
     fn new(chroma: &[f32; 12]) -> Ranking {
         let o = order_desc(chroma);
-        let mut r = Ranking { order: [0; 12], rank: [0; 12] };
+        let mut r = Ranking {
+            order: [0; 12],
+            rank: [0; 12],
+        };
         for (pos, &pc) in o.iter().enumerate() {
             r.order[pos] = pc;
             r.rank[pc] = pos as i32;
@@ -262,7 +270,9 @@ fn prefers_second(r: &Ranking, k1: i32, k2: i32, scope: Scope) -> bool {
         let worse = [THIRD, SIXTH, SEVENTH].map(|n| r.of(k1, n) > r.of(k2, n));
         let count = worse.iter().filter(|&&w| w).count();
         parallel_minor_wins = match scope {
-            Scope::Buffer => count > 1 || (count == 1 && r.deficit(k1, k2, &[THIRD, SIXTH, SEVENTH]) < 0),
+            Scope::Buffer => {
+                count > 1 || (count == 1 && r.deficit(k1, k2, &[THIRD, SIXTH, SEVENTH]) < 0)
+            }
             Scope::Window => count > 0,
         };
     }
@@ -279,9 +289,15 @@ fn prefers_second(r: &Ranking, k1: i32, k2: i32, scope: Scope) -> bool {
         let limit = if is_minor(k1) { 8 } else { 6 };
         let first_triad = r.sum(k1, &TRIAD);
         let triad_slack = if scope == Scope::Buffer { 4 } else { 5 };
-        if r.deficit(k1, k2, &TRIAD_AND_SECOND) < limit && (first_triad > 7 || triad <= triad_slack) {
+        if r.deficit(k1, k2, &TRIAD_AND_SECOND) < limit && (first_triad > 7 || triad <= triad_slack)
+        {
             let tonic_rank = r.of(k1, TONIC);
-            let over = |tol: i32| [whole > tol, triad > tol, upper > tol].iter().filter(|&&o| o).count();
+            let over = |tol: i32| {
+                [whole > tol, triad > tol, upper > tol]
+                    .iter()
+                    .filter(|&&o| o)
+                    .count()
+            };
             scale_fits = match scope {
                 Scope::Buffer => {
                     let tol = if parallel(k1, k2) {
@@ -410,7 +426,11 @@ fn wheel_support(candidate: i32, others: &[i32]) -> f32 {
             ho - 1 == h || (candidate != 2 && ho + 1 == h) || wraps
         };
         if fifth {
-            score += if is_minor(candidate) && !seen_fifth { 1.6 } else { 1.0 };
+            score += if is_minor(candidate) && !seen_fifth {
+                1.6
+            } else {
+                1.0
+            };
             seen_fifth = true;
         } else if ho + 12 == h || ho - 12 == h {
             score += 1.5;
@@ -445,7 +465,11 @@ fn sum_lanes(v: &[f32]) -> f32 {
             lane[k] += v[4 * q + k];
         }
     }
-    let mut s = if quads > 0 { (lane[0] + lane[1]) + (lane[2] + lane[3]) } else { 0.0 };
+    let mut s = if quads > 0 {
+        (lane[0] + lane[1]) + (lane[2] + lane[3])
+    } else {
+        0.0
+    };
     for &x in &v[4 * quads..] {
         s += x;
     }
@@ -474,13 +498,21 @@ fn window_key(chroma: &[f32; 12]) -> Option<i32> {
     let r = Ranking::new(chroma);
     // Opinion one: table scores and pair rules.
     let (k1, k2) = first_stage(&r, &TABLES_WINDOW);
-    let by_rules = if prefers_second(&r, k1, k2, Scope::Window) { k2 } else { k1 };
+    let by_rules = if prefers_second(&r, k1, k2, Scope::Window) {
+        k2
+    } else {
+        k1
+    };
 
     // Opinion two: scale fit.
     let fit = ScaleFit::new(&r);
     let top = &fit.keys[..5];
     let (first, second) = (top[0], top[1]);
-    let least = |v: &[f32; 24]| top.iter().map(|&k| v[k as usize]).fold(f32::INFINITY, f32::min);
+    let least = |v: &[f32; 24]| {
+        top.iter()
+            .map(|&k| v[k as usize])
+            .fold(f32::INFINITY, f32::min)
+    };
     let best_triad = least(&fit.triad);
     let by_fit = if is_minor(first)
         && top[1..].contains(&(first - 12))
@@ -560,17 +592,23 @@ fn final_choice(r: &Ranking, best: i32, second: i32, voted: i32) -> i32 {
     // And one from the strongest pitch class: `best`, or the major or minor on that pitch
     // class, whichever has the lowest rank sum over its scale.
     let strongest = r.order[0] as i32;
-    let (sum_best, sum_major, sum_minor) =
-        (r.sum(best, &ALL_DEGREES), r.sum(strongest, &ALL_DEGREES), r.sum(strongest + 12, &ALL_DEGREES));
-    let mut on_strongest = if sum_best <= sum_major { best } else { strongest };
+    let (sum_best, sum_major, sum_minor) = (
+        r.sum(best, &ALL_DEGREES),
+        r.sum(strongest, &ALL_DEGREES),
+        r.sum(strongest + 12, &ALL_DEGREES),
+    );
+    let mut on_strongest = if sum_best <= sum_major {
+        best
+    } else {
+        strongest
+    };
     if sum_best.min(sum_major) > sum_minor {
         on_strongest = strongest + 12;
     }
 
     // Keys whose whole triad consists of tonics of the six candidates.
     let tonics = [best, second, fit1, fit2, on_strongest, voted].map(|k| (k % 12) as usize);
-    let triad_of_candidates =
-        |key: i32| TRIAD.iter().all(|&n| tonics.contains(&degree(key, n)));
+    let triad_of_candidates = |key: i32| TRIAD.iter().all(|&n| tonics.contains(&degree(key, n)));
     let supported: Vec<i32> = (0..24).filter(|&k| triad_of_candidates(k)).collect();
 
     let best_tonic_rank = r.rank[(best % 12) as usize];
@@ -579,7 +617,15 @@ fn final_choice(r: &Ranking, best: i32, second: i32, voted: i32) -> i32 {
     let mut pick = if best == voted || ((best == fit1 || best == fit2) && best_tonic_rank < 2) {
         best
     } else if supported.is_empty() {
-        return voted_or_fallback(voted, voted_tonic_rank, best, second, fit1, fit2, on_strongest);
+        return voted_or_fallback(
+            voted,
+            voted_tonic_rank,
+            best,
+            second,
+            fit1,
+            fit2,
+            on_strongest,
+        );
     } else if best_tonic_rank <= 2 && supported.contains(&best) {
         best
     } else {
@@ -591,13 +637,29 @@ fn final_choice(r: &Ranking, best: i32, second: i32, voted: i32) -> i32 {
     if pick != NONE {
         return pick;
     }
-    voted_or_fallback(voted, voted_tonic_rank, best, second, fit1, fit2, on_strongest)
+    voted_or_fallback(
+        voted,
+        voted_tonic_rank,
+        best,
+        second,
+        fit1,
+        fit2,
+        on_strongest,
+    )
 }
 
 /// The rule result found no support: take the voted key unless its tonic is strong (rank ≤ 3)
 /// or it is the second candidate and no other opinion backs it; then fall back to the rule
 /// result, or to the second candidate when both other opinions name that one.
-fn voted_or_fallback(voted: i32, voted_tonic_rank: i32, best: i32, second: i32, fit1: i32, fit2: i32, on_strongest: i32) -> i32 {
+fn voted_or_fallback(
+    voted: i32,
+    voted_tonic_rank: i32,
+    best: i32,
+    second: i32,
+    fit1: i32,
+    fit2: i32,
+    on_strongest: i32,
+) -> i32 {
     if voted_tonic_rank > 3 && voted != second {
         return voted;
     }
@@ -631,7 +693,11 @@ pub fn keys(chroma: &[f32; 12], short: bool, raw: Option<RawMatrix>) -> (i32, i3
     if short && parallel(k1, k2) {
         k1 = settle_parallel_pair(&r, k1, k2);
     }
-    let (best, second) = if prefers_second(&r, k1, k2, Scope::Buffer) { (k2, k1) } else { (k1, k2) };
+    let (best, second) = if prefers_second(&r, k1, k2, Scope::Buffer) {
+        (k2, k1)
+    } else {
+        (k1, k2)
+    };
     let voted = match &raw {
         Some(m) => window_vote(m.data, m.frames, m.rate, m.hop),
         None => NONE,

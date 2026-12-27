@@ -138,7 +138,12 @@ fn unescape(s: &str) -> String {
             "gt" => Some('>'),
             "quot" => Some('"'),
             "apos" => Some('\''),
-            _ => ent.strip_prefix("#x").or_else(|| ent.strip_prefix("#X")).and_then(|h| u32::from_str_radix(h, 16).ok()).or_else(|| ent.strip_prefix('#').and_then(|d| d.parse::<u32>().ok())).and_then(char::from_u32),
+            _ => ent
+                .strip_prefix("#x")
+                .or_else(|| ent.strip_prefix("#X"))
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
+                .or_else(|| ent.strip_prefix('#').and_then(|d| d.parse::<u32>().ok()))
+                .and_then(char::from_u32),
         };
         match ch {
             Some(c) => {
@@ -165,15 +170,21 @@ impl<'a> PlParser<'a> {
     /// The next tag: (name, closing, self-closing), skipping text, comments and declarations.
     fn next_tag(&mut self) -> anyhow::Result<(&'a str, bool, bool)> {
         loop {
-            let Some(i) = self.s[self.pos..].find('<') else { anyhow::bail!("the file ends inside an element (truncated?)") };
+            let Some(i) = self.s[self.pos..].find('<') else {
+                anyhow::bail!("the file ends inside an element (truncated?)")
+            };
             let start = self.pos + i;
             let rest = &self.s[start..];
             if rest.starts_with("<!--") {
-                let end = rest.find("-->").ok_or_else(|| anyhow::anyhow!("unterminated comment"))?;
+                let end = rest
+                    .find("-->")
+                    .ok_or_else(|| anyhow::anyhow!("unterminated comment"))?;
                 self.pos = start + end + 3;
                 continue;
             }
-            let end = rest.find('>').ok_or_else(|| anyhow::anyhow!("unterminated tag"))?;
+            let end = rest
+                .find('>')
+                .ok_or_else(|| anyhow::anyhow!("unterminated tag"))?;
             self.pos = start + end + 1;
             let inner = &rest[1..end];
             if inner.starts_with('?') || inner.starts_with('!') {
@@ -181,14 +192,21 @@ impl<'a> PlParser<'a> {
             }
             let closing = inner.starts_with('/');
             let selfc = inner.ends_with('/');
-            let name = inner.trim_start_matches('/').trim_end_matches('/').split_whitespace().next().unwrap_or("");
+            let name = inner
+                .trim_start_matches('/')
+                .trim_end_matches('/')
+                .split_whitespace()
+                .next()
+                .unwrap_or("");
             return Ok((name, closing, selfc));
         }
     }
     /// Text up to the closing tag of `name` (the opening tag was just read).
     fn text(&mut self, name: &str) -> anyhow::Result<String> {
         let close = format!("</{name}>");
-        let i = self.s[self.pos..].find(&close).ok_or_else(|| anyhow::anyhow!("<{name}> is not closed"))?;
+        let i = self.s[self.pos..]
+            .find(&close)
+            .ok_or_else(|| anyhow::anyhow!("<{name}> is not closed"))?;
         let t = &self.s[self.pos..self.pos + i];
         self.pos += i + close.len();
         Ok(unescape(t))
@@ -231,9 +249,21 @@ impl<'a> PlParser<'a> {
             }
             "true" => Pl::Bool(true),
             "false" => Pl::Bool(false),
-            "integer" => Pl::Int(if selfc { 0 } else { self.text(name)?.trim().parse().unwrap_or(0) }),
-            "real" => Pl::Real(if selfc { 0.0 } else { self.text(name)?.trim().parse().unwrap_or(0.0) }),
-            "string" | "date" | "data" => Pl::Str(if selfc { String::new() } else { self.text(name)? }),
+            "integer" => Pl::Int(if selfc {
+                0
+            } else {
+                self.text(name)?.trim().parse().unwrap_or(0)
+            }),
+            "real" => Pl::Real(if selfc {
+                0.0
+            } else {
+                self.text(name)?.trim().parse().unwrap_or(0.0)
+            }),
+            "string" | "date" | "data" => Pl::Str(if selfc {
+                String::new()
+            } else {
+                self.text(name)?
+            }),
             other => anyhow::bail!("unexpected element <{other}>"),
         };
         self.depth -= 1;
@@ -243,7 +273,11 @@ impl<'a> PlParser<'a> {
 
 /// Parse an XML property list (the format of "iTunes Music Library.xml" / "Library.xml").
 pub fn parse_plist(text: &str) -> anyhow::Result<Pl> {
-    let mut p = PlParser { s: text.trim_start_matches('\u{feff}'), pos: 0, depth: 0 };
+    let mut p = PlParser {
+        s: text.trim_start_matches('\u{feff}'),
+        pos: 0,
+        depth: 0,
+    };
     let (n, closing, selfc) = p.next_tag()?;
     if n != "plist" || closing {
         anyhow::bail!("not a property list");
@@ -260,7 +294,13 @@ pub fn parse_plist(text: &str) -> anyhow::Result<Pl> {
 
 /// A `file://` location as a path.
 pub fn location_path(loc: &str) -> String {
-    let Some(rest) = loc.strip_prefix("file://") else { return if loc.starts_with('/') { loc.to_string() } else { String::new() } };
+    let Some(rest) = loc.strip_prefix("file://") else {
+        return if loc.starts_with('/') {
+            loc.to_string()
+        } else {
+            String::new()
+        };
+    };
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
     crate::playlist_files::percent_decode(rest)
 }
@@ -270,7 +310,9 @@ pub fn location_path(loc: &str) -> String {
 /// (Music, Films, Downloaded…) are left out, as rekordbox does.
 pub fn parse_itunes_xml(text: &str) -> anyhow::Result<SourceLib> {
     let root = parse_plist(text)?;
-    let Some(Pl::Dict(tracks)) = root.get("Tracks") else { anyhow::bail!("no Tracks in this file") };
+    let Some(Pl::Dict(tracks)) = root.get("Tracks") else {
+        anyhow::bail!("no Tracks in this file")
+    };
     let mut lib = SourceLib::default();
     let mut by_id: HashMap<i64, usize> = HashMap::new();
     for (_, t) in tracks {
@@ -279,7 +321,11 @@ pub fn parse_itunes_xml(text: &str) -> anyhow::Result<SourceLib> {
             continue;
         }
         let kind = t.str("Kind").to_ascii_lowercase();
-        if t.flag("Has Video") || t.flag("Podcast") || kind.contains("video") || kind.contains("book") {
+        if t.flag("Has Video")
+            || t.flag("Podcast")
+            || kind.contains("video")
+            || kind.contains("book")
+        {
             continue;
         }
         by_id.insert(t.int("Track ID"), lib.tracks.len());
@@ -315,11 +361,23 @@ pub fn parse_itunes_xml(text: &str) -> anyhow::Result<SourceLib> {
                 continue;
             }
             let tracks: Vec<usize> = match p.get("Playlist Items") {
-                Some(Pl::Array(items)) => items.iter().filter_map(|i| by_id.get(&i.int("Track ID")).copied()).collect(),
+                Some(Pl::Array(items)) => items
+                    .iter()
+                    .filter_map(|i| by_id.get(&i.int("Track ID")).copied())
+                    .collect(),
                 _ => vec![],
             };
             let folder = p.flag("Folder");
-            raws.push(Raw { id: p.str("Playlist Persistent ID"), parent: p.str("Parent Persistent ID"), node: SrcNode { name: p.str("Name"), folder, children: vec![], tracks: if folder { vec![] } else { tracks } } });
+            raws.push(Raw {
+                id: p.str("Playlist Persistent ID"),
+                parent: p.str("Parent Persistent ID"),
+                node: SrcNode {
+                    name: p.str("Name"),
+                    folder,
+                    children: vec![],
+                    tracks: if folder { vec![] } else { tracks },
+                },
+            });
         }
     }
     fn build(parent: &str, raws: &[Raw], depth: usize) -> Vec<SrcNode> {
@@ -340,7 +398,10 @@ pub fn parse_itunes_xml(text: &str) -> anyhow::Result<SourceLib> {
     let known: std::collections::HashSet<&str> = raws.iter().map(|r| r.id.as_str()).collect();
     // A playlist whose parent is not in the file sits at the top level.
     let mut top = build("", &raws, 0);
-    for r in raws.iter().filter(|r| !r.parent.is_empty() && !known.contains(r.parent.as_str())) {
+    for r in raws
+        .iter()
+        .filter(|r| !r.parent.is_empty() && !known.contains(r.parent.as_str()))
+    {
         let mut n = r.node.clone();
         if n.folder {
             n.children = build(&r.id, &raws, 1);
@@ -394,34 +455,87 @@ function run() {
 /// The library described by the JSON `MUSIC_JXA` prints.
 pub fn parse_music_json(text: &str) -> anyhow::Result<SourceLib> {
     let v: serde_json::Value = serde_json::from_str(text.trim())?;
-    let s = |o: &serde_json::Value, k: &str| o.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let s = |o: &serde_json::Value, k: &str| {
+        o.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string()
+    };
     let f = |o: &serde_json::Value, k: &str| o.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0);
     let mut lib = SourceLib::default();
     let mut by_id: HashMap<String, usize> = HashMap::new();
-    for t in v.get("tracks").and_then(|t| t.as_array()).ok_or_else(|| anyhow::anyhow!("no tracks in the answer"))? {
+    for t in v
+        .get("tracks")
+        .and_then(|t| t.as_array())
+        .ok_or_else(|| anyhow::anyhow!("no tracks in the answer"))?
+    {
         let path = location_path(&s(t, "location"));
         if path.is_empty() {
             continue;
         }
         by_id.insert(s(t, "id"), lib.tracks.len());
-        lib.tracks.push(SrcTrack { title: s(t, "name"), artist: s(t, "artist"), album: s(t, "album"), genre: s(t, "genre"), composer: s(t, "composer"), grouping: s(t, "grouping"), comment: s(t, "comment"), bpm: f(t, "bpm"), duration: f(t, "duration"), year: f(t, "year") as i32, rating: (f(t, "rating") / 20.0).clamp(0.0, 5.0) as u8, path });
+        lib.tracks.push(SrcTrack {
+            title: s(t, "name"),
+            artist: s(t, "artist"),
+            album: s(t, "album"),
+            genre: s(t, "genre"),
+            composer: s(t, "composer"),
+            grouping: s(t, "grouping"),
+            comment: s(t, "comment"),
+            bpm: f(t, "bpm"),
+            duration: f(t, "duration"),
+            year: f(t, "year") as i32,
+            rating: (f(t, "rating") / 20.0).clamp(0.0, 5.0) as u8,
+            path,
+        });
     }
-    let pls: Vec<&serde_json::Value> = v.get("playlists").and_then(|p| p.as_array()).map(|a| a.iter().collect()).unwrap_or_default();
+    let pls: Vec<&serde_json::Value> = v
+        .get("playlists")
+        .and_then(|p| p.as_array())
+        .map(|a| a.iter().collect())
+        .unwrap_or_default();
     let ids: std::collections::HashSet<String> = pls.iter().map(|p| s(p, "id")).collect();
-    fn build(parent: &str, top: bool, pls: &[&serde_json::Value], ids: &std::collections::HashSet<String>, by_id: &HashMap<String, usize>, depth: usize) -> Vec<SrcNode> {
+    fn build(
+        parent: &str,
+        top: bool,
+        pls: &[&serde_json::Value],
+        ids: &std::collections::HashSet<String>,
+        by_id: &HashMap<String, usize>,
+        depth: usize,
+    ) -> Vec<SrcNode> {
         if depth > 32 {
             return vec![];
         }
-        let s = |o: &serde_json::Value, k: &str| o.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let s = |o: &serde_json::Value, k: &str| {
+            o.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string()
+        };
         pls.iter()
             .filter(|p| {
                 let par = s(p, "parent");
-                if top { par.is_empty() || !ids.contains(&par) } else { par == parent }
+                if top {
+                    par.is_empty() || !ids.contains(&par)
+                } else {
+                    par == parent
+                }
             })
             .map(|p| {
                 let folder = p.get("folder").and_then(|x| x.as_bool()).unwrap_or(false);
-                let tracks = p.get("tracks").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().and_then(|x| by_id.get(x).copied())).collect()).unwrap_or_default();
-                SrcNode { name: s(p, "name"), folder, children: if folder { build(&s(p, "id"), false, pls, ids, by_id, depth + 1) } else { vec![] }, tracks: if folder { vec![] } else { tracks } }
+                let tracks = p
+                    .get("tracks")
+                    .and_then(|t| t.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().and_then(|x| by_id.get(x).copied()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                SrcNode {
+                    name: s(p, "name"),
+                    folder,
+                    children: if folder {
+                        build(&s(p, "id"), false, pls, ids, by_id, depth + 1)
+                    } else {
+                        vec![]
+                    },
+                    tracks: if folder { vec![] } else { tracks },
+                }
             })
             .collect()
     }
@@ -432,8 +546,15 @@ pub fn parse_music_json(text: &str) -> anyhow::Result<SourceLib> {
 /// Ask the Music app for its library (read-only), giving up after `timeout`.
 pub fn ask_music_app(timeout: std::time::Duration) -> anyhow::Result<SourceLib> {
     use std::io::Read;
-    let mut child = std::process::Command::new("/usr/bin/osascript").args(["-l", "JavaScript", "-e", MUSIC_JXA]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
-    let mut out = child.stdout.take().ok_or_else(|| anyhow::anyhow!("no output"))?;
+    let mut child = std::process::Command::new("/usr/bin/osascript")
+        .args(["-l", "JavaScript", "-e", MUSIC_JXA])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let mut out = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("no output"))?;
     let (tx, rx) = crossbeam_channel::bounded(1);
     std::thread::spawn(move || {
         let mut s = String::new();
@@ -464,7 +585,11 @@ pub fn ask_music_app(timeout: std::time::Duration) -> anyhow::Result<SourceLib> 
 
 /// Where an iTunes Library XML may be: the chosen file first, then the usual places.
 pub fn itunes_xml_candidates(chosen: Option<&str>) -> Vec<std::path::PathBuf> {
-    let mut v: Vec<std::path::PathBuf> = chosen.filter(|c| !c.trim().is_empty()).map(std::path::PathBuf::from).into_iter().collect();
+    let mut v: Vec<std::path::PathBuf> = chosen
+        .filter(|c| !c.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .into_iter()
+        .collect();
     if let Some(music) = dirs::audio_dir() {
         v.push(music.join("Music").join("Library.xml"));
         v.push(music.join("iTunes").join("iTunes Music Library.xml"));
@@ -477,8 +602,11 @@ pub fn itunes_xml_candidates(chosen: Option<&str>) -> Vec<std::path::PathBuf> {
 pub fn load_itunes(chosen: Option<&str>, ask_app: bool) -> Result<SourceLib, String> {
     for p in itunes_xml_candidates(chosen) {
         if p.is_file() {
-            let text = std::fs::read_to_string(&p).map_err(|e| format!("Could not read {}: {e}", p.display()))?;
-            let mut lib = parse_itunes_xml(&text).map_err(|_| "The iTunes xml file specified is unable to be read properly.".to_string())?;
+            let text = std::fs::read_to_string(&p)
+                .map_err(|e| format!("Could not read {}: {e}", p.display()))?;
+            let mut lib = parse_itunes_xml(&text).map_err(|_| {
+                "The iTunes xml file specified is unable to be read properly.".to_string()
+            })?;
             lib.origin = p.to_string_lossy().to_string();
             return Ok(lib);
         }
@@ -486,16 +614,22 @@ pub fn load_itunes(chosen: Option<&str>, ask_app: bool) -> Result<SourceLib, Str
     if !ask_app {
         return Err("iTunes library not found. Please ensure you have correctly installed iTunes on your computer.".into());
     }
-    ask_music_app(std::time::Duration::from_secs(90)).map_err(|e| format!("iTunes library not found. ({e})"))
+    ask_music_app(std::time::Duration::from_secs(90))
+        .map_err(|e| format!("iTunes library not found. ({e})"))
 }
 
 /// A rekordbox xml file as a browsable source (All Tracks and its playlists).
 pub fn load_rekordbox_xml(path: &std::path::Path) -> Result<SourceLib, String> {
-    if std::fs::metadata(path).map(|m| m.len() > 1 << 30).unwrap_or(false) {
+    if std::fs::metadata(path)
+        .map(|m| m.len() > 1 << 30)
+        .unwrap_or(false)
+    {
         return Err("This file is larger than 1 GB, too large to be a collection file.".into());
     }
-    let text = std::fs::read_to_string(path).map_err(|e| format!("Could not read the file: {e}"))?;
-    let xml = crate::importer::parse_rekordbox_xml(&text).map_err(|e| format!("This is not a readable collection file: {e}"))?;
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("Could not read the file: {e}"))?;
+    let xml = crate::importer::parse_rekordbox_xml(&text)
+        .map_err(|e| format!("This is not a readable collection file: {e}"))?;
     Ok(from_rekordbox_xml(xml, &path.to_string_lossy()))
 }
 
@@ -506,14 +640,30 @@ pub fn from_rekordbox_xml(xml: crate::importer::XmlLibrary, origin: &str) -> Sou
 fn xml_source(xml: crate::importer::XmlLibrary, origin: &str, windows: bool) -> SourceLib {
     use crate::collection_cleanup::windows_spelling_key;
 
-    let mut lib = SourceLib { origin: origin.to_string(), ..Default::default() };
+    let mut lib = SourceLib {
+        origin: origin.to_string(),
+        ..Default::default()
+    };
     let mut by_id: HashMap<String, usize> = HashMap::new();
     let mut by_path: HashMap<&str, usize> = HashMap::new();
     for (i, xt) in xml.tracks.iter().enumerate() {
         let t = &xt.track;
         by_id.insert(xt.xml_id.clone(), i);
         by_path.insert(&t.path, i);
-        lib.tracks.push(SrcTrack { title: t.display_title(), artist: t.artist.clone(), album: t.album.clone(), genre: t.genre.clone(), composer: t.composer.clone(), grouping: t.grouping.clone(), comment: t.comment.clone(), bpm: t.bpm, duration: t.duration, year: t.year, rating: t.rating, path: t.path.clone() });
+        lib.tracks.push(SrcTrack {
+            title: t.display_title(),
+            artist: t.artist.clone(),
+            album: t.album.clone(),
+            genre: t.genre.clone(),
+            composer: t.composer.clone(),
+            grouping: t.grouping.clone(),
+            comment: t.comment.clone(),
+            bpm: t.bpm,
+            duration: t.duration,
+            year: t.year,
+            rating: t.rating,
+            path: t.path.clone(),
+        });
     }
     // Match the collection importer's exact-first lookup for KeyType=1.
     // Build the fallback index only on a Windows spelling miss. A second
@@ -531,24 +681,42 @@ fn xml_source(xml: crate::importer::XmlLibrary, origin: &str, windows: bool) -> 
             let mut map = HashMap::new();
             for (i, track) in xml.tracks.iter().enumerate() {
                 if let Some(key) = windows_spelling_key(&track.track.path) {
-                    map.entry(key).and_modify(|row| *row = None).or_insert(Some(i));
+                    map.entry(key)
+                        .and_modify(|row| *row = None)
+                        .or_insert(Some(i));
                 }
             }
             map
         });
         index.get(&key).copied().flatten()
     };
-    fn conv(n: &crate::importer::XmlNode, by_id: &HashMap<String, usize>, locate: &impl Fn(&str) -> Option<usize>) -> SrcNode {
+    fn conv(
+        n: &crate::importer::XmlNode,
+        by_id: &HashMap<String, usize>,
+        locate: &impl Fn(&str) -> Option<usize>,
+    ) -> SrcNode {
         SrcNode {
             name: n.name.clone(),
             folder: n.folder,
             children: n.children.iter().map(|c| conv(c, by_id, locate)).collect(),
-            tracks: n.track_keys.iter().filter_map(|k| {
-                if n.by_location { locate(k) } else { by_id.get(k).copied() }
-            }).collect(),
+            tracks: n
+                .track_keys
+                .iter()
+                .filter_map(|k| {
+                    if n.by_location {
+                        locate(k)
+                    } else {
+                        by_id.get(k).copied()
+                    }
+                })
+                .collect(),
         }
     }
-    lib.nodes = xml.playlists.iter().map(|n| conv(n, &by_id, &locate)).collect();
+    lib.nodes = xml
+        .playlists
+        .iter()
+        .map(|n| conv(n, &by_id, &locate))
+        .collect();
     lib.xml = Some(xml);
     lib
 }
@@ -576,7 +744,13 @@ mod tests {
             </NODE><NODE Type="1" Name="By ID" KeyType="0" Entries="2">
                 <TRACK Key="3"/><TRACK Key="1"/>
             </NODE></NODE></PLAYLISTS></DJ_PLAYLISTS>"#;
-        let read = |windows| xml_source(crate::importer::parse_rekordbox_xml(input).unwrap(), "", windows);
+        let read = |windows| {
+            xml_source(
+                crate::importer::parse_rekordbox_xml(input).unwrap(),
+                "",
+                windows,
+            )
+        };
         let win = read(true);
         assert_eq!(win.tracks_of("0"), [0, 1, 3, 2, 0]);
         assert_eq!(win.tracks_of("1"), [2, 0]);
@@ -672,11 +846,23 @@ mod tests {
         // The cloud-only track and the film are left out.
         assert_eq!(lib.tracks.len(), 2);
         let t = &lib.tracks[0];
-        assert_eq!((t.title.as_str(), t.artist.as_str(), t.path.as_str()), ("Tom & Jerry – Dub", "Ann", "/Users/x/Music/Tom & Jerry.mp3"));
-        assert_eq!((t.bpm, t.duration, t.year, t.rating), (126.0, 321.5, 2021, 4));
+        assert_eq!(
+            (t.title.as_str(), t.artist.as_str(), t.path.as_str()),
+            ("Tom & Jerry – Dub", "Ann", "/Users/x/Music/Tom & Jerry.mp3")
+        );
+        assert_eq!(
+            (t.bpm, t.duration, t.year, t.rating),
+            (126.0, 321.5, 2021, 4)
+        );
         assert_eq!(lib.tracks[1].path, "/Volumes/USB/two.m4a");
         // The master and the built-in "Music" list are left out; Friday sits in its folder.
-        assert_eq!(lib.nodes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["Sets", "Empty"]);
+        assert_eq!(
+            lib.nodes
+                .iter()
+                .map(|n| n.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Sets", "Empty"]
+        );
         assert!(lib.nodes[0].folder);
         assert_eq!(lib.nodes[0].children[0].name, "Friday");
         assert_eq!(lib.nodes[0].children[0].tracks, [1, 0]);
@@ -690,7 +876,10 @@ mod tests {
     fn rejects_other_files() {
         assert!(parse_itunes_xml("<html></html>").is_err());
         assert!(parse_itunes_xml("<plist><dict><key>Tracks</key><dict>").is_err());
-        assert!(parse_itunes_xml("<plist version=\"1.0\"><dict><key>X</key><integer>1</integer></dict></plist>").is_err());
+        assert!(parse_itunes_xml(
+            "<plist version=\"1.0\"><dict><key>X</key><integer>1</integer></dict></plist>"
+        )
+        .is_err());
     }
 
     #[test]
@@ -699,8 +888,21 @@ mod tests {
             "playlists":[{"name":"Inner","id":"P1","parent":"F1","tracks":["T1","T2"]},{"name":"Folder","id":"F1","parent":"","folder":true,"tracks":[]},{"name":"Orphan","id":"P2","parent":"GONE","tracks":[]}]}"#;
         let lib = parse_music_json(json).unwrap();
         assert_eq!(lib.tracks.len(), 1);
-        assert_eq!((lib.tracks[0].title.as_str(), lib.tracks[0].rating, lib.tracks[0].duration), ("One", 3, 200.5));
-        assert_eq!(lib.nodes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["Folder", "Orphan"]);
+        assert_eq!(
+            (
+                lib.tracks[0].title.as_str(),
+                lib.tracks[0].rating,
+                lib.tracks[0].duration
+            ),
+            ("One", 3, 200.5)
+        );
+        assert_eq!(
+            lib.nodes
+                .iter()
+                .map(|n| n.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Folder", "Orphan"]
+        );
         assert_eq!(lib.nodes[0].children[0].tracks, [0]);
         assert!(parse_music_json("not json").is_err());
     }

@@ -4,7 +4,12 @@
 /// executable starts on PCs without them and can explain which download or runtime to use
 /// (src/package_advice.rs). `cuda_ready` loads each one before any CUDA call.
 const CUDA_DLLS: [&str; 6] = [
-    "nvcuda.dll", "cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll", "curand64_10.dll", "nvrtc64_120_0.dll",
+    "nvcuda.dll",
+    "cudart64_12.dll",
+    "cublas64_12.dll",
+    "cublasLt64_12.dll",
+    "curand64_10.dll",
+    "nvrtc64_120_0.dll",
 ];
 
 fn main() {

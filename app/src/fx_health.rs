@@ -4,7 +4,7 @@
 //! after replacing damaged state under the existing rack mutex. No callback allocation,
 //! log output or additional lock is needed.
 
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 /// One atomic owns both the fault generation and its bypass bit. A separate
@@ -29,7 +29,10 @@ impl FxPanicLatch {
         let mut seen = self.0.load(Ordering::Relaxed);
         loop {
             let next = seen.wrapping_add(2) | Self::BYPASSED;
-            match self.0.compare_exchange_weak(seen, next, Ordering::Release, Ordering::Relaxed) {
+            match self
+                .0
+                .compare_exchange_weak(seen, next, Ordering::Release, Ordering::Relaxed)
+            {
                 Ok(_) => return,
                 Err(current) => seen = current,
             }
@@ -44,16 +47,27 @@ impl FxPanicLatch {
     /// Caller holds the rack lock; only a freshly prepared replacement should
     /// be supplied. Return the obsolete rack (or the unused replacement) so
     /// its destruction can happen after the lock is released.
-    pub(crate) fn publish_rebuilt<T>(&self, epoch: PanicEpoch, rack: &mut Option<T>, fresh: T) -> (bool, Option<T>) {
+    pub(crate) fn publish_rebuilt<T>(
+        &self,
+        epoch: PanicEpoch,
+        rack: &mut Option<T>,
+        fresh: T,
+    ) -> (bool, Option<T>) {
         if self.pending() != Some(epoch) {
             return (false, Some(fresh));
         }
         let displaced = rack.replace(fresh);
         // Race with newly faulting native streams: if a new fault won, the new
         // rack may be installed but continues to be bypassed until retried.
-        let cleared = self.0.compare_exchange(
-            epoch.0, epoch.0 & !Self::BYPASSED, Ordering::AcqRel, Ordering::Acquire,
-        ).is_ok();
+        let cleared = self
+            .0
+            .compare_exchange(
+                epoch.0,
+                epoch.0 & !Self::BYPASSED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok();
         (cleared, displaced)
     }
 }
@@ -115,7 +129,10 @@ impl AutoRecovery {
         if now.saturating_duration_since(since) < Self::SETTLE {
             return Recovery::Wait;
         }
-        let recent = self.rebuilds.iter().flatten()
+        let recent = self
+            .rebuilds
+            .iter()
+            .flatten()
             .filter(|at| now.saturating_duration_since(**at) < Self::WINDOW)
             .count();
         if recent >= Self::LIMIT {
@@ -141,7 +158,10 @@ impl AutoRecovery {
 
     fn record(&mut self, now: Instant) {
         // An empty slot first, otherwise the oldest rebuild.
-        let slot = self.rebuilds.iter().position(Option::is_none)
+        let slot = self
+            .rebuilds
+            .iter()
+            .position(Option::is_none)
             .or_else(|| (0..Self::LIMIT).min_by_key(|&i| self.rebuilds[i]))
             .unwrap_or(0);
         self.rebuilds[slot] = Some(now);
@@ -155,7 +175,10 @@ pub(crate) struct FxHealth {
 
 impl FxHealth {
     pub(crate) const fn new() -> Self {
-        Self { quarantined: AtomicU8::new(0), unreported: AtomicU8::new(0) }
+        Self {
+            quarantined: AtomicU8::new(0),
+            unreported: AtomicU8::new(0),
+        }
     }
 
     /// A bad effect result is silenced sample by sample in the failing block.
@@ -164,7 +187,12 @@ impl FxHealth {
     /// A panic inside the bus's effects is kept here too: it quarantines only this bus,
     /// instead of unwinding through the mix and bypassing every effect (#128).
     /// Returns the number of non-finite input and output samples replaced.
-    pub(crate) fn process_bus(&self, bus: usize, samples: &mut [f32], process: impl FnOnce(&mut [f32])) -> u64 {
+    pub(crate) fn process_bus(
+        &self,
+        bus: usize,
+        samples: &mut [f32],
+        process: impl FnOnce(&mut [f32]),
+    ) -> u64 {
         let input_faults = sanitize(samples);
         if bus >= u8::BITS as usize {
             return input_faults;
@@ -173,7 +201,8 @@ impl FxHealth {
         if self.quarantined.load(Ordering::Acquire) & bit != 0 {
             return input_faults;
         }
-        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| process(&mut *samples))).is_ok();
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| process(&mut *samples)))
+            .is_ok();
         if !ran {
             FX_PANICS.fetch_add(1, Ordering::Relaxed);
         }
@@ -256,12 +285,21 @@ mod tests {
         latch.record_fault();
         let current = latch.pending().unwrap();
         let mut rack = Some("old scratch");
-        assert_eq!(latch.publish_rebuilt(prior, &mut rack, "first rebuild"), (false, Some("first rebuild")));
+        assert_eq!(
+            latch.publish_rebuilt(prior, &mut rack, "first rebuild"),
+            (false, Some("first rebuild"))
+        );
         assert_eq!(rack, Some("old scratch"));
         assert_eq!(latch.pending().map(|epoch| epoch.0), Some(current.0));
-        assert_eq!(latch.publish_rebuilt(current, &mut rack, "second rebuild"), (true, Some("old scratch")));
+        assert_eq!(
+            latch.publish_rebuilt(current, &mut rack, "second rebuild"),
+            (true, Some("old scratch"))
+        );
         latch.record_fault();
-        assert!(latch.pending().is_some(), "a subsequent panic still enables bypass");
+        assert!(
+            latch.pending().is_some(),
+            "a subsequent panic still enables bypass"
+        );
     }
 
     #[test]
@@ -317,8 +355,18 @@ mod tests {
                 Recovery::Wait | Recovery::Exhausted | Recovery::Idle => {}
             }
         }
-        assert_eq!(attempts.len(), AutoRecovery::LIMIT, "{} attempts", attempts.len());
-        assert!(attempts.windows(2).all(|w| w[1] - w[0] >= AutoRecovery::SETTLE), "attempts were not spaced by the settle time");
+        assert_eq!(
+            attempts.len(),
+            AutoRecovery::LIMIT,
+            "{} attempts",
+            attempts.len()
+        );
+        assert!(
+            attempts
+                .windows(2)
+                .all(|w| w[1] - w[0] >= AutoRecovery::SETTLE),
+            "attempts were not spaced by the settle time"
+        );
         assert_eq!(auto.poll(true, at(20_000)), Recovery::Exhausted);
     }
 
@@ -329,9 +377,16 @@ mod tests {
         for n in 0..10u64 {
             let start = t0 + Duration::from_secs(n * 61);
             assert_eq!(auto.poll(true, start), Recovery::Wait);
-            assert_eq!(auto.poll(true, start + AutoRecovery::SETTLE), Recovery::Rebuild, "fault {n}");
+            assert_eq!(
+                auto.poll(true, start + AutoRecovery::SETTLE),
+                Recovery::Rebuild,
+                "fault {n}"
+            );
             auto.rebuilt(start + AutoRecovery::SETTLE);
-            assert_eq!(auto.poll(false, start + Duration::from_secs(2)), Recovery::Idle);
+            assert_eq!(
+                auto.poll(false, start + Duration::from_secs(2)),
+                Recovery::Idle
+            );
         }
     }
 
@@ -361,12 +416,23 @@ mod tests {
         let tiny = f32::from_bits(1);
         let mut samples = [tiny, -tiny, f32::MIN_POSITIVE, -0.0];
         let health = FxHealth::new();
-        assert_eq!(health.process_bus(0, &mut samples, |out| {
-            assert_eq!(out[0].to_bits(), 0);
-            assert_eq!(out[1].to_bits(), (-0.0f32).to_bits());
-            out[0] = tiny;
-        }), 0);
-        assert_eq!(samples.map(f32::to_bits), [0, (-0.0f32).to_bits(), f32::MIN_POSITIVE.to_bits(), (-0.0f32).to_bits()]);
+        assert_eq!(
+            health.process_bus(0, &mut samples, |out| {
+                assert_eq!(out[0].to_bits(), 0);
+                assert_eq!(out[1].to_bits(), (-0.0f32).to_bits());
+                out[0] = tiny;
+            }),
+            0
+        );
+        assert_eq!(
+            samples.map(f32::to_bits),
+            [
+                0,
+                (-0.0f32).to_bits(),
+                f32::MIN_POSITIVE.to_bits(),
+                (-0.0f32).to_bits()
+            ]
+        );
         assert_eq!(health.quarantined(), 0);
     }
 
@@ -401,7 +467,11 @@ mod tests {
         health.process_bus(5, &mut clean_bus, |frames| {
             frames.iter_mut().for_each(|v| *v *= 2.0);
         });
-        let mix: Vec<_> = channel_with_fault.iter().zip(clean_bus).map(|(a, b)| a + b).collect();
+        let mix: Vec<_> = channel_with_fault
+            .iter()
+            .zip(clean_bus)
+            .map(|(a, b)| a + b)
+            .collect();
         assert_eq!(mix, [0.5, 0.0, 1.0, -1.0]);
 
         let mut next = [-0.8, f32::NAN];

@@ -4,7 +4,9 @@ mod device;
 #[cfg(all(windows, feature = "winml"))]
 mod winml;
 #[cfg(all(windows, feature = "winml"))]
-pub(super) use winml::{download as download_providers, provider_notes, RUNTIME_FILES as WINML_RUNTIME_FILES};
+pub(super) use winml::{
+    download as download_providers, provider_notes, RUNTIME_FILES as WINML_RUNTIME_FILES,
+};
 #[cfg(test)]
 mod diagnostics;
 mod network;
@@ -24,7 +26,9 @@ use std::{collections::HashMap, sync::Mutex};
 
 // ORT allows one environment per process. Retain its providers across device checks
 // and model sessions, including the gaps when no session is alive.
-fn initialize_environment(builder: impl FnOnce() -> EnvironmentBuilder) -> ort::Result<&'static Environment> {
+fn initialize_environment(
+    builder: impl FnOnce() -> EnvironmentBuilder,
+) -> ort::Result<&'static Environment> {
     static ENV: std::sync::OnceLock<ort::Result<Environment>> = std::sync::OnceLock::new();
     ENV.get_or_init(|| builder().with_telemetry(false).build())
         .as_ref()
@@ -65,7 +69,8 @@ fn runtime_error(adapter: Option<&Binding>, stage: &str, error: ort::Error) -> a
         // was lost (#88).
         let error = error.to_string();
         binding.hold_if_lost(&error);
-        return super::DirectMlFailure(format!("{stage}\n{}\n{error}", binding.failure_detail())).into();
+        return super::DirectMlFailure(format!("{stage}\n{}\n{error}", binding.failure_detail()))
+            .into();
     }
     let _ = adapter;
     anyhow::Error::new(error).context(stage.to_owned())
@@ -83,7 +88,10 @@ impl<'a> Provider<'a> {
         #[cfg(windows)]
         {
             if binding.winml_target().is_some() {
-                return Ok(Self { binding, commands: None });
+                return Ok(Self {
+                    binding,
+                    commands: None,
+                });
             }
             let commands = binding.commands().map_err(|e| {
                 super::DirectMlFailure(format!(
@@ -91,7 +99,10 @@ impl<'a> Provider<'a> {
                     binding.failure_detail()
                 ))
             })?;
-            Ok(Self { binding, commands: Some(commands) })
+            Ok(Self {
+                binding,
+                commands: Some(commands),
+            })
         }
         #[cfg(not(windows))]
         match *binding {}
@@ -204,8 +215,9 @@ impl Engine {
         let provider = adapter.as_ref().map(Provider::new).transpose()?;
         let mut passes = Vec::with_capacity(parts.len());
         for (index, part) in parts.into_iter().enumerate() {
-            let session = session(&part.bytes, provider.as_ref(), false)
-                .map_err(|e| runtime_error(adapter.as_ref(), &format!("Preparing {}", part.label), e))?;
+            let session = session(&part.bytes, provider.as_ref(), false).map_err(|e| {
+                runtime_error(adapter.as_ref(), &format!("Preparing {}", part.label), e)
+            })?;
             let release = part
                 .inputs
                 .iter()
@@ -275,10 +287,9 @@ impl Engine {
                 .collect::<Result<Vec<_>>>()?;
             // ORT's default output binding copies GPU outputs to CPU memory and waits for
             // readback. The next pass therefore cannot get ahead of this one on the display GPU.
-            let outputs = pass
-                .session
-                .run(inputs)
-                .map_err(|e| runtime_error(self.adapter.as_ref(), &format!("Running {}", pass.label), e))?;
+            let outputs = pass.session.run(inputs).map_err(|e| {
+                runtime_error(self.adapter.as_ref(), &format!("Running {}", pass.label), e)
+            })?;
             for name in &pass.release {
                 values.remove(name);
             }
@@ -339,15 +350,18 @@ mod tests {
     fn onnx_four_stems_match_candle() {
         use crate::stems::{compare::relative_error, htdemucs};
         use candle_core::Device;
-        let path =
-            std::path::PathBuf::from(std::env::var_os("RECORDBOX_TEST_CHECKPOINT").expect("checkpoint path"));
+        let path = std::path::PathBuf::from(
+            std::env::var_os("RECORDBOX_TEST_CHECKPOINT").expect("checkpoint path"),
+        );
         // A real song crosses a segment boundary. Exercise repeat dispatch, crop and overlap-add.
         let len = TRAINING_FRAMES + 4096;
         let audio: Vec<f32> = (0..2 * len)
             .map(|i| {
                 let t = (i % len) as f32 / 44100.;
                 let ch = (i / len + 1) as f32;
-                (t * 440. * ch).sin() * 0.21 + (t * 1293.).sin() * 0.1 + if i % 4096 < 32 { 0.25 } else { 0. }
+                (t * 440. * ch).sin() * 0.21
+                    + (t * 1293.).sin() * 0.1
+                    + if i % 4096 < 32 { 0.25 } else { 0. }
             })
             .collect();
         let run = |model: htdemucs::Graph| {
@@ -365,12 +379,16 @@ mod tests {
         let compare = |label: &str, adapter| {
             let actual = run(htdemucs::Graph::load_onnx(&path, adapter).unwrap());
             let mut maximum = 0.0f64;
-            for (name, (a, b)) in htdemucs::SOURCES
-                .iter()
-                .zip(expected.chunks_exact(2 * len).zip(actual.chunks_exact(2 * len)))
-            {
+            for (name, (a, b)) in htdemucs::SOURCES.iter().zip(
+                expected
+                    .chunks_exact(2 * len)
+                    .zip(actual.chunks_exact(2 * len)),
+            ) {
                 let error = relative_error(a, b).unwrap();
-                println!("{label} {name}: {:.4}% relative RMS difference", 100. * error);
+                println!(
+                    "{label} {name}: {:.4}% relative RMS difference",
+                    100. * error
+                );
                 maximum = maximum.max(error);
             }
             maximum

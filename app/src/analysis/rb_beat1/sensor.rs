@@ -92,14 +92,28 @@ impl Biquad {
         let alpha = s / ((q as f64) + (q as f64));
         let n = 1.0 / (alpha + 1.0);
         let b0 = (-c).mul_add(0.5, 0.5) * n;
-        Biquad { b0, b1: (-c).mul_add(n, n), b2: b0, a1: (c * -2.0) * n, a2: (-alpha).mul_add(n, n), ..Default::default() }
+        Biquad {
+            b0,
+            b1: (-c).mul_add(n, n),
+            b2: b0,
+            a1: (c * -2.0) * n,
+            a2: (-alpha).mul_add(n, n),
+            ..Default::default()
+        }
     }
     fn highpass(f: f32, sr: f32, q: f32) -> Biquad {
         let (s, c) = sincos((f as f64) * TWO_PI / (sr as f64));
         let alpha = s / ((q as f64) + (q as f64));
         let n = 1.0 / (alpha + 1.0);
         let b0 = c.mul_add(0.5, 0.5) * n;
-        Biquad { b0, b1: -(c + 1.0) * n, b2: b0, a1: (c * -2.0) * n, a2: (-alpha).mul_add(n, n), ..Default::default() }
+        Biquad {
+            b0,
+            b1: -(c + 1.0) * n,
+            b2: b0,
+            a1: (c * -2.0) * n,
+            a2: (-alpha).mul_add(n, n),
+            ..Default::default()
+        }
     }
     /// `createBandPathFilterW`: band-pass with the bandwidth in octaves.
     fn bandpass_w(f: f32, sr: f32, bw: f32) -> Biquad {
@@ -109,7 +123,14 @@ impl Biquad {
         let alpha = sh * s;
         let neg = -(sh * s);
         let n = 1.0 / (alpha + 1.0);
-        Biquad { b0: alpha * n, b1: 0.0, b2: neg * n, a1: (c * -2.0) * n, a2: (-alpha).mul_add(n, n), ..Default::default() }
+        Biquad {
+            b0: alpha * n,
+            b1: 0.0,
+            b2: neg * n,
+            a1: (c * -2.0) * n,
+            a2: (-alpha).mul_add(n, n),
+            ..Default::default()
+        }
     }
     /// `LowPathFilter2D::create(f, rate)` (0x10118c0a8): Q = 1/sqrt(2) as a double.
     pub(super) fn lowpass2d(f: f64, rate: f64) -> Biquad {
@@ -117,7 +138,14 @@ impl Biquad {
         let alpha = s * f64::from_bits(0x3fe6_a09e_667f_3bcd);
         let n = 1.0 / (alpha + 1.0);
         let b0 = (-c).mul_add(0.5, 0.5) * n;
-        Biquad { b0, b1: (-c).mul_add(n, n), b2: b0, a1: (c * -2.0) * n, a2: (-alpha).mul_add(n, n), ..Default::default() }
+        Biquad {
+            b0,
+            b1: (-c).mul_add(n, n),
+            b2: b0,
+            a1: (c * -2.0) * n,
+            a2: (-alpha).mul_add(n, n),
+            ..Default::default()
+        }
     }
     /// `HighPathFilter2D::create(f, rate)` (0x10118c2cc).
     pub(super) fn highpass2d(f: f64, rate: f64) -> Biquad {
@@ -125,11 +153,21 @@ impl Biquad {
         let alpha = s * f64::from_bits(0x3fe6_a09e_667f_3bcd);
         let n = 1.0 / (alpha + 1.0);
         let b0 = c.mul_add(0.5, 0.5) * n;
-        Biquad { b0, b1: -(c + 1.0) * n, b2: b0, a1: (c * -2.0) * n, a2: (-alpha).mul_add(n, n), ..Default::default() }
+        Biquad {
+            b0,
+            b1: -(c + 1.0) * n,
+            b2: b0,
+            a1: (c * -2.0) * n,
+            a2: (-alpha).mul_add(n, n),
+            ..Default::default()
+        }
     }
     #[inline]
     pub(super) fn step(&mut self, x: f64) -> f64 {
-        let y = self.x2.mul_add(self.b2, self.x1.mul_add(self.b1, x * self.b0)) - self.y2.mul_add(self.a2, self.y1 * self.a1);
+        let y = self
+            .x2
+            .mul_add(self.b2, self.x1.mul_add(self.b1, x * self.b0))
+            - self.y2.mul_add(self.a2, self.y1 * self.a1);
         self.x2 = self.x1;
         self.x1 = x;
         self.y2 = self.y1;
@@ -153,7 +191,13 @@ impl Hp1d {
         let w = f * TWO_PI / rate;
         let d2 = w + 2.0;
         let b0 = 2.0 / d2;
-        Hp1d { b0, b1: -b0, a1: (w + -2.0) / d2, x1: 0.0, y1: 0.0 }
+        Hp1d {
+            b0,
+            b1: -b0,
+            a1: (w + -2.0) / d2,
+            x1: 0.0,
+            y1: 0.0,
+        }
     }
     #[inline]
     pub(super) fn step(&mut self, x: f64) -> f64 {
@@ -211,18 +255,18 @@ struct PeakInfo {
 /// `PeakBuffer` (80 bytes at BeatSensor+40).
 #[derive(Default)]
 pub(super) struct PeakBuf {
-    band: i32,        // +0
-    iv: f32,          // +4   interval (ms) of the band's tempo
+    band: i32,           // +0
+    iv: f32,             // +4   interval (ms) of the band's tempo
     ring: Vec<PeakInfo>, // +8
-    head: i32,        // +16
-    count: i32,       // +20
-    cap: i32,         // +24
-    last_pos: u64,    // +32
-    valid: bool,      // +57
-    dev: f32,         // +60
-    cnt: i32,         // +64
-    val: f32,         // +68
-    vpos: u64,        // +72
+    head: i32,           // +16
+    count: i32,          // +20
+    cap: i32,            // +24
+    last_pos: u64,       // +32
+    valid: bool,         // +57
+    dev: f32,            // +60
+    cnt: i32,            // +64
+    val: f32,            // +68
+    vpos: u64,           // +72
 }
 
 impl PeakBuf {
@@ -258,12 +302,24 @@ impl PeakBuf {
     }
 
     /// `PeakBuffer::calcBeat_s` (0x10118f010). Returns the next window to try, or -1.
-    fn calc_beat_s(&self, f: f32, a8: f32, start: i32, out_avg: &mut f32, out_dev: &mut f32, out_cnt: &mut i32) -> i32 {
+    fn calc_beat_s(
+        &self,
+        f: f32,
+        a8: f32,
+        start: i32,
+        out_avg: &mut f32,
+        out_dev: &mut f32,
+        out_cnt: &mut i32,
+    ) -> i32 {
         if start > 8 {
             return -1;
         }
-        let base_row = |from: i32| -> Option<i32> { (from..9).find(|&j| BASE_TBL[j as usize].0 < f && BASE_TBL[j as usize].1 > f) };
-        let Some(mut j) = base_row(start) else { return -1 };
+        let base_row = |from: i32| -> Option<i32> {
+            (from..9).find(|&j| BASE_TBL[j as usize].0 < f && BASE_TBL[j as usize].1 > f)
+        };
+        let Some(mut j) = base_row(start) else {
+            return -1;
+        };
         let s3 = a8 + a8;
         let d4 = (a8 as f64) * 4.0;
         let cap = self.cap;
@@ -286,7 +342,11 @@ impl PeakBuf {
                         if k > 8 {
                             break 'l15;
                         }
-                        let Some(row) = (k..9).find(|&r| COMP_TBL[r as usize].0 < iv && COMP_TBL[r as usize].1 > iv) else { break 'l15 };
+                        let Some(row) = (k..9)
+                            .find(|&r| COMP_TBL[r as usize].0 < iv && COMP_TBL[r as usize].1 > iv)
+                        else {
+                            break 'l15;
+                        };
                         k = row + 1;
                         let cr = COMP_TBL[row as usize].2;
                         if (iv / cr - base).abs() >= t {
@@ -386,16 +446,16 @@ struct Band {
 
 pub(super) struct Sensor {
     bands: Vec<Band>,
-    decim: i32,   // +56
-    dcount: i32,  // +60
-    count: i32,   // +104
-    start: i32,   // +108
-    total: i32,   // +112
+    decim: i32,       // +56
+    dcount: i32,      // +60
+    count: i32,       // +104
+    start: i32,       // +108
+    total: i32,       // +112
     hist: [i32; 256], // +116
-    hmin: i32,    // +1140
-    hmax: i32,    // +1144
-    block: usize, // +100: sr / 75
-    stat: i32,    // BeatListMaker+28
+    hmin: i32,        // +1140
+    hmax: i32,        // +1144
+    block: usize,     // +100: sr / 75
+    stat: i32,        // BeatListMaker+28
     pub(super) list: Vec<BeatInfo>,
     /// Debug trace of every `calcBeat` call (same format as the oracle harness's
     /// `RB_LOG_CALCBEAT`).
@@ -425,7 +485,12 @@ impl Sensor {
         let filters: [Vec<Biquad>; 6] = [
             vec![Biquad::lowpass(283.0, srf, q); 2],
             vec![Biquad::bandpass_w(150.0, srf, 1.5); 2],
-            vec![Biquad::highpass(283.0, srf, q), Biquad::lowpass(7900.0, srf, q), Biquad::highpass(283.0, srf, q), Biquad::lowpass(7900.0, srf, q)],
+            vec![
+                Biquad::highpass(283.0, srf, q),
+                Biquad::lowpass(7900.0, srf, q),
+                Biquad::highpass(283.0, srf, q),
+                Biquad::lowpass(7900.0, srf, q),
+            ],
             vec![Biquad::highpass(7900.0, srf, q); 2],
             vec![],
             vec![],
@@ -441,11 +506,21 @@ impl Sensor {
             bands.push(Band {
                 filt,
                 src,
-                ma: ma.map(|n| MovAvg { buf: vec![0.0; n], idx: 0, sum: 0.0 }),
+                ma: ma.map(|n| MovAvg {
+                    buf: vec![0.0; n],
+                    idx: 0,
+                    sum: 0.0,
+                }),
                 buf: vec![0.0; block],
                 acc: 0.0,
                 env: mk_env(8),
-                pk: PeakBuf { band: k as i32, ring: vec![PeakInfo::default(); 32], cap: 32, dev: f32::MAX, ..Default::default() },
+                pk: PeakBuf {
+                    band: k as i32,
+                    ring: vec![PeakInfo::default(); 32],
+                    cap: 32,
+                    dev: f32::MAX,
+                    ..Default::default()
+                },
             });
         }
         Sensor {
@@ -534,9 +609,16 @@ impl Sensor {
                 j += 1;
             }
         }
-        let [b0, b1, b2, b3, ..] = &mut self.bands[..] else { unreachable!() };
+        let [b0, b1, b2, b3, ..] = &mut self.bands[..] else {
+            unreachable!()
+        };
         debug_assert!(j == 10 && b0.filt.len() == 2 && b1.filt.len() == 2 && b2.filt.len() == 4);
-        let (o0, o1, o2, o3) = (&mut b0.buf[..n], &mut b1.buf[..n], &mut b2.buf[..n], &mut b3.buf[..n]);
+        let (o0, o1, o2, o3) = (
+            &mut b0.buf[..n],
+            &mut b1.buf[..n],
+            &mut b2.buf[..n],
+            &mut b3.buf[..n],
+        );
         for i in 0..n {
             let x = input[i] as f64;
             let a = s[0].step(x);
@@ -644,7 +726,17 @@ impl Sensor {
                             pk.valid = pk.calc_beat(iv);
                             if let Some(l) = log.as_mut() {
                                 use std::fmt::Write;
-                                let _ = writeln!(l, "{} {} {:.9e} {} {:.9e} {:.9e} {}", pk.band, pk.last_pos, iv, pk.valid as i32, pk.iv, pk.dev, pk.cnt);
+                                let _ = writeln!(
+                                    l,
+                                    "{} {} {:.9e} {} {:.9e} {:.9e} {}",
+                                    pk.band,
+                                    pk.last_pos,
+                                    iv,
+                                    pk.valid as i32,
+                                    pk.iv,
+                                    pk.dev,
+                                    pk.cnt
+                                );
                             }
                             (iv, e.peak_val)
                         } else {
@@ -654,7 +746,11 @@ impl Sensor {
                             pk.count += 1;
                         }
                         let h = pk.head as usize;
-                        pk.ring[h] = PeakInfo { pos: e.peak_pos as u32, val, iv: ivbits };
+                        pk.ring[h] = PeakInfo {
+                            pos: e.peak_pos as u32,
+                            val,
+                            iv: ivbits,
+                        };
                         pk.head = (pk.head + 1) % pk.cap;
                         if pk.valid {
                             pk.val = e.peak_val;
@@ -748,7 +844,8 @@ impl Sensor {
                     }
                     for i in lo..=hi {
                         let x = 60000.0f32 / (i as f32);
-                        if (x - a2).abs() > t && (x + x - a2).abs() > t && (x * 0.5 - a2).abs() > t {
+                        if (x - a2).abs() > t && (x + x - a2).abs() > t && (x * 0.5 - a2).abs() > t
+                        {
                             self.hist[i as usize] = 0;
                         } else if self.hist[i as usize] != 0 {
                             if i < self.hmin {
@@ -833,7 +930,9 @@ impl Sensor {
                         let f = ex.iv;
                         let v48 = (600000.0f32 / f + 0.5) as i32;
                         let same_int = v48 == v23 || 2 * v48 == v23 || v25 == v48;
-                        let none_close = (f - a2).abs() > t && (f + f - a2).abs() > t && (f * 0.5 - a2).abs() > t;
+                        let none_close = (f - a2).abs() > t
+                            && (f + f - a2).abs() > t
+                            && (f * 0.5 - a2).abs() > t;
                         if same_int || none_close {
                             if (self.stat as u8) > (ex.stat as u8) {
                                 self.list.remove(j as usize);
@@ -853,7 +952,14 @@ impl Sensor {
                     at = 0;
                 }
                 if insert {
-                    let item = BeatInfo { pos, f1, iv: a2, stat: self.stat, band, flag: 0 };
+                    let item = BeatInfo {
+                        pos,
+                        f1,
+                        iv: a2,
+                        stat: self.stat,
+                        band,
+                        flag: 0,
+                    };
                     self.list.insert(at as usize, item);
                 }
                 if v29 <= 0 {

@@ -564,8 +564,13 @@ mod rtkit {
             let connection = zbus::Connection::system()
                 .await
                 .map_err(|e| format!("no system D-Bus: {e}"))?;
-            let rtkit = proxy(&connection).await.map_err(|e| format!("RealtimeKit unavailable: {e}"))?;
-            let max_priority: i32 = rtkit.get_property("MaxRealtimePriority").await.unwrap_or(20);
+            let rtkit = proxy(&connection)
+                .await
+                .map_err(|e| format!("RealtimeKit unavailable: {e}"))?;
+            let max_priority: i32 = rtkit
+                .get_property("MaxRealtimePriority")
+                .await
+                .unwrap_or(20);
             let max_rttime: i64 = rtkit.get_property("RTTimeUSecMax").await.unwrap_or(200_000);
             limit_rttime(u64::try_from(max_rttime).unwrap_or(200_000))?;
             let priority = wanted.clamp(1, max_priority.max(1));
@@ -588,7 +593,9 @@ mod rtkit {
             let connection = zbus::Connection::system()
                 .await
                 .map_err(|e| format!("no system D-Bus: {e}"))?;
-            let rtkit = proxy(&connection).await.map_err(|e| format!("RealtimeKit unavailable: {e}"))?;
+            let rtkit = proxy(&connection)
+                .await
+                .map_err(|e| format!("RealtimeKit unavailable: {e}"))?;
             let min_nice: i32 = rtkit.get_property("MinNiceLevel").await.unwrap_or(-15);
             connection
                 .call_method(
@@ -987,10 +994,19 @@ mod tests {
     #[test]
     fn the_buffer_hint_reads_inspected_types_without_probing() {
         assert_eq!(inspected_ioplug("{never-opened-output}"), None);
-        assert!(!PCM_TYPES.lock().contains_key("{never-opened-output}"), "reading never probes");
-        PCM_TYPES.lock().insert("{ioplug-test-output}".into(), Some(pcm_type::IOPLUG));
-        PCM_TYPES.lock().insert("{hw-test-output}".into(), Some(pcm_type::HW));
-        PCM_TYPES.lock().insert("{uninspectable-test-output}".into(), None);
+        assert!(
+            !PCM_TYPES.lock().contains_key("{never-opened-output}"),
+            "reading never probes"
+        );
+        PCM_TYPES
+            .lock()
+            .insert("{ioplug-test-output}".into(), Some(pcm_type::IOPLUG));
+        PCM_TYPES
+            .lock()
+            .insert("{hw-test-output}".into(), Some(pcm_type::HW));
+        PCM_TYPES
+            .lock()
+            .insert("{uninspectable-test-output}".into(), None);
         assert_eq!(inspected_ioplug("{ioplug-test-output}"), Some(true));
         assert_eq!(inspected_ioplug("{hw-test-output}"), Some(false));
         assert_eq!(inspected_ioplug("{uninspectable-test-output}"), None);

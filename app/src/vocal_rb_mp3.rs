@@ -88,7 +88,10 @@ fn api() -> Option<&'static Api> {
 
 /// Whether MP3s are decoded with rekordbox's library for vocal detection.
 pub fn available() -> bool {
-    std::env::var("PREPDECK_VOCAL_MP3").map(|v| v != "own").unwrap_or(true) && api().is_some()
+    std::env::var("PREPDECK_VOCAL_MP3")
+        .map(|v| v != "own")
+        .unwrap_or(true)
+        && api().is_some()
 }
 
 /// 16-bit interleaved stereo and sample rate of an MP3, on rekordbox's timeline.
@@ -115,7 +118,12 @@ pub fn decode(path: &str) -> Option<(Vec<i16>, u32)> {
             }
         }
         let g = Guard(a, h);
-        (a.param)(h, MPG123_FLAGS, MPG123_SEEKBUFFER | MPG123_FUZZY | MPG123_QUIET, 0.0);
+        (a.param)(
+            h,
+            MPG123_FLAGS,
+            MPG123_SEEKBUFFER | MPG123_FUZZY | MPG123_QUIET,
+            0.0,
+        );
         (a.format_none)(h);
         for rate in [8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000] {
             (a.format)(h, rate, MPG123_MONO | MPG123_STEREO, MPG123_ENC_SIGNED_16);
@@ -134,10 +142,15 @@ pub fn decode(path: &str) -> Option<(Vec<i16>, u32)> {
                 (a.getformat)(h, &mut rate, &mut ch, &mut enc);
             }
             if done > 0 {
-                if enc != MPG123_ENC_SIGNED_16 || !(1..=2).contains(&ch) || done % (2 * ch as usize) != 0 {
+                if enc != MPG123_ENC_SIGNED_16
+                    || !(1..=2).contains(&ch)
+                    || done % (2 * ch as usize) != 0
+                {
                     return None;
                 }
-                let s = buf[..done].chunks_exact(2).map(|c| i16::from_ne_bytes([c[0], c[1]]));
+                let s = buf[..done]
+                    .chunks_exact(2)
+                    .map(|c| i16::from_ne_bytes([c[0], c[1]]));
                 if ch == 1 {
                     for v in s {
                         pcm.push(v);
@@ -168,7 +181,13 @@ pub fn decode(path: &str) -> Option<(Vec<i16>, u32)> {
         let data = std::fs::read(path).ok();
         if let Some(spf) = data.as_deref().and_then(truncated_last_frame) {
             pcm.extend(std::iter::repeat(0i16).take(2 * spf));
-        } else if !clean && !crate::analysis::mp3_timebase::complete_before_ape(data.as_deref()?, rate as u32, pcm.len() / 2) {
+        } else if !clean
+            && !crate::analysis::mp3_timebase::complete_before_ape(
+                data.as_deref()?,
+                rate as u32,
+                pcm.len() / 2,
+            )
+        {
             // mpg123 can return an error on an APEv2 tag after delivering
             // all audio. Do not pass a partial decode off as a whole track.
             return None;
@@ -179,13 +198,19 @@ pub fn decode(path: &str) -> Option<(Vec<i16>, u32)> {
 
 /// Length in bytes and samples of a Layer III frame header.
 fn frame_len(h: &[u8]) -> Option<(usize, usize)> {
-    const BR1: [usize; 15] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+    const BR1: [usize; 15] = [
+        0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+    ];
     const BR2: [usize; 15] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
     if h.len() < 4 || h[0] != 0xFF || h[1] & 0xE0 != 0xE0 || (h[1] >> 1) & 3 != 1 {
         return None;
     }
     let version = (h[1] >> 3) & 3; // 3 = MPEG-1, 2 = MPEG-2, 0 = MPEG-2.5
-    let (bri, sri, pad) = ((h[2] >> 4) as usize, ((h[2] >> 2) & 3) as usize, ((h[2] >> 1) & 1) as usize);
+    let (bri, sri, pad) = (
+        (h[2] >> 4) as usize,
+        ((h[2] >> 2) & 3) as usize,
+        ((h[2] >> 1) & 1) as usize,
+    );
     if version == 1 || bri == 0 || bri == 15 || sri == 3 {
         return None;
     }
@@ -203,12 +228,20 @@ fn frame_len(h: &[u8]) -> Option<(usize, usize)> {
 fn truncated_last_frame(d: &[u8]) -> Option<usize> {
     let mut p = 0usize;
     if d.len() >= 10 && &d[..3] == b"ID3" {
-        p = 10 + ((d[6] as usize & 0x7f) << 21 | (d[7] as usize & 0x7f) << 14 | (d[8] as usize & 0x7f) << 7 | (d[9] as usize & 0x7f));
+        p = 10
+            + ((d[6] as usize & 0x7f) << 21
+                | (d[7] as usize & 0x7f) << 14
+                | (d[8] as usize & 0x7f) << 7
+                | (d[9] as usize & 0x7f));
     }
     while p + 4 <= d.len() && frame_len(&d[p..p + 4]).is_none() {
         p += 1;
     }
-    let end = if d.len() >= 128 && &d[d.len() - 128..d.len() - 125] == b"TAG" { d.len() - 128 } else { d.len() };
+    let end = if d.len() >= 128 && &d[d.len() - 128..d.len() - 125] == b"TAG" {
+        d.len() - 128
+    } else {
+        d.len()
+    };
     while p + 4 <= end {
         let (len, spf) = frame_len(&d[p..p + 4])?;
         if p + len > end {

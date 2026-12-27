@@ -52,7 +52,11 @@ pub fn pack_import_available(id: &str) -> bool {
 
 pub fn pack_import(app: &mut App, id: &str) {
     if id == "pack_sample_import" {
-        if let Some(f) = rfd::FileDialog::new().add_filter("Sampler pack", &["zip"]).set_title("Import Sampler Plus Pack").pick_file() {
+        if let Some(f) = rfd::FileDialog::new()
+            .add_filter("Sampler pack", &["zip"])
+            .set_title("Import Sampler Plus Pack")
+            .pick_file()
+        {
             app.smplib_import_pack(&f);
         }
     } else if id == "pack_gc_import" {
@@ -65,7 +69,13 @@ pub fn pack_import(app: &mut App, id: &str) {
 /// playlist's first sixteen tracks go to slots 1..16 of the bank that is showing.
 pub fn playlist_to_sampler_bank(app: &mut App, playlist: i64) {
     let bank = app.prefs.sampler.bank as usize;
-    let tracks: Vec<i64> = app.db.playlist_tracks(playlist).unwrap_or_default().into_iter().take(16).collect();
+    let tracks: Vec<i64> = app
+        .db
+        .playlist_tracks(playlist)
+        .unwrap_or_default()
+        .into_iter()
+        .take(16)
+        .collect();
     for (slot, id) in tracks.into_iter().enumerate() {
         app.sampler_load(bank * 16 + slot, id);
     }
@@ -89,8 +99,18 @@ pub fn toggle_mpl(app: &mut App) {
 /// selected in the list (rekordbox's tooltip there: "Load to the Deck:\n- Select a track and
 /// click here.\n- Drag & Drop a track here."). Called while deck `n` is the one in place.
 pub fn deck_title_click(app: &mut App, ui: &mut eframe::egui::Ui, r: eframe::egui::Rect, n: u8) {
-    let resp = ui.interact(r, ui.id().with(("deckload", n)), eframe::egui::Sense::click());
-    let resp = if app.prefs.tooltips { resp.on_hover_text("Load to the Deck:\n- Select a track and click here.\n- Drag & Drop a track here.") } else { resp };
+    let resp = ui.interact(
+        r,
+        ui.id().with(("deckload", n)),
+        eframe::egui::Sense::click(),
+    );
+    let resp = if app.prefs.tooltips {
+        resp.on_hover_text(
+            "Load to the Deck:\n- Select a track and click here.\n- Drag & Drop a track here.",
+        )
+    } else {
+        resp
+    };
     if resp.clicked() {
         load_selected_here(app);
     }
@@ -109,12 +129,27 @@ pub fn load_selected_here(app: &mut App) {
 /// Advanced > Browse > "Display the menu when long-pressing a track for 1 second." A track row
 /// held for a second without moving opens its menu, as a right-click would (the click is
 /// given to egui at the start of the next frame by `raw_input`).
-pub fn long_press_menu(app: &mut App, ui: &eframe::egui::Ui, resp: &eframe::egui::Response, _id: i64, _row: usize) {
+pub fn long_press_menu(
+    app: &mut App,
+    ui: &eframe::egui::Ui,
+    resp: &eframe::egui::Response,
+    _id: i64,
+    _row: usize,
+) {
     if !app.prefs.rb.long_press_menu || !resp.is_pointer_button_down_on() || resp.dragged() {
         return;
     }
-    let (now, start, down, pos) = ui.input(|i| (i.time, i.pointer.press_start_time(), i.pointer.primary_down(), i.pointer.interact_pos()));
-    let (Some(start), true, Some(pos)) = (start, down, pos) else { return };
+    let (now, start, down, pos) = ui.input(|i| {
+        (
+            i.time,
+            i.pointer.press_start_time(),
+            i.pointer.primary_down(),
+            i.pointer.interact_pos(),
+        )
+    });
+    let (Some(start), true, Some(pos)) = (start, down, pos) else {
+        return;
+    };
     if app.wiring.long_press_done == Some(start) {
         return;
     }
@@ -123,17 +158,37 @@ pub fn long_press_menu(app: &mut App, ui: &eframe::egui::Ui, resp: &eframe::egui
         app.wiring.long_press = Some((ui.ctx().viewport_id(), pos));
         ui.ctx().request_repaint();
     } else {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(50));
     }
 }
 
 /// Before a frame: input that features ask for (the long press's right-click).
 pub fn raw_input(app: &mut App, raw: &mut eframe::egui::RawInput) {
     use eframe::egui::{Event, PointerButton};
-    if let Some((_, pos)) = app.wiring.long_press.take_if(|(viewport, _)| *viewport == raw.viewport_id) {
+    if let Some((_, pos)) = app
+        .wiring
+        .long_press
+        .take_if(|(viewport, _)| *viewport == raw.viewport_id)
+    {
         let m = raw.modifiers;
-        raw.events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: m });
-        raw.events.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: true, modifiers: m });
-        raw.events.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: false, modifiers: m });
+        raw.events.push(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: m,
+        });
+        raw.events.push(Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed: true,
+            modifiers: m,
+        });
+        raw.events.push(Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed: false,
+            modifiers: m,
+        });
     }
 }

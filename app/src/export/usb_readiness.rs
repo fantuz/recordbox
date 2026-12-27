@@ -1,7 +1,7 @@
 //! Read-only, bounded evidence for the selected export. Model rows describe
 //! documented catalog formats, not firmware, codecs, or physical playback.
 use super::{anlz, pdb, usb, usb_target};
-use anyhow::{Context, Result, ensure};
+use anyhow::{ensure, Context, Result};
 use serde::Serialize;
 use std::{
     fs::{self, File},
@@ -566,23 +566,19 @@ mod tests {
         ] {
             assert!(report.deck_compatibility.classic.models.contains(&player));
         }
-        assert!(
-            report
-                .deck_compatibility
-                .one_library
-                .models
-                .contains(&"XDJ-AZ")
-        );
+        assert!(report
+            .deck_compatibility
+            .one_library
+            .models
+            .contains(&"XDJ-AZ"));
         assert!(
             ONE_LIBRARY_MODELS.contains(&"CDJ-3000X") && ONE_LIBRARY_MODELS.contains(&"CDJ-1500X")
         );
         assert!(!report.deck_compatibility.hardware_playback_verified);
-        assert!(
-            report
-                .lines()
-                .join("\n")
-                .contains("The classic result does not apply")
-        );
+        assert!(report
+            .lines()
+            .join("\n")
+            .contains("The classic result does not apply"));
         let report = Readiness::check(root.path(), true, false, None, false);
         assert_eq!(
             report.deck_compatibility.classic.status,

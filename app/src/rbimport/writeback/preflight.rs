@@ -95,7 +95,9 @@ pub(super) struct SyncState {
 
 impl SyncState {
     pub(super) fn read(c: &Connection, evidence: &Evidence) -> Result<Self> {
-        let mut recorded = evidence.invalid_progress || evidence.last_sync.is_some() || evidence.received.is_some();
+        let mut recorded = evidence.invalid_progress
+            || evidence.last_sync.is_some()
+            || evidence.received.is_some();
         if !recorded {
             for table in tables_with(c, "usn")? {
                 let sql = format!(
@@ -212,7 +214,9 @@ impl Preflight {
             findings.devices = evidence.devices.iter().cloned().collect();
         }
         if check_owners(c, &evidence, ids, &mut findings).is_err() {
-            findings.owners_unknown.extend(ids.iter().map(|id| ((*id).to_owned(), None, None)));
+            findings
+                .owners_unknown
+                .extend(ids.iter().map(|id| ((*id).to_owned(), None, None)));
         }
         let mut linked = vec![];
         if !findings.devices.is_empty() {
@@ -229,10 +233,13 @@ impl Preflight {
                 received: evidence.received,
                 local: evidence.local,
             });
-            let count = |v: Option<i64>| v.map_or_else(|| "unavailable".to_owned(), |n| n.to_string());
+            let count =
+                |v: Option<i64>| v.map_or_else(|| "unavailable".to_owned(), |n| n.to_string());
             linked.push(format!(
                 "{} (last sync {last}, lastUpdateCount {}, localUpdateCount {}).",
-                text::SYNCED, count(evidence.received), count(evidence.local)
+                text::SYNCED,
+                count(evidence.received),
+                count(evidence.local)
             ));
         }
         if !findings.foreign.is_empty() {
@@ -378,7 +385,12 @@ fn sync_hold(c: &Connection, evidence: &Evidence, sync: &SyncState) -> Result<Op
 
 /// Compare every recorded dimension independently. A matching database
 /// alone cannot vouch for an unreadable device, or vice versa.
-fn check_owners(c: &Connection, evidence: &Evidence, ids: &[&str], findings: &mut Findings) -> Result<()> {
+fn check_owners(
+    c: &Connection,
+    evidence: &Evidence,
+    ids: &[&str],
+    findings: &mut Findings,
+) -> Result<()> {
     let probe = c.prepare("SELECT * FROM djmdContent LIMIT 0")?;
     let recorded = |name: &'static str| probe.column_index(name).map(|_| name).ok();
     let (device_col, db_col) = (recorded("DeviceID"), recorded("MasterDBID"));
@@ -387,7 +399,11 @@ fn check_owners(c: &Connection, evidence: &Evidence, ids: &[&str], findings: &mu
     if ids.is_empty() || (device_col.is_none() && db_col.is_none()) {
         return Ok(());
     }
-    let unique = c.query_row("SELECT count(*)=1 FROM djmdProperty", [], |r| r.get::<_, bool>(0)).unwrap_or(false);
+    let unique = c
+        .query_row("SELECT count(*)=1 FROM djmdProperty", [], |r| {
+            r.get::<_, bool>(0)
+        })
+        .unwrap_or(false);
     let sql = format!(
         "SELECT CAST({} AS TEXT), CAST({} AS TEXT) FROM djmdContent WHERE ID=?1",
         device_col.unwrap_or("NULL"),
@@ -411,7 +427,9 @@ fn check_owners(c: &Connection, evidence: &Evidence, ids: &[&str], findings: &mu
             Err(_) => (None, None),
         };
         let compare = |row: Option<&[u8]>, mine: Option<&str>| {
-            let token = std::str::from_utf8(row?).ok().filter(|s| !s.trim().is_empty())?;
+            let token = std::str::from_utf8(row?)
+                .ok()
+                .filter(|s| !s.trim().is_empty())?;
             Some(token == mine.filter(|s| !s.trim().is_empty())?)
         };
         let device_match = compare(row_device.as_deref(), device);
@@ -420,7 +438,10 @@ fn check_owners(c: &Connection, evidence: &Evidence, ids: &[&str], findings: &mu
         if unique && (device_match == Some(false) || db_match == Some(false)) {
             findings.foreign.insert(owner.clone());
         }
-        if !unique || (device_col.is_some() && device_match.is_none()) || (db_col.is_some() && db_match.is_none()) {
+        if !unique
+            || (device_col.is_some() && device_match.is_none())
+            || (db_col.is_some() && db_match.is_none())
+        {
             findings.owners_unknown.insert(owner);
         }
     }
@@ -519,13 +540,24 @@ mod tests {
             "INSERT INTO agentRegistry VALUES ('lastUpdateCount',100,NULL), ('lastSyncTime',NULL,'broken');"
         )?;
         for date in ["broken", "2026-02-29", "2026-01-01 99:00:00", ""] {
-            c.execute("UPDATE agentRegistry SET date_1=? WHERE registry_id='lastSyncTime'", [date])?;
+            c.execute(
+                "UPDATE agentRegistry SET date_1=? WHERE registry_id='lastSyncTime'",
+                [date],
+            )?;
             let p = Preflight::read(&c, &[]);
             assert_eq!(p.hold.as_deref(), Some(text::SYNC_UNREADABLE));
             assert!(snapshot_pending(&c, &Evidence::read(&c)).is_err());
         }
-        for date in ["2026-12-13", "2026-12-13 09:00:00", "2026-12-13T09:00:00Z", "2026-12-13 09:00:00.124 +01:00"] {
-            c.execute("UPDATE agentRegistry SET date_1=? WHERE registry_id='lastSyncTime'", [date])?;
+        for date in [
+            "2026-12-13",
+            "2026-12-13 09:00:00",
+            "2026-12-13T09:00:00Z",
+            "2026-12-13 09:00:00.124 +01:00",
+        ] {
+            c.execute(
+                "UPDATE agentRegistry SET date_1=? WHERE registry_id='lastSyncTime'",
+                [date],
+            )?;
             assert_eq!(snapshot_pending(&c, &Evidence::read(&c))?, Some(0));
             assert!(Preflight::read(&c, &[]).hold.is_none());
         }
@@ -546,7 +578,10 @@ mod tests {
         ] {
             c.execute_batch(change)?;
             let locked = Preflight::read(&c, &["1"]);
-            assert_eq!(locked.enforce(&reviewed, true).unwrap_err().to_string(), text::CHANGED);
+            assert_eq!(
+                locked.enforce(&reviewed, true).unwrap_err().to_string(),
+                text::CHANGED
+            );
             locked.enforce(&locked, true)?;
             reviewed = locked;
         }
@@ -559,7 +594,10 @@ mod tests {
         let check = || {
             let p = Preflight::read(&c, &["1"]);
             assert!(p.findings.synced);
-            assert!(p.hold.as_deref().is_some_and(|s| s.starts_with(text::SYNC_UNREADABLE)));
+            assert!(p
+                .hold
+                .as_deref()
+                .is_some_and(|s| s.starts_with(text::SYNC_UNREADABLE)));
             assert!(p.enforce(&p, true).is_err());
         };
         // A failed query and a known cloud library without a received
@@ -766,8 +804,11 @@ mod tests {
 
     #[test]
     fn incomplete_or_ambiguous_property_identity_is_not_local() -> Result<()> {
-        for sql in ["UPDATE djmdProperty SET DeviceID=NULL", "UPDATE djmdProperty SET DBID=' '",
-                    "INSERT INTO djmdProperty VALUES (24,2)"] {
+        for sql in [
+            "UPDATE djmdProperty SET DeviceID=NULL",
+            "UPDATE djmdProperty SET DBID=' '",
+            "INSERT INTO djmdProperty VALUES (24,2)",
+        ] {
             let c = library();
             c.execute_batch(sql)?;
             assert_eq!(Preflight::read(&c, &["1"]).linked[0], text::OWNERS_UNKNOWN);
@@ -802,7 +843,10 @@ mod tests {
         for (bad, other) in [("DeviceID", "MasterDBID"), ("MasterDBID", "DeviceID")] {
             let c = library();
             let set = |column: &str, value: &str| {
-                c.execute(&format!("UPDATE djmdContent SET {column}={value} WHERE ID='1'"), [])
+                c.execute(
+                    &format!("UPDATE djmdContent SET {column}={value} WHERE ID='1'"),
+                    [],
+                )
             };
             set(bad, "X'80'")?;
             let reviewed = Preflight::read(&c, &["1"]);

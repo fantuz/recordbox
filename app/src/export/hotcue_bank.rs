@@ -61,7 +61,11 @@ impl Banks {
             name = format!("{DEFAULT_NAME} {n}");
             n += 1;
         }
-        self.0.push(HotCueBank { id, name, slots: Default::default() });
+        self.0.push(HotCueBank {
+            id,
+            name,
+            slots: Default::default(),
+        });
         id
     }
     pub fn delete(&mut self, id: i64) -> bool {
@@ -87,12 +91,28 @@ impl Banks {
         if slot >= SLOTS || cue.kind != CueKind::Hot {
             return false;
         }
-        let Some(b) = self.0.iter_mut().find(|b| b.id == id) else { return false };
-        b.slots[slot] = Some(BankCue { track_id: track.id, path: track.path.clone(), title: track.display_title(), artist: track.artist.clone(), start: cue.start, end: cue.end, color: cue.color, comment: cue.comment.clone() });
+        let Some(b) = self.0.iter_mut().find(|b| b.id == id) else {
+            return false;
+        };
+        b.slots[slot] = Some(BankCue {
+            track_id: track.id,
+            path: track.path.clone(),
+            title: track.display_title(),
+            artist: track.artist.clone(),
+            start: cue.start,
+            end: cue.end,
+            color: cue.color,
+            comment: cue.comment.clone(),
+        });
         true
     }
     pub fn clear_slot(&mut self, id: i64, slot: usize) -> bool {
-        match self.0.iter_mut().find(|b| b.id == id).and_then(|b| b.slots.get_mut(slot)) {
+        match self
+            .0
+            .iter_mut()
+            .find(|b| b.id == id)
+            .and_then(|b| b.slots.get_mut(slot))
+        {
             Some(s) => s.take().is_some(),
             None => false,
         }
@@ -140,7 +160,19 @@ pub fn hot_cue_bank_tree(app: &mut App, ui: &mut Ui) {
         return;
     }
     let banks = load(app);
-    let head = tree_row(ui, 0, "Hot Cue Bank Lists", None, false, if banks.0.is_empty() { TreeIcon::Closed } else { TreeIcon::Open }, 15.0);
+    let head = tree_row(
+        ui,
+        0,
+        "Hot Cue Bank Lists",
+        None,
+        false,
+        if banks.0.is_empty() {
+            TreeIcon::Closed
+        } else {
+            TreeIcon::Open
+        },
+        15.0,
+    );
     head.context_menu(|ui| {
         if ui.button("Create New Hot Cue Bank List").clicked() {
             let mut b = load(app);
@@ -152,7 +184,15 @@ pub fn hot_cue_bank_tree(app: &mut App, ui: &mut Ui) {
     });
     for b in &banks.0 {
         let used = b.slots.iter().filter(|s| s.is_some()).count();
-        let row = tree_row(ui, 1, &b.name, Some(used), app.device_ui.banks.open == Some(b.id), TreeIcon::Playlist, 15.0);
+        let row = tree_row(
+            ui,
+            1,
+            &b.name,
+            Some(used),
+            app.device_ui.banks.open == Some(b.id),
+            TreeIcon::Playlist,
+            15.0,
+        );
         if row.clicked() {
             app.device_ui.banks.open = Some(b.id);
         }
@@ -182,121 +222,205 @@ fn slot_letter(i: usize) -> char {
 /// The bank list window and its confirmation; called once per frame.
 pub fn windows(app: &mut App, ctx: &Context) {
     if let Some(id) = app.device_ui.banks.confirm_delete {
-        egui::Window::new("Delete Hot Cue Bank List").collapsible(false).resizable(true).scroll([true, true]).show(ctx, |ui| {
-            ui.label("Are you sure you want to delete this hot cue bank list?");
-            ui.horizontal(|ui| {
-                if ui.button("Yes").clicked() {
-                    let mut b = load(app);
-                    b.delete(id);
-                    save(app, &b);
-                    if app.device_ui.banks.open == Some(id) {
-                        app.device_ui.banks.open = None;
+        egui::Window::new("Delete Hot Cue Bank List")
+            .collapsible(false)
+            .resizable(true)
+            .scroll([true, true])
+            .show(ctx, |ui| {
+                ui.label("Are you sure you want to delete this hot cue bank list?");
+                ui.horizontal(|ui| {
+                    if ui.button("Yes").clicked() {
+                        let mut b = load(app);
+                        b.delete(id);
+                        save(app, &b);
+                        if app.device_ui.banks.open == Some(id) {
+                            app.device_ui.banks.open = None;
+                        }
+                        app.device_ui.banks.confirm_delete = None;
                     }
-                    app.device_ui.banks.confirm_delete = None;
-                }
-                if ui.button("No").clicked() {
-                    app.device_ui.banks.confirm_delete = None;
-                }
+                    if ui.button("No").clicked() {
+                        app.device_ui.banks.confirm_delete = None;
+                    }
+                });
             });
-        });
     }
-    let Some(id) = app.device_ui.banks.open else { return };
+    let Some(id) = app.device_ui.banks.open else {
+        return;
+    };
     let mut banks = load(app);
     let Some(bank) = banks.0.iter().find(|b| b.id == id).cloned() else {
         app.device_ui.banks.open = None;
         return;
     };
     // The track whose hot cues can be banked: the selected one, else the loaded one.
-    let source = app.selected.iter().next().copied().filter(|_| app.selected.len() == 1).or(app.deck.track).and_then(|t| app.track(t).cloned());
-    let source_cues: Vec<Cue> = source.as_ref().map(|t| app.db.cues(t.id).unwrap_or_default().into_iter().filter(|c| c.kind == CueKind::Hot).collect()).unwrap_or_default();
+    let source = app
+        .selected
+        .iter()
+        .next()
+        .copied()
+        .filter(|_| app.selected.len() == 1)
+        .or(app.deck.track)
+        .and_then(|t| app.track(t).cloned());
+    let source_cues: Vec<Cue> = source
+        .as_ref()
+        .map(|t| {
+            app.db
+                .cues(t.id)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|c| c.kind == CueKind::Hot)
+                .collect()
+        })
+        .unwrap_or_default();
     let mut open = true;
     let mut changed = false;
-    egui::Window::new("Hot Cue Bank List").id(egui::Id::new("hot_cue_bank")).open(&mut open).collapsible(false).default_width(520.0).show(ctx, |ui| {
-        match app.device_ui.banks.rename.clone() {
-            Some((rid, mut text)) if rid == id => {
-                ui.horizontal(|ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(300.0));
-                    let done = ui.button("OK").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                    if done {
-                        if banks.rename(id, &text) {
-                            changed = true;
-                            app.device_ui.banks.rename = None;
-                        } else {
-                            app.toast_err("Enter a name no other hot cue bank list uses.");
-                        }
-                    } else {
-                        app.device_ui.banks.rename = Some((rid, text));
-                    }
-                });
-            }
-            _ => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&bank.name).strong().size(14.0));
-                    if ui.small_button("Rename").clicked() {
-                        app.device_ui.banks.rename = Some((id, bank.name.clone()));
-                    }
-                });
-            }
-        }
-        match &source {
-            Some(t) if !source_cues.is_empty() => ui.label(RichText::new(format!("Hot cues of \"{}\" can be put into the slots.", t.display_title())).size(11.0).color(DIM)),
-            Some(t) => ui.label(RichText::new(format!("\"{}\" has no hot cues to put into the slots.", t.display_title())).size(11.0).color(DIM)),
-            None => ui.label(RichText::new("Select or load a track to put its hot cues into the slots.").size(11.0).color(DIM)),
-        };
-        ui.separator();
-        egui::Grid::new("bank_slots").num_columns(4).spacing([10.0, 6.0]).striped(true).show(ui, |ui| {
-            for i in 0..SLOTS {
-                ui.label(RichText::new(slot_letter(i).to_string()).strong());
-                match &bank.slots[i] {
-                    Some(c) => {
-                        let kind = if c.end.is_some() { "Loop" } else { "Cue" };
-                        let name = if c.comment.is_empty() { String::new() } else { format!("  “{}”", c.comment) };
-                        ui.label(format!("{} — {}", c.title, c.artist)).on_hover_text(&c.path);
-                        ui.label(RichText::new(format!("{kind} at {}{name}", fmt_time(c.start, true))).size(11.0).color(DIM));
-                    }
-                    None => {
-                        ui.label(RichText::new("Empty").color(DIM));
-                        ui.label("");
-                    }
-                }
-                ui.horizontal(|ui| {
-                    ui.add_enabled_ui(!source_cues.is_empty(), |ui| {
-                        ui.menu_button("Set", |ui| {
-                            for c in &source_cues {
-                                let label = format!("Hot Cue {}  {}{}", slot_letter(c.slot.max(0) as usize), fmt_time(c.start, true), if c.comment.is_empty() { String::new() } else { format!("  {}", c.comment) });
-                                if ui.button(label).clicked() {
-                                    if let Some(t) = &source {
-                                        changed |= banks.set_slot(id, i, t, c);
-                                    }
-                                    ui.close_menu();
-                                }
+    egui::Window::new("Hot Cue Bank List")
+        .id(egui::Id::new("hot_cue_bank"))
+        .open(&mut open)
+        .collapsible(false)
+        .default_width(520.0)
+        .show(ctx, |ui| {
+            match app.device_ui.banks.rename.clone() {
+                Some((rid, mut text)) if rid == id => {
+                    ui.horizontal(|ui| {
+                        let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(300.0));
+                        let done = ui.button("OK").clicked()
+                            || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                        if done {
+                            if banks.rename(id, &text) {
+                                changed = true;
+                                app.device_ui.banks.rename = None;
+                            } else {
+                                app.toast_err("Enter a name no other hot cue bank list uses.");
                             }
-                        })
-                        .response
-                        .on_disabled_hover_text("Select or load a track that has hot cues.");
+                        } else {
+                            app.device_ui.banks.rename = Some((rid, text));
+                        }
                     });
-                    if ui.add_enabled(bank.slots[i].is_some(), egui::Button::new("Clear")).clicked() {
-                        changed |= banks.clear_slot(id, i);
-                    }
-                });
-                ui.end_row();
-            }
-        });
-        ui.separator();
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!source_cues.is_empty(), egui::Button::new("Fill empty slots from this track")).on_disabled_hover_text("Select or load a track that has hot cues.").clicked() {
-                if let Some(t) = &source {
-                    changed |= banks.fill_from_track(id, t, &source_cues) > 0;
+                }
+                _ => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&bank.name).strong().size(14.0));
+                        if ui.small_button("Rename").clicked() {
+                            app.device_ui.banks.rename = Some((id, bank.name.clone()));
+                        }
+                    });
                 }
             }
-            if ui.button("Export Hot Cue Bank List").clicked() {
-                app.toast_err(EXPORT_NOT_KNOWN);
-            }
-            if ui.button("Delete Hot Cue Bank List").clicked() {
-                app.device_ui.banks.confirm_delete = Some(id);
-            }
+            match &source {
+                Some(t) if !source_cues.is_empty() => ui.label(
+                    RichText::new(format!(
+                        "Hot cues of \"{}\" can be put into the slots.",
+                        t.display_title()
+                    ))
+                    .size(11.0)
+                    .color(DIM),
+                ),
+                Some(t) => ui.label(
+                    RichText::new(format!(
+                        "\"{}\" has no hot cues to put into the slots.",
+                        t.display_title()
+                    ))
+                    .size(11.0)
+                    .color(DIM),
+                ),
+                None => ui.label(
+                    RichText::new("Select or load a track to put its hot cues into the slots.")
+                        .size(11.0)
+                        .color(DIM),
+                ),
+            };
+            ui.separator();
+            egui::Grid::new("bank_slots")
+                .num_columns(4)
+                .spacing([10.0, 6.0])
+                .striped(true)
+                .show(ui, |ui| {
+                    for i in 0..SLOTS {
+                        ui.label(RichText::new(slot_letter(i).to_string()).strong());
+                        match &bank.slots[i] {
+                            Some(c) => {
+                                let kind = if c.end.is_some() { "Loop" } else { "Cue" };
+                                let name = if c.comment.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("  “{}”", c.comment)
+                                };
+                                ui.label(format!("{} — {}", c.title, c.artist))
+                                    .on_hover_text(&c.path);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{kind} at {}{name}",
+                                        fmt_time(c.start, true)
+                                    ))
+                                    .size(11.0)
+                                    .color(DIM),
+                                );
+                            }
+                            None => {
+                                ui.label(RichText::new("Empty").color(DIM));
+                                ui.label("");
+                            }
+                        }
+                        ui.horizontal(|ui| {
+                            ui.add_enabled_ui(!source_cues.is_empty(), |ui| {
+                                ui.menu_button("Set", |ui| {
+                                    for c in &source_cues {
+                                        let label = format!(
+                                            "Hot Cue {}  {}{}",
+                                            slot_letter(c.slot.max(0) as usize),
+                                            fmt_time(c.start, true),
+                                            if c.comment.is_empty() {
+                                                String::new()
+                                            } else {
+                                                format!("  {}", c.comment)
+                                            }
+                                        );
+                                        if ui.button(label).clicked() {
+                                            if let Some(t) = &source {
+                                                changed |= banks.set_slot(id, i, t, c);
+                                            }
+                                            ui.close_menu();
+                                        }
+                                    }
+                                })
+                                .response
+                                .on_disabled_hover_text(
+                                    "Select or load a track that has hot cues.",
+                                );
+                            });
+                            if ui
+                                .add_enabled(bank.slots[i].is_some(), egui::Button::new("Clear"))
+                                .clicked()
+                            {
+                                changed |= banks.clear_slot(id, i);
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !source_cues.is_empty(),
+                        egui::Button::new("Fill empty slots from this track"),
+                    )
+                    .on_disabled_hover_text("Select or load a track that has hot cues.")
+                    .clicked()
+                {
+                    if let Some(t) = &source {
+                        changed |= banks.fill_from_track(id, t, &source_cues) > 0;
+                    }
+                }
+                if ui.button("Export Hot Cue Bank List").clicked() {
+                    app.toast_err(EXPORT_NOT_KNOWN);
+                }
+                if ui.button("Delete Hot Cue Bank List").clicked() {
+                    app.device_ui.banks.confirm_delete = Some(id);
+                }
+            });
         });
-    });
     if changed {
         save(app, &banks);
     }
@@ -311,7 +435,17 @@ mod tests {
     use super::*;
 
     fn cue(slot: i32, start: f64, kind: CueKind) -> Cue {
-        Cue { id: 0, track_id: 7, kind, slot, start, end: None, color: 0, comment: format!("c{slot}"), active_loop: false }
+        Cue {
+            id: 0,
+            track_id: 7,
+            kind,
+            slot,
+            start,
+            end: None,
+            color: 0,
+            comment: format!("c{slot}"),
+            active_loop: false,
+        }
     }
 
     #[test]
@@ -319,9 +453,23 @@ mod tests {
         let mut b = Banks::default();
         let one = b.create();
         let two = b.create();
-        assert_eq!(b.0.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), [DEFAULT_NAME, "Untitled Hot Cue Bank List 2"]);
-        let t = Track { id: 7, path: "/music/a.mp3".into(), title: "Song".into(), artist: "Artist".into(), ..Default::default() };
-        let cues = vec![cue(2, 30.0, CueKind::Hot), cue(0, 10.0, CueKind::Hot), cue(-1, 5.0, CueKind::Memory), cue(1, 20.0, CueKind::Hot)];
+        assert_eq!(
+            b.0.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(),
+            [DEFAULT_NAME, "Untitled Hot Cue Bank List 2"]
+        );
+        let t = Track {
+            id: 7,
+            path: "/music/a.mp3".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            ..Default::default()
+        };
+        let cues = vec![
+            cue(2, 30.0, CueKind::Hot),
+            cue(0, 10.0, CueKind::Hot),
+            cue(-1, 5.0, CueKind::Memory),
+            cue(1, 20.0, CueKind::Hot),
+        ];
         // A single slot; memory cues and slots beyond H are refused.
         assert!(b.set_slot(one, 1, &t, &cues[0]));
         assert!(!b.set_slot(one, 0, &t, &cues[2]));
@@ -329,8 +477,15 @@ mod tests {
         assert!(!b.set_slot(99, 0, &t, &cues[0]));
         // Filling: the track's hot cues in A, B, C order go into the free slots (B is taken).
         assert_eq!(b.fill_from_track(one, &t, &cues), 3);
-        let starts: Vec<Option<f64>> = b.0[0].slots.iter().map(|s| s.as_ref().map(|c| c.start)).collect();
-        assert_eq!(starts[..4], [Some(10.0), Some(30.0), Some(20.0), Some(30.0)]);
+        let starts: Vec<Option<f64>> = b.0[0]
+            .slots
+            .iter()
+            .map(|s| s.as_ref().map(|c| c.start))
+            .collect();
+        assert_eq!(
+            starts[..4],
+            [Some(10.0), Some(30.0), Some(20.0), Some(30.0)]
+        );
         assert_eq!(b.0[0].slots[0].as_ref().unwrap().path, "/music/a.mp3");
         assert!(b.clear_slot(one, 3) && !b.clear_slot(one, 3));
         // Names stay unique.
@@ -340,18 +495,33 @@ mod tests {
         assert_eq!(Banks::from_json("not json"), Banks::default());
         assert!(b.delete(one) && !b.delete(one));
         assert_eq!(b.0.len(), 1);
-        assert_eq!(b.create(), 3, "IDs are not reused while a higher one exists");
+        assert_eq!(
+            b.create(),
+            3,
+            "IDs are not reused while a higher one exists"
+        );
     }
 
     #[test]
     fn no_real_export_holds_a_bank_list_so_the_export_says_why() {
         assert!(EXPORT_NOT_KNOWN.contains("not known"));
-        let root = dirs::home_dir().unwrap().join("Developer/rekordbox-rea/analysis/format-oracles");
-        for p in ["Holzhaus__rekordcrate/data/complete_export/demo_tracks/PIONEER/rekordbox/export.pdb", "Holzhaus__rekordcrate/data/pdb/num_rows/export.pdb", "fragmede__rekordbox-pdb/tests/data/bigger-export.pdb"] {
-            let Ok(bytes) = std::fs::read(root.join(p)) else { continue };
+        let root = dirs::home_dir()
+            .unwrap()
+            .join("Developer/rekordbox-rea/analysis/format-oracles");
+        for p in [
+            "Holzhaus__rekordcrate/data/complete_export/demo_tracks/PIONEER/rekordbox/export.pdb",
+            "Holzhaus__rekordcrate/data/pdb/num_rows/export.pdb",
+            "fragmede__rekordbox-pdb/tests/data/bigger-export.pdb",
+        ] {
+            let Ok(bytes) = std::fs::read(root.join(p)) else {
+                continue;
+            };
             let db = crate::export::pdb::Database::parse(bytes).unwrap();
             for t in crate::export::usb::KEPT_TABLES {
-                assert!(db.data_pages(t).is_empty(), "{p}: table {t} has rows; its layout can now be studied");
+                assert!(
+                    db.data_pages(t).is_empty(),
+                    "{p}: table {t} has rows; its layout can now be studied"
+                );
             }
         }
     }

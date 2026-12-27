@@ -91,7 +91,11 @@ fn all_four_trans_divisions_cut_and_pass_the_live_stereo_drums() {
             e.prepare_fx();
             e.bpm = bpm;
             let mut pos = 0;
-            e.hold(DrumHold::Beat(DrumBeat::Trans(denominator)), true, (std::time::Instant::now(), 1));
+            e.hold(
+                DrumHold::Beat(DrumBeat::Trans(denominator)),
+                true,
+                (std::time::Instant::now(), 1),
+            );
             let period = (rate as f32 * 60.0 / bpm / f32::from(denominator)).round() as usize;
             let out = render(&mut e, Some(&stem), rate, &mut pos, 3 * period, true);
             for turn in 0..3 {
@@ -120,7 +124,11 @@ fn a_swap_loop_on_a_stopped_deck_is_gated_and_a_missing_drum_source_stays_silent
     e.prepare_fx();
     e.bpm = 0.0; // No tempo on this deck. Time the effect from its playing loop.
     let mut pos = 0;
-    e.hold(DrumHold::Beat(DrumBeat::Trans(4)), true, (std::time::Instant::now(), 1));
+    e.hold(
+        DrumHold::Beat(DrumBeat::Trans(4)),
+        true,
+        (std::time::Instant::now(), 1),
+    );
     let empty = render(&mut e, None, STEM_RATE, &mut pos, 512, true);
     assert!(!e.cut && !e.sounding && empty.iter().all(|f| *f == (0.0, 0.0)));
     render(&mut e, None, STEM_RATE, &mut pos, 128, false);

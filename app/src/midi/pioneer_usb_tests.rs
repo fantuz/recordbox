@@ -212,7 +212,10 @@ fn flx_fx_selectors_replay_absolute_states_and_respect_external_mixing() {
     let mut app = App::open_library(
         &Default::default(),
         None,
-        crate::DeckOptions { disable_play: true, disable_load: true },
+        crate::DeckOptions {
+            disable_play: true,
+            disable_load: true,
+        },
     );
     app.prefs.app_mode = 1;
     app.prefs.rb.mixer_external = false;
@@ -226,7 +229,12 @@ fn flx_fx_selectors_replay_absolute_states_and_respect_external_mixing() {
     };
     let four = attach("DDJ-FLX4");
     let select = |app: &mut App, left, right| {
-        for msg in [[0x94, 0x10, left], [0x94, 0x11, 0], [0x95, 0x10, 0], [0x95, 0x11, right]] {
+        for msg in [
+            [0x94, 0x10, left],
+            [0x94, 0x11, 0],
+            [0x95, 0x10, 0],
+            [0x95, 0x11, right],
+        ] {
             hub.input_message(&four, msg, 0.0, 0, 0);
         }
         apply_pending(app, &hub);

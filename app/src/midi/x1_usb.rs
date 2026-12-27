@@ -86,8 +86,22 @@ const ENCODERS: [(usize, u32, u8); 4] = [(6, 0, 0x30), (6, 4, 0x31), (7, 0, 0x32
 const KNOB: u8 = 0x40;
 /// In HOTCUE mode these are hot cues 1 to 8 of deck A, then of deck B.
 const TRANSPORT: [u8; 16] = [
-    A_IN, A_BEAT_LEFT, A_CUE, A_PLAY, A_OUT, A_BEAT_RIGHT, A_CUP, A_SYNC,
-    B_IN, B_BEAT_LEFT, B_CUE, B_PLAY, B_OUT, B_BEAT_RIGHT, B_CUP, B_SYNC,
+    A_IN,
+    A_BEAT_LEFT,
+    A_CUE,
+    A_PLAY,
+    A_OUT,
+    A_BEAT_RIGHT,
+    A_CUP,
+    A_SYNC,
+    B_IN,
+    B_BEAT_LEFT,
+    B_CUE,
+    B_PLAY,
+    B_OUT,
+    B_BEAT_RIGHT,
+    B_CUP,
+    B_SYNC,
 ];
 const SHIFT_LAMP: usize = 28;
 const HOTCUE_LAMP: usize = 30;
@@ -198,7 +212,14 @@ struct Decoder {
 
 impl Decoder {
     fn new(map: &MidiMap) -> Self {
-        Self { layers: Layers::of(map), digital: None, knobs: None, shift: false, hot_cue: false, held: [0; 64] }
+        Self {
+            layers: Layers::of(map),
+            digital: None,
+            knobs: None,
+            shift: false,
+            hot_cue: false,
+            held: [0; 64],
+        }
     }
 
     fn update(&mut self, bytes: &[u8], mut emit: impl FnMut([u8; 3])) {
@@ -206,7 +227,9 @@ impl Decoder {
     }
 
     fn decode(&mut self, bytes: &[u8], mut emit: impl FnMut([u8; 3], Option<Val>)) {
-        let Some(report) = bytes.get(..REPORT_SIZE) else { return };
+        let Some(report) = bytes.get(..REPORT_SIZE) else {
+            return;
+        };
         // A report that flags no section carries both.
         let flags = match report[0] & (DIGITAL | ANALOG) {
             0 => DIGITAL | ANALOG,
@@ -241,13 +264,20 @@ impl Decoder {
                 // Keep the noise gate, but don't strand a filter just above
                 // centre or off an endpoint within the same seven-bit bin.
                 let landmark = matches!(now, 0 | 2048 | 4095);
-                if now == *last || (!landmark && (value == (*last >> 5) as u8 || now.abs_diff(*last) < 16)) {
+                if now == *last
+                    || (!landmark && (value == (*last >> 5) as u8 || now.abs_diff(*last) < 16))
+                {
                     continue;
                 }
                 *last = now;
                 // Preserve the actual sample once it passes the noise gate.
                 // The seven-bit packet is still used for lookup and the probe.
-                let position = Val::Abs { v: i32::from(now), lo: 0, mid: 2048, hi: 4095 };
+                let position = Val::Abs {
+                    v: i32::from(now),
+                    lo: 0,
+                    mid: 2048,
+                    hi: 4095,
+                };
                 emit([NORMAL, KNOB + i as u8, value], Some(position));
             }
         }
@@ -291,7 +321,11 @@ impl Decoder {
     /// The layer a button press goes to.
     fn status(&self, cc: u8) -> u8 {
         if self.hot_cue && TRANSPORT.contains(&cc) {
-            if self.shift && self.layers.hot_cue_shifted & bit(cc) != 0 { HOT_CUE_SHIFTED } else { HOT_CUE }
+            if self.shift && self.layers.hot_cue_shifted & bit(cc) != 0 {
+                HOT_CUE_SHIFTED
+            } else {
+                HOT_CUE
+            }
         } else if self.shift && self.layers.shifted & bit(cc) != 0 {
             SHIFTED
         } else {
@@ -308,7 +342,11 @@ impl Decoder {
                 1..=7 => step as i8,
                 _ => step as i8 - 16,
             };
-            let status = if self.shift && self.layers.shifted & bit(cc) != 0 { SHIFTED } else { NORMAL };
+            let status = if self.shift && self.layers.shifted & bit(cc) != 0 {
+                SHIFTED
+            } else {
+                NORMAL
+            };
             emit([status, cc, rotary(steps)]);
         }
     }
@@ -326,7 +364,13 @@ struct Lamps {
 
 impl Default for Lamps {
     fn default() -> Self {
-        Self { normal: [DIM; LAMPS], hot_cue: [DIM; LAMPS], shift: false, hot_cue_mode: false, changed: true }
+        Self {
+            normal: [DIM; LAMPS],
+            hot_cue: [DIM; LAMPS],
+            shift: false,
+            hot_cue_mode: false,
+            changed: true,
+        }
     }
 }
 
@@ -410,16 +454,28 @@ impl Usb {
         let device = info.open().wait().with_context(|| hint(&info))?;
         // Windows configures the device itself. Elsewhere an unconfigured X1 gets its only one.
         #[cfg(not(windows))]
-        if device.active_configuration().map(|config| config.configuration_value()).ok() != Some(1) {
-            device.set_configuration(1).wait().context("Could not configure the X1")?;
+        if device
+            .active_configuration()
+            .map(|config| config.configuration_value())
+            .ok()
+            != Some(1)
+        {
+            device
+                .set_configuration(1)
+                .wait()
+                .context("Could not configure the X1")?;
         }
-        let interface = device.detach_and_claim_interface(INTERFACE).wait().with_context(|| hint(&info))?;
+        let interface = device
+            .detach_and_claim_interface(INTERFACE)
+            .wait()
+            .with_context(|| hint(&info))?;
         // Keep the current alternate setting when it has the report and command endpoints.
         let current = interface.get_alt_setting();
         let alts: Vec<u8> = interface
             .descriptors()
             .filter(|alt| {
-                let addresses: Vec<u8> = alt.endpoints().map(|endpoint| endpoint.address()).collect();
+                let addresses: Vec<u8> =
+                    alt.endpoints().map(|endpoint| endpoint.address()).collect();
                 addresses.contains(&EP_REPORT) && addresses.contains(&EP_COMMAND)
             })
             .map(|alt| alt.alternate_setting())
@@ -427,14 +483,23 @@ impl Usb {
         let alt = if alts.contains(&current) {
             current
         } else {
-            *alts.first().context("The X1 interface has no report endpoint")?
+            *alts
+                .first()
+                .context("The X1 interface has no report endpoint")?
         };
         if alt != current {
-            interface.set_alt_setting(alt).wait().context("Could not select the X1 report interface")?;
+            interface
+                .set_alt_setting(alt)
+                .wait()
+                .context("Could not select the X1 report interface")?;
         }
-        let commands = interface.endpoint::<Bulk, Out>(EP_COMMAND).context("Could not open the X1 command endpoint")?;
+        let commands = interface
+            .endpoint::<Bulk, Out>(EP_COMMAND)
+            .context("Could not open the X1 command endpoint")?;
         let mut replies = interface.endpoint::<Bulk, In>(EP_REPLY).ok();
-        let mut reports = interface.endpoint::<Bulk, In>(EP_REPORT).context("Could not open the X1 report endpoint")?;
+        let mut reports = interface
+            .endpoint::<Bulk, In>(EP_REPORT)
+            .context("Could not open the X1 report endpoint")?;
         // An IN transfer asks for whole packets. Two stay queued so no report waits for the host.
         let packet = reports.max_packet_size().max(1);
         for _ in 0..2 {
@@ -444,14 +509,24 @@ impl Usb {
             let size = replies.max_packet_size().max(1);
             replies.submit(Buffer::new(size));
         }
-        Ok(Self { alt, commands, replies, reports, _interface: interface })
+        Ok(Self {
+            alt,
+            commands,
+            replies,
+            reports,
+            _interface: interface,
+        })
     }
 
     /// The next report, or None when the X1 sent nothing within the timeout: it reports only
     /// what moves.
     fn next_report(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>> {
-        let Some(mut completion) = self.reports.wait_next_complete(timeout) else { return Ok(None) };
-        completion.status.context("The X1 stopped sending reports")?;
+        let Some(mut completion) = self.reports.wait_next_complete(timeout) else {
+            return Ok(None);
+        };
+        completion
+            .status
+            .context("The X1 stopped sending reports")?;
         let report = completion.buffer.to_vec();
         completion.buffer.clear();
         self.reports.submit(completion.buffer);
@@ -459,7 +534,9 @@ impl Usb {
     }
 
     fn command(&mut self, bytes: &[u8]) -> Result<()> {
-        let completion = self.commands.transfer_blocking(Buffer::from(bytes.to_vec()), TIMEOUT);
+        let completion = self
+            .commands
+            .transfer_blocking(Buffer::from(bytes.to_vec()), TIMEOUT);
         completion.status.context("The X1 did not take a command")?;
         self.drain_replies();
         Ok(())
@@ -470,7 +547,9 @@ impl Usb {
     fn poll_lamp_write(&mut self) -> Result<()> {
         if self.commands.pending() != 0 {
             if let Some(completion) = self.commands.wait_next_complete(Duration::ZERO) {
-                completion.status.context("The X1 did not take a lamp frame")?;
+                completion
+                    .status
+                    .context("The X1 did not take a lamp frame")?;
             }
         }
         Ok(())
@@ -479,7 +558,9 @@ impl Usb {
     /// The X1 answers commands on endpoint 0x81 and waits for the answer to be read. Collect
     /// what arrived and keep one read queued.
     fn drain_replies(&mut self) {
-        let Some(replies) = self.replies.as_mut() else { return };
+        let Some(replies) = self.replies.as_mut() else {
+            return;
+        };
         for _ in 0..8 {
             if replies.pending() == 0 {
                 return;
@@ -549,24 +630,32 @@ pub(crate) fn probe() -> Result<()> {
     let mut dim = [DIM; 1 + LAMPS];
     dim[0] = DIMM_LEDS;
     usb.command(&dim)?;
-    let map = MidiMap::load(NAME, Some(CSV), None).map_err(|_| anyhow::anyhow!("Could not load the built-in X1 mapping"))?;
+    let map = MidiMap::load(NAME, Some(CSV), None)
+        .map_err(|_| anyhow::anyhow!("Could not load the built-in X1 mapping"))?;
     let mut decoder = Decoder::new(&map);
     println!("Move one control at a time: up to 10 seconds or 256 changed reports.");
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut last: Option<Vec<u8>> = None;
     let mut count = 0;
     while Instant::now() < deadline && count < 256 {
-        let Some(report) = usb.next_report(Duration::from_millis(100))? else { continue };
+        let Some(report) = usb.next_report(Duration::from_millis(100))? else {
+            continue;
+        };
         if last.as_deref() == Some(&report[..]) {
             continue;
         }
         println!("Report {report:02x?}");
-        decoder.update(&report, |[status, cc, value]| println!("  {status:02X} {cc:02X} {value:02X}"));
+        decoder.update(&report, |[status, cc, value]| {
+            println!("  {status:02X} {cc:02X} {value:02X}")
+        });
         last = Some(report);
         count += 1;
     }
     println!("{count} changed reports");
-    ensure!(count > 0, "No reports received. Move a control during the probe");
+    ensure!(
+        count > 0,
+        "No reports received. Move a control during the probe"
+    );
     Ok(())
 }
 
@@ -575,8 +664,15 @@ pub(super) fn start(hub: &Arc<Hub>) {
 }
 
 fn mapped_device() -> Result<Arc<Device>> {
-    let map = MidiMap::load(NAME, Some(CSV), None).map_err(|_| anyhow::anyhow!("Could not load the built-in X1 mapping"))?;
-    Ok(Device::mapped(NAME, INPUT_ID.into(), map, false, Some(MappingSource::default())))
+    let map = MidiMap::load(NAME, Some(CSV), None)
+        .map_err(|_| anyhow::anyhow!("Could not load the built-in X1 mapping"))?;
+    Ok(Device::mapped(
+        NAME,
+        INPUT_ID.into(),
+        map,
+        false,
+        Some(MappingSource::default()),
+    ))
 }
 
 fn run_lamp_output(device: &Device, lamps: &Mutex<Lamps>) {
@@ -591,23 +687,30 @@ fn run_lamp_output(device: &Device, lamps: &Mutex<Lamps>) {
 
 fn run(hub: &Weak<Hub>, mut usb: Usb, session: &direct_reader::Session<'_>) -> Result<()> {
     usb.command(&AUTO_MSG)?;
-    if !session.active() { return Ok(()); }
+    if !session.active() {
+        return Ok(());
+    }
     let device = mapped_device()?;
     let mut decoder = Decoder::new(&device.map.lock());
     // The hub drives the lamps as it drives a MIDI controller's: its output worker hands each
     // packet to the frame this loop sends.
     let lamps = Arc::new(Mutex::new(Lamps::default()));
-    device.seed_output(ports::Endpoint { name: NAME.into(), id: INPUT_ID.into() });
+    device.seed_output(ports::Endpoint {
+        name: NAME.into(),
+        id: INPUT_ID.into(),
+    });
     let worker = {
         let device = device.clone();
         let lamps = lamps.clone();
-        std::thread::Builder::new().name("x1-usb lamps".into()).spawn(move || {
-            crate::live_env::raise_control_priority();
-            // These are in-memory updates; the USB loop sends the latest changed
-            // frame. Wire-MIDI pacing here would delay lamps within that frame.
-            device.guard_feedback(|| run_lamp_output(&device, &lamps), std::thread::sleep);
-            device.output_closed();
-        })
+        std::thread::Builder::new()
+            .name("x1-usb lamps".into())
+            .spawn(move || {
+                crate::live_env::raise_control_priority();
+                // These are in-memory updates; the USB loop sends the latest changed
+                // frame. Wire-MIDI pacing here would delay lamps within that frame.
+                device.guard_feedback(|| run_lamp_output(&device, &lamps), std::thread::sleep);
+                device.output_closed();
+            })
     };
     let worker = match worker {
         Ok(worker) => worker,
@@ -624,14 +727,20 @@ fn run(hub: &Weak<Hub>, mut usb: Usb, session: &direct_reader::Session<'_>) -> R
             Ok(report) => report,
             Err(error) => break Err(error),
         };
-        let Some(hub) = hub.upgrade() else { break Ok(()) };
-        if !session.active() { break Ok(()); }
+        let Some(hub) = hub.upgrade() else {
+            break Ok(());
+        };
+        if !session.active() {
+            break Ok(());
+        }
         if let Some(report) = report {
             let t_ms = hub.born.elapsed().as_secs_f64() * 1000.0;
             let mode_epoch = hub.mode_epoch.load(Relaxed);
             let input_epoch = device.input_epoch.load(Relaxed);
             decoder.decode(&report, |packet, position| {
-                hub.contained(&device, || hub.mapped_message(&device, packet, t_ms, mode_epoch, input_epoch, position));
+                hub.contained(&device, || {
+                    hub.mapped_message(&device, packet, t_ms, mode_epoch, input_epoch, position)
+                });
             });
         }
         drop(hub);
@@ -696,15 +805,22 @@ mod tests {
 
     impl Panel {
         fn new(map: &MidiMap) -> Self {
-            let mut panel = Panel { decoder: Decoder::new(map), report: [0; REPORT_SIZE] };
+            let mut panel = Panel {
+                decoder: Decoder::new(map),
+                report: [0; REPORT_SIZE],
+            };
             panel.report[0] = DIGITAL | ANALOG;
-            assert!(panel.send().is_empty(), "the first report is only a baseline");
+            assert!(
+                panel.send().is_empty(),
+                "the first report is only a baseline"
+            );
             panel
         }
 
         fn send(&mut self) -> Vec<[u8; 3]> {
             let mut packets = Vec::new();
-            self.decoder.update(&self.report, |packet| packets.push(packet));
+            self.decoder
+                .update(&self.report, |packet| packets.push(packet));
             packets
         }
 
@@ -736,7 +852,11 @@ mod tests {
         let map = map();
         assert_eq!(map.rejected, 0, "a code is claimed twice");
         let registry = crate::midi::registry();
-        for name in map.live_inputs().map(|input| &input.e.name).chain(map.outputs.iter().map(|output| &output.name)) {
+        for name in map
+            .live_inputs()
+            .map(|input| &input.e.name)
+            .chain(map.outputs.iter().map(|output| &output.name))
+        {
             assert!(registry.by_name(name).is_some(), "unknown action {name}");
         }
     }
@@ -748,7 +868,11 @@ mod tests {
         let dev = mapped_device().unwrap();
         hub.devices.lock().push(dev.clone());
         assert!(dev.uses_direct_hid());
-        assert!(dev.mapping_summary().starts_with("direct USB input"), "{}", dev.mapping_summary());
+        assert!(
+            dev.mapping_summary().starts_with("direct USB input"),
+            "{}",
+            dev.mapping_summary()
+        );
         hub.set_learning(&dev, true);
         assert!(!dev.learning.load(Relaxed));
         hub.edit_mapping(&dev, |_| panic!("changed the fixed direct USB map"));
@@ -772,9 +896,13 @@ mod tests {
         report[11] = 0xff;
         decoder.update(&report, |packet| panic!("the baseline sent {packet:02x?}"));
         report[1] = 0;
-        decoder.update(&report, |packet| panic!("a release without its press sent {packet:02x?}"));
+        decoder.update(&report, |packet| {
+            panic!("a release without its press sent {packet:02x?}")
+        });
         report[1] = 0x01;
-        decoder.update(&report[..REPORT_SIZE - 1], |packet| panic!("a short report sent {packet:02x?}"));
+        decoder.update(&report[..REPORT_SIZE - 1], |packet| {
+            panic!("a short report sent {packet:02x?}")
+        });
         // Each report says which sections it carries; one that says none carries both.
         report[0] = DIGITAL;
         report[10] = 0;
@@ -801,7 +929,10 @@ mod tests {
         assert_eq!(panel.hold(A_PLAY, false), [[NORMAL, A_PLAY, 0]]);
         assert!(panel.hold(SHIFT, true).is_empty());
         assert_eq!(panel.hold(A_CUE, true), [[SHIFTED, A_CUE, 127]]);
-        assert_eq!(panel.tap(B_PLAY), [[NORMAL, B_PLAY, 127], [NORMAL, B_PLAY, 0]]);
+        assert_eq!(
+            panel.tap(B_PLAY),
+            [[NORMAL, B_PLAY, 127], [NORMAL, B_PLAY, 0]]
+        );
         assert!(panel.hold(SHIFT, false).is_empty());
         assert_eq!(panel.hold(A_CUE, false), [[SHIFTED, A_CUE, 0]]);
         assert_eq!(panel.tap(A_CUE), [[NORMAL, A_CUE, 127], [NORMAL, A_CUE, 0]]);
@@ -822,8 +953,14 @@ mod tests {
         // SHIFT in HOTCUE mode deletes a cue; the other buttons keep their SHIFT rows.
         assert!(panel.tap(HOTCUE).is_empty());
         assert!(panel.hold(SHIFT, true).is_empty());
-        assert_eq!(panel.tap(B_IN), [[HOT_CUE_SHIFTED, B_IN, 127], [HOT_CUE_SHIFTED, B_IN, 0]]);
-        assert_eq!(panel.tap(FX1_1), [[SHIFTED, FX1_1, 127], [SHIFTED, FX1_1, 0]]);
+        assert_eq!(
+            panel.tap(B_IN),
+            [[HOT_CUE_SHIFTED, B_IN, 127], [HOT_CUE_SHIFTED, B_IN, 0]]
+        );
+        assert_eq!(
+            panel.tap(FX1_1),
+            [[SHIFTED, FX1_1, 127], [SHIFTED, FX1_1, 0]]
+        );
     }
 
     #[test]
@@ -835,7 +972,11 @@ mod tests {
         panel.report[6] = 0xff;
         assert_eq!(panel.send(), [[NORMAL, 0x30, 126], [NORMAL, 0x31, 126]]);
         panel.report[6] = 0x00;
-        assert_eq!(panel.send(), [[NORMAL, 0x30, 1], [NORMAL, 0x31, 1]], "the counters wrap");
+        assert_eq!(
+            panel.send(),
+            [[NORMAL, 0x30, 1], [NORMAL, 0x31, 1]],
+            "the counters wrap"
+        );
         panel.report[7] = 0x08;
         assert!(panel.send().is_empty(), "eight steps could be either way");
         assert!(panel.hold(SHIFT, true).is_empty());
@@ -852,11 +993,19 @@ mod tests {
         report[0] = ANALOG;
         decoder.decode(&report, |_, _| panic!("baseline"));
         let mut positions = Vec::new();
-        for raw in [100u16, 102, 2049, 2048, 2049, 2047, 2048, 4080, 4095, 4094, 15, 0, 1] {
+        for raw in [
+            100u16, 102, 2049, 2048, 2049, 2047, 2048, 4080, 4095, 4094, 15, 0, 1,
+        ] {
             report[8..10].copy_from_slice(&raw.to_be_bytes());
             decoder.decode(&report, |packet, position| {
                 assert_eq!(packet, [NORMAL, KNOB, (raw >> 5) as u8]);
-                let Some(Val::Abs { v, lo: 0, mid: 2048, hi: 4095 }) = position else {
+                let Some(Val::Abs {
+                    v,
+                    lo: 0,
+                    mid: 2048,
+                    hi: 4095,
+                }) = position
+                else {
                     panic!("missing native position");
                 };
                 positions.push(v);
@@ -879,7 +1028,15 @@ mod tests {
             panic!("the X1 knob did not reach the mixer");
         };
         assert_eq!(tag, crate::midi::registry().tag("CFXParameterCH1"));
-        assert!(matches!(val, Val::Abs { v: 100, lo: 0, mid: 2048, hi: 4095 }));
+        assert!(matches!(
+            val,
+            Val::Abs {
+                v: 100,
+                lo: 0,
+                mid: 2048,
+                hi: 4095
+            }
+        ));
     }
 
     #[test]
@@ -904,7 +1061,15 @@ mod tests {
         for raw in [127, 128, 127, 129, 112, 111, 0, 4095] {
             packets.extend(panel.knob(4, raw));
         }
-        assert_eq!(packets, [[NORMAL, KNOB + 4, 4], [NORMAL, KNOB + 4, 3], [NORMAL, KNOB + 4, 0], [NORMAL, KNOB + 4, 127]]);
+        assert_eq!(
+            packets,
+            [
+                [NORMAL, KNOB + 4, 4],
+                [NORMAL, KNOB + 4, 3],
+                [NORMAL, KNOB + 4, 0],
+                [NORMAL, KNOB + 4, 127]
+            ]
+        );
     }
 
     #[test]
@@ -971,7 +1136,10 @@ mod tests {
         panel.hold(SHIFT, false);
         panel.tap(HOTCUE);
         assert_eq!(route(panel.tap(B_OUT)), [("PAD5_HotCue".to_string(), 2)]);
-        assert_eq!(route(panel.knob(4, 4095)), [("CFXParameterCH1".to_string(), 0)]);
+        assert_eq!(
+            route(panel.knob(4, 4095)),
+            [("CFXParameterCH1".to_string(), 0)]
+        );
     }
 
     #[test]
@@ -1012,20 +1180,31 @@ mod tests {
         assert!(cadence.take(&mut lamps, start, false).is_some());
 
         lamps.apply([NORMAL, A_PLAY, 127]);
-        assert!(cadence.take(&mut lamps, start + Duration::from_millis(1), false).is_none());
-        assert!(cadence.take(&mut lamps, start + LAMP_INTERVAL, true).is_none());
+        assert!(cadence
+            .take(&mut lamps, start + Duration::from_millis(1), false)
+            .is_none());
+        assert!(cadence
+            .take(&mut lamps, start + LAMP_INTERVAL, true)
+            .is_none());
         lamps.apply([NORMAL, A_PLAY, 0]);
         lamps.apply([NORMAL, B_PLAY, 127]);
-        let frame = cadence.take(&mut lamps, start + LAMP_INTERVAL, false).unwrap();
+        let frame = cadence
+            .take(&mut lamps, start + LAMP_INTERVAL, false)
+            .unwrap();
         assert_eq!(frame[1 + lamp(A_PLAY).unwrap()], DIM);
         assert_eq!(frame[1 + lamp(B_PLAY).unwrap()], BRIGHT);
-        assert!(cadence.take(&mut lamps, start + LAMP_INTERVAL * 2, false).is_none());
+        assert!(cadence
+            .take(&mut lamps, start + LAMP_INTERVAL * 2, false)
+            .is_none());
     }
 
     #[test]
     fn lamp_worker_recovers_after_a_fault_and_stops_retrying_persistent_faults() {
         let device = mapped_device().unwrap();
-        device.seed_output(ports::Endpoint { name: NAME.into(), id: INPUT_ID.into() });
+        device.seed_output(ports::Endpoint {
+            name: NAME.into(),
+            id: INPUT_ID.into(),
+        });
         let mut lamps = Lamps::default();
         {
             let mut out = device.out.lock();
@@ -1034,22 +1213,28 @@ mod tests {
         }
         let mut calls = 0;
         let mut waits = 0;
-        device.guard_feedback(|| {
-            device.run_output_with_pacing(|packet| {
-                calls += 1;
-                if calls == 1 {
-                    // Queue a fresh packet while the output lock is released.
-                    let mut out = device.out.lock();
-                    out.queue = Default::default();
-                    out.queue.push([NORMAL, A_PLAY, 127], 0);
-                    panic!("injected lamp fault");
-                }
-                lamps.apply(*packet);
-                device.alive.store(false, Relaxed);
-                device.out.lock().clear_on_close.clear();
-                Ok(())
-            }, |_| {});
-        }, |_| waits += 1);
+        device.guard_feedback(
+            || {
+                device.run_output_with_pacing(
+                    |packet| {
+                        calls += 1;
+                        if calls == 1 {
+                            // Queue a fresh packet while the output lock is released.
+                            let mut out = device.out.lock();
+                            out.queue = Default::default();
+                            out.queue.push([NORMAL, A_PLAY, 127], 0);
+                            panic!("injected lamp fault");
+                        }
+                        lamps.apply(*packet);
+                        device.alive.store(false, Relaxed);
+                        device.out.lock().clear_on_close.clear();
+                        Ok(())
+                    },
+                    |_| {},
+                );
+            },
+            |_| waits += 1,
+        );
         assert_eq!((calls, waits), (2, 1));
         assert_eq!(lamps.frame()[1 + lamp(A_PLAY).unwrap()], BRIGHT);
         device.alive.store(true, Relaxed);
@@ -1064,7 +1249,10 @@ mod tests {
     #[test]
     fn lamp_output_drains_through_the_production_frame_sink() {
         let device = mapped_device().unwrap();
-        device.seed_output(ports::Endpoint { name: NAME.into(), id: INPUT_ID.into() });
+        device.seed_output(ports::Endpoint {
+            name: NAME.into(),
+            id: INPUT_ID.into(),
+        });
         let dark = [NORMAL, A_PLAY, 0];
         {
             let mut out = device.out.lock();
@@ -1097,7 +1285,10 @@ mod tests {
             device.alive.store(false, Relaxed);
             device.out_cv.notify_all();
         });
-        assert_eq!(lamps.lock().take_frame().unwrap()[1 + lamp(A_PLAY).unwrap()], DIM);
+        assert_eq!(
+            lamps.lock().take_frame().unwrap()[1 + lamp(A_PLAY).unwrap()],
+            DIM
+        );
     }
 
     #[test]
@@ -1106,8 +1297,18 @@ mod tests {
         assert!(!map.outputs.is_empty());
         for output in &map.outputs {
             let [status, cc] = output.code.to_be_bytes();
-            assert!(matches!(status, NORMAL | HOT_CUE), "{} {:04X}", output.name, output.code);
-            assert!(lamp(cc).is_some(), "{} {:04X} has no lamp", output.name, output.code);
+            assert!(
+                matches!(status, NORMAL | HOT_CUE),
+                "{} {:04X}",
+                output.name,
+                output.code
+            );
+            assert!(
+                lamp(cc).is_some(),
+                "{} {:04X} has no lamp",
+                output.name,
+                output.code
+            );
         }
         let mut seen = [false; LAMPS];
         for index in (0..=u8::MAX).filter_map(lamp) {

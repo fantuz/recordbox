@@ -119,7 +119,10 @@ fn assert_track_cues(app: &App, track: i64, expected: &[Cue]) -> Result<()> {
 #[test]
 fn hot_cue_can_be_cleared_recreated_and_reloaded_on_both_decks() -> Result<()> {
     isolated(
-        concat!(module_path!(), "::hot_cue_can_be_cleared_recreated_and_reloaded_on_both_decks"),
+        concat!(
+            module_path!(),
+            "::hot_cue_can_be_cleared_recreated_and_reloaded_on_both_decks"
+        ),
         |dir| {
             let mut app = open_app();
             let track = add_track(&mut app, &dir.join("edited.wav"))?;
@@ -130,7 +133,10 @@ fn hot_cue_can_be_cleared_recreated_and_reloaded_on_both_decks() -> Result<()> {
             app.hot_cue_down(0);
             let saved = app.db.cues(track)?;
             assert_eq!(saved.len(), 1);
-            assert_eq!((saved[0].kind, saved[0].slot, saved[0].start), (CueKind::Hot, 0, 1.25));
+            assert_eq!(
+                (saved[0].kind, saved[0].slot, saved[0].start),
+                (CueKind::Hot, 0, 1.25)
+            );
             assert_track_cues(&app, track, &saved)?;
 
             // Simulate older/imported rows written after the decks loaded. Undo must capture
@@ -168,14 +174,22 @@ fn hot_cue_can_be_cleared_recreated_and_reloaded_on_both_decks() -> Result<()> {
             })?;
             let original = app.db.cues(track)?;
             let untouched = app.db.cues(other)?;
-            let cleared: Vec<_> = original.iter().filter(|c| c.kind != CueKind::Hot || c.slot != 0).cloned().collect();
+            let cleared: Vec<_> = original
+                .iter()
+                .filter(|c| c.kind != CueKind::Hot || c.slot != 0)
+                .cloned()
+                .collect();
 
             app.activate_deck(0);
             let before_clear = app.undo_len();
             app.clear_hot_cue(0);
             assert_track_cues(&app, track, &cleared)?;
             app.clear_hot_cue(0);
-            assert_eq!(app.undo_len(), before_clear + 1, "one Undo step for the entire occupied slot");
+            assert_eq!(
+                app.undo_len(),
+                before_clear + 1,
+                "one Undo step for the entire occupied slot"
+            );
             app.undo_edit();
             assert_track_cues(&app, track, &original)?;
             app.redo_edit();
@@ -186,7 +200,10 @@ fn hot_cue_can_be_cleared_recreated_and_reloaded_on_both_decks() -> Result<()> {
             app.seek(5.5);
             app.hot_cue_down(0);
             let mut recreated = cleared.clone();
-            recreated.push(Cue { start: 5.5, ..cue.clone() });
+            recreated.push(Cue {
+                start: 5.5,
+                ..cue.clone()
+            });
             assert_track_cues(&app, track, &recreated)?;
             app.undo_edit();
             assert_track_cues(&app, track, &cleared)?;
@@ -206,86 +223,117 @@ fn hot_cue_can_be_cleared_recreated_and_reloaded_on_both_decks() -> Result<()> {
 
 #[test]
 fn hot_p_edits_persist_without_changing_hot_h() -> Result<()> {
-    isolated(concat!(module_path!(), "::hot_p_edits_persist_without_changing_hot_h"), |dir| {
-        let mut app = open_app();
-        let track = add_track(&mut app, &dir.join("second-bank.wav"))?;
-        load(&mut app, 0, track);
-        load(&mut app, 1, track);
-        app.set_hot_cue_at(7, 1.0);
-        let first_bank = app.db.cues(track)?;
-        assert_eq!(first_bank.len(), 1);
-        assert_eq!(first_bank[0].slot, 7);
-        app.seek(3.0);
-        app.hot_cue_down(15);
-        let saved = app.db.cues(track)?;
-        let hot_p = saved.iter().find(|c| c.slot == 15).unwrap();
-        assert_eq!((hot_p.kind, hot_p.start), (CueKind::Hot, 3.0));
-        assert_track_cues(&app, track, &[first_bank[0].clone(), hot_p.clone()])?;
+    isolated(
+        concat!(
+            module_path!(),
+            "::hot_p_edits_persist_without_changing_hot_h"
+        ),
+        |dir| {
+            let mut app = open_app();
+            let track = add_track(&mut app, &dir.join("second-bank.wav"))?;
+            load(&mut app, 0, track);
+            load(&mut app, 1, track);
+            app.set_hot_cue_at(7, 1.0);
+            let first_bank = app.db.cues(track)?;
+            assert_eq!(first_bank.len(), 1);
+            assert_eq!(first_bank[0].slot, 7);
+            app.seek(3.0);
+            app.hot_cue_down(15);
+            let saved = app.db.cues(track)?;
+            let hot_p = saved.iter().find(|c| c.slot == 15).unwrap();
+            assert_eq!((hot_p.kind, hot_p.start), (CueKind::Hot, 3.0));
+            assert_track_cues(&app, track, &[first_bank[0].clone(), hot_p.clone()])?;
 
-        app.activate_deck(0);
-        app.set_hot(15, 4.0, Some(5.0));
-        let edited = app.db.cues(track)?;
-        let hot_loop = edited.iter().find(|c| c.slot == 15).unwrap();
-        assert_eq!((hot_loop.start, hot_loop.end), (4.0, Some(5.0)));
-        assert_track_cues(&app, track, &[first_bank[0].clone(), hot_loop.clone()])?;
-        app.delete_cue(hot_loop.id);
-        assert_track_cues(&app, track, &first_bank)?;
-        app.undo_edit();
-        assert_track_cues(&app, track, &edited)?;
-        app.redo_edit();
-        assert_track_cues(&app, track, &first_bank)?;
-        app.undo_edit();
-        let undo = app.undo_len();
-        for invalid in [-1, 16] {
-            app.set_hot_cue_at(invalid, 6.0);
-            app.clear_hot_cue(invalid);
-        }
-        assert_eq!(app.undo_len(), undo);
-        assert_track_cues(&app, track, &edited)?;
-        drop(app);
+            app.activate_deck(0);
+            app.set_hot(15, 4.0, Some(5.0));
+            let edited = app.db.cues(track)?;
+            let hot_loop = edited.iter().find(|c| c.slot == 15).unwrap();
+            assert_eq!((hot_loop.start, hot_loop.end), (4.0, Some(5.0)));
+            assert_track_cues(&app, track, &[first_bank[0].clone(), hot_loop.clone()])?;
+            app.delete_cue(hot_loop.id);
+            assert_track_cues(&app, track, &first_bank)?;
+            app.undo_edit();
+            assert_track_cues(&app, track, &edited)?;
+            app.redo_edit();
+            assert_track_cues(&app, track, &first_bank)?;
+            app.undo_edit();
+            let undo = app.undo_len();
+            for invalid in [-1, 16] {
+                app.set_hot_cue_at(invalid, 6.0);
+                app.clear_hot_cue(invalid);
+            }
+            assert_eq!(app.undo_len(), undo);
+            assert_track_cues(&app, track, &edited)?;
+            drop(app);
 
-        let mut reopened = open_app();
-        load(&mut reopened, 0, track);
-        load(&mut reopened, 1, track);
-        assert_track_cues(&reopened, track, &edited)
-    })
+            let mut reopened = open_app();
+            load(&mut reopened, 0, track);
+            load(&mut reopened, 1, track);
+            assert_track_cues(&reopened, track, &edited)
+        },
+    )
 }
 
 #[test]
 fn player_edits_preserve_omitted_second_bank_cues_on_both_decks() -> Result<()> {
-    isolated(concat!(module_path!(), "::player_edits_preserve_omitted_second_bank_cues_on_both_decks"), |dir| {
-        let mut app = open_app();
-        let track = add_track(&mut app, &dir.join("player-edits.wav"))?;
-        load(&mut app, 0, track);
-        load(&mut app, 1, track);
-        app.set_hot_cue_at(7, 1.0);
-        app.set_hot_cue_at(8, 2.0);
-        app.set_hot(15, 4.0, Some(5.0));
-        let original = app.db.cues(track)?;
-        let hot_i = original.iter().find(|c| c.slot == 8).unwrap().clone();
-        let hot_p = original.iter().find(|c| c.slot == 15).unwrap().clone();
-        let memory = Cue {
-            id: 0, track_id: track, kind: CueKind::Memory, slot: -1, start: 3.0,
-            end: None, color: 0, comment: "player cue".into(), active_loop: false,
-        };
-        app.track_mut(track).unwrap().analyzed = 3;
-        app.apply_player_cues(track, std::slice::from_ref(&memory))?;
-        assert_track_cues(&app, track, &[hot_i.clone(), hot_p.clone(), memory])?;
-        assert!(app.db.cues(track)?.iter().any(|c| c.id == hot_p.id && c.slot == 15));
-        assert_eq!(app.cleared_analysis_hot_slots[&track], std::collections::HashSet::from([7]));
+    isolated(
+        concat!(
+            module_path!(),
+            "::player_edits_preserve_omitted_second_bank_cues_on_both_decks"
+        ),
+        |dir| {
+            let mut app = open_app();
+            let track = add_track(&mut app, &dir.join("player-edits.wav"))?;
+            load(&mut app, 0, track);
+            load(&mut app, 1, track);
+            app.set_hot_cue_at(7, 1.0);
+            app.set_hot_cue_at(8, 2.0);
+            app.set_hot(15, 4.0, Some(5.0));
+            let original = app.db.cues(track)?;
+            let hot_i = original.iter().find(|c| c.slot == 8).unwrap().clone();
+            let hot_p = original.iter().find(|c| c.slot == 15).unwrap().clone();
+            let memory = Cue {
+                id: 0,
+                track_id: track,
+                kind: CueKind::Memory,
+                slot: -1,
+                start: 3.0,
+                end: None,
+                color: 0,
+                comment: "player cue".into(),
+                active_loop: false,
+            };
+            app.track_mut(track).unwrap().analyzed = 3;
+            app.apply_player_cues(track, std::slice::from_ref(&memory))?;
+            assert_track_cues(&app, track, &[hot_i.clone(), hot_p.clone(), memory])?;
+            assert!(app
+                .db
+                .cues(track)?
+                .iter()
+                .any(|c| c.id == hot_p.id && c.slot == 15));
+            assert_eq!(
+                app.cleared_analysis_hot_slots[&track],
+                std::collections::HashSet::from([7])
+            );
 
-        // An explicit P replaces that slot only. An absent memory cue is removed.
-        let moved = Cue { id: 0, start: 6.0, end: Some(7.0), ..hot_p };
-        app.apply_player_cues(track, std::slice::from_ref(&moved))?;
-        let expected = [hot_i, moved];
-        assert_track_cues(&app, track, &expected)?;
-        app.db.conn.execute_batch(
-            "CREATE TEMP TRIGGER reject_player_insert BEFORE INSERT ON cues
+            // An explicit P replaces that slot only. An absent memory cue is removed.
+            let moved = Cue {
+                id: 0,
+                start: 6.0,
+                end: Some(7.0),
+                ..hot_p
+            };
+            app.apply_player_cues(track, std::slice::from_ref(&moved))?;
+            let expected = [hot_i, moved];
+            assert_track_cues(&app, track, &expected)?;
+            app.db.conn.execute_batch(
+                "CREATE TEMP TRIGGER reject_player_insert BEFORE INSERT ON cues
              BEGIN SELECT RAISE(ABORT, 'rejected player change'); END;",
-        )?;
-        assert!(app.apply_player_cues(track, &expected).is_err());
-        assert_track_cues(&app, track, &expected)
-    })
+            )?;
+            assert!(app.apply_player_cues(track, &expected).is_err());
+            assert_track_cues(&app, track, &expected)
+        },
+    )
 }
 
 #[test]
@@ -313,14 +361,20 @@ fn a_failed_hot_cue_write_preserves_the_saved_slot_both_decks_and_undo() -> Resu
             )?;
             app.toasts.clear();
             app.set_hot_cue_at(0, 6.0);
-            assert!(app.toasts.iter().any(|t| t.error), "the failed replacement should be visible");
+            assert!(
+                app.toasts.iter().any(|t| t.error),
+                "the failed replacement should be visible"
+            );
             assert_eq!(app.undo_len(), undo);
             assert_track_cues(&app, track, &original)?;
 
             app.db.conn.execute_batch("PRAGMA query_only=ON")?;
             app.toasts.clear();
             app.clear_hot_cue(0);
-            assert!(app.toasts.iter().any(|t| t.error), "the rejected clear should be visible");
+            assert!(
+                app.toasts.iter().any(|t| t.error),
+                "the rejected clear should be visible"
+            );
             assert_eq!(app.undo_len(), undo);
             assert_track_cues(&app, track, &original)?;
             Ok(())
@@ -331,7 +385,10 @@ fn a_failed_hot_cue_write_preserves_the_saved_slot_both_decks_and_undo() -> Resu
 #[test]
 fn rejected_cue_edits_keep_saved_cues_and_history() -> Result<()> {
     isolated(
-        concat!(module_path!(), "::rejected_cue_edits_keep_saved_cues_and_history"),
+        concat!(
+            module_path!(),
+            "::rejected_cue_edits_keep_saved_cues_and_history"
+        ),
         |dir| {
             let mut app = open_app();
             let track = add_track(&mut app, &dir.join("cue_edits.wav"))?;
@@ -357,12 +414,20 @@ fn rejected_cue_edits_keep_saved_cues_and_history() -> Result<()> {
                  BEGIN SELECT RAISE(IGNORE); END;",
             )?;
             app.toasts.clear();
-            let edited = Cue { comment: "new comment".into(), ..hot.clone() };
+            let edited = Cue {
+                comment: "new comment".into(),
+                ..hot.clone()
+            };
             app.update_cue(edited.clone());
             assert_track_cues(&app, track, &original)?;
 
             app.deck.cue_drag = Some((hot.id, app.deck.cues.clone(), 0.0));
-            app.deck.cues.iter_mut().find(|c| c.id == hot.id).unwrap().start = 2.0;
+            app.deck
+                .cues
+                .iter_mut()
+                .find(|c| c.id == hot.id)
+                .unwrap()
+                .start = 2.0;
             app.commit_cue_drag(false);
             assert!(app.deck.cue_drag.is_none());
             assert_track_cues(&app, track, &original)?;
@@ -372,11 +437,23 @@ fn rejected_cue_edits_keep_saved_cues_and_history() -> Result<()> {
             app.delete_cue(memory.id);
             assert_track_cues(&app, track, &original)?;
             assert_eq!((app.undo.len(), app.redo.len()), history);
-            for prefix in ["Could not edit cue", "Could not move cue", "Could not add memory cue", "Could not remove cue"] {
-                assert!(app.toasts.iter().any(|t| t.error && t.text.starts_with(prefix)), "missing error for {prefix}");
+            for prefix in [
+                "Could not edit cue",
+                "Could not move cue",
+                "Could not add memory cue",
+                "Could not remove cue",
+            ] {
+                assert!(
+                    app.toasts
+                        .iter()
+                        .any(|t| t.error && t.text.starts_with(prefix)),
+                    "missing error for {prefix}"
+                );
             }
 
-            app.db.conn.execute_batch("DROP TRIGGER reject_cue_update;")?;
+            app.db
+                .conn
+                .execute_batch("DROP TRIGGER reject_cue_update;")?;
             app.update_cue(edited.clone());
             assert_track_cues(&app, track, &[memory.clone(), edited])?;
             assert_eq!(app.undo.len(), history.0 + 1);
@@ -388,7 +465,10 @@ fn rejected_cue_edits_keep_saved_cues_and_history() -> Result<()> {
 #[test]
 fn cue_undo_and_redo_can_retry_after_a_partial_restore_fails() -> Result<()> {
     isolated(
-        concat!(module_path!(), "::cue_undo_and_redo_can_retry_after_a_partial_restore_fails"),
+        concat!(
+            module_path!(),
+            "::cue_undo_and_redo_can_retry_after_a_partial_restore_fails"
+        ),
         |dir| {
             let mut app = open_app();
             let track = add_track(&mut app, &dir.join("retry.wav"))?;
@@ -415,7 +495,10 @@ fn cue_undo_and_redo_can_retry_after_a_partial_restore_fails() -> Result<()> {
                 ))?;
                 app.toasts.clear();
                 operation(&mut app);
-                assert!(app.toasts.iter().any(|t| t.error), "the rejected restore should be visible");
+                assert!(
+                    app.toasts.iter().any(|t| t.error),
+                    "the rejected restore should be visible"
+                );
                 assert_eq!((app.undo.len(), app.redo.len()), history);
                 assert_eq!(
                     serde_json::to_value(app.db.cues(track)?)?,
@@ -424,7 +507,9 @@ fn cue_undo_and_redo_can_retry_after_a_partial_restore_fails() -> Result<()> {
                 );
                 assert_track_cues(&app, track, before)?;
 
-                app.db.conn.execute_batch("DROP TRIGGER reject_cue_restore")?;
+                app.db
+                    .conn
+                    .execute_batch("DROP TRIGGER reject_cue_restore")?;
                 operation(&mut app);
                 assert_track_cues(&app, track, after)?;
             }
@@ -437,35 +522,66 @@ fn cue_undo_and_redo_can_retry_after_a_partial_restore_fails() -> Result<()> {
 fn midi_active_loop_survives_reload_and_brake_follows_the_selected_side() -> Result<()> {
     use crate::midi::{apply, registry, Hub};
     use crate::midi_map::Val;
-    isolated(concat!(module_path!(), "::midi_active_loop_survives_reload_and_brake_follows_the_selected_side"), |dir| {
-        let mut app = open_app();
-        let track = add_track(&mut app, &dir.join("loop.wav"))?;
-        app.db.save_cue(&Cue {
-            id: 0, track_id: track, kind: CueKind::Memory, slot: -1,
-            start: 1.0, end: Some(1.5), color: 0, comment: String::new(), active_loop: false,
-        })?;
-        app.set_app_mode(1);
-        load(&mut app, 0, track);
-        let (hub, _) = Hub::new(app.player.decks.clone(), dir.to_path_buf(), false);
-        let active_loop = registry().by_name("ActiveLoop").unwrap();
-        app.deck.cue_point = 2.0;
-        apply(&mut app, &hub, "fixture", active_loop, 1, Val::On(true, 127), false, 0);
-        assert!(!app.db.cues(track)?[0].active_loop);
-        app.deck.cue_point = 1.0;
-        apply(&mut app, &hub, "fixture", active_loop, 1, Val::On(true, 127), false, 0);
-        assert!(app.db.cues(track)?[0].active_loop);
-        assert!(app.deck.cues[0].active_loop);
+    isolated(
+        concat!(
+            module_path!(),
+            "::midi_active_loop_survives_reload_and_brake_follows_the_selected_side"
+        ),
+        |dir| {
+            let mut app = open_app();
+            let track = add_track(&mut app, &dir.join("loop.wav"))?;
+            app.db.save_cue(&Cue {
+                id: 0,
+                track_id: track,
+                kind: CueKind::Memory,
+                slot: -1,
+                start: 1.0,
+                end: Some(1.5),
+                color: 0,
+                comment: String::new(),
+                active_loop: false,
+            })?;
+            app.set_app_mode(1);
+            load(&mut app, 0, track);
+            let (hub, _) = Hub::new(app.player.decks.clone(), dir.to_path_buf(), false);
+            let active_loop = registry().by_name("ActiveLoop").unwrap();
+            app.deck.cue_point = 2.0;
+            apply(
+                &mut app,
+                &hub,
+                "fixture",
+                active_loop,
+                1,
+                Val::On(true, 127),
+                false,
+                0,
+            );
+            assert!(!app.db.cues(track)?[0].active_loop);
+            app.deck.cue_point = 1.0;
+            apply(
+                &mut app,
+                &hub,
+                "fixture",
+                active_loop,
+                1,
+                Val::On(true, 127),
+                false,
+                0,
+            );
+            assert!(app.db.cues(track)?[0].active_loop);
+            assert!(app.deck.cues[0].active_loop);
 
-        let original_left = app.prefs.rb.brake[0];
-        let brake = registry().by_name("VinylAdjustBrake.Right").unwrap();
-        apply(&mut app, &hub, "fixture", brake, 0, Val::Raw(127), false, 0);
-        assert_eq!(app.prefs.rb.brake, [original_left, u8::MAX]);
-        assert_eq!(app.prefs.rb.brake, app.prefs.deck.vinyl_brake);
-        app.save_prefs();
-        drop(app);
-        let reopened = open_app();
-        assert!(reopened.db.cues(track)?[0].active_loop);
-        assert_eq!(reopened.prefs.rb.brake, [original_left, u8::MAX]);
-        Ok(())
-    })
+            let original_left = app.prefs.rb.brake[0];
+            let brake = registry().by_name("VinylAdjustBrake.Right").unwrap();
+            apply(&mut app, &hub, "fixture", brake, 0, Val::Raw(127), false, 0);
+            assert_eq!(app.prefs.rb.brake, [original_left, u8::MAX]);
+            assert_eq!(app.prefs.rb.brake, app.prefs.deck.vinyl_brake);
+            app.save_prefs();
+            drop(app);
+            let reopened = open_app();
+            assert!(reopened.db.cues(track)?[0].active_loop);
+            assert_eq!(reopened.prefs.rb.brake, [original_left, u8::MAX]);
+            Ok(())
+        },
+    )
 }

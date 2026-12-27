@@ -8,8 +8,9 @@ use windows::{
         Graphics::{
             Direct3D::D3D_FEATURE_LEVEL_11_0,
             Direct3D12::{
-                D3D12CreateDevice, ID3D12CommandQueue, ID3D12Device, D3D12_COMMAND_LIST_TYPE_COMPUTE,
-                D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC, D3D12_FEATURE_ARCHITECTURE,
+                D3D12CreateDevice, ID3D12CommandQueue, ID3D12Device,
+                D3D12_COMMAND_LIST_TYPE_COMPUTE, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                D3D12_COMMAND_QUEUE_DESC, D3D12_FEATURE_ARCHITECTURE,
                 D3D12_FEATURE_DATA_ARCHITECTURE,
             },
             Dxgi::{
@@ -66,14 +67,29 @@ fn use_shared_memory_profile(uma: Option<bool>) -> bool {
 /// against the DXGI codes and their wording (#88).
 pub(super) fn lost_device(error: &str) -> Option<&'static str> {
     const CAUSES: [(&str, &[&str]); 5] = [
-        ("device removed", &["887a0005", "device_removed", "device removed"]),
+        (
+            "device removed",
+            &["887a0005", "device_removed", "device removed"],
+        ),
         ("device hung", &["887a0006", "device_hung", "device hung"]),
-        ("device reset", &["887a0007", "device_reset", "device reset"]),
-        ("driver internal error", &["887a0020", "driver_internal_error", "driver internal error"]),
-        ("device lost", &["device_lost", "device lost", "fallen off the bus"]),
+        (
+            "device reset",
+            &["887a0007", "device_reset", "device reset"],
+        ),
+        (
+            "driver internal error",
+            &["887a0020", "driver_internal_error", "driver internal error"],
+        ),
+        (
+            "device lost",
+            &["device_lost", "device lost", "fallen off the bus"],
+        ),
     ];
     let error = error.to_ascii_lowercase();
-    CAUSES.iter().find(|(_, signs)| signs.iter().any(|sign| error.contains(sign))).map(|(cause, _)| *cause)
+    CAUSES
+        .iter()
+        .find(|(_, signs)| signs.iter().any(|sign| error.contains(sign)))
+        .map(|(cause, _)| *cause)
 }
 
 impl Binding {
@@ -151,7 +167,10 @@ impl Binding {
     pub(in crate::stems) fn warp() -> Result<Self> {
         use windows::Win32::Graphics::Dxgi::IDXGIFactory4;
         let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1()? };
-        let mut binding = Self::new(unsafe { factory.EnumWarpAdapter()? }, "Microsoft WARP".to_owned())?;
+        let mut binding = Self::new(
+            unsafe { factory.EnumWarpAdapter()? },
+            "Microsoft WARP".to_owned(),
+        )?;
         // Exercise the integrated Radeon profile on the headless Windows runner.
         binding.shared_memory = true;
         Ok(binding)
@@ -198,7 +217,9 @@ impl Binding {
                 ("Non-local", DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL),
             ] {
                 let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
-                if unsafe { adapter.QueryVideoMemoryInfo(0, group, &mut info) }.is_ok() && info.Budget != 0 {
+                if unsafe { adapter.QueryVideoMemoryInfo(0, group, &mut info) }.is_ok()
+                    && info.Budget != 0
+                {
                     lines.push(format!(
                         "{label} GPU memory: {} MiB in use / {} MiB budget",
                         info.CurrentUsage >> 20,
@@ -226,7 +247,8 @@ impl Binding {
             },
             ..Default::default()
         };
-        let queue = unsafe { d3d.CreateCommandQueue(&desc) }.context("Creating DirectML command queue")?;
+        let queue =
+            unsafe { d3d.CreateCommandQueue(&desc) }.context("Creating DirectML command queue")?;
         Ok(Commands {
             device: device.context("DirectML returned no device")?,
             queue,
@@ -355,7 +377,10 @@ fn adapters() -> Result<Vec<Radeon>> {
             .ok()
             .map(|v| v as u64);
         adapters.push(Radeon {
-            index, adapter, name, driver: version,
+            index,
+            adapter,
+            name,
+            driver: version,
             dedicated_bytes: desc.DedicatedVideoMemory,
             shared_bytes: desc.SharedSystemMemory,
         });
@@ -383,10 +408,15 @@ pub(in crate::stems) fn adapter_status() -> Result<String> {
 fn eligible_radeons() -> Result<(Vec<Radeon>, Option<String>)> {
     let mut adapters = adapters()?;
     let mut held = None;
-    adapters.retain(|device| match vega_driver_hold(&device.name, device.driver) {
-        Some(reason) => { held = Some(reason); false }
-        None => true,
-    });
+    adapters.retain(
+        |device| match vega_driver_hold(&device.name, device.driver) {
+            Some(reason) => {
+                held = Some(reason);
+                false
+            }
+            None => true,
+        },
+    );
     Ok((adapters, held))
 }
 
@@ -419,7 +449,13 @@ pub(in crate::stems) fn available() -> Result<String> {
 /// build; the Windows ML build probes them as steps of `winml::plan`).
 #[cfg(not(feature = "winml"))]
 fn try_radeons(eligible: Vec<Radeon>, failures: &mut Vec<String>) -> Option<(Binding, String)> {
-    for Radeon { index, name, adapter, .. } in eligible {
+    for Radeon {
+        index,
+        name,
+        adapter,
+        ..
+    } in eligible
+    {
         match Binding::new(adapter, name.clone()).and_then(|binding| {
             super::probe(Some(&binding))?;
             Ok(binding)
@@ -458,14 +494,22 @@ pub(in crate::stems) fn select() -> Result<(Binding, String)> {
         // The Vega driver guard runs before anything touches a GPU: a Radeon on a held driver
         // keeps every AMD device out of Windows ML (#87).
         let held = match adapters() {
-            Ok(radeons) if radeons.iter().any(|r| vega_driver_hold(&r.name, r.driver).is_some()) => vec![super::winml::AMD],
+            Ok(radeons)
+                if radeons
+                    .iter()
+                    .any(|r| vega_driver_hold(&r.name, r.driver).is_some()) =>
+            {
+                vec![super::winml::AMD]
+            }
             Ok(_) => Vec::new(),
             Err(_) => vec![super::winml::AMD],
         };
         let hardware = super::winml::Hardware {
             adapters: hardware_adapters().unwrap_or_default(),
             held,
-            allow_npu: super::winml::npu_opt_in(std::env::var("RECORDBOX_WINML_NPU").ok().as_deref()),
+            allow_npu: super::winml::npu_opt_in(
+                std::env::var("RECORDBOX_WINML_NPU").ok().as_deref(),
+            ),
         };
         let (targets, notes) = match super::winml::targets(&hardware) {
             Ok(found) => found,
@@ -483,39 +527,51 @@ pub(in crate::stems) fn select() -> Result<(Binding, String)> {
             }
             Err(error) => (Vec::new(), None, Some(format!("{error:#}"))),
         };
-        let dedicated: Vec<bool> = radeons.iter().map(|r| super::winml::is_discrete(r.dedicated_bytes as u64)).collect();
+        let dedicated: Vec<bool> = radeons
+            .iter()
+            .map(|r| super::winml::is_discrete(r.dedicated_bytes as u64))
+            .collect();
         let steps = super::winml::plan(&targets, &dedicated);
         let found = super::winml::first_passing(&steps, held_reason, |step| {
             // Report the Radeon guard where the classic step sits in the order: after the
             // vendor GPU providers' results, as before the order became a plan.
-            if !matches!(step, super::winml::Step::WinMl(i) if targets[i].tier == super::winml::Tier::VendorGpu) {
+            if !matches!(step, super::winml::Step::WinMl(i) if targets[i].tier == super::winml::Tier::VendorGpu)
+            {
                 failures.extend(radeon_note.take());
             }
             match step {
-            super::winml::Step::WinMl(i) => {
-                let target = &targets[i];
-                let binding = Binding::from_winml(target.clone());
-                match super::probe(Some(&binding)) {
-                    Ok(()) => Some((binding, target.selected_label())),
-                    Err(error) => {
-                        failures.push(format!("{}: {error:#}", binding.name));
-                        None
+                super::winml::Step::WinMl(i) => {
+                    let target = &targets[i];
+                    let binding = Binding::from_winml(target.clone());
+                    match super::probe(Some(&binding)) {
+                        Ok(()) => Some((binding, target.selected_label())),
+                        Err(error) => {
+                            failures.push(format!("{}: {error:#}", binding.name));
+                            None
+                        }
                     }
                 }
-            }
-            super::winml::Step::Radeon(i) => {
-                let Radeon { index, name, adapter, .. } = &radeons[i];
-                match Binding::new(adapter.clone(), name.clone()).and_then(|binding| {
-                    super::probe(Some(&binding))?;
-                    Ok(binding)
-                }) {
-                    Ok(binding) => Some((binding.into_standby(), format!("DirectML · {name} · DXGI adapter {index}"))),
-                    Err(error) => {
-                        failures.push(format!("{name}: {error:#}"));
-                        None
+                super::winml::Step::Radeon(i) => {
+                    let Radeon {
+                        index,
+                        name,
+                        adapter,
+                        ..
+                    } = &radeons[i];
+                    match Binding::new(adapter.clone(), name.clone()).and_then(|binding| {
+                        super::probe(Some(&binding))?;
+                        Ok(binding)
+                    }) {
+                        Ok(binding) => Some((
+                            binding.into_standby(),
+                            format!("DirectML · {name} · DXGI adapter {index}"),
+                        )),
+                        Err(error) => {
+                            failures.push(format!("{name}: {error:#}"));
+                            None
+                        }
                     }
                 }
-            }
             }
         });
         match found {
@@ -581,12 +637,20 @@ mod tests {
         assert!(SeparationDevice::Cpu.device()?.is_cpu());
         // The deck must be able to finish an actual manual job after the driver stops.
         let frames = 8192;
-        let samples: Vec<_> = (0..frames).flat_map(|i| {
-            let sample = (i as f32 * 0.03).sin() * 0.5;
-            [sample, sample]
-        }).collect();
+        let samples: Vec<_> = (0..frames)
+            .flat_map(|i| {
+                let sample = (i as f32 * 0.03).sin() * 0.5;
+                [sample, sample]
+            })
+            .collect();
         let model = &crate::stems::CATALOG[1];
-        let stems = crate::stems::separate_with_device(model, &samples, 44_100, &mut |_| true, SeparationDevice::Cpu)?;
+        let stems = crate::stems::separate_with_device(
+            model,
+            &samples,
+            44_100,
+            &mut |_| true,
+            SeparationDevice::Cpu,
+        )?;
         assert_eq!((stems.len, stems.data.len()), (frames, frames * 8));
         assert!(stems.data.iter().all(|sample| sample.is_finite()));
         assert!(stems.data.iter().any(|sample| sample.abs() > 1e-5));
@@ -605,7 +669,11 @@ mod tests {
             assert!(vega_driver_hold(vega, unknown_or_older).is_some());
         }
         assert!(vega_driver_hold(vega, Some(version + 1)).is_none());
-        for other in ["Radeon RX Vega 56", "Radeon Vega 80", "AMD Radeon RX 7800 XT"] {
+        for other in [
+            "Radeon RX Vega 56",
+            "Radeon Vega 80",
+            "AMD Radeon RX 7800 XT",
+        ] {
             assert!(vega_driver_hold(other, Some(version)).is_none());
         }
     }

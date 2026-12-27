@@ -122,7 +122,8 @@ fn prepared_keeper_retains_grid_cues_tags_and_ordered_occurrences_after_reopen_a
 fn retained_waveform_prevents_a_second_analysis_from_being_merged() -> Result<()> {
     let (_root, path, db) = sample()?;
     db.save_wave(1, &crate::model::Waveform::default(), &[9])?;
-    db.conn.execute("DELETE FROM wave_previews WHERE track_id=1", [])?;
+    db.conn
+        .execute("DELETE FROM wave_previews WHERE track_id=1", [])?;
     let r = review(db, &path)?;
     assert!(r.groups.is_empty());
     assert_eq!(r.blocked.len(), 1);

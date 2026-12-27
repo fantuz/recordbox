@@ -17,9 +17,9 @@
 #[path = "metal_fast.rs"]
 mod metal_fast;
 
-use candle_core::{DType, Device, Module, Result, Tensor};
 #[cfg(any(test, target_os = "macos", feature = "directml"))]
 use anyhow::Context as _;
+use candle_core::{DType, Device, Module, Result, Tensor};
 use rustfft::{num_complex::Complex, FftPlanner};
 use std::collections::HashMap;
 use std::path::Path;
@@ -33,7 +33,9 @@ const HOP: usize = 1024;
 
 fn hann(n: usize) -> Vec<f32> {
     let step = (2. * std::f64::consts::PI / n as f64) as f32;
-    (0..n).map(|i| 0.5 - 0.5 * (i as f32 * step).cos()).collect()
+    (0..n)
+        .map(|i| 0.5 - 0.5 * (i as f32 * step).cos())
+        .collect()
 }
 
 fn reflect(x: &[f32], left: usize, right: usize) -> Vec<f32> {
@@ -41,7 +43,13 @@ fn reflect(x: &[f32], left: usize, right: usize) -> Vec<f32> {
         .map(|i| {
             let p = i as isize - left as isize;
             let n = x.len() as isize;
-            let j = if p < 0 { -p } else if p >= n { 2 * n - 2 - p } else { p };
+            let j = if p < 0 {
+                -p
+            } else if p >= n {
+                2 * n - 2 - p
+            } else {
+                p
+            };
             x[j.clamp(0, n - 1) as usize]
         })
         .collect()
@@ -58,7 +66,11 @@ pub(crate) struct Stft {
 impl Stft {
     pub(crate) fn new() -> Self {
         let mut planner = FftPlanner::<f32>::new();
-        Self { win: hann(NFFT), fwd: planner.plan_fft_forward(NFFT), inv: planner.plan_fft_inverse(NFFT) }
+        Self {
+            win: hann(NFFT),
+            fwd: planner.plan_fft_forward(NFFT),
+            inv: planner.plan_fft_inverse(NFFT),
+        }
     }
 
     pub(crate) fn frames(len: usize) -> usize {
@@ -102,7 +114,16 @@ impl Stft {
 
     /// Planes [bin][frame] (each value taken as v * scale + shift) -> out.len() samples.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn inverse(&self, re: &[f32], im: &[f32], frames: usize, scale: f32, shift: f32, envelope: &[f32], out: &mut [f32]) {
+    pub(crate) fn inverse(
+        &self,
+        re: &[f32],
+        im: &[f32],
+        frames: usize,
+        scale: f32,
+        shift: f32,
+        envelope: &[f32],
+        out: &mut [f32],
+    ) {
         let freq = NFFT / 2;
         let norm = 1. / (NFFT as f32).sqrt();
         let pad = HOP / 2 * 3;
@@ -112,7 +133,10 @@ impl Stft {
         for frame in 0..frames {
             buffer[freq] = Complex::new(0., 0.);
             for f in 0..freq {
-                let v = Complex::new(re[f * frames + frame] * scale + shift, im[f * frames + frame] * scale + shift);
+                let v = Complex::new(
+                    re[f * frames + frame] * scale + shift,
+                    im[f * frames + frame] * scale + shift,
+                );
                 buffer[f] = v;
                 if f > 0 {
                     buffer[NFFT - f] = v.conj();
@@ -164,7 +188,15 @@ fn ispec(z: &Tensor, len: usize) -> Result<Tensor> {
             re[i] = input[(bc * freq * frames + i) * 2];
             im[i] = input[(bc * freq * frames + i) * 2 + 1];
         }
-        stft.inverse(&re, &im, frames, 1., 0., &envelope, &mut out[bc * len..(bc + 1) * len]);
+        stft.inverse(
+            &re,
+            &im,
+            frames,
+            1.,
+            0.,
+            &envelope,
+            &mut out[bc * len..(bc + 1) * len],
+        );
     }
     Tensor::from_vec(out, (b, c, len), z.device())
 }
@@ -213,23 +245,35 @@ fn read_checkpoint(path: &Path, device: &Device) -> Result<HashMap<String, Tenso
     let pth = candle_core::pickle::PthTensors::new(path, Some("state"))?;
     let infos = pth.tensor_infos();
     if infos.len() != 533 {
-        candle_core::bail!("expected an HTDemucs checkpoint with 533 tensors, found {}", infos.len())
+        candle_core::bail!(
+            "expected an HTDemucs checkpoint with 533 tensors, found {}",
+            infos.len()
+        )
     }
     let mut archive = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(path)?))
         .map_err(|e| candle_core::Error::Msg(e.to_string()))?;
     let mut weights = HashMap::with_capacity(infos.len());
     for (name, info) in infos {
-        let mut entry = archive.by_name(&info.path).map_err(|e| candle_core::Error::Msg(e.to_string()))?;
+        let mut entry = archive
+            .by_name(&info.path)
+            .map_err(|e| candle_core::Error::Msg(e.to_string()))?;
         let layout = &info.layout;
         let fortran = layout.is_fortran_contiguous();
         if !layout.is_contiguous() && !fortran {
             candle_core::bail!("unsupported layout in tensor {name}")
         }
-        let bytes = layout.dims().iter().copied().try_fold(info.dtype.size_in_bytes(), usize::checked_mul)
+        let bytes = layout
+            .dims()
+            .iter()
+            .copied()
+            .try_fold(info.dtype.size_in_bytes(), usize::checked_mul)
             .ok_or_else(|| candle_core::Error::Msg(format!("invalid size for tensor {name}")))?;
         // Candle's pickle reader records the start offset in bytes.
         let skip = layout.start_offset() as u64;
-        if skip.checked_add(bytes as u64).is_none_or(|end| end > entry.size()) {
+        if skip
+            .checked_add(bytes as u64)
+            .is_none_or(|end| end > entry.size())
+        {
             candle_core::bail!("tensor {name} exceeds its checkpoint entry")
         }
         if skip != 0 {
@@ -240,7 +284,8 @@ fn read_checkpoint(path: &Path, device: &Device) -> Result<HashMap<String, Tenso
         let mut tensor = Tensor::from_raw_buffer(&buf, info.dtype, layout.dims(), device)?;
         let rank = layout.dims().len();
         if fortran && rank > 1 {
-            tensor = tensor.reshape(layout.dims().iter().rev().copied().collect::<Vec<_>>())?
+            tensor = tensor
+                .reshape(layout.dims().iter().rev().copied().collect::<Vec<_>>())?
                 .permute((0..rank).rev().collect::<Vec<_>>())?;
         }
         weights.insert(name.clone(), tensor);
@@ -300,13 +345,18 @@ impl Graph {
             if let Some(reason) = super::radeon_hold() {
                 return Err(super::DirectMlFailure(reason.to_owned()).into());
             }
-            if let Some(adapter) = adapter { return Self::load_onnx(path, Some(adapter)); }
+            if let Some(adapter) = adapter {
+                return Self::load_onnx(path, Some(adapter));
+            }
         }
         Ok(Self::load(path, &super::device())?)
     }
 
     #[cfg(feature = "directml")]
-    pub(super) fn load_onnx(path: &Path, adapter: Option<&super::directml::Binding>) -> anyhow::Result<Self> {
+    pub(super) fn load_onnx(
+        path: &Path,
+        adapter: Option<&super::directml::Binding>,
+    ) -> anyhow::Result<Self> {
         let _gpu = GPU.lock();
         let weights = Self::read_weights(path, &Device::Cpu)?;
         let engine = super::directml::Engine::new(weights, adapter)?;
@@ -320,9 +370,15 @@ impl Graph {
             Some("safetensors") => candle_core::safetensors::load(path, device)?,
             _ => read_checkpoint(path, device)?,
         };
-        let weights = raw.into_iter().map(|(k, v)| Ok((k, v.to_dtype(DType::F32)?))).collect::<Result<HashMap<_, _>>>()?;
+        let weights = raw
+            .into_iter()
+            .map(|(k, v)| Ok((k, v.to_dtype(DType::F32)?)))
+            .collect::<Result<HashMap<_, _>>>()?;
         if weights.len() != 533 {
-            candle_core::bail!("expected an HTDemucs checkpoint with 533 tensors, found {}", weights.len())
+            candle_core::bail!(
+                "expected an HTDemucs checkpoint with 533 tensors, found {}",
+                weights.len()
+            )
         }
         Ok(weights)
     }
@@ -330,7 +386,12 @@ impl Graph {
     fn from_weights(weights: HashMap<String, Tensor>, fast: bool) -> Result<Self> {
         #[cfg(target_os = "macos")]
         if fast {
-            return Ok(Self { #[cfg(feature = "directml")] directml: None, fast: Some(metal_fast::Fast::new(&weights)?), weights: HashMap::new() });
+            return Ok(Self {
+                #[cfg(feature = "directml")]
+                directml: None,
+                fast: Some(metal_fast::Fast::new(&weights)?),
+                weights: HashMap::new(),
+            });
         }
         let _ = fast;
         Ok(Self {
@@ -345,35 +406,71 @@ impl Graph {
     }
 
     fn w(&self, name: &str) -> Result<Tensor> {
-        self.weights.get(name).cloned().ok_or_else(|| candle_core::Error::Msg(format!("missing weight {name}")))
+        self.weights
+            .get(name)
+            .cloned()
+            .ok_or_else(|| candle_core::Error::Msg(format!("missing weight {name}")))
     }
-    fn conv1(&self, x: &Tensor, name: &str, pad: usize, stride: usize, dilation: usize, ck: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
+    fn conv1(
+        &self,
+        x: &Tensor,
+        name: &str,
+        pad: usize,
+        stride: usize,
+        dilation: usize,
+        ck: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Tensor> {
         let w = self.w(&format!("{name}.weight"))?;
         let co = w.dim(0)?;
         let y = self.conv1d(x, &w, pad, stride, dilation, ck)?;
         Ok(y.broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1))?)?)
     }
-    fn conv2(&self, x: &Tensor, name: &str, pad: usize, ck: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
+    fn conv2(
+        &self,
+        x: &Tensor,
+        name: &str,
+        pad: usize,
+        ck: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Tensor> {
         let w = self.w(&format!("{name}.weight"))?;
         let co = w.dim(0)?;
         #[cfg(all(target_os = "linux", feature = "vulkan"))]
         if let Some(engine) = self.vulkan.filter(|e| e.convolutions().0) {
             if let Some(y) = vulkan_conv(engine, x, &w, (pad, pad), 1, 1, ck)? {
-                return Ok(y.broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1, 1))?)?);
+                return Ok(
+                    y.broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1, 1))?)?
+                );
             }
         }
         let _ = &ck; // Only the Vulkan path reaches a cancellation point inside a convolution.
-        Ok(x.conv2d(&w, pad, 1, 1, 1)?.broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1, 1))?)?)
+        Ok(x.conv2d(&w, pad, 1, 1, 1)?
+            .broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1, 1))?)?)
     }
     /// A 1-D convolution: through the Vulkan GEMM when it is large enough to pay for the
     /// transfers (#86), otherwise Candle's CPU kernel.
-    fn conv1d(&self, x: &Tensor, w: &Tensor, pad: usize, stride: usize, dilation: usize, ck: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
+    fn conv1d(
+        &self,
+        x: &Tensor,
+        w: &Tensor,
+        pad: usize,
+        stride: usize,
+        dilation: usize,
+        ck: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Tensor> {
         #[cfg(all(target_os = "linux", feature = "vulkan"))]
         if let Some(engine) = self.vulkan.filter(|e| e.convolutions().0) {
             let (b, ci, t) = x.dims3()?;
             let (co, wi, k) = w.dims3()?;
             let as_2d = |v: &Tensor, dims: (usize, usize, usize, usize)| v.reshape(dims);
-            if let Some(y) = vulkan_conv(engine, &as_2d(x, (b, ci, 1, t))?, &as_2d(w, (co, wi, 1, k))?, (0, pad), stride, dilation, ck)? {
+            if let Some(y) = vulkan_conv(
+                engine,
+                &as_2d(x, (b, ci, 1, t))?,
+                &as_2d(w, (co, wi, 1, k))?,
+                (0, pad),
+                stride,
+                dilation,
+                ck,
+            )? {
                 let (_, _, _, to) = y.dims4()?;
                 return Ok(y.reshape((b, co, to))?);
             }
@@ -381,17 +478,38 @@ impl Graph {
         let _ = &ck;
         Ok(x.conv1d(w, pad, stride, dilation, 1)?)
     }
-    fn freq_conv(&self, x: &Tensor, name: &str, ck: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
+    fn freq_conv(
+        &self,
+        x: &Tensor,
+        name: &str,
+        ck: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Tensor> {
         let (b, c, f, t) = x.dims4()?;
         let w = self.w(&format!("{name}.weight"))?.squeeze(3)?;
         let co = w.dim(0)?;
-        let y = self.conv1d(&x.permute((0, 3, 1, 2))?.contiguous()?.reshape((b * t, c, f))?, &w, 2, 4, 1, ck)?;
+        let y = self.conv1d(
+            &x.permute((0, 3, 1, 2))?
+                .contiguous()?
+                .reshape((b * t, c, f))?,
+            &w,
+            2,
+            4,
+            1,
+            ck,
+        )?;
         let fo = y.dim(2)?;
-        Ok(y.broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1))?)?.reshape((b, t, co, fo))?.permute((0, 2, 3, 1))?.contiguous()?)
+        Ok(
+            y.broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1))?)?
+                .reshape((b, t, co, fo))?
+                .permute((0, 2, 3, 1))?
+                .contiguous()?,
+        )
     }
     fn transpose1(&self, x: &Tensor, w: &Tensor) -> Result<Tensor> {
         if matches!(x.device(), Device::Cpu) {
-            x.unsqueeze(3)?.conv_transpose2d(&w.unsqueeze(3)?, 0, 0, 4, 1)?.squeeze(3)
+            x.unsqueeze(3)?
+                .conv_transpose2d(&w.unsqueeze(3)?, 0, 0, 4, 1)?
+                .squeeze(3)
         } else {
             x.conv_transpose1d(w, 0, 0, 4, 1, 1)
         }
@@ -402,28 +520,61 @@ impl Graph {
         if freq {
             let (b, c, f, t) = x.dims4()?;
             w = w.squeeze(3)?;
-            let y = self.transpose1(&x.permute((0, 3, 1, 2))?.contiguous()?.reshape((b * t, c, f))?, &w)?;
+            let y = self.transpose1(
+                &x.permute((0, 3, 1, 2))?
+                    .contiguous()?
+                    .reshape((b * t, c, f))?,
+                &w,
+            )?;
             let fo = y.dim(2)?;
-            y.broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1))?)?.narrow(2, 2, fo - 4)?.reshape((b, t, co, fo - 4))?.permute((0, 2, 3, 1))?.contiguous()
+            y.broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1))?)?
+                .narrow(2, 2, fo - 4)?
+                .reshape((b, t, co, fo - 4))?
+                .permute((0, 2, 3, 1))?
+                .contiguous()
         } else {
-            self.transpose1(x, &w)?.broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1))?)?.narrow(2, 2, length)?.contiguous()
+            self.transpose1(x, &w)?
+                .broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1))?)?
+                .narrow(2, 2, length)?
+                .contiguous()
         }
     }
     fn gn(&self, x: &Tensor, name: &str) -> Result<Tensor> {
         // CPU normalises in f64 (large near-constant groups amplify f32 reduction error).
-        let internal = if matches!(x.device(), Device::Cpu) { DType::F64 } else { DType::F32 };
-        candle_nn::GroupNorm::new(self.w(&format!("{name}.weight"))?.to_dtype(internal)?, self.w(&format!("{name}.bias"))?.to_dtype(internal)?, x.dim(1)?, 1, 1e-5)?
-            .forward(&x.to_dtype(internal)?)?
-            .to_dtype(DType::F32)
+        let internal = if matches!(x.device(), Device::Cpu) {
+            DType::F64
+        } else {
+            DType::F32
+        };
+        candle_nn::GroupNorm::new(
+            self.w(&format!("{name}.weight"))?.to_dtype(internal)?,
+            self.w(&format!("{name}.bias"))?.to_dtype(internal)?,
+            x.dim(1)?,
+            1,
+            1e-5,
+        )?
+        .forward(&x.to_dtype(internal)?)?
+        .to_dtype(DType::F32)
     }
     fn ln(&self, x: &Tensor, name: &str) -> Result<Tensor> {
-        candle_nn::LayerNorm::new(self.w(&format!("{name}.weight"))?, self.w(&format!("{name}.bias"))?, 1e-5).forward(x)
+        candle_nn::LayerNorm::new(
+            self.w(&format!("{name}.weight"))?,
+            self.w(&format!("{name}.bias"))?,
+            1e-5,
+        )
+        .forward(x)
     }
     fn glu(&self, x: &Tensor) -> Result<Tensor> {
         let half = x.dim(1)? / 2;
-        x.narrow(1, 0, half)?.mul(&candle_nn::ops::sigmoid(&x.narrow(1, half, half)?)?)
+        x.narrow(1, 0, half)?
+            .mul(&candle_nn::ops::sigmoid(&x.narrow(1, half, half)?)?)
     }
-    fn dconv(&self, x: &Tensor, name: &str, ck: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
+    fn dconv(
+        &self,
+        x: &Tensor,
+        name: &str,
+        ck: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Tensor> {
         let mut x = x.clone();
         for i in 0..2 {
             let p = format!("{name}.layers.{i}");
@@ -432,19 +583,43 @@ impl Graph {
             let y = self.gn(&y, &format!("{p}.1"))?.gelu_erf()?;
             let y = self.conv1(&y, &format!("{p}.3"), 0, 1, 1, ck)?;
             let y = self.glu(&self.gn(&y, &format!("{p}.4"))?)?;
-            let scale = self.w(&format!("{p}.6.scale"))?.reshape((1, x.dim(1)?, 1))?;
+            let scale = self
+                .w(&format!("{p}.6.scale"))?
+                .reshape((1, x.dim(1)?, 1))?;
             x = (x + y.broadcast_mul(&scale)?)?;
         }
         Ok(x)
     }
-    fn spatial_dconv(&self, x: &Tensor, name: &str, freq: bool, ck: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
+    fn spatial_dconv(
+        &self,
+        x: &Tensor,
+        name: &str,
+        freq: bool,
+        ck: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Tensor> {
         if !freq {
             return self.dconv(x, name, ck);
         }
         let (b, c, f, t) = x.dims4()?;
-        Ok(self.dconv(&x.permute((0, 2, 1, 3))?.contiguous()?.reshape((b * f, c, t))?, name, ck)?.reshape((b, f, c, t))?.permute((0, 2, 1, 3))?.contiguous()?)
+        Ok(self
+            .dconv(
+                &x.permute((0, 2, 1, 3))?
+                    .contiguous()?
+                    .reshape((b * f, c, t))?,
+                name,
+                ck,
+            )?
+            .reshape((b, f, c, t))?
+            .permute((0, 2, 1, 3))?
+            .contiguous()?)
     }
-    fn encode(&self, x: &Tensor, name: &str, freq: bool, ck: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
+    fn encode(
+        &self,
+        x: &Tensor,
+        name: &str,
+        freq: bool,
+        ck: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Tensor> {
         let y = if freq {
             self.freq_conv(x, &format!("{name}.conv"), ck)?
         } else {
@@ -454,14 +629,31 @@ impl Graph {
         }
         .gelu_erf()?;
         let y = self.spatial_dconv(&y, &format!("{name}.dconv"), freq, ck)?;
-        let y = if freq { self.conv2(&y, &format!("{name}.rewrite"), 0, ck)? } else { self.conv1(&y, &format!("{name}.rewrite"), 0, 1, 1, ck)? };
+        let y = if freq {
+            self.conv2(&y, &format!("{name}.rewrite"), 0, ck)?
+        } else {
+            self.conv1(&y, &format!("{name}.rewrite"), 0, 1, 1, ck)?
+        };
         Ok(self.glu(&y)?)
     }
     // The layer's own arguments plus the Stop checkpoint every model step threads through.
     #[allow(clippy::too_many_arguments)]
-    fn decode(&self, x: &Tensor, skip: &Tensor, name: &str, freq: bool, length: usize, last: bool, ck: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
+    fn decode(
+        &self,
+        x: &Tensor,
+        skip: &Tensor,
+        name: &str,
+        freq: bool,
+        length: usize,
+        last: bool,
+        ck: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Tensor> {
         let y = (x + skip)?;
-        let y = if freq { self.conv2(&y, &format!("{name}.rewrite"), 1, ck)? } else { self.conv1(&y, &format!("{name}.rewrite"), 1, 1, 1, ck)? };
+        let y = if freq {
+            self.conv2(&y, &format!("{name}.rewrite"), 1, ck)?
+        } else {
+            self.conv1(&y, &format!("{name}.rewrite"), 1, 1, 1, ck)?
+        };
         let pre = self.spatial_dconv(&self.glu(&y)?, &format!("{name}.dconv"), freq, ck)?;
         let z = self.transposed(&pre, &format!("{name}.conv_tr"), freq, length)?;
         if last {
@@ -470,57 +662,159 @@ impl Graph {
             Ok(z.gelu_erf()?)
         }
     }
-    fn linear_weight(&self, x: &Tensor, w: &Tensor, bias: &Tensor, checkpoint: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
+    fn linear_weight(
+        &self,
+        x: &Tensor,
+        w: &Tensor,
+        bias: &Tensor,
+        checkpoint: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Tensor> {
         checkpoint()?;
         let (b, t, c) = x.dims3()?;
         let (co, inner) = w.dims2()?;
-        anyhow::ensure!(inner == c, "Transformer projection expects {inner} input channels, found {c}");
+        anyhow::ensure!(
+            inner == c,
+            "Transformer projection expects {inner} input channels, found {c}"
+        );
         #[cfg(all(target_os = "linux", feature = "vulkan"))]
         if let Some(engine) = self.vulkan {
             let product = vulkan_linear(engine, x, w, b * t, c, co, checkpoint)?;
             return Ok(Tensor::from_vec(product, (b, t, co), &Device::Cpu)?.broadcast_add(bias)?);
         }
-        Ok(x.reshape((b * t, c))?.matmul(&w.t()?.contiguous()?)?.broadcast_add(bias)?.reshape((b, t, co))?)
+        Ok(x.reshape((b * t, c))?
+            .matmul(&w.t()?.contiguous()?)?
+            .broadcast_add(bias)?
+            .reshape((b, t, co))?)
     }
-    fn linear(&self, x: &Tensor, name: &str, checkpoint: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
-        self.linear_weight(x, &self.w(&format!("{name}.weight"))?, &self.w(&format!("{name}.bias"))?, checkpoint)
+    fn linear(
+        &self,
+        x: &Tensor,
+        name: &str,
+        checkpoint: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Tensor> {
+        self.linear_weight(
+            x,
+            &self.w(&format!("{name}.weight"))?,
+            &self.w(&format!("{name}.bias"))?,
+            checkpoint,
+        )
     }
-    fn attention(&self, q: &Tensor, k: &Tensor, name: &str, checkpoint: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
+    fn attention(
+        &self,
+        q: &Tensor,
+        k: &Tensor,
+        name: &str,
+        checkpoint: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Tensor> {
         let (b, l, c) = q.dims3()?;
         let s = k.dim(1)?;
         let h = 8;
         let head = c / h;
         let w = self.w(&format!("{name}.in_proj_weight"))?;
         let bias = self.w(&format!("{name}.in_proj_bias"))?;
-        let q = self.linear_weight(q, &w.narrow(0, 0, c)?.contiguous()?, &bias.narrow(0, 0, c)?, checkpoint)?.reshape((b, l, h, head))?.permute((0, 2, 1, 3))?.contiguous()?;
-        let kp = self.linear_weight(k, &w.narrow(0, c, c)?.contiguous()?, &bias.narrow(0, c, c)?, checkpoint)?.reshape((b, s, h, head))?.permute((0, 2, 1, 3))?.contiguous()?;
-        let vp = self.linear_weight(k, &w.narrow(0, 2 * c, c)?.contiguous()?, &bias.narrow(0, 2 * c, c)?, checkpoint)?.reshape((b, s, h, head))?.permute((0, 2, 1, 3))?.contiguous()?;
+        let q = self
+            .linear_weight(
+                q,
+                &w.narrow(0, 0, c)?.contiguous()?,
+                &bias.narrow(0, 0, c)?,
+                checkpoint,
+            )?
+            .reshape((b, l, h, head))?
+            .permute((0, 2, 1, 3))?
+            .contiguous()?;
+        let kp = self
+            .linear_weight(
+                k,
+                &w.narrow(0, c, c)?.contiguous()?,
+                &bias.narrow(0, c, c)?,
+                checkpoint,
+            )?
+            .reshape((b, s, h, head))?
+            .permute((0, 2, 1, 3))?
+            .contiguous()?;
+        let vp = self
+            .linear_weight(
+                k,
+                &w.narrow(0, 2 * c, c)?.contiguous()?,
+                &bias.narrow(0, 2 * c, c)?,
+                checkpoint,
+            )?
+            .reshape((b, s, h, head))?
+            .permute((0, 2, 1, 3))?
+            .contiguous()?;
         // Limit temporary attention scores on CUDA and in the host portion of Vulkan inference.
         // Each query still attends to every key, including across tile boundaries.
         let rows = if q.device().is_cuda() { 256 } else { l };
         #[cfg(all(target_os = "linux", feature = "vulkan"))]
         let rows = if self.vulkan.is_some() { 256 } else { rows };
-        let attended = attention_rows(&q, &kp.transpose(2, 3)?.contiguous()?, &vp, rows, checkpoint)?;
-        let y = attended.permute((0, 2, 1, 3))?.contiguous()?.reshape((b, l, c))?;
+        let attended = attention_rows(
+            &q,
+            &kp.transpose(2, 3)?.contiguous()?,
+            &vp,
+            rows,
+            checkpoint,
+        )?;
+        let y = attended
+            .permute((0, 2, 1, 3))?
+            .contiguous()?
+            .reshape((b, l, c))?;
         self.linear(&y, &format!("{name}.out_proj"), checkpoint)
     }
-    fn transformer_layer(&self, q: &Tensor, k: Option<&Tensor>, name: &str, checkpoint: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
+    fn transformer_layer(
+        &self,
+        q: &Tensor,
+        k: Option<&Tensor>,
+        name: &str,
+        checkpoint: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Tensor> {
         let nq = self.ln(q, &format!("{name}.norm1"))?;
-        let attn = if let Some(k) = k { self.attention(&nq, &self.ln(k, &format!("{name}.norm2"))?, &format!("{name}.cross_attn"), checkpoint)? } else { self.attention(&nq, &nq, &format!("{name}.self_attn"), checkpoint)? };
+        let attn = if let Some(k) = k {
+            self.attention(
+                &nq,
+                &self.ln(k, &format!("{name}.norm2"))?,
+                &format!("{name}.cross_attn"),
+                checkpoint,
+            )?
+        } else {
+            self.attention(&nq, &nq, &format!("{name}.self_attn"), checkpoint)?
+        };
         let x = (q + attn.broadcast_mul(&self.w(&format!("{name}.gamma_1.scale"))?)?)?;
         let norm_name = if k.is_some() { "norm3" } else { "norm2" };
         let y = self.ln(&x, &format!("{name}.{norm_name}"))?;
-        let y = self.linear(&y, &format!("{name}.linear1"), checkpoint)?.gelu_erf()?;
+        let y = self
+            .linear(&y, &format!("{name}.linear1"), checkpoint)?
+            .gelu_erf()?;
         let y = self.linear(&y, &format!("{name}.linear2"), checkpoint)?;
         let x = (x + y.broadcast_mul(&self.w(&format!("{name}.gamma_2.scale"))?)?)?;
-        Ok(self.gn(&x.transpose(1, 2)?.contiguous()?, &format!("{name}.norm_out"))?.transpose(1, 2)?.contiguous()?)
+        Ok(self
+            .gn(
+                &x.transpose(1, 2)?.contiguous()?,
+                &format!("{name}.norm_out"),
+            )?
+            .transpose(1, 2)?
+            .contiguous()?)
     }
-    fn transformer(&self, x: &Tensor, xt: &Tensor, checkpoint: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<(Tensor, Tensor)> {
+    fn transformer(
+        &self,
+        x: &Tensor,
+        xt: &Tensor,
+        checkpoint: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<(Tensor, Tensor)> {
         let (b, c, f, t) = x.dims4()?;
         let tt = xt.dim(2)?;
-        let x = x.permute((0, 3, 2, 1))?.contiguous()?.reshape((b, t * f, c))?;
-        let mut x = self.ln(&x, "crosstransformer.norm_in")?.broadcast_add(&Tensor::from_vec(pos2(f, t, c), (1, t * f, c), x.device())?)?;
-        let mut xt = self.ln(&xt.transpose(1, 2)?.contiguous()?, "crosstransformer.norm_in_t")?.broadcast_add(&Tensor::from_vec(pos1(tt, c), (1, tt, c), xt.device())?)?;
+        let x = x
+            .permute((0, 3, 2, 1))?
+            .contiguous()?
+            .reshape((b, t * f, c))?;
+        let mut x = self
+            .ln(&x, "crosstransformer.norm_in")?
+            .broadcast_add(&Tensor::from_vec(pos2(f, t, c), (1, t * f, c), x.device())?)?;
+        let mut xt = self
+            .ln(
+                &xt.transpose(1, 2)?.contiguous()?,
+                "crosstransformer.norm_in_t",
+            )?
+            .broadcast_add(&Tensor::from_vec(pos1(tt, c), (1, tt, c), xt.device())?)?;
         for i in 0..5 {
             checkpoint()?;
             let prefix = format!("crosstransformer.layers.{i}");
@@ -534,10 +828,19 @@ impl Graph {
                 xt = self.transformer_layer(&xt, Some(&old_x), &tp, checkpoint)?;
             }
         }
-        Ok((x.reshape((b, t, f, c))?.permute((0, 3, 2, 1))?.contiguous()?, xt.transpose(1, 2)?.contiguous()?))
+        Ok((
+            x.reshape((b, t, f, c))?
+                .permute((0, 3, 2, 1))?
+                .contiguous()?,
+            xt.transpose(1, 2)?.contiguous()?,
+        ))
     }
     fn normalize(&self, x: &Tensor) -> Result<(Tensor, Tensor, Tensor)> {
-        let internal = if matches!(x.device(), Device::Cpu) { DType::F64 } else { DType::F32 };
+        let internal = if matches!(x.device(), Device::Cpu) {
+            DType::F64
+        } else {
+            DType::F32
+        };
         let flat = x.flatten_from(1)?.to_dtype(internal)?;
         let mean = flat.mean_keepdim(1)?.to_dtype(DType::F32)?;
         let std = flat.var_keepdim(1)?.sqrt()?.to_dtype(DType::F32)?;
@@ -550,7 +853,11 @@ impl Graph {
     }
 
     /// One model pass: [1, 2, L] (L <= 343980) -> [1, 4, 2, L].
-    fn forward(&self, input: &Tensor, checkpoint: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
+    fn forward(
+        &self,
+        input: &Tensor,
+        checkpoint: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Tensor> {
         checkpoint()?;
         let (b, c, original_len) = input.dims3()?;
         if b != 1 || c != 2 || original_len == 0 || original_len > TRAINING_FRAMES {
@@ -560,7 +867,11 @@ impl Graph {
         let spectral = spec(&mix)?;
         let frames = spectral.dim(3)?;
         let freq = spectral.dim(2)?;
-        let magnitude = spectral.permute((0, 1, 4, 2, 3))?.contiguous()?.reshape((b, c * 2, freq, frames))?;
+        let magnitude =
+            spectral
+                .permute((0, 1, 4, 2, 3))?
+                .contiguous()?
+                .reshape((b, c * 2, freq, frames))?;
         let (mut x, mean, std) = self.normalize(&magnitude)?;
         let (mut xt, meant, stdt) = self.normalize(&mix)?;
         let mut saved = vec![];
@@ -572,58 +883,139 @@ impl Graph {
             xt = self.encode(&xt, &format!("tencoder.{i}"), false, checkpoint)?;
             x = self.encode(&x, &format!("encoder.{i}"), true, checkpoint)?;
             if i == 0 {
-                let embedding = (self.w("freq_emb.embedding.weight")?.t()?.unsqueeze(0)?.unsqueeze(3)? * 10.)?;
+                let embedding = (self
+                    .w("freq_emb.embedding.weight")?
+                    .t()?
+                    .unsqueeze(0)?
+                    .unsqueeze(3)?
+                    * 10.)?;
                 x = x.broadcast_add(&(embedding * 0.2)?)?;
             }
             saved.push(x.clone());
             saved_t.push(xt.clone());
         }
         let (_, co, f, t) = x.dims4()?;
-        x = self.conv1(&x.reshape((b, co, f * t))?, "channel_upsampler", 0, 1, 1, checkpoint)?.reshape((b, 512, f, t))?;
+        x = self
+            .conv1(
+                &x.reshape((b, co, f * t))?,
+                "channel_upsampler",
+                0,
+                1,
+                1,
+                checkpoint,
+            )?
+            .reshape((b, 512, f, t))?;
         xt = self.conv1(&xt, "channel_upsampler_t", 0, 1, 1, checkpoint)?;
         (x, xt) = self.transformer(&x, &xt, checkpoint)?;
-        x = self.conv1(&x.reshape((b, 512, f * t))?, "channel_downsampler", 0, 1, 1, checkpoint)?.reshape((b, co, f, t))?;
+        x = self
+            .conv1(
+                &x.reshape((b, 512, f * t))?,
+                "channel_downsampler",
+                0,
+                1,
+                1,
+                checkpoint,
+            )?
+            .reshape((b, co, f, t))?;
         xt = self.conv1(&xt, "channel_downsampler_t", 0, 1, 1, checkpoint)?;
         for i in 0..4 {
             checkpoint()?;
-            x = self.decode(&x, &saved.pop().unwrap(), &format!("decoder.{i}"), true, t, i == 3, checkpoint)?;
-            xt = self.decode(&xt, &saved_t.pop().unwrap(), &format!("tdecoder.{i}"), false, lengths_t.pop().unwrap(), i == 3, checkpoint)?;
+            x = self.decode(
+                &x,
+                &saved.pop().unwrap(),
+                &format!("decoder.{i}"),
+                true,
+                t,
+                i == 3,
+                checkpoint,
+            )?;
+            xt = self.decode(
+                &xt,
+                &saved_t.pop().unwrap(),
+                &format!("tdecoder.{i}"),
+                false,
+                lengths_t.pop().unwrap(),
+                i == 3,
+                checkpoint,
+            )?;
         }
-        let x = x.reshape((b, 4, 4, freq, frames))?.broadcast_mul(&std.unsqueeze(1)?)?.broadcast_add(&mean.unsqueeze(1)?)?;
-        let complex = x.reshape((b * 4, 2, 2, freq, frames))?.permute((0, 1, 3, 4, 2))?.contiguous()?;
-        let spectral_wave = ispec(&complex, TRAINING_FRAMES)?.reshape((b, 4, 2, TRAINING_FRAMES))?;
-        let temporal_wave = xt.reshape((b, 4, 2, TRAINING_FRAMES))?.broadcast_mul(&stdt.unsqueeze(1)?)?.broadcast_add(&meant.unsqueeze(1)?)?;
-        Ok((spectral_wave + temporal_wave)?.narrow(3, 0, original_len)?.contiguous()?)
+        let x = x
+            .reshape((b, 4, 4, freq, frames))?
+            .broadcast_mul(&std.unsqueeze(1)?)?
+            .broadcast_add(&mean.unsqueeze(1)?)?;
+        let complex = x
+            .reshape((b * 4, 2, 2, freq, frames))?
+            .permute((0, 1, 3, 4, 2))?
+            .contiguous()?;
+        let spectral_wave =
+            ispec(&complex, TRAINING_FRAMES)?.reshape((b, 4, 2, TRAINING_FRAMES))?;
+        let temporal_wave = xt
+            .reshape((b, 4, 2, TRAINING_FRAMES))?
+            .broadcast_mul(&stdt.unsqueeze(1)?)?
+            .broadcast_add(&meant.unsqueeze(1)?)?;
+        Ok((spectral_wave + temporal_wave)?
+            .narrow(3, 0, original_len)?
+            .contiguous()?)
     }
 }
 
 #[cfg(all(target_os = "linux", feature = "vulkan"))]
-fn vulkan_linear(engine: &super::vulkan::Engine, x: &Tensor, weights: &Tensor, rows: usize, inner: usize,
-    cols: usize, checkpoint: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Vec<f32>> {
+fn vulkan_linear(
+    engine: &super::vulkan::Engine,
+    x: &Tensor,
+    weights: &Tensor,
+    rows: usize,
+    inner: usize,
+    cols: usize,
+    checkpoint: &mut dyn FnMut() -> anyhow::Result<()>,
+) -> anyhow::Result<Vec<f32>> {
     if let Some(reason) = super::backend::vulkan_hold() {
         return Err(super::VulkanFailure(reason.to_owned()).into());
     }
     // Q, K and V are contiguous views into different regions of the same checkpoint tensor.
     // Borrow only the view's elements, including its starting offset.
-    fn elements<'a>(storage: &'a candle_core::Storage, layout: &candle_core::Layout) -> anyhow::Result<&'a [f32]> {
-        let candle_core::Storage::Cpu(cpu) = storage else { anyhow::bail!("Vulkan projections require host tensors") };
-        let (start, end) = layout.contiguous_offsets().ok_or_else(|| anyhow::anyhow!("Non-contiguous Vulkan input"))?;
-        cpu.as_slice::<f32>()?.get(start..end).ok_or_else(|| anyhow::anyhow!("Vulkan tensor view exceeds its storage"))
+    fn elements<'a>(
+        storage: &'a candle_core::Storage,
+        layout: &candle_core::Layout,
+    ) -> anyhow::Result<&'a [f32]> {
+        let candle_core::Storage::Cpu(cpu) = storage else {
+            anyhow::bail!("Vulkan projections require host tensors")
+        };
+        let (start, end) = layout
+            .contiguous_offsets()
+            .ok_or_else(|| anyhow::anyhow!("Non-contiguous Vulkan input"))?;
+        cpu.as_slice::<f32>()?
+            .get(start..end)
+            .ok_or_else(|| anyhow::anyhow!("Vulkan tensor view exceeds its storage"))
     }
     let (x, weights) = (x.contiguous()?, weights.contiguous()?);
     let (a, a_layout) = x.storage_and_layout();
     let (b, b_layout) = weights.storage_and_layout();
     let mut stopped = false;
-    engine.linear(elements(&a, a_layout)?, elements(&b, b_layout)?, rows, inner, cols, &mut || {
-        let result = checkpoint();
-        stopped = result.is_err();
-        result
-    }).map_err(|err| {
-        if stopped { err } else {
-            let message = format!("Vulkan transformer projection on {}: {err:#}", engine.label());
-            err.context(super::VulkanFailure(message))
-        }
-    })
+    engine
+        .linear(
+            elements(&a, a_layout)?,
+            elements(&b, b_layout)?,
+            rows,
+            inner,
+            cols,
+            &mut || {
+                let result = checkpoint();
+                stopped = result.is_err();
+                result
+            },
+        )
+        .map_err(|err| {
+            if stopped {
+                err
+            } else {
+                let message = format!(
+                    "Vulkan transformer projection on {}: {err:#}",
+                    engine.label()
+                );
+                err.context(super::VulkanFailure(message))
+            }
+        })
 }
 
 /// Smallest convolution, in multiply-adds, sent to the Vulkan GEMM. Smaller ones (the first
@@ -640,30 +1032,59 @@ const VULKAN_CONV_STRIP_ELEMENTS: usize = 4 << 20;
 /// `stride` and `dilation` apply to the width. Returns [b, co, ho, wo] without the bias, or
 /// None when the convolution is too small or too wide for the GPU path.
 #[cfg(all(target_os = "linux", feature = "vulkan"))]
-fn vulkan_conv(engine: &super::vulkan::Engine, x: &Tensor, w: &Tensor, pad: (usize, usize), stride: usize, dilation: usize,
-    checkpoint: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Option<Tensor>> {
-    vulkan_conv_strips(engine, x, w, pad, stride, dilation, VULKAN_CONV_STRIP_ELEMENTS, checkpoint)
+fn vulkan_conv(
+    engine: &super::vulkan::Engine,
+    x: &Tensor,
+    w: &Tensor,
+    pad: (usize, usize),
+    stride: usize,
+    dilation: usize,
+    checkpoint: &mut dyn FnMut() -> anyhow::Result<()>,
+) -> anyhow::Result<Option<Tensor>> {
+    vulkan_conv_strips(
+        engine,
+        x,
+        w,
+        pad,
+        stride,
+        dilation,
+        VULKAN_CONV_STRIP_ELEMENTS,
+        checkpoint,
+    )
 }
 
 /// `vulkan_conv` with an explicit strip size, so tests can cross strip boundaries. Stop is
 /// checked before each strip and between the engine's submissions (#87).
 #[cfg(all(target_os = "linux", feature = "vulkan"))]
 #[allow(clippy::too_many_arguments)]
-fn vulkan_conv_strips(engine: &super::vulkan::Engine, x: &Tensor, w: &Tensor, (pad_h, pad_w): (usize, usize), stride: usize, dilation: usize,
-    strip_elements: usize, checkpoint: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Option<Tensor>> {
+fn vulkan_conv_strips(
+    engine: &super::vulkan::Engine,
+    x: &Tensor,
+    w: &Tensor,
+    (pad_h, pad_w): (usize, usize),
+    stride: usize,
+    dilation: usize,
+    strip_elements: usize,
+    checkpoint: &mut dyn FnMut() -> anyhow::Result<()>,
+) -> anyhow::Result<Option<Tensor>> {
     if let Some(reason) = super::backend::vulkan_hold() {
         return Err(super::VulkanFailure(reason.to_owned()).into());
     }
     let (b, ci, h, wd) = x.dims4()?;
     let (co, wci, kh, kw) = w.dims4()?;
-    anyhow::ensure!(wci == ci, "Convolution expects {wci} input channels, found {ci}");
+    anyhow::ensure!(
+        wci == ci,
+        "Convolution expects {wci} input channels, found {ci}"
+    );
     let span = dilation * (kw - 1) + 1;
     if h + 2 * pad_h < kh || wd + 2 * pad_w < span || stride == 0 {
         return Ok(None);
     }
     let (ho, wo) = (h + 2 * pad_h - kh + 1, (wd + 2 * pad_w - span) / stride + 1);
     let (rows, inner) = (b * ho * wo, ci * kh * kw);
-    if rows.saturating_mul(inner).saturating_mul(co) < VULKAN_CONV_MIN_FMAS || !engine.accepts(inner, co) {
+    if rows.saturating_mul(inner).saturating_mul(co) < VULKAN_CONV_MIN_FMAS
+        || !engine.accepts(inner, co)
+    {
         return Ok(None);
     }
     let x = x.flatten_all()?.to_vec1::<f32>()?;
@@ -683,7 +1104,9 @@ fn vulkan_conv_strips(engine: &super::vulkan::Engine, x: &Tensor, w: &Tensor, (p
                 for i in 0..kh {
                     let sh = (oh + i).checked_sub(pad_h).filter(|&v| v < h);
                     for j in 0..kw {
-                        let sw = (ow * stride + j * dilation).checked_sub(pad_w).filter(|&v| v < wd);
+                        let sw = (ow * stride + j * dilation)
+                            .checked_sub(pad_w)
+                            .filter(|&v| v < wd);
                         patches.push(match (sh, sw) {
                             (Some(sh), Some(sw)) => channel[sh * wd + sw],
                             _ => 0.0,
@@ -695,16 +1118,20 @@ fn vulkan_conv_strips(engine: &super::vulkan::Engine, x: &Tensor, w: &Tensor, (p
         checkpoint()?;
         // A stop requested through the checkpoint is not a device failure: pass it on as is.
         let mut stopped = false;
-        let product = engine.linear(&patches, &weights, count, inner, co, &mut || {
-            let result = checkpoint();
-            stopped = result.is_err();
-            result
-        }).map_err(|err| {
-            if stopped { err } else {
-                let message = format!("Vulkan convolution on {}: {err:#}", engine.label());
-                err.context(super::VulkanFailure(message))
-            }
-        })?;
+        let product = engine
+            .linear(&patches, &weights, count, inner, co, &mut || {
+                let result = checkpoint();
+                stopped = result.is_err();
+                result
+            })
+            .map_err(|err| {
+                if stopped {
+                    err
+                } else {
+                    let message = format!("Vulkan convolution on {}: {err:#}", engine.label());
+                    err.context(super::VulkanFailure(message))
+                }
+            })?;
         for (k, row) in product.chunks_exact(co).enumerate() {
             let r = first + k;
             let (bi, pos) = (r / out_plane, r % out_plane);
@@ -721,12 +1148,20 @@ fn vulkan_conv_strips(engine: &super::vulkan::Engine, x: &Tensor, w: &Tensor, (p
 #[ignore = "requires a software Vulkan ICD"]
 fn vulkan_convolutions_match_cpu() -> anyhow::Result<()> {
     static ENGINE: std::sync::OnceLock<super::vulkan::Engine> = std::sync::OnceLock::new();
-    let engine = ENGINE.get_or_init(|| super::vulkan::Engine::new_for_test().expect("software Vulkan ICD"));
-    let samples = |n: usize| -> Vec<f32> { (0..n).map(|i| ((i as f32 + 3.) * 0.37).sin()).collect() };
+    let engine =
+        ENGINE.get_or_init(|| super::vulkan::Engine::new_for_test().expect("software Vulkan ICD"));
+    let samples =
+        |n: usize| -> Vec<f32> { (0..n).map(|i| ((i as f32 + 3.) * 0.37).sin()).collect() };
     let mut graph = Graph::from_weights(HashMap::new(), false)?;
     // DConv's dilated kernel-3 layer, a strided encoder layer and a 1x1 rewrite, each large
     // enough to take the GPU path; then a 3x3 decoder rewrite through conv2.
-    let cases_1d = [(2usize, 64usize, 1500usize, 96usize, 3usize, 2usize, 1usize, 2usize), (1, 96, 4000, 192, 8, 2, 4, 1), (3, 128, 700, 256, 1, 0, 1, 1)];
+    let cases_1d = [
+        (
+            2usize, 64usize, 1500usize, 96usize, 3usize, 2usize, 1usize, 2usize,
+        ),
+        (1, 96, 4000, 192, 8, 2, 4, 1),
+        (3, 128, 700, 256, 1, 0, 1, 1),
+    ];
     for (b, ci, t, co, k, pad, stride, dilation) in cases_1d {
         let x = Tensor::from_vec(samples(b * ci * t), (b, ci, t), &Device::Cpu)?;
         let w = Tensor::from_vec(samples(co * ci * k), (co, ci, k), &Device::Cpu)?;
@@ -735,26 +1170,57 @@ fn vulkan_convolutions_match_cpu() -> anyhow::Result<()> {
         graph.vulkan = Some(engine);
         let before = engine.completed_matmuls();
         let gpu = graph.conv1d(&x, &w, pad, stride, dilation, &mut || Ok(()))?;
-        assert!(engine.completed_matmuls() > before, "{ci}x{k} convolution stayed on the CPU");
+        assert!(
+            engine.completed_matmuls() > before,
+            "{ci}x{k} convolution stayed on the CPU"
+        );
         assert_eq!(cpu.dims(), gpu.dims());
-        let error = super::compare::relative_error(&cpu.flatten_all()?.to_vec1()?, &gpu.flatten_all()?.to_vec1()?)?;
+        let error = super::compare::relative_error(
+            &cpu.flatten_all()?.to_vec1()?,
+            &gpu.flatten_all()?.to_vec1()?,
+        )?;
         eprintln!("STEMS accuracy · Vulkan vs CPU · conv1d {ci}->{co} k{k} stride {stride} dilation {dilation}: relative error {error:.3e}");
-        assert!(error < 1e-5, "conv1d {ci}->{co} k{k}: relative error {error}");
+        assert!(
+            error < 1e-5,
+            "conv1d {ci}->{co} k{k}: relative error {error}"
+        );
     }
     let (b, ci, h, wd, co) = (1, 48, 64, 120, 96);
     let x = Tensor::from_vec(samples(b * ci * h * wd), (b, ci, h, wd), &Device::Cpu)?;
     let w = Tensor::from_vec(samples(co * ci * 9), (co, ci, 3, 3), &Device::Cpu)?;
-    let gpu = vulkan_conv(engine, &x, &w, (1, 1), 1, 1, &mut || Ok(()))?.expect("large enough for the GPU");
+    let gpu = vulkan_conv(engine, &x, &w, (1, 1), 1, 1, &mut || Ok(()))?
+        .expect("large enough for the GPU");
     let cpu = x.conv2d(&w, 1, 1, 1, 1)?;
-    let error = super::compare::relative_error(&cpu.flatten_all()?.to_vec1()?, &gpu.flatten_all()?.to_vec1()?)?;
+    let error = super::compare::relative_error(
+        &cpu.flatten_all()?.to_vec1()?,
+        &gpu.flatten_all()?.to_vec1()?,
+    )?;
     eprintln!("STEMS accuracy · Vulkan vs CPU · conv2d 3x3 {ci}->{co}: relative error {error:.3e}");
     assert!(error < 1e-5, "conv2d 3x3: relative error {error}");
     // A convolution too wide for one submission stays on the CPU rather than pausing Vulkan.
     let wide = Tensor::from_vec(samples(4 * 768 * 40), (4, 768, 1, 40), &Device::Cpu)?;
-    assert!(vulkan_conv(engine, &wide, &Tensor::from_vec(samples(1536 * 768 * 3), (1536, 768, 1, 3), &Device::Cpu)?, (0, 1), 1, 1, &mut || Ok(()))?.is_none());
+    assert!(vulkan_conv(
+        engine,
+        &wide,
+        &Tensor::from_vec(samples(1536 * 768 * 3), (1536, 768, 1, 3), &Device::Cpu)?,
+        (0, 1),
+        1,
+        1,
+        &mut || Ok(())
+    )?
+    .is_none());
     // A small convolution is left to the CPU.
     let tiny = Tensor::from_vec(samples(2 * 100), (1, 2, 1, 100), &Device::Cpu)?;
-    assert!(vulkan_conv(engine, &tiny, &Tensor::from_vec(samples(48 * 2 * 8), (48, 2, 1, 8), &Device::Cpu)?, (0, 2), 4, 1, &mut || Ok(()))?.is_none());
+    assert!(vulkan_conv(
+        engine,
+        &tiny,
+        &Tensor::from_vec(samples(48 * 2 * 8), (48, 2, 1, 8), &Device::Cpu)?,
+        (0, 2),
+        4,
+        1,
+        &mut || Ok(())
+    )?
+    .is_none());
     Ok(())
 }
 
@@ -763,8 +1229,10 @@ fn vulkan_convolutions_match_cpu() -> anyhow::Result<()> {
 #[ignore = "requires a software Vulkan ICD"]
 fn vulkan_convolution_strips_and_stop() -> anyhow::Result<()> {
     static ENGINE: std::sync::OnceLock<super::vulkan::Engine> = std::sync::OnceLock::new();
-    let engine = ENGINE.get_or_init(|| super::vulkan::Engine::new_for_test().expect("software Vulkan ICD"));
-    let samples = |n: usize| -> Vec<f32> { (0..n).map(|i| ((i as f32 + 1.) * 0.29).cos()).collect() };
+    let engine =
+        ENGINE.get_or_init(|| super::vulkan::Engine::new_for_test().expect("software Vulkan ICD"));
+    let samples =
+        |n: usize| -> Vec<f32> { (0..n).map(|i| ((i as f32 + 1.) * 0.29).cos()).collect() };
     // A 3x3 convolution over two batches, with padding at every edge: 2 × 64 × 120 = 15360
     // output rows. Strips of 9 rows (the strip size is not a multiple of the row length, the
     // batch size or the engine's 256-row submission) cross every kind of boundary.
@@ -774,7 +1242,8 @@ fn vulkan_convolution_strips_and_stop() -> anyhow::Result<()> {
     let cpu = x.conv2d(&w, 1, 1, 1, 1)?.flatten_all()?.to_vec1::<f32>()?;
     let inner = ci * 9;
     let before = engine.completed_matmuls();
-    let gpu = vulkan_conv_strips(engine, &x, &w, (1, 1), 1, 1, 9 * inner + 5, &mut || Ok(()))?.expect("large enough");
+    let gpu = vulkan_conv_strips(engine, &x, &w, (1, 1), 1, 1, 9 * inner + 5, &mut || Ok(()))?
+        .expect("large enough");
     let strips = engine.completed_matmuls() - before;
     assert_eq!(strips as usize, (b * h * wd).div_ceil(9));
     let error = super::compare::relative_error(&cpu, &gpu.flatten_all()?.to_vec1()?)?;
@@ -784,11 +1253,21 @@ fn vulkan_convolution_strips_and_stop() -> anyhow::Result<()> {
     let (b1, c1, t1, o1) = (3, 64, 1500, 96);
     let x1 = Tensor::from_vec(samples(b1 * c1 * t1), (b1, c1, 1, t1), &Device::Cpu)?;
     let w1 = Tensor::from_vec(samples(o1 * c1 * 3), (o1, c1, 1, 3), &Device::Cpu)?;
-    let cpu1 = x1.squeeze(2)?.conv1d(&w1.squeeze(2)?, 2, 2, 2, 1)?.flatten_all()?.to_vec1::<f32>()?;
-    let gpu1 = vulkan_conv_strips(engine, &x1, &w1, (0, 2), 2, 2, 700 * 192, &mut || Ok(()))?.expect("large enough");
+    let cpu1 = x1
+        .squeeze(2)?
+        .conv1d(&w1.squeeze(2)?, 2, 2, 2, 1)?
+        .flatten_all()?
+        .to_vec1::<f32>()?;
+    let gpu1 = vulkan_conv_strips(engine, &x1, &w1, (0, 2), 2, 2, 700 * 192, &mut || Ok(()))?
+        .expect("large enough");
     let error = super::compare::relative_error(&cpu1, &gpu1.flatten_all()?.to_vec1()?)?;
-    eprintln!("STEMS accuracy · Vulkan vs CPU · multi-strip strided conv1d: relative error {error:.3e}");
-    assert!(error < 1e-5, "multi-strip strided conv1d: relative error {error}");
+    eprintln!(
+        "STEMS accuracy · Vulkan vs CPU · multi-strip strided conv1d: relative error {error:.3e}"
+    );
+    assert!(
+        error < 1e-5,
+        "multi-strip strided conv1d: relative error {error}"
+    );
 
     // Stop after exactly one completed GPU submission: the checkpoint starts failing once the
     // first strip has finished. No second strip may be submitted, the error is the stop itself
@@ -797,12 +1276,18 @@ fn vulkan_convolution_strips_and_stop() -> anyhow::Result<()> {
     let stopped = vulkan_conv_strips(engine, &x, &w, (1, 1), 1, 1, 9 * inner + 5, &mut || {
         anyhow::ensure!(engine.completed_matmuls() == before, "stopped");
         Ok(())
-    }).unwrap_err();
+    })
+    .unwrap_err();
     assert_eq!(stopped.to_string(), "stopped");
     assert!(stopped.downcast_ref::<super::VulkanFailure>().is_none());
-    assert_eq!(engine.completed_matmuls() - before, 1, "Stop must prevent the second submission");
+    assert_eq!(
+        engine.completed_matmuls() - before,
+        1,
+        "Stop must prevent the second submission"
+    );
     assert!(super::backend::vulkan_hold().is_none());
-    let again = vulkan_conv_strips(engine, &x, &w, (1, 1), 1, 1, 9 * inner + 5, &mut || Ok(()))?.expect("large enough");
+    let again = vulkan_conv_strips(engine, &x, &w, (1, 1), 1, 1, 9 * inner + 5, &mut || Ok(()))?
+        .expect("large enough");
     let error = super::compare::relative_error(&cpu, &again.flatten_all()?.to_vec1()?)?;
     eprintln!("STEMS accuracy · Vulkan vs CPU · conv2d after a Stop: relative error {error:.3e}");
     assert!(error < 1e-5, "after a stop: relative error {error}");
@@ -814,12 +1299,14 @@ fn vulkan_convolution_strips_and_stop() -> anyhow::Result<()> {
 #[ignore = "requires a software Vulkan ICD"]
 fn vulkan_transformer_projections_match_cpu() -> anyhow::Result<()> {
     static ENGINE: std::sync::OnceLock<super::vulkan::Engine> = std::sync::OnceLock::new();
-    let engine = ENGINE.get_or_init(|| super::vulkan::Engine::new_for_test().expect("software Vulkan ICD"));
+    let engine =
+        ENGINE.get_or_init(|| super::vulkan::Engine::new_for_test().expect("software Vulkan ICD"));
     let (b, t, c, co) = (2, 19, 23, 17);
     let samples = |n| (0..n).map(|i| ((i as f32 + 3.) * 0.1).sin()).collect();
     let x = Tensor::from_vec(samples(b * c * t), (b, c, t), &Device::Cpu)?.transpose(1, 2)?;
     // Model Q/K/V rows and their biases occupy different offsets within the fused weights.
-    let w = Tensor::from_vec(samples(3 * co * c), (3 * co, c), &Device::Cpu)?.narrow(0, 2 * co, co)?;
+    let w =
+        Tensor::from_vec(samples(3 * co * c), (3 * co, c), &Device::Cpu)?.narrow(0, 2 * co, co)?;
     let bias = Tensor::from_vec(samples(3 * co), 3 * co, &Device::Cpu)?.narrow(0, co, co)?;
     let mut graph = Graph::from_weights(HashMap::new(), false)?;
     let project = |graph: &Graph| -> anyhow::Result<Vec<f32>> {
@@ -833,16 +1320,22 @@ fn vulkan_transformer_projections_match_cpu() -> anyhow::Result<()> {
     graph.vulkan = Some(engine);
     let gpu = project(&graph)?;
     assert_eq!(engine.completed_matmuls(), before + 1);
-    let max_abs = cpu.iter().zip(&gpu).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    let max_abs = cpu
+        .iter()
+        .zip(&gpu)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
     eprintln!("STEMS accuracy · Vulkan vs CPU · transformer projection: max absolute difference {max_abs:.3e}");
     assert!(cpu.iter().zip(gpu).all(|(a, b)| (a - b).abs() < 1e-4));
 
     let mut checks = 0;
-    let stopped = graph.linear_weight(&x, &w, &bias, &mut || {
-        checks += 1;
-        anyhow::ensure!(checks < 3, "stopped");
-        Ok(())
-    }).unwrap_err();
+    let stopped = graph
+        .linear_weight(&x, &w, &bias, &mut || {
+            checks += 1;
+            anyhow::ensure!(checks < 3, "stopped");
+            Ok(())
+        })
+        .unwrap_err();
     assert_eq!(stopped.to_string(), "stopped");
     assert!(stopped.downcast_ref::<super::VulkanFailure>().is_none());
     assert_eq!(engine.completed_matmuls(), before + 1);
@@ -854,12 +1347,22 @@ fn vulkan_transformer_projections_match_cpu() -> anyhow::Result<()> {
 #[ignore = "requires RECORDBOX_TEST_CHECKPOINT and a software Vulkan ICD"]
 fn vulkan_checkpoint_matches_cpu() -> anyhow::Result<()> {
     static ENGINE: std::sync::OnceLock<super::vulkan::Engine> = std::sync::OnceLock::new();
-    let engine = ENGINE.get_or_init(|| super::vulkan::Engine::new_for_test().expect("software Vulkan ICD"));
+    let engine =
+        ENGINE.get_or_init(|| super::vulkan::Engine::new_for_test().expect("software Vulkan ICD"));
     let path = std::env::var_os("RECORDBOX_TEST_CHECKPOINT").expect("checkpoint path");
     let len = SAMPLE_RATE as usize;
     let audio = tests::signal(len);
     let mut graph = Graph::load(Path::new(&path), &Device::Cpu)?;
-    let run = |graph: &Graph| separate(graph, &Device::Cpu, &audio, len, &Default::default(), &mut |_, _| true);
+    let run = |graph: &Graph| {
+        separate(
+            graph,
+            &Device::Cpu,
+            &audio,
+            len,
+            &Default::default(),
+            &mut |_, _| true,
+        )
+    };
     let before = engine.completed_matmuls();
     let expected = run(&graph)?;
     assert_eq!(engine.completed_matmuls(), before);
@@ -869,7 +1372,11 @@ fn vulkan_checkpoint_matches_cpu() -> anyhow::Result<()> {
     // larger convolutions add their own strips (#86).
     assert!(engine.completed_matmuls() - before > 60);
     assert_eq!((expected.len(), actual.len()), (8 * len, 8 * len));
-    for ((name, reference), actual) in SOURCES.iter().zip(expected.chunks_exact(2 * len)).zip(actual.chunks_exact(2 * len)) {
+    for ((name, reference), actual) in SOURCES
+        .iter()
+        .zip(expected.chunks_exact(2 * len))
+        .zip(actual.chunks_exact(2 * len))
+    {
         let error = super::compare::relative_error(reference, actual)?;
         println!("{name}: {:.4}% relative RMS difference", 100. * error);
         assert!(error <= 0.03);
@@ -877,7 +1384,13 @@ fn vulkan_checkpoint_matches_cpu() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn attention_rows(q: &Tensor, keys_t: &Tensor, values: &Tensor, rows: usize, checkpoint: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
+fn attention_rows(
+    q: &Tensor,
+    keys_t: &Tensor,
+    values: &Tensor,
+    rows: usize,
+    checkpoint: &mut dyn FnMut() -> anyhow::Result<()>,
+) -> anyhow::Result<Tensor> {
     let (_, _, len, width) = q.dims4()?;
     let attend = |q: &Tensor| {
         let scores = (q.matmul(keys_t)? / (width as f64).sqrt())?;
@@ -897,10 +1410,22 @@ fn attention_rows(q: &Tensor, keys_t: &Tensor, values: &Tensor, rows: usize, che
 
 #[test]
 fn attention_tiles_include_all_keys_and_the_last_partial_tile() {
-    let q = Tensor::from_vec((0..60).map(|i| i as f32 / 30.).collect(), (1, 3, 5, 4), &Device::Cpu).unwrap();
+    let q = Tensor::from_vec(
+        (0..60).map(|i| i as f32 / 30.).collect(),
+        (1, 3, 5, 4),
+        &Device::Cpu,
+    )
+    .unwrap();
     let values = q.narrow(2, 0, 3).unwrap().contiguous().unwrap();
     let keys_t = values.transpose(2, 3).unwrap().contiguous().unwrap();
-    let run = |rows| attention_rows(&q, &keys_t, &values, rows, &mut || Ok(())).unwrap().flatten_all().unwrap().to_vec1::<f32>().unwrap();
+    let run = |rows| {
+        attention_rows(&q, &keys_t, &values, rows, &mut || Ok(()))
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .to_vec1::<f32>()
+            .unwrap()
+    };
     let (full, tiled) = (run(5), run(2));
     assert_eq!(full.len(), tiled.len());
     assert!(full.iter().zip(tiled).all(|(a, b)| (a - b).abs() < 1e-5));
@@ -917,7 +1442,10 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { overlap: 0.25, source: None }
+        Self {
+            overlap: 0.25,
+            source: None,
+        }
     }
 }
 
@@ -927,7 +1455,9 @@ fn plan(len: usize, overlap: f64) -> (Vec<usize>, Vec<f32>) {
     let stride = (((1.0 - overlap.clamp(0.0, 0.9)) * segment as f64) as usize).max(1);
     let half = segment / 2;
     let maximum = (segment - half) as f32;
-    let weight = (0..segment).map(|i| (if i < half { i + 1 } else { segment - i }) as f32 / maximum).collect();
+    let weight = (0..segment)
+        .map(|i| (if i < half { i + 1 } else { segment - i }) as f32 / maximum)
+        .collect();
     ((0..len).step_by(stride).collect(), weight)
 }
 
@@ -939,9 +1469,13 @@ fn segment_at(audio: &[f32], len: usize, offset: usize) -> Vec<f32> {
     let start = offset as isize - ((segment - chunk_len) / 2) as isize;
     let mut input = vec![0f32; 2 * segment];
     for ch in 0..2 {
-        let (a, b) = (start.max(0) as usize, ((start + segment as isize) as usize).min(len));
+        let (a, b) = (
+            start.max(0) as usize,
+            ((start + segment as isize) as usize).min(len),
+        );
         let at = (a as isize - start) as usize;
-        input[ch * segment + at..ch * segment + at + (b - a)].copy_from_slice(&audio[ch * len + a..ch * len + b]);
+        input[ch * segment + at..ch * segment + at + (b - a)]
+            .copy_from_slice(&audio[ch * len + a..ch * len + b]);
     }
     input
 }
@@ -960,27 +1494,71 @@ static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// `audio` is planar stereo: left samples then right samples, `len` frames each.
 /// Returns planar [source][channel][frame] (4 × 2 × len), or [channel][frame] of the one
 /// source asked for. The callback reports completed chunks and is also polled between model layers.
-pub fn separate(graph: &Graph, device: &Device, audio: &[f32], len: usize, opts: &Options, progress: &mut dyn FnMut(usize, usize) -> bool) -> anyhow::Result<Vec<f32>> {
+pub fn separate(
+    graph: &Graph,
+    device: &Device,
+    audio: &[f32],
+    len: usize,
+    opts: &Options,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+) -> anyhow::Result<Vec<f32>> {
     separate_publishing(graph, device, audio, len, opts, progress, None)
 }
 
-pub(super) fn separate_publishing(graph: &Graph, device: &Device, audio: &[f32], len: usize, opts: &Options, progress: &mut dyn FnMut(usize, usize) -> bool, publication: Option<super::live::Publication<'_>>) -> anyhow::Result<Vec<f32>> {
-    run_parts(&[(graph, opts.source)], device, audio, len, opts, progress, publication)
+pub(super) fn separate_publishing(
+    graph: &Graph,
+    device: &Device,
+    audio: &[f32],
+    len: usize,
+    opts: &Options,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+    publication: Option<super::live::Publication<'_>>,
+) -> anyhow::Result<Vec<f32>> {
+    run_parts(
+        &[(graph, opts.source)],
+        device,
+        audio,
+        len,
+        opts,
+        progress,
+        publication,
+    )
 }
 
 /// Each completed window contains all four fine-tuned parts. The same overlap-add
 /// and normalization as the single-network path determine when it can be published.
 pub(super) fn separate_quality_windows(
-    graphs: [&Graph; 4], device: &Device, audio: &[f32], len: usize, overlap: f64,
-    progress: &mut dyn FnMut(usize, usize) -> bool, publication: super::live::Publication<'_>,
+    graphs: [&Graph; 4],
+    device: &Device,
+    audio: &[f32],
+    len: usize,
+    overlap: f64,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+    publication: super::live::Publication<'_>,
 ) -> anyhow::Result<Vec<f32>> {
     let parts = std::array::from_fn::<_, 4, _>(|i| (graphs[i], Some(i)));
-    run_parts(&parts, device, audio, len, &Options { overlap, source: None }, progress, Some(publication))
+    run_parts(
+        &parts,
+        device,
+        audio,
+        len,
+        &Options {
+            overlap,
+            source: None,
+        },
+        progress,
+        Some(publication),
+    )
 }
 
 fn run_parts(
-    parts: &[(&Graph, Option<usize>)], device: &Device, audio: &[f32], len: usize, opts: &Options,
-    progress: &mut dyn FnMut(usize, usize) -> bool, publication: Option<super::live::Publication<'_>>,
+    parts: &[(&Graph, Option<usize>)],
+    device: &Device,
+    audio: &[f32],
+    len: usize,
+    opts: &Options,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+    publication: Option<super::live::Publication<'_>>,
 ) -> anyhow::Result<Vec<f32>> {
     if len == 0 || audio.len() != 2 * len {
         anyhow::bail!("empty or malformed input")
@@ -988,32 +1566,53 @@ fn run_parts(
     if opts.source.is_some_and(|s| s >= 4) {
         anyhow::bail!("no such source")
     }
-    if !progress(0, 1) { anyhow::bail!("stopped"); }
+    if !progress(0, 1) {
+        anyhow::bail!("stopped");
+    }
     #[cfg(target_os = "macos")]
-    if let Some(fast) = parts.iter().map(|(g, src)| Some((g.fast.as_ref()?, *src))).collect::<Option<Vec<_>>>() {
+    if let Some(fast) = parts
+        .iter()
+        .map(|(g, src)| Some((g.fast.as_ref()?, *src)))
+        .collect::<Option<Vec<_>>>()
+    {
         // Each queued fine-tuned result contains eight time-domain planes and sixteen
         // spectral planes. A rendezvous limits staging while all four graphs are resident.
         let buffered = if fast.len() == 1 { 2 } else { 0 };
-        return separate_accelerated(audio, len, opts, buffered, progress, publication, |spec, wave, poll| {
-            let (freq, frames, segment) = (NFFT / 2, Stft::frames(TRAINING_FRAMES), TRAINING_FRAMES);
-            let x = Tensor::from_vec(spec, (4, freq, frames), device)?;
-            let xt = Tensor::from_vec(wave, (2, 1, segment), device)?;
-            collect_parts(&fast, poll, |(net, src)| {
-                let (mut y, mut yt) = net.forward(&x, &xt)?;
-                if let Some(s) = *src {
-                    y = y.narrow(0, s * 4, 4)?;
-                    yt = yt.narrow(0, s * 2, 2)?;
-                }
-                Ok((metal_fast::read(&y)?, metal_fast::read(&yt)?))
-            })
-        });
+        return separate_accelerated(
+            audio,
+            len,
+            opts,
+            buffered,
+            progress,
+            publication,
+            |spec, wave, poll| {
+                let (freq, frames, segment) =
+                    (NFFT / 2, Stft::frames(TRAINING_FRAMES), TRAINING_FRAMES);
+                let x = Tensor::from_vec(spec, (4, freq, frames), device)?;
+                let xt = Tensor::from_vec(wave, (2, 1, segment), device)?;
+                collect_parts(&fast, poll, |(net, src)| {
+                    let (mut y, mut yt) = net.forward(&x, &xt)?;
+                    if let Some(s) = *src {
+                        y = y.narrow(0, s * 4, 4)?;
+                        yt = yt.narrow(0, s * 2, 2)?;
+                    }
+                    Ok((metal_fast::read(&y)?, metal_fast::read(&yt)?))
+                })
+            },
+        );
     }
     #[cfg(feature = "directml")]
     if let [(graph, source)] = parts {
         if let Some(engine) = &graph.directml {
-            return separate_accelerated(audio, len, opts, engine.buffered_segments(), progress, publication, |spec, wave, _| {
-                engine.forward(spec, wave, *source)
-            });
+            return separate_accelerated(
+                audio,
+                len,
+                opts,
+                engine.buffered_segments(),
+                progress,
+                publication,
+                |spec, wave, _| engine.forward(spec, wave, *source),
+            );
         }
     }
     if device.is_cpu() {
@@ -1023,7 +1622,10 @@ fn run_parts(
     }
     let segment = TRAINING_FRAMES;
     let (offsets, weight) = plan(len, opts.overlap);
-    let planes: usize = parts.iter().map(|(_, source)| if source.is_some() { 2 } else { 8 }).sum();
+    let planes: usize = parts
+        .iter()
+        .map(|(_, source)| if source.is_some() { 2 } else { 8 })
+        .sum();
     let mut out = vec![0f32; planes * len];
     let mut sums = vec![0f32; len];
     for (k, &offset) in offsets.iter().enumerate() {
@@ -1035,14 +1637,19 @@ fn run_parts(
             let y = {
                 let _gpu = GPU.lock();
                 let result = graph.forward(&x, &mut || {
-                    if !progress(k, offsets.len()) { anyhow::bail!("stopped"); }
+                    if !progress(k, offsets.len()) {
+                        anyhow::bail!("stopped");
+                    }
                     Ok(())
                 })?;
                 let result = match source {
                     Some(s) => result.narrow(1, s, 1)?,
                     None => result,
                 };
-                result.to_device(&Device::Cpu)?.flatten_all()?.to_vec1::<f32>()?
+                result
+                    .to_device(&Device::Cpu)?
+                    .flatten_all()?
+                    .to_vec1::<f32>()?
             };
             for plane in y.chunks_exact(segment) {
                 let dst = &mut out[first_plane * len + offset..][..chunk_len];
@@ -1074,14 +1681,19 @@ fn run_parts(
 /// inverse-transform/overlap-add stage. No output escapes on failure or cancellation.
 #[cfg(any(target_os = "macos", test))]
 fn collect_parts<T>(
-    parts: &[T], poll: &mut dyn FnMut() -> bool,
+    parts: &[T],
+    poll: &mut dyn FnMut() -> bool,
     mut infer: impl FnMut(&T) -> anyhow::Result<(Vec<f32>, Vec<f32>)>,
 ) -> anyhow::Result<(Vec<f32>, Vec<f32>)> {
     let (mut spec, mut wave) = (Vec::new(), Vec::new());
     for (i, part) in parts.iter().enumerate() {
-        if !poll() { anyhow::bail!("stopped"); }
+        if !poll() {
+            anyhow::bail!("stopped");
+        }
         let pair = infer(part)?;
-        if parts.len() == 1 { return Ok(pair); }
+        if parts.len() == 1 {
+            return Ok(pair);
+        }
         if i == 0 {
             spec.try_reserve_exact(pair.0.len() * parts.len())?;
             wave.try_reserve_exact(pair.1.len() * parts.len())?;
@@ -1123,14 +1735,28 @@ struct Raw {
 /// thread prepares segments (normalisation and the forward transform), this thread runs the
 /// network, and a third does the inverse transform and the overlap-add.
 #[cfg(any(test, target_os = "macos", feature = "directml"))]
-fn separate_accelerated(audio: &[f32], len: usize, opts: &Options, buffered_segments: usize, progress: &mut dyn FnMut(usize, usize) -> bool, publication: Option<super::live::Publication<'_>>,
-    mut forward: impl FnMut(Vec<f32>, Vec<f32>, &mut dyn FnMut() -> bool) -> anyhow::Result<(Vec<f32>, Vec<f32>)>) -> anyhow::Result<Vec<f32>> {
+fn separate_accelerated(
+    audio: &[f32],
+    len: usize,
+    opts: &Options,
+    buffered_segments: usize,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+    publication: Option<super::live::Publication<'_>>,
+    mut forward: impl FnMut(
+        Vec<f32>,
+        Vec<f32>,
+        &mut dyn FnMut() -> bool,
+    ) -> anyhow::Result<(Vec<f32>, Vec<f32>)>,
+) -> anyhow::Result<Vec<f32>> {
     let segment = TRAINING_FRAMES;
     let freq = NFFT / 2;
     let frames = Stft::frames(segment);
     let plane = freq * frames;
     let (offsets, weight) = plan(len, opts.overlap);
-    let sources: Vec<usize> = opts.source.map(|s| vec![s]).unwrap_or_else(|| (0..4).collect());
+    let sources: Vec<usize> = opts
+        .source
+        .map(|s| vec![s])
+        .unwrap_or_else(|| (0..4).collect());
     let n_src = sources.len();
     let stft = Stft::new();
     let envelope = stft.envelope(frames);
@@ -1163,7 +1789,15 @@ fn separate_accelerated(audio: &[f32], len: usize, opts: &Options, buffered_segm
                     let scale = 1.0 / (std + 1e-5);
                     v.iter_mut().for_each(|x| *x = (*x - mean) * scale);
                 }
-                if tx_in.send(Prepared { offset, spec, wave, stats }).is_err() {
+                if tx_in
+                    .send(Prepared {
+                        offset,
+                        spec,
+                        wave,
+                        stats,
+                    })
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -1179,31 +1813,58 @@ fn separate_accelerated(audio: &[f32], len: usize, opts: &Options, buffered_segm
                     for (n, dst) in out.chunks_mut(len).enumerate() {
                         s.spawn(move || {
                             crate::jobs::enter_compute(origin);
-                            let (re, im) = raw.spec[n * 2 * plane..(n + 1) * 2 * plane].split_at(plane);
+                            let (re, im) =
+                                raw.spec[n * 2 * plane..(n + 1) * 2 * plane].split_at(plane);
                             let mut wave = vec![0f32; segment];
-                            stft.inverse(re, im, frames, raw.stats[0].1, raw.stats[0].0, envelope, &mut wave);
+                            stft.inverse(
+                                re,
+                                im,
+                                frames,
+                                raw.stats[0].1,
+                                raw.stats[0].0,
+                                envelope,
+                                &mut wave,
+                            );
                             let time = &raw.wave[n * segment..(n + 1) * segment];
                             let (mean, std) = raw.stats[1];
                             let dst = &mut dst[raw.offset..raw.offset + chunk_len];
                             for i in 0..chunk_len {
-                                dst[i] += weight[i] * (wave[crop + i] + time[crop + i] * std + mean);
+                                dst[i] +=
+                                    weight[i] * (wave[crop + i] + time[crop + i] * std + mean);
                             }
                         });
                     }
                 });
                 if let Some(publish) = publication {
-                    publish.advance_segments(out, offsets.get(index + 1).copied().unwrap_or(len), offsets, weight);
+                    publish.advance_segments(
+                        out,
+                        offsets.get(index + 1).copied().unwrap_or(len),
+                        offsets,
+                        weight,
+                    );
                 }
             }
         });
         let mut run = || -> anyhow::Result<()> {
             for (k, p) in rx_in.iter().enumerate() {
-                if !progress(k, offsets.len()) { anyhow::bail!("stopped"); }
+                if !progress(k, offsets.len()) {
+                    anyhow::bail!("stopped");
+                }
                 let (spec, wave) = {
                     let _gpu = GPU.lock();
-                    forward(p.spec, p.wave, &mut || progress(k, offsets.len())).with_context(|| format!("Separation segment {} of {}", k + 1, offsets.len()))?
+                    forward(p.spec, p.wave, &mut || progress(k, offsets.len())).with_context(
+                        || format!("Separation segment {} of {}", k + 1, offsets.len()),
+                    )?
                 };
-                if tx_out.send(Raw { offset: p.offset, spec, wave, stats: p.stats }).is_err() {
+                if tx_out
+                    .send(Raw {
+                        offset: p.offset,
+                        spec,
+                        wave,
+                        stats: p.stats,
+                    })
+                    .is_err()
+                {
                     anyhow::bail!("stem post-processing stopped")
                 }
                 if !progress(k + 1, offsets.len()) {
@@ -1254,8 +1915,21 @@ mod tests {
             let expected = reference.get(&name).unwrap().unwrap();
             assert_eq!(tensor.dtype(), expected.dtype(), "{name}");
             assert_eq!(tensor.dims(), expected.dims(), "{name}");
-            let values = |t: Tensor| t.to_dtype(DType::F32).unwrap().flatten_all().unwrap().to_vec1::<f32>().unwrap();
-            assert!(values(tensor).iter().zip(values(expected)).all(|(a, b)| a.to_bits() == b.to_bits()), "{name}");
+            let values = |t: Tensor| {
+                t.to_dtype(DType::F32)
+                    .unwrap()
+                    .flatten_all()
+                    .unwrap()
+                    .to_vec1::<f32>()
+                    .unwrap()
+            };
+            assert!(
+                values(tensor)
+                    .iter()
+                    .zip(values(expected))
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "{name}"
+            );
         }
     }
 
@@ -1265,18 +1939,30 @@ mod tests {
         let audio: Vec<_> = (0..2 * len).map(|i| (i % 17) as f32 * 0.01).collect();
         let live = super::super::live::Live::with_len(len).unwrap();
         let prior = vec![0.25; 6 * len];
-        let publish = super::super::live::Publication { live: &live, previous: &prior };
+        let publish = super::super::live::Publication {
+            live: &live,
+            previous: &prior,
+        };
         let mut segments = 0;
         let out = separate_accelerated(
-            &audio, len, &Options { source: Some(3), ..Default::default() }, 0,
-            &mut |_, _| true, Some(publish), |mut spec, mut wave, _| {
+            &audio,
+            len,
+            &Options {
+                source: Some(3),
+                ..Default::default()
+            },
+            0,
+            &mut |_, _| true,
+            Some(publish),
+            |mut spec, mut wave, _| {
                 // Distinct adjacent segments exercise the normalization at the overlap.
                 segments += 1;
                 spec.fill(0.0);
                 wave.fill(segments as f32);
                 Ok((spec, wave))
             },
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(segments, 2);
         assert_eq!(live.ready_frames(), len);
         for i in 0..len {
@@ -1291,7 +1977,10 @@ mod tests {
         let sources = [0, 1, 2, 3];
         let pair = |&n: &u8| Ok((vec![f32::from(n); 4], vec![f32::from(n); 2]));
         let (spec, wave) = collect_parts(&sources, &mut || true, pair).unwrap();
-        for (source, (s, w)) in sources.into_iter().zip(spec.chunks_exact(4).zip(wave.chunks_exact(2))) {
+        for (source, (s, w)) in sources
+            .into_iter()
+            .zip(spec.chunks_exact(4).zip(wave.chunks_exact(2)))
+        {
             assert_eq!(s, [f32::from(source); 4]);
             assert_eq!(w, [f32::from(source); 2]);
         }
@@ -1299,7 +1988,8 @@ mod tests {
         let stopped = collect_parts(&sources, &mut || calls.get() < 2, |&n| {
             calls.set(calls.get() + 1);
             pair(&n)
-        }).unwrap_err();
+        })
+        .unwrap_err();
         assert_eq!(stopped.to_string(), "stopped");
         assert_eq!(calls.get(), 2);
     }
@@ -1308,26 +1998,53 @@ mod tests {
     #[test]
     #[ignore = "requires the four HTDemucs fine-tuned checkpoints"]
     fn quality_windows_match_independent_specialists() -> anyhow::Result<()> {
-        let dir = std::path::PathBuf::from(std::env::var_os("RECORDBOX_TEST_QUALITY_MODELS").expect("checkpoint directory"));
+        let dir = std::path::PathBuf::from(
+            std::env::var_os("RECORDBOX_TEST_QUALITY_MODELS").expect("checkpoint directory"),
+        );
         let files = super::super::CATALOG[0].files;
         let mut graphs = Vec::new();
-        for file in files { graphs.push(Graph::load(&dir.join(file), &Device::Cpu)?); }
+        for file in files {
+            graphs.push(Graph::load(&dir.join(file), &Device::Cpu)?);
+        }
         // Two windows overlap; the final window also needs left context and padding.
         let len = 6 * SAMPLE_RATE as usize;
         let audio = signal(len);
         let live = super::super::live::Live::with_len(len).unwrap();
         let mut early = 0;
         let mut cb = |done, total| {
-            if done == 1 && total == 2 { early = live.ready_frames(); }
+            if done == 1 && total == 2 {
+                early = live.ready_frames();
+            }
             true
         };
         let part_graphs = std::array::from_fn(|i| &graphs[i]);
-        let publish = super::super::live::Publication { live: &live, previous: &[] };
-        let result = separate_quality_windows(part_graphs, &Device::Cpu, &audio, len, 0.25, &mut cb, publish)?;
+        let publish = super::super::live::Publication {
+            live: &live,
+            previous: &[],
+        };
+        let result = separate_quality_windows(
+            part_graphs,
+            &Device::Cpu,
+            &audio,
+            len,
+            0.25,
+            &mut cb,
+            publish,
+        )?;
         assert!(early > 0 && early < len);
         assert_eq!(live.ready_frames(), len);
         for (i, g) in graphs.iter().enumerate() {
-            let reference = separate(g, &Device::Cpu, &audio, len, &Options { overlap: 0.25, source: Some(i) }, &mut |_, _| true)?;
+            let reference = separate(
+                g,
+                &Device::Cpu,
+                &audio,
+                len,
+                &Options {
+                    overlap: 0.25,
+                    source: Some(i),
+                },
+                &mut |_, _| true,
+            )?;
             let got = &result[i * 2 * len..(i + 1) * 2 * len];
             let mut max_error = 0.0f32;
             let mut energy = 0.0f64;
@@ -1338,7 +2055,11 @@ mod tests {
                 energy += f64::from(difference).powi(2);
                 assert_eq!(live.sample(2 * i + frame / len, frame % len), Some(actual));
             }
-            println!("{}: max abs {max_error:.8}, RMS {:.8}", SOURCES[i], (energy / got.len() as f64).sqrt());
+            println!(
+                "{}: max abs {max_error:.8}, RMS {:.8}",
+                SOURCES[i],
+                (energy / got.len() as f64).sqrt()
+            );
             assert_eq!(max_error, 0.0);
         }
         Ok(())
@@ -1350,19 +2071,41 @@ mod tests {
         let len = TRAINING_FRAMES + 4096;
         let audio = vec![0.; 2 * len];
         let mut calls = 0;
-        let result = separate_accelerated(&audio, len, &Options { source: Some(3), ..Default::default() },
-            0, &mut |_, _| true, None, |spec, wave, _| {
+        let result = separate_accelerated(
+            &audio,
+            len,
+            &Options {
+                source: Some(3),
+                ..Default::default()
+            },
+            0,
+            &mut |_, _| true,
+            None,
+            |spec, wave, _| {
                 calls += 1;
-                if calls == 2 { return Err(crate::stems::DirectMlFailure("simulated provider error".into()).into()); }
+                if calls == 2 {
+                    return Err(
+                        crate::stems::DirectMlFailure("simulated provider error".into()).into(),
+                    );
+                }
                 Ok((spec, wave))
-            });
+            },
+        );
         let error = result.unwrap_err();
         assert!(error.is::<crate::stems::DirectMlFailure>());
         assert!(format!("{error:#}").contains("Separation segment 2 of 2"));
         assert_eq!(calls, 2);
 
-        let stopped = separate_accelerated(&audio, len, &Default::default(), 0,
-            &mut |_, _| false, None, |_, _, _| panic!("Cancelled work called the provider")).unwrap_err();
+        let stopped = separate_accelerated(
+            &audio,
+            len,
+            &Default::default(),
+            0,
+            &mut |_, _| false,
+            None,
+            |_, _, _| panic!("Cancelled work called the provider"),
+        )
+        .unwrap_err();
         assert!(!stopped.is::<crate::stems::DirectMlFailure>());
     }
 
@@ -1370,7 +2113,10 @@ mod tests {
     struct Lcg(u64);
     impl Lcg {
         fn next(&mut self) -> f32 {
-            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             ((self.0 >> 40) as f32 / (1u64 << 23) as f32) - 1.0
         }
     }
@@ -1412,10 +2158,18 @@ mod tests {
                 let c = 48 << i;
                 let cin = if i == 0 { first } else { c / 2 };
                 let name = format!("{prefix}.{i}");
-                put(format!("{name}.conv.weight"), &[c, cin, 8, 1][..if freq { 4 } else { 3 }], 0);
+                put(
+                    format!("{name}.conv.weight"),
+                    &[c, cin, 8, 1][..if freq { 4 } else { 3 }],
+                    0,
+                );
                 put(format!("{name}.conv.bias"), &[c], 2);
                 dconv(&mut put, format!("{name}.dconv"), c);
-                put(format!("{name}.rewrite.weight"), &[2 * c, c, 1, 1][..if freq { 4 } else { 3 }], 0);
+                put(
+                    format!("{name}.rewrite.weight"),
+                    &[2 * c, c, 1, 1][..if freq { 4 } else { 3 }],
+                    0,
+                );
                 put(format!("{name}.rewrite.bias"), &[2 * c], 2);
             }
         }
@@ -1424,10 +2178,18 @@ mod tests {
                 let c = 384 >> j;
                 let cout = if j == 3 { last } else { c / 2 };
                 let name = format!("{prefix}.{j}");
-                put(format!("{name}.conv_tr.weight"), &[c, cout, 8, 1][..if freq { 4 } else { 3 }], 0);
+                put(
+                    format!("{name}.conv_tr.weight"),
+                    &[c, cout, 8, 1][..if freq { 4 } else { 3 }],
+                    0,
+                );
                 put(format!("{name}.conv_tr.bias"), &[cout], 2);
                 dconv(&mut put, format!("{name}.dconv"), c);
-                put(format!("{name}.rewrite.weight"), &[2 * c, c, 3, 3][..if freq { 4 } else { 3 }], 0);
+                put(
+                    format!("{name}.rewrite.weight"),
+                    &[2 * c, c, 3, 3][..if freq { 4 } else { 3 }],
+                    0,
+                );
                 put(format!("{name}.rewrite.bias"), &[2 * c], 2);
             }
         }
@@ -1453,7 +2215,10 @@ mod tests {
                 put(format!("{name}.linear2.bias"), &[512], 2);
                 put(format!("{name}.gamma_1.scale"), &[512], 3);
                 put(format!("{name}.gamma_2.scale"), &[512], 3);
-                for n in ["norm1", "norm2", "norm_out"].into_iter().chain(cross.then_some("norm3")) {
+                for n in ["norm1", "norm2", "norm_out"]
+                    .into_iter()
+                    .chain(cross.then_some("norm3"))
+                {
                     put(format!("{name}.{n}.weight"), &[512], 1);
                     put(format!("{name}.{n}.bias"), &[512], 2);
                 }
@@ -1469,7 +2234,9 @@ mod tests {
             .map(|n| {
                 let (ch, i) = (n / len, (n % len) as f32);
                 let t = i / SAMPLE_RATE as f32;
-                0.3 * (2.0 * std::f32::consts::PI * (110.0 + 40.0 * ch as f32) * t).sin() + 0.2 * (2.0 * std::f32::consts::PI * (300.0 + 900.0 * t) * t).sin() + 0.1 * rng.next()
+                0.3 * (2.0 * std::f32::consts::PI * (110.0 + 40.0 * ch as f32) * t).sin()
+                    + 0.2 * (2.0 * std::f32::consts::PI * (300.0 + 900.0 * t) * t).sin()
+                    + 0.1 * rng.next()
             })
             .collect()
     }
@@ -1525,9 +2292,13 @@ mod tests {
     #[test]
     fn metal_kernels_match_reference_graph() {
         #[cfg(target_os = "macos")]
-        let Some(device) = crate::stems::backend::test_metal_device() else { return };
+        let Some(device) = crate::stems::backend::test_metal_device() else {
+            return;
+        };
         #[cfg(not(target_os = "macos"))]
-        let Ok(device) = Device::new_metal(0) else { return };
+        let Ok(device) = Device::new_metal(0) else {
+            return;
+        };
         let weights = random_weights(&device);
         let reference = Graph::from_weights(weights.clone(), false).unwrap();
         let fast = Graph::from_weights(weights, true).unwrap();
@@ -1539,12 +2310,30 @@ mod tests {
         let b = separate(&fast, &device, &audio, len, &opts, &mut |_, _| true).unwrap();
         assert_eq!(a.len(), 8 * len);
         for s in 0..4 {
-            let snr = snr_db(&a[s * 2 * len..(s + 1) * 2 * len], &b[s * 2 * len..(s + 1) * 2 * len]);
+            let snr = snr_db(
+                &a[s * 2 * len..(s + 1) * 2 * len],
+                &b[s * 2 * len..(s + 1) * 2 * len],
+            );
             eprintln!("{}: fused kernels vs reference {snr:.1} dB", SOURCES[s]);
-            assert!(snr > 60.0, "{}: fused kernels differ from the reference ({snr:.1} dB)", SOURCES[s]);
+            assert!(
+                snr > 60.0,
+                "{}: fused kernels differ from the reference ({snr:.1} dB)",
+                SOURCES[s]
+            );
         }
         // One source alone is the same signal as that source of the full result.
-        let one = separate(&fast, &device, &audio, len, &Options { source: Some(3), ..opts }, &mut |_, _| true).unwrap();
+        let one = separate(
+            &fast,
+            &device,
+            &audio,
+            len,
+            &Options {
+                source: Some(3),
+                ..opts
+            },
+            &mut |_, _| true,
+        )
+        .unwrap();
         assert!(snr_db(&b[6 * len..], &one) > 100.0);
         // Returning false from the progress callback stops the job.
         let mut calls = 0;

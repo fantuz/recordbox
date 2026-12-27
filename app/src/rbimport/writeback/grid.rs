@@ -656,8 +656,8 @@ pub fn plan(
     );
     let rotation =
         (i32::from(desired.anchors[0].beat) - i32::from(source.anchors[0].beat)).rem_euclid(4);
-    let tempo_change = source.anchors.len() == 1
-        && (desired.anchors[0].bpm - source.anchors[0].bpm).abs() > 1e-9;
+    let tempo_change =
+        source.anchors.len() == 1 && (desired.anchors[0].bpm - source.anchors[0].bpm).abs() > 1e-9;
     if tempo_change || rotation != 0 {
         baseline.ensure_timing_editable()?;
         // A nudge preserves the meaning of the origin. Rebuilding the grid or
@@ -809,7 +809,9 @@ mod tests {
         // Even an identical first beat and tempo do not prove identical native beat rows.
         let per_beat = BeatGrid::from_listed(baseline.grid.anchors.clone());
         let bytes = fs::read(&dat)?;
-        let err = plan(&share, LOCATION, &baseline, &per_beat).err().expect("expected a blocked plan");
+        let err = plan(&share, LOCATION, &baseline, &per_beat)
+            .err()
+            .expect("expected a blocked plan");
         assert!(err.to_string().contains("per-beat grid"), "{err}");
         assert_eq!(fs::read(&dat)?, bytes);
         Ok(())
@@ -946,12 +948,19 @@ mod tests {
                 assert_eq!(patches[0].contents, expected);
                 fs::write(&dat, &patches[0].contents)?;
                 let edited = inspect(&share, LOCATION)?;
-                let paired = anlz::grid_pair::read(Cursor::new(&expected), Cursor::new(&bytes)).unwrap();
+                let paired =
+                    anlz::grid_pair::read(Cursor::new(&expected), Cursor::new(&bytes)).unwrap();
                 let beats = paired.beats(11.);
                 assert_eq!(beats.len(), 20);
-                assert!(crate::rbimport::pqtz_matches_all_beats(&expected[raw.clone()], &beats));
+                assert!(crate::rbimport::pqtz_matches_all_beats(
+                    &expected[raw.clone()],
+                    &beats
+                ));
                 let fraction = if header_only { 0 } else { 250 };
-                assert_eq!((beats[0].time * 1e6).round() as i64, i64::from(100 + shift) * 1000 + fraction);
+                assert_eq!(
+                    (beats[0].time * 1e6).round() as i64,
+                    i64::from(100 + shift) * 1000 + fraction
+                );
                 let undo = plan(&share, LOCATION, &edited, &baseline.grid)?;
                 assert_eq!(undo.len(), 1);
                 assert_eq!(undo[0].contents, original);
@@ -995,10 +1004,17 @@ mod tests {
         }
         assert_eq!(fs::read(&dat)?, expected);
         assert_eq!(fs::read(&ext)?, expected_ext);
-        let paired = anlz::grid_pair::read(std::io::Cursor::new(&expected), std::io::Cursor::new(&expected_ext)).unwrap();
+        let paired = anlz::grid_pair::read(
+            std::io::Cursor::new(&expected),
+            std::io::Cursor::new(&expected_ext),
+        )
+        .unwrap();
         let beats = paired.beats(11.);
         assert_eq!(beats.len(), 20);
-        assert_eq!(beats[0].time, 0.101, "A cleared desktop mirror has no fraction");
+        assert_eq!(
+            beats[0].time, 0.101,
+            "A cleared desktop mirror has no fraction"
+        );
         let cleared = inspect(&share, LOCATION)?;
         assert!(crate::app::grids_match(&cleared.grid, &desired));
         let back = plan(&share, LOCATION, &cleared, &baseline.grid)?;
@@ -1077,10 +1093,9 @@ mod tests {
         // Start each edit from valid raw AND effective rows. The desired
         // effective grid still fits, but writing the requested delta back to
         // the raw records would underflow the first or overflow the last.
-        for (offset, first, last, delta) in [
-            (5i16, 0u32, u32::MAX - 5, -0.001),
-            (-5, 5, u32::MAX, 0.001),
-        ] {
+        for (offset, first, last, delta) in
+            [(5i16, 0u32, u32::MAX - 5, -0.001), (-5, 5, u32::MAX, 0.001)]
+        {
             bytes[section.start + 18..section.start + 20].copy_from_slice(&offset.to_be_bytes());
             bytes[section.start + 28..section.start + 32].copy_from_slice(&first.to_be_bytes());
             bytes[section.end - 4..section.end].copy_from_slice(&last.to_be_bytes());
@@ -1089,7 +1104,9 @@ mod tests {
             let mut desired = baseline.grid.clone();
             // Shift every native point, including the preserved irregular endpoints.
             // Changing only the first would exercise the nonuniform-edit gate.
-            for anchor in &mut desired.anchors { anchor.time += delta; }
+            for anchor in &mut desired.anchors {
+                anchor.time += delta;
+            }
             let error = plan(&share, LOCATION, &baseline, &desired).unwrap_err();
             assert!(error.to_string().contains("timestamp range"), "{error:#}");
             assert_eq!(fs::read(&dat)?, bytes);

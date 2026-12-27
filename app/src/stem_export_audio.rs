@@ -40,7 +40,11 @@ impl SourceStamp {
 }
 
 fn checked_dir(path: &Path) -> Result<PathBuf, String> {
-    if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
         return Err("Choose an absolute export folder.".into());
     }
     let roots = [
@@ -65,12 +69,17 @@ fn checked_dir(path: &Path) -> Result<PathBuf, String> {
         .map_err(|e| e.to_string())?
         .join(path.strip_prefix(existing).map_err(|e| e.to_string())?);
     if !allowed(&intended) {
-        return Err("Choose an export folder outside the rekordbox library and separation cache.".into());
+        return Err(
+            "Choose an export folder outside the rekordbox library and separation cache.".into(),
+        );
     }
-    std::fs::create_dir_all(&intended).map_err(|e| format!("Could not create the export folder: {e}"))?;
+    std::fs::create_dir_all(&intended)
+        .map_err(|e| format!("Could not create the export folder: {e}"))?;
     let dir = intended.canonicalize().map_err(|e| e.to_string())?;
     if !allowed(&dir) {
-        return Err("The export folder resolves inside the rekordbox library or separation cache.".into());
+        return Err(
+            "The export folder resolves inside the rekordbox library or separation cache.".into(),
+        );
     }
     Ok(dir)
 }
@@ -96,7 +105,8 @@ impl Vocals {
         }
         let path = crate::stems::existing_cache_path(&work.cache)
             .ok_or("This track has no completed parts for this model. Load it into a deck and choose STEMS → Separate before exporting.")?;
-        let (file, len) = crate::stems::open_cache(&path).map_err(|e| format!("Cannot read the saved stems: {e}"))?;
+        let (file, len) = crate::stems::open_cache(&path)
+            .map_err(|e| format!("Cannot read the saved stems: {e}"))?;
         Ok(Self::Cache {
             file,
             len,
@@ -170,14 +180,20 @@ fn encoder_lead(plan: &Plan, target: &Path, cancel: &AtomicBool) -> Result<usize
     let mut pos = 0usize;
     let file = render::encode_part(target, &plan.enc, plan.ch, n, plan.rate, cancel, |dst| {
         for frame in dst.chunks_exact_mut(usize::from(plan.ch)) {
-            let value = pos.checked_sub(start).and_then(|i| wave.get(i)).copied().unwrap_or(0);
+            let value = pos
+                .checked_sub(start)
+                .and_then(|i| wave.get(i))
+                .copied()
+                .unwrap_or(0);
             frame.fill(i32::from(value));
             pos += 1;
         }
         Ok(())
     })?;
-    let back = crate::audio::decode_bounded(&file.path().to_string_lossy(), 3, || cancel.load(Ordering::Relaxed))
-        .map_err(|e| e.to_string())?;
+    let back = crate::audio::decode_bounded(&file.path().to_string_lossy(), 3, || {
+        cancel.load(Ordering::Relaxed)
+    })
+    .map_err(|e| e.to_string())?;
     let best = measure_lead(&wave, &back.samples, start, cancel)?;
     if best.1 < 0.45 {
         return Err(
@@ -188,7 +204,12 @@ fn encoder_lead(plan: &Plan, target: &Path, cancel: &AtomicBool) -> Result<usize
 }
 
 /// Find where an actual encoded signal appears on the selected decoder clock.
-fn measure_lead(wave: &[i16], decoded: &[f32], start: usize, cancel: &AtomicBool) -> Result<(usize, f64, f64), String> {
+fn measure_lead(
+    wave: &[i16],
+    decoded: &[f32],
+    start: usize,
+    cancel: &AtomicBool,
+) -> Result<(usize, f64, f64), String> {
     let win_energy: f64 = wave.iter().map(|&x| f64::from(x).powi(2)).sum();
     if win_energy == 0.0 {
         return Ok((0, 0.0, 0.0));
@@ -258,7 +279,10 @@ pub(super) fn written_aiff_frames(path: &Path) -> Result<u64, String> {
     let pad = payload % 2;
     let len = f.metadata().map_err(|e| e.to_string())?.len();
     if len != 54 + payload + pad || u64::from(word(4)) + 8 != len {
-        return Err("AIFF FORM size or file length differs from the PCM payload and its word padding.".into());
+        return Err(
+            "AIFF FORM size or file length differs from the PCM payload and its word padding."
+                .into(),
+        );
     }
     if pad != 0 {
         let mut trailing = [0];
@@ -275,7 +299,10 @@ pub(super) fn written_aiff_frames(path: &Path) -> Result<u64, String> {
 pub(super) fn stage(w: Work, cancel: &AtomicBool) -> Result<Staged, String> {
     check(cancel)?;
     if w.setting == 4 && !Path::new("/usr/bin/afconvert").is_file() {
-        return Err("AAC export requires macOS's afconvert. Choose FLAC, WAV, AIFF or MP3 in Preferences.".into());
+        return Err(
+            "AAC export requires macOS's afconvert. Choose FLAC, WAV, AIFF or MP3 in Preferences."
+                .into(),
+        );
     }
     let source = SourceStamp::read(&w.path)?;
     let dir = checked_dir(&w.dir)?;
@@ -289,11 +316,19 @@ pub(super) fn stage(w: Work, cancel: &AtomicBool) -> Result<Staged, String> {
         ),
     };
     if audio.sr == 0 || audio.frames() == 0 || audio.truncated || audio.damaged != 0 {
-        return Err("The complete original audio is required for a timeline-aligned export.".into());
+        return Err(
+            "The complete original audio is required for a timeline-aligned export.".into(),
+        );
     }
     let src = probe_source(&w.path, w.kbps).ok_or("Cannot determine the original audio format.")?;
     let legacy_tail = src.legacy_aiff_tail;
-    let plan = plan(w.setting, &SourceInfo { rate: audio.sr, ..src });
+    let plan = plan(
+        w.setting,
+        &SourceInfo {
+            rate: audio.sr,
+            ..src
+        },
+    );
     let target = dir.join(format!("stem.{}", plan.ext));
     let src_len = audio.frames();
     let len = vocals.len();
@@ -301,8 +336,9 @@ pub(super) fn stage(w: Work, cancel: &AtomicBool) -> Result<Staged, String> {
     let expected = (src_len as f64 * f64::from(stem_rate) / f64::from(audio.sr)).round() as usize;
     // Older AIFF caches may include a few frames from a trailing chunk. Consume only
     // the real source duration; do not accept an arbitrary length mismatch.
-    let legacy_expected =
-        ((src_len + usize::from(legacy_tail)) as f64 * f64::from(stem_rate) / f64::from(audio.sr)).round() as usize;
+    let legacy_expected = ((src_len + usize::from(legacy_tail)) as f64 * f64::from(stem_rate)
+        / f64::from(audio.sr))
+    .round() as usize;
     if len == 0 || (len.abs_diff(expected) > 1 && len != legacy_expected) {
         return Err(
             "The saved parts and the original have different durations. Separate this version of the track again."
@@ -333,50 +369,67 @@ pub(super) fn stage(w: Work, cancel: &AtomicBool) -> Result<Staged, String> {
     let src_ratio = f64::from(audio.sr) / f64::from(plan.rate);
     // At low source rates a whole output block can span many stem frames. Bound each read.
     let max_chunk = (4096.0 / stem_ratio.max(1.0)).max(1.0) as usize * usize::from(plan.ch);
-    let file = render::encode_part(&target, &plan.enc, plan.ch, frames, plan.rate, cancel, |out| {
-        for block in out.chunks_mut(max_chunk) {
-            check(cancel)?;
-            let n = block.len() / usize::from(plan.ch);
-            let first = ((at as f64 * stem_ratio) as usize).min(len - 1);
-            let end = (((at + n - 1) as f64 * stem_ratio) as usize).saturating_add(2).min(len);
-            let (left, right) = vocals.window(first, end)?;
-            for output in block.chunks_exact_mut(usize::from(plan.ch)) {
-                let p = at as f64 * stem_ratio;
-                let i = (p as usize).min(len - 1) - first;
-                let j = (i + 1).min(left.len() - 1);
-                let t = p.fract() as f32;
-                let vocal = [left[i] * (1.0 - t) + left[j] * t, right[i] * (1.0 - t) + right[j] * t];
-                let part = match w.part {
-                    Part::Vocals => vocal,
-                    Part::Instrumental => {
-                        let p = at as f64 * src_ratio;
-                        let i = (p as usize).min(src_len - 1);
-                        let j = (i + 1).min(src_len - 1);
-                        let t = p.fract() as f32;
-                        std::array::from_fn(|c| {
-                            audio.samples[2 * i + c] * (1.0 - t) + audio.samples[2 * j + c] * t - vocal[c]
-                        })
+    let file = render::encode_part(
+        &target,
+        &plan.enc,
+        plan.ch,
+        frames,
+        plan.rate,
+        cancel,
+        |out| {
+            for block in out.chunks_mut(max_chunk) {
+                check(cancel)?;
+                let n = block.len() / usize::from(plan.ch);
+                let first = ((at as f64 * stem_ratio) as usize).min(len - 1);
+                let end = (((at + n - 1) as f64 * stem_ratio) as usize)
+                    .saturating_add(2)
+                    .min(len);
+                let (left, right) = vocals.window(first, end)?;
+                for output in block.chunks_exact_mut(usize::from(plan.ch)) {
+                    let p = at as f64 * stem_ratio;
+                    let i = (p as usize).min(len - 1) - first;
+                    let j = (i + 1).min(left.len() - 1);
+                    let t = p.fract() as f32;
+                    let vocal = [
+                        left[i] * (1.0 - t) + left[j] * t,
+                        right[i] * (1.0 - t) + right[j] * t,
+                    ];
+                    let part = match w.part {
+                        Part::Vocals => vocal,
+                        Part::Instrumental => {
+                            let p = at as f64 * src_ratio;
+                            let i = (p as usize).min(src_len - 1);
+                            let j = (i + 1).min(src_len - 1);
+                            let t = p.fract() as f32;
+                            std::array::from_fn(|c| {
+                                audio.samples[2 * i + c] * (1.0 - t) + audio.samples[2 * j + c] * t
+                                    - vocal[c]
+                            })
+                        }
+                    };
+                    if plan.ch == 1 {
+                        output[0] = sample(0.5 * (part[0] + part[1]));
+                    } else {
+                        output[0] = sample(part[0]);
+                        output[1] = sample(part[1]);
                     }
-                };
-                if plan.ch == 1 {
-                    output[0] = sample(0.5 * (part[0] + part[1]));
-                } else {
-                    output[0] = sample(part[0]);
-                    output[1] = sample(part[1]);
+                    if at < head_frames {
+                        reference.push(output[0] as i16);
+                    }
+                    at += 1;
                 }
-                if at < head_frames {
-                    reference.push(output[0] as i16);
-                }
-                at += 1;
             }
-        }
-        Ok(())
-    })?;
+            Ok(())
+        },
+    )?;
     check(cancel)?;
-    if source != SourceStamp::read(&w.path)? || crate::stems::cache_path(&w.path, w.model) != w.cache {
+    if source != SourceStamp::read(&w.path)?
+        || crate::stems::cache_path(&w.path, w.model) != w.cache
+    {
         return Err("The original file changed during export.".into());
     }
-    let verify = probe_source(&file.path().to_string_lossy(), 0).ok_or("The encoded file cannot be read.")?;
+    let verify = probe_source(&file.path().to_string_lossy(), 0)
+        .ok_or("The encoded file cannot be read.")?;
     if verify.rate != plan.rate || verify.ch != plan.ch {
         return Err("The encoded file has unexpected audio properties.".into());
     }
@@ -384,9 +437,9 @@ pub(super) fn stage(w: Work, cancel: &AtomicBool) -> Result<Staged, String> {
         let reported = if verify.kind == Kind::Aiff {
             written_aiff_frames(file.path())?
         } else {
-            verify
-                .frames
-                .ok_or_else(|| format!("The {} output does not declare its frame count.", plan.name))?
+            verify.frames.ok_or_else(|| {
+                format!("The {} output does not declare its frame count.", plan.name)
+            })?
         };
         if reported != frames as u64 {
             return Err(format!(
@@ -398,11 +451,13 @@ pub(super) fn stage(w: Work, cancel: &AtomicBool) -> Result<Staged, String> {
     // Two short windows from the real output can confirm or refine the calibration. Silent
     // intros and repetitive passages may offer no unique measurement: retain the probe then.
     if reference.len() >= 2048 {
-        let decoded = crate::audio::decode_prefix(&file.path().to_string_lossy(), 3).map_err(|e| e.to_string())?;
+        let decoded = crate::audio::decode_prefix(&file.path().to_string_lossy(), 3)
+            .map_err(|e| e.to_string())?;
         let last = reference.len() - 1024;
         let mut confirmed = None;
         for at in [last / 3, 2 * last / 3] {
-            let (lag, correlation, margin) = measure_lead(&reference[at..at + 1024], &decoded.samples, at, cancel)?;
+            let (lag, correlation, margin) =
+                measure_lead(&reference[at..at + 1024], &decoded.samples, at, cancel)?;
             if correlation > 0.7 && margin > 0.08 {
                 if confirmed == Some(lag) {
                     lead = lag;

@@ -52,14 +52,29 @@ const TIP_CLEAR: &str = "Clear Automix playlist";
 const TIP_SAVE: &str = "Save Automix playlist";
 const TIP_SETTINGS: &str = "Change Automix settings";
 const EMPTY: &str = "Drag and drop the playlist from Tree View";
-pub const TIMING_ITEMS: [(u8, &str); 3] = [(2, "Start auto crossfade when loading a track to a standby deck."), (3, "Start auto crossfade when starting a track on a standby deck."), (1, "Disable auto crossfade manual start")];
+pub const TIMING_ITEMS: [(u8, &str); 3] = [
+    (
+        2,
+        "Start auto crossfade when loading a track to a standby deck.",
+    ),
+    (
+        3,
+        "Start auto crossfade when starting a track on a standby deck.",
+    ),
+    (1, "Disable auto crossfade manual start"),
+];
 
 /// The Automix glyph of the strip tile: two rings that pass through each other.
 fn tile_icon(p: &Painter, r: Rect, c: Color32) {
     let k = r.width().min(r.height()) / 18.0;
     for dx in [-2.6f32, 2.6] {
         let o = r.center() + vec2(dx * k, 0.0);
-        let pts: Vec<Pos2> = (0..=28).map(|i| { let a = i as f32 / 28.0 * std::f32::consts::TAU; o + vec2(a.cos() * 3.7 * k, a.sin() * 3.3 * k) }).collect();
+        let pts: Vec<Pos2> = (0..=28)
+            .map(|i| {
+                let a = i as f32 / 28.0 * std::f32::consts::TAU;
+                o + vec2(a.cos() * 3.7 * k, a.sin() * 3.3 * k)
+            })
+            .collect();
         p.add(Shape::line(pts, Stroke::new(1.5 * k, c)));
     }
 }
@@ -68,38 +83,87 @@ fn tile_icon(p: &Painter, r: Rect, c: Color32) {
 /// stopped, rekordbox's blue (0, 125, 225) while Automix runs.
 fn play_icon(p: &Painter, r: Rect, on: bool) {
     let c = r.center();
-    let (ring, glyph) = if on { (BEAT_BLUE.c(), BEAT_BLUE.c()) } else { (gy(0x4B4B4B), gy(0x969696)) };
+    let (ring, glyph) = if on {
+        (BEAT_BLUE.c(), BEAT_BLUE.c())
+    } else {
+        (gy(0x4B4B4B), gy(0x969696))
+    };
     p.circle_stroke(c, 10.5, Stroke::new(1.0_f32, ring));
     let o = r.min;
     // The two loops and the arrow head (skin coordinates, 22 x 22).
     for cx in [7.25f32, 11.9] {
         p.circle_stroke(o + vec2(cx, 11.0), 2.3, Stroke::new(1.8_f32, glyph));
     }
-    p.add(Shape::convex_polygon(vec![o + vec2(12.56, 5.01), o + vec2(18.99, 11.0), o + vec2(12.56, 16.99)], glyph, Stroke::NONE));
+    p.add(Shape::convex_polygon(
+        vec![
+            o + vec2(12.56, 5.01),
+            o + vec2(18.99, 11.0),
+            o + vec2(12.56, 16.99),
+        ],
+        glyph,
+        Stroke::NONE,
+    ));
 }
 
 /// Clear (`playListClear_btn`, 17 x 16): a list sheet with a crossed disc at its corner.
 fn clear_icon(p: &Painter, r: Rect, c: Color32, bg: Color32) {
     let o = r.center() - vec2(8.5, 8.0);
-    p.rect_filled(Rect::from_min_max(o + vec2(0.0, 4.0), o + vec2(13.0, 16.0)), 0.0, c);
+    p.rect_filled(
+        Rect::from_min_max(o + vec2(0.0, 4.0), o + vec2(13.0, 16.0)),
+        0.0,
+        c,
+    );
     for y in [6.0f32, 9.0, 12.0] {
-        p.rect_filled(Rect::from_min_max(o + vec2(2.0, y), o + vec2(4.0, y + 2.0)), 0.0, bg);
-        p.rect_filled(Rect::from_min_max(o + vec2(5.0, y), o + vec2(11.0, y + 2.0)), 0.0, bg);
+        p.rect_filled(
+            Rect::from_min_max(o + vec2(2.0, y), o + vec2(4.0, y + 2.0)),
+            0.0,
+            bg,
+        );
+        p.rect_filled(
+            Rect::from_min_max(o + vec2(5.0, y), o + vec2(11.0, y + 2.0)),
+            0.0,
+            bg,
+        );
     }
     p.circle_filled(o + vec2(12.0, 5.0), 5.6, bg);
     p.circle_filled(o + vec2(12.0, 5.0), 5.0, c);
     for (a, b) in [((9.5, 2.5), (14.5, 7.5)), ((14.5, 2.5), (9.5, 7.5))] {
-        p.line_segment([o + vec2(a.0, a.1), o + vec2(b.0, b.1)], Stroke::new(1.4_f32, bg));
+        p.line_segment(
+            [o + vec2(a.0, a.1), o + vec2(b.0, b.1)],
+            Stroke::new(1.4_f32, bg),
+        );
     }
 }
 
 /// Save (`save_btn`, 13 x 13): a floppy disk.
 fn save_icon(p: &Painter, r: Rect, c: Color32, bg: Color32) {
     let o = r.center() - vec2(6.5, 6.5);
-    p.add(Shape::convex_polygon(vec![o, o + vec2(11.0, 0.0), o + vec2(13.0, 2.7), o + vec2(13.0, 13.0), o + vec2(0.0, 13.0)], c, Stroke::NONE));
-    p.rect_filled(Rect::from_min_max(o + vec2(2.0, 0.0), o + vec2(11.0, 5.0)), 0.0, bg);
-    p.rect_filled(Rect::from_min_max(o + vec2(6.0, 0.0), o + vec2(9.0, 3.0)), 0.0, c);
-    p.rect_filled(Rect::from_min_max(o + vec2(2.0, 7.0), o + vec2(11.0, 11.0)), 0.0, bg);
+    p.add(Shape::convex_polygon(
+        vec![
+            o,
+            o + vec2(11.0, 0.0),
+            o + vec2(13.0, 2.7),
+            o + vec2(13.0, 13.0),
+            o + vec2(0.0, 13.0),
+        ],
+        c,
+        Stroke::NONE,
+    ));
+    p.rect_filled(
+        Rect::from_min_max(o + vec2(2.0, 0.0), o + vec2(11.0, 5.0)),
+        0.0,
+        bg,
+    );
+    p.rect_filled(
+        Rect::from_min_max(o + vec2(6.0, 0.0), o + vec2(9.0, 3.0)),
+        0.0,
+        c,
+    );
+    p.rect_filled(
+        Rect::from_min_max(o + vec2(2.0, 7.0), o + vec2(11.0, 11.0)),
+        0.0,
+        bg,
+    );
 }
 
 /// The sixth tile of the right-hand strip. `y0`: centre of the strip's first tile.
@@ -108,19 +172,39 @@ pub fn strip_tile(app: &mut App, ui: &mut Ui, r: Rect, y0: f32) {
         app.mixx.automix.ui.tile = None;
         return;
     }
-    let rr = Rect::from_center_size(pos2(r.min.x + 12.0, r.min.y + y0 + 34.0 * 5.0), vec2(18.0, 18.0));
+    let rr = Rect::from_center_size(
+        pos2(r.min.x + 12.0, r.min.y + y0 + 34.0 * 5.0),
+        vec2(18.0, 18.0),
+    );
     app.mixx.automix.ui.tile = Some(rr);
     let on = app.prefs.mixx.automix.pane;
     let resp = ui.interact(rr, ui.id().with("ricon_automix"), Sense::click());
     if on {
         ui.painter().rect_filled(rr.expand(1.0), 0.0, TILE_ON);
-        ui.painter().rect_stroke(rr, 1.5, Stroke::new(1.0_f32, WHITE), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            rr,
+            1.5,
+            Stroke::new(1.0_f32, WHITE),
+            egui::StrokeKind::Inside,
+        );
     } else {
         ui.painter().rect_filled(rr, 1.5, gy(0x212121));
-        ui.painter().rect_stroke(rr, 1.5, Stroke::new(1.0_f32, crate::ui_feel::hl(&resp, gy(0x565656), gy(0x8C8C8C))), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            rr,
+            1.5,
+            Stroke::new(
+                1.0_f32,
+                crate::ui_feel::hl(&resp, gy(0x565656), gy(0x8C8C8C)),
+            ),
+            egui::StrokeKind::Inside,
+        );
     }
     tile_icon(ui.painter(), rr, WHITE.c());
-    let resp = if app.prefs.tooltips { resp.on_hover_text(TIP_TILE) } else { resp };
+    let resp = if app.prefs.tooltips {
+        resp.on_hover_text(TIP_TILE)
+    } else {
+        resp
+    };
     if resp.clicked() {
         toggle_pane(app);
     }
@@ -139,7 +223,11 @@ pub fn toggle_pane(app: &mut App) {
 
 fn icon_button(ui: &mut Ui, r: Rect, id: &str, tip: &str, tips: bool) -> egui::Response {
     let resp = ui.interact(r, ui.id().with(id), Sense::click());
-    if tips { resp.on_hover_text(tip) } else { resp }
+    if tips {
+        resp.on_hover_text(tip)
+    } else {
+        resp
+    }
 }
 
 /// The pane beside the track list. Takes the list's rectangle and returns what is left of it.
@@ -171,10 +259,22 @@ pub fn pane(app: &mut App, ui: &mut Ui, list: Rect) -> Rect {
     let title = format!("Automix ({n} {}) ", if n == 1 { "Track" } else { "Tracks" });
     let g = p.layout_no_wrap(title, FontId::proportional(11.5), WHITE.c());
     let tw = g.size().x.min((bar.width() - 200.0).max(40.0));
-    p.with_clip_rect(Rect::from_min_max(bar.min, pos2(bar.min.x + 10.0 + tw, bar.max.y))).galley(pos2(bar.min.x + 10.0, bar.center().y - g.size().y / 2.0), g, WHITE.c());
+    p.with_clip_rect(Rect::from_min_max(
+        bar.min,
+        pos2(bar.min.x + 10.0 + tw, bar.max.y),
+    ))
+    .galley(
+        pos2(bar.min.x + 10.0, bar.center().y - g.size().y / 2.0),
+        g,
+        WHITE.c(),
+    );
     let x0 = bar.min.x + (bar.width() - 168.0).max(tw + 17.0);
     for dx in [-20.0f32, 40.0] {
-        p.rect_filled(Rect::from_min_size(pos2(x0 + dx, bar.min.y), vec2(1.0, bar.height())), 0.0, BG);
+        p.rect_filled(
+            Rect::from_min_size(pos2(x0 + dx, bar.min.y), vec2(1.0, bar.height())),
+            0.0,
+            BG,
+        );
     }
     let running = app.automix_processing();
     let play = Rect::from_min_size(pos2(x0, bar.min.y + 2.0), vec2(22.0, 22.0));
@@ -218,8 +318,11 @@ pub fn pane(app: &mut App, ui: &mut Ui, list: Rect) -> Rect {
     let ptr = ui.ctx().pointer_latest_pos();
     let released = ui.input(|i| i.pointer.any_released());
     let over = ptr.is_some_and(|pp| r.contains(pp));
-    if (app.drag.is_some() || dragged_node.is_some() || app.node_drag.is_some()) && crate::ui_feel::drop_glow(ui, ui.id().with("automix_drop"), r, over, 2.0) {
-        ui.painter().rect_stroke(r, 2.0, Stroke::new(1.5_f32, BLUE), egui::StrokeKind::Inside);
+    if (app.drag.is_some() || dragged_node.is_some() || app.node_drag.is_some())
+        && crate::ui_feel::drop_glow(ui, ui.id().with("automix_drop"), r, over, 2.0)
+    {
+        ui.painter()
+            .rect_stroke(r, 2.0, Stroke::new(1.5_f32, BLUE), egui::StrokeKind::Inside);
     }
     if released && over {
         if let Some(ids) = app.drag.clone() {
@@ -230,118 +333,206 @@ pub fn pane(app: &mut App, ui: &mut Ui, list: Rect) -> Rect {
     }
 
     // ---- the list
-    let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("automix_list"));
+    let mut bui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(body)
+            .id_salt("automix_list"),
+    );
     bui.set_clip_rect(body.intersect(ui.clip_rect()));
     bui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let flex = (body.width() - 34.0 - 22.0 - 56.0 - 48.0 - 40.0 - 12.0).max(120.0);
-    let cols: [(&str, f32, bool); 7] = [("#", 34.0, true), ("", 22.0, false), ("Track Title", (flex * 0.6).round(), false), ("Artist", (flex * 0.4).round(), false), ("BPM", 56.0, true), ("Time", 48.0, true), ("Key", 40.0, false)];
+    let cols: [(&str, f32, bool); 7] = [
+        ("#", 34.0, true),
+        ("", 22.0, false),
+        ("Track Title", (flex * 0.6).round(), false),
+        ("Artist", (flex * 0.4).round(), false),
+        ("BPM", 56.0, true),
+        ("Time", 48.0, true),
+        ("Key", 40.0, false),
+    ];
     let (hr, _) = bui.allocate_exact_size(vec2(bui.available_width(), 13.5), Sense::hover());
     bui.painter().rect_filled(hr, 0.0, BG2);
     let mut x = hr.min.x;
     for (c, w, right) in cols.iter() {
         if *right {
-            bui.painter().text(pos2(x + w - 6.0, hr.center().y), Align2::RIGHT_CENTER, *c, FontId::proportional(11.0), WHITE.c());
+            bui.painter().text(
+                pos2(x + w - 6.0, hr.center().y),
+                Align2::RIGHT_CENTER,
+                *c,
+                FontId::proportional(11.0),
+                WHITE.c(),
+            );
         } else {
-            bui.painter().text(pos2(x + 5.0, hr.center().y), Align2::LEFT_CENTER, *c, FontId::proportional(11.0), WHITE.c());
+            bui.painter().text(
+                pos2(x + 5.0, hr.center().y),
+                Align2::LEFT_CENTER,
+                *c,
+                FontId::proportional(11.0),
+                WHITE.c(),
+            );
         }
-        bui.painter().line_segment([pos2(x + w - 0.5, hr.min.y + 1.0), pos2(x + w - 0.5, hr.max.y - 1.0)], Stroke::new(1.0_f32, BG));
+        bui.painter().line_segment(
+            [
+                pos2(x + w - 0.5, hr.min.y + 1.0),
+                pos2(x + w - 0.5, hr.max.y - 1.0),
+            ],
+            Stroke::new(1.0_f32, BG),
+        );
         x += w;
     }
     if n == 0 {
         // `AutomixEmpty`.
-        bui.painter().text(body.center(), Align2::CENTER_CENTER, EMPTY, FontId::proportional(12.0), DIM.c());
+        bui.painter().text(
+            body.center(),
+            Align2::CENTER_CENTER,
+            EMPTY,
+            FontId::proportional(12.0),
+            DIM.c(),
+        );
         return rest;
     }
     let font = list_font(app);
     let alnum = app.prefs.key_alnum;
     let on_deck: [Option<(usize, State)>; 2] = std::array::from_fn(|d| {
         let pl = &app.mixx.automix.engine.players[d];
-        pl.row.filter(|_| running && pl.loading.is_none()).map(|row| (row, pl.state)).or(pl.loading.filter(|_| running).map(|(_, row)| (row, State::Reserved)))
+        pl.row
+            .filter(|_| running && pl.loading.is_none())
+            .map(|row| (row, pl.state))
+            .or(pl
+                .loading
+                .filter(|_| running)
+                .map(|(_, row)| (row, State::Reserved)))
     });
     let ids = app.mixx.automix.list.clone();
     let mut remove: Option<Vec<usize>> = None;
     let mut load: Option<(usize, usize)> = None;
     let mut rects = vec![];
-    egui::ScrollArea::vertical().id_salt("automix_rows").auto_shrink([false, false]).show_rows(&mut bui, ROW_H, ids.len(), |ui, range| {
-        for ri in range {
-            let (rr, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
-            rects.push(rr);
-            let sel = app.mixx.automix.selected.contains(&ri);
-            // (A selected row keeps rekordbox's fixed blue and white text in Light: `ListViewer::findTextColour`.)
-            let _sel_dark = crate::theme::dark_scope(sel);
-            let deck = (0..2).find(|d| on_deck[*d].is_some_and(|(row, _)| row == ri));
-            ui.painter().rect_filled(rr, 0.0, if sel { ROW_SEL } else if ri % 2 == 0 { BG1 } else { BG2 });
-            let t = app.track(ids[ri]);
-            let vals = [
-                format!("{}", ri + 1),
-                String::new(),
-                t.map(|t| t.display_title()).unwrap_or_default(),
-                t.map(|t| t.artist.clone()).unwrap_or_default(),
-                t.filter(|t| t.bpm > 0.0).map(|t| format!("{:.2}", t.bpm)).unwrap_or_default(),
-                t.filter(|t| t.duration > 0.0).map(|t| fmt_time(t.duration, false)).unwrap_or_default(),
-                t.map(|t| t.key_label(alnum)).unwrap_or_default(),
-            ];
-            let missing = t.is_none_or(|t| t.missing);
-            let mut x = rr.min.x;
-            for (ci, (v, (_, w, right))) in vals.iter().zip(cols.iter()).enumerate() {
-                let cr = Rect::from_min_size(pos2(x, rr.min.y), vec2(*w, rr.height()));
-                let p = ui.painter().with_clip_rect(cr.shrink2(vec2(3.0, 0.0)));
-                if ci == 1 {
-                    // The deck the row is on: lit while it is the one playing out.
-                    if let Some(d) = deck {
-                        let active = on_deck[d].is_some_and(|(_, s)| s == State::Active);
-                        let br = Rect::from_center_size(cr.center(), vec2(13.0, 11.0));
-                        p.rect_filled(br, 1.5, if active { BLUE.c() } else { gy(0x505050) });
-                        p.text(br.center(), Align2::CENTER_CENTER, format!("{}", d + 1), caps(8.0), WHITE.c());
-                    }
-                } else if *right {
-                    p.text(pos2(cr.max.x - 6.0, cr.center().y), Align2::RIGHT_CENTER, v, font.clone(), if missing { OFF.c() } else { TEXT.c() });
-                } else {
-                    p.text(pos2(cr.min.x + 6.0, cr.center().y), Align2::LEFT_CENTER, v, font.clone(), if missing { OFF.c() } else { TEXT.c() });
-                }
-                x += w;
-            }
-            drop(_sel_dark);
-            if resp.clicked() || (resp.secondary_clicked() && !sel) {
-                let (cmd, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
-                let s = &mut app.mixx.automix;
-                match (shift, s.anchor, cmd) {
-                    (true, Some(a), _) => s.selected = (a.min(ri)..=a.max(ri)).collect(),
-                    (_, _, true) => {
-                        if !s.selected.insert(ri) {
-                            s.selected.remove(&ri);
+    egui::ScrollArea::vertical()
+        .id_salt("automix_rows")
+        .auto_shrink([false, false])
+        .show_rows(&mut bui, ROW_H, ids.len(), |ui, range| {
+            for ri in range {
+                let (rr, resp) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+                rects.push(rr);
+                let sel = app.mixx.automix.selected.contains(&ri);
+                // (A selected row keeps rekordbox's fixed blue and white text in Light: `ListViewer::findTextColour`.)
+                let _sel_dark = crate::theme::dark_scope(sel);
+                let deck = (0..2).find(|d| on_deck[*d].is_some_and(|(row, _)| row == ri));
+                ui.painter().rect_filled(
+                    rr,
+                    0.0,
+                    if sel {
+                        ROW_SEL
+                    } else if ri % 2 == 0 {
+                        BG1
+                    } else {
+                        BG2
+                    },
+                );
+                let t = app.track(ids[ri]);
+                let vals = [
+                    format!("{}", ri + 1),
+                    String::new(),
+                    t.map(|t| t.display_title()).unwrap_or_default(),
+                    t.map(|t| t.artist.clone()).unwrap_or_default(),
+                    t.filter(|t| t.bpm > 0.0)
+                        .map(|t| format!("{:.2}", t.bpm))
+                        .unwrap_or_default(),
+                    t.filter(|t| t.duration > 0.0)
+                        .map(|t| fmt_time(t.duration, false))
+                        .unwrap_or_default(),
+                    t.map(|t| t.key_label(alnum)).unwrap_or_default(),
+                ];
+                let missing = t.is_none_or(|t| t.missing);
+                let mut x = rr.min.x;
+                for (ci, (v, (_, w, right))) in vals.iter().zip(cols.iter()).enumerate() {
+                    let cr = Rect::from_min_size(pos2(x, rr.min.y), vec2(*w, rr.height()));
+                    let p = ui.painter().with_clip_rect(cr.shrink2(vec2(3.0, 0.0)));
+                    if ci == 1 {
+                        // The deck the row is on: lit while it is the one playing out.
+                        if let Some(d) = deck {
+                            let active = on_deck[d].is_some_and(|(_, s)| s == State::Active);
+                            let br = Rect::from_center_size(cr.center(), vec2(13.0, 11.0));
+                            p.rect_filled(br, 1.5, if active { BLUE.c() } else { gy(0x505050) });
+                            p.text(
+                                br.center(),
+                                Align2::CENTER_CENTER,
+                                format!("{}", d + 1),
+                                caps(8.0),
+                                WHITE.c(),
+                            );
                         }
-                        s.anchor = Some(ri);
+                    } else if *right {
+                        p.text(
+                            pos2(cr.max.x - 6.0, cr.center().y),
+                            Align2::RIGHT_CENTER,
+                            v,
+                            font.clone(),
+                            if missing { OFF.c() } else { TEXT.c() },
+                        );
+                    } else {
+                        p.text(
+                            pos2(cr.min.x + 6.0, cr.center().y),
+                            Align2::LEFT_CENTER,
+                            v,
+                            font.clone(),
+                            if missing { OFF.c() } else { TEXT.c() },
+                        );
                     }
-                    _ => {
-                        s.selected = [ri].into_iter().collect();
-                        s.anchor = Some(ri);
+                    x += w;
+                }
+                drop(_sel_dark);
+                if resp.clicked() || (resp.secondary_clicked() && !sel) {
+                    let (cmd, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+                    let s = &mut app.mixx.automix;
+                    match (shift, s.anchor, cmd) {
+                        (true, Some(a), _) => s.selected = (a.min(ri)..=a.max(ri)).collect(),
+                        (_, _, true) => {
+                            if !s.selected.insert(ri) {
+                                s.selected.remove(&ri);
+                            }
+                            s.anchor = Some(ri);
+                        }
+                        _ => {
+                            s.selected = [ri].into_iter().collect();
+                            s.anchor = Some(ri);
+                        }
                     }
                 }
-            }
-            // Double-click loads to a deck only when the setting allows it, or with Alt held.
-            if resp.double_clicked() && (app.prefs.mixx.automix.double_click_load || ui.input(|i| i.modifiers.alt)) {
-                load = Some((ri, standby_deck(app)));
-            }
-            resp.context_menu(|ui| {
-                for d in 0..2usize {
-                    if ui.button(format!("Load to Deck {}", d + 1)).clicked() {
-                        load = Some((ri, d));
+                // Double-click loads to a deck only when the setting allows it, or with Alt held.
+                if resp.double_clicked()
+                    && (app.prefs.mixx.automix.double_click_load || ui.input(|i| i.modifiers.alt))
+                {
+                    load = Some((ri, standby_deck(app)));
+                }
+                resp.context_menu(|ui| {
+                    for d in 0..2usize {
+                        if ui.button(format!("Load to Deck {}", d + 1)).clicked() {
+                            load = Some((ri, d));
+                            ui.close_menu();
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Delete tracks from the playlist").clicked() {
+                        let s = &app.mixx.automix.selected;
+                        remove = Some(if s.contains(&ri) {
+                            s.iter().copied().collect()
+                        } else {
+                            vec![ri]
+                        });
                         ui.close_menu();
                     }
-                }
-                ui.separator();
-                if ui.button("Delete tracks from the playlist").clicked() {
-                    let s = &app.mixx.automix.selected;
-                    remove = Some(if s.contains(&ri) { s.iter().copied().collect() } else { vec![ri] });
-                    ui.close_menu();
-                }
-            });
-        }
-    });
+                });
+            }
+        });
     app.mixx.automix.ui.rows = rects;
     // Delete / Backspace removes the selected rows while the pointer is over the pane.
-    if over && !app.mixx.automix.selected.is_empty() && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) && ui.memory(|m| m.focused().is_none()) {
+    if over
+        && !app.mixx.automix.selected.is_empty()
+        && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
+        && ui.memory(|m| m.focused().is_none())
+    {
         remove = Some(app.mixx.automix.selected.iter().copied().collect());
     }
     if let Some(mut rows) = remove {
@@ -365,7 +556,9 @@ pub fn pane(app: &mut App, ui: &mut Ui, list: Rect) -> Rect {
 fn standby_deck(app: &App) -> usize {
     let e = &app.mixx.automix.engine;
     if e.processing {
-        return (0..2).find(|d| e.players[*d].state != State::Active).unwrap_or(1);
+        return (0..2)
+            .find(|d| e.players[*d].state != State::Active)
+            .unwrap_or(1);
     }
     (app.px.active as usize).min(1)
 }
@@ -415,29 +608,43 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
     }
     if let Some(ask) = app.mixx.automix.ask.clone() {
         let (title, text) = match ask {
-            Ask::Clear => ("Clear current Automix playlist", "The current Automix playlist will be cleared."),
-            Ask::Assign(_) => ("Assign a playlist", "The current Automix playlist will be overwritten."),
+            Ask::Clear => (
+                "Clear current Automix playlist",
+                "The current Automix playlist will be cleared.",
+            ),
+            Ask::Assign(_) => (
+                "Assign a playlist",
+                "The current Automix playlist will be overwritten.",
+            ),
         };
         let mut answer = None;
         let mut rects = vec![];
-        kit::dialog(ctx, title).id(egui::Id::new("automix_ask")).resizable(true).scroll([true, true]).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
-            kit::apply_style(ui);
-            ui.set_width(420.0);
-            kit::message(ui, text);
-            kit::message(ui, "Do you want to save the current Automix playlist as a playlist?");
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.add_space(((ui.available_width() - 3.0 * 96.0 - 16.0) / 2.0).max(0.0));
-                for (i, l) in ["Yes", "No", "Cancel"].iter().enumerate() {
-                    let resp = ui.add(kit::btn(*l).min_size(vec2(96.0, 24.0)));
-                    rects.push(resp.rect);
-                    if resp.clicked() {
-                        answer = Some(i);
+        kit::dialog(ctx, title)
+            .id(egui::Id::new("automix_ask"))
+            .resizable(true)
+            .scroll([true, true])
+            .anchor(center, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                kit::apply_style(ui);
+                ui.set_width(420.0);
+                kit::message(ui, text);
+                kit::message(
+                    ui,
+                    "Do you want to save the current Automix playlist as a playlist?",
+                );
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.add_space(((ui.available_width() - 3.0 * 96.0 - 16.0) / 2.0).max(0.0));
+                    for (i, l) in ["Yes", "No", "Cancel"].iter().enumerate() {
+                        let resp = ui.add(kit::btn(*l).min_size(vec2(96.0, 24.0)));
+                        rects.push(resp.rect);
+                        if resp.clicked() {
+                            answer = Some(i);
+                        }
                     }
-                }
+                });
             });
-        });
         app.mixx.automix.ui.buttons = rects;
         if let Some(a) = answer {
             app.mixx.automix.ask = None;
@@ -455,17 +662,22 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
     if let Some(text) = app.mixx.automix.alert.clone() {
         let mut ok = false;
         let mut rects = vec![];
-        kit::dialog(ctx, "recordbox").id(egui::Id::new("automix_alert")).resizable(true).scroll([true, true]).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
-            kit::apply_style(ui);
-            ui.set_width(380.0);
-            kit::message(ui, &text);
-            ui.add_space(14.0);
-            ui.vertical_centered(|ui| {
-                let resp = ui.add(kit::btn("OK").min_size(vec2(96.0, 24.0)));
-                rects.push(resp.rect);
-                ok = resp.clicked();
+        kit::dialog(ctx, "recordbox")
+            .id(egui::Id::new("automix_alert"))
+            .resizable(true)
+            .scroll([true, true])
+            .anchor(center, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                kit::apply_style(ui);
+                ui.set_width(380.0);
+                kit::message(ui, &text);
+                ui.add_space(14.0);
+                ui.vertical_centered(|ui| {
+                    let resp = ui.add(kit::btn("OK").min_size(vec2(96.0, 24.0)));
+                    rects.push(resp.rect);
+                    ok = resp.clicked();
+                });
             });
-        });
         app.mixx.automix.ui.buttons = rects;
         if ok {
             app.mixx.automix.alert = None;
@@ -554,7 +766,9 @@ pub fn wave_overlay(app: &App, ui: &Ui, deck: usize) {
     if fi.is_none() && fo.is_none() {
         return;
     }
-    let Some((r, pos, pps)) = app.deck_of(deck as u8).detail_map else { return };
+    let Some((r, pos, pps)) = app.deck_of(deck as u8).detail_map else {
+        return;
+    };
     let p = ui.painter().with_clip_rect(r);
     let x_of = |t: f64| r.center().x + ((t - pos) * pps) as f32;
     for (range, rising) in [(fi, true), (fo, false)] {
@@ -563,12 +777,23 @@ pub fn wave_overlay(app: &App, ui: &Ui, deck: usize) {
         if xb < r.min.x || xa > r.max.x {
             continue;
         }
-        p.rect_filled(Rect::from_min_max(pos2(xa, r.min.y), pos2(xb, r.max.y)), 0.0, BLUE.gamma_multiply(0.18));
+        p.rect_filled(
+            Rect::from_min_max(pos2(xa, r.min.y), pos2(xb, r.max.y)),
+            0.0,
+            BLUE.gamma_multiply(0.18),
+        );
         // The level through the range: up for the deck coming in, down for the one going out.
-        let (ya, yb) = if rising { (r.max.y - 2.0, r.min.y + 2.0) } else { (r.min.y + 2.0, r.max.y - 2.0) };
+        let (ya, yb) = if rising {
+            (r.max.y - 2.0, r.min.y + 2.0)
+        } else {
+            (r.min.y + 2.0, r.max.y - 2.0)
+        };
         p.line_segment([pos2(xa, ya), pos2(xb, yb)], Stroke::new(1.0_f32, BLUE));
         for x in [xa, xb] {
-            p.line_segment([pos2(x, r.min.y), pos2(x, r.max.y)], Stroke::new(1.0_f32, BLUE));
+            p.line_segment(
+                [pos2(x, r.min.y), pos2(x, r.max.y)],
+                Stroke::new(1.0_f32, BLUE),
+            );
         }
     }
 }

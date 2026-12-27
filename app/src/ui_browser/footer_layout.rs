@@ -34,11 +34,19 @@ pub(super) fn toast_repaint(now: Instant, expiry: Instant) -> Duration {
 }
 
 pub(super) fn text(
-    ui: &Ui, rect: Rect, id: &str, text: &str, font: FontId, color: Color32,
-    align: Align2, tooltips: bool,
+    ui: &Ui,
+    rect: Rect,
+    id: &str,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    align: Align2,
+    tooltips: bool,
 ) {
     let rect = rect.intersect(ui.clip_rect());
-    if !rect.is_positive() { return; }
+    if !rect.is_positive() {
+        return;
+    }
     let painter = ui.painter().with_clip_rect(rect);
     let mut job = eframe::egui::text::LayoutJob::simple(text.to_owned(), font, color, rect.width());
     job.wrap.max_rows = 1;
@@ -48,7 +56,8 @@ pub(super) fn text(
     if tooltips && galley.elided {
         let line = Rect::from_min_size(origin, galley.size()).intersect(rect);
         if line.is_positive() {
-            ui.interact(line, ui.id().with(id), Sense::hover()).on_hover_text(text);
+            ui.interact(line, ui.id().with(id), Sense::hover())
+                .on_hover_text(text);
         }
     }
     painter.galley(origin, galley, color);
@@ -80,21 +89,37 @@ mod tests {
         let ctx = Context::default();
         let label = "This long export path must not paint over the total track count";
         let mut lane = Rect::NOTHING;
-        let output = ctx.run(RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(440.0, 140.0))),
-            ..Default::default()
-        }, |ctx| {
-            CentralPanel::default().show(ctx, |ui| {
-                lane = Rect::from_min_size(ui.min_rect().min, vec2(95.0, 22.0));
-                text(ui, lane, "status", label, FontId::proportional(12.0), Color32::WHITE,
-                     Align2::LEFT_CENTER, false);
-            });
-        });
-        let text_shape = output.shapes.iter().find_map(|clipped| match &clipped.shape {
-            eframe::egui::epaint::Shape::Text(shape) if shape.galley.text() == label =>
-                Some((clipped.clip_rect, shape)),
-            _ => None,
-        }).expect("status text is painted");
+        let output = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(440.0, 140.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    lane = Rect::from_min_size(ui.min_rect().min, vec2(95.0, 22.0));
+                    text(
+                        ui,
+                        lane,
+                        "status",
+                        label,
+                        FontId::proportional(12.0),
+                        Color32::WHITE,
+                        Align2::LEFT_CENTER,
+                        false,
+                    );
+                });
+            },
+        );
+        let text_shape = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                eframe::egui::epaint::Shape::Text(shape) if shape.galley.text() == label => {
+                    Some((clipped.clip_rect, shape))
+                }
+                _ => None,
+            })
+            .expect("status text is painted");
         assert_eq!(text_shape.0, lane);
         assert!(text_shape.1.galley.elided);
         assert_eq!(text_shape.1.galley.rows.len(), 1);
@@ -103,7 +128,10 @@ mod tests {
     #[test]
     fn a_visible_toast_only_needs_a_timer_at_expiry() {
         let now = Instant::now();
-        assert_eq!(toast_repaint(now, now + Duration::from_secs(5)), Duration::from_secs(5));
+        assert_eq!(
+            toast_repaint(now, now + Duration::from_secs(5)),
+            Duration::from_secs(5)
+        );
         assert_eq!(toast_repaint(now, now), Duration::ZERO);
     }
 }

@@ -11,7 +11,14 @@ fn run(kind: Kind, level: f32, knob: [f32; 2], btn: [bool; 2], x: &mut [f32]) {
     p.assign = [true, false, false, false, false, false];
     p.bpm = [120.0; 6];
     p.single = true;
-    p.one = SlotParams { on: true, level, value: 1.0, knob, btn, ..SlotParams::new(kind) };
+    p.one = SlotParams {
+        on: true,
+        level,
+        value: 1.0,
+        knob,
+        btn,
+        ..SlotParams::new(kind)
+    };
     rack.units[0].params = p;
     rack.units[0].prepare(&p.assign);
     rack.prepare_rev();
@@ -28,7 +35,14 @@ fn rms(x: &[f32]) -> f32 {
 /// highs (band 0, over 4.6 kHz) pass live beside it; without BPF a stopped brake is silent.
 #[test]
 fn vinyl_brake_bpf_passes_the_outer_bands_live() {
-    let tone = |n: usize| -> Vec<f32> { (0..n).flat_map(|i| { let v = 0.5 * (i as f32 * std::f32::consts::TAU * 10000.0 / 48000.0).sin(); [v, v] }).collect() };
+    let tone = |n: usize| -> Vec<f32> {
+        (0..n)
+            .flat_map(|i| {
+                let v = 0.5 * (i as f32 * std::f32::consts::TAU * 10000.0 / 48000.0).sin();
+                [v, v]
+            })
+            .collect()
+    };
     let n = 48000 * 6;
     let (mut a, mut b) = (tone(n), tone(n));
     run(Kind::VinylBrake, 1.0, [0.5, 0.5], [false, true], &mut a);
@@ -36,8 +50,14 @@ fn vinyl_brake_bpf_passes_the_outer_bands_live() {
     let tail = 48000 * 5 * 2..n * 2;
     let dry = rms(&tone(n)[tail.clone()]);
     let (ra, rb) = (rms(&a[tail.clone()]), rms(&b[tail]));
-    assert!((ra / dry - 1.0).abs() < 0.05, "BPF: the highs pass live ({ra} vs {dry})");
-    assert!(rb < 0.01 * dry, "no BPF: the stopped brake is silent ({rb})");
+    assert!(
+        (ra / dry - 1.0).abs() < 0.05,
+        "BPF: the highs pass live ({ra} vs {dry})"
+    );
+    assert!(
+        rb < 0.01 * dry,
+        "no BPF: the stopped brake is silent ({rb})"
+    );
 }
 
 /// STRETCH's reads (`RingBuffer::readByLagrangeInterpolation` 0x102989008): a cubic through

@@ -31,7 +31,9 @@ fn mode_named(s: &str) -> Option<PadMode> {
         "stems" => PadMode::Stems,
         "memory" => PadMode::MemoryCue,
         "sampler" => PadMode::Sampler,
-        u if u.starts_with("user") => PadMode::User(u[4..].parse::<u8>().ok().filter(|n| (1..=8).contains(n))? - 1),
+        u if u.starts_with("user") => {
+            PadMode::User(u[4..].parse::<u8>().ok().filter(|n| (1..=8).contains(n))? - 1)
+        }
         _ => return None,
     })
 }
@@ -50,30 +52,50 @@ struct Step {
 }
 
 fn call(name: &str, f: impl Fn(&mut App) + 'static) -> Step {
-    Step { name: name.into(), kind: Kind::Call(Box::new(f)) }
+    Step {
+        name: name.into(),
+        kind: Kind::Call(Box::new(f)),
+    }
 }
 fn click(name: &str, p: Pos2) -> Step {
-    Step { name: name.into(), kind: Kind::Click(p) }
+    Step {
+        name: name.into(),
+        kind: Kind::Click(p),
+    }
 }
 fn hold(name: &str, p: Pos2) -> Step {
-    Step { name: name.into(), kind: Kind::Hold(p) }
+    Step {
+        name: name.into(),
+        kind: Kind::Hold(p),
+    }
 }
 fn wait(name: &str) -> Step {
-    Step { name: name.into(), kind: Kind::Wait }
+    Step {
+        name: name.into(),
+        kind: Kind::Wait,
+    }
 }
 
 impl App {
     /// Called for every frame of a `--screenshot` run, before the frame is built.
     pub fn shot_pads_events(&mut self, frame: u32, raw: &mut egui::RawInput) {
         let spec = std::env::var("PREPDECK_SHOT_PADS").unwrap_or_default();
-        let test = std::env::var("PREPDECK_SHOT_PLAYER").map(|v| v.split(',').any(|x| x.trim() == "padtest")).unwrap_or(false);
+        let test = std::env::var("PREPDECK_SHOT_PLAYER")
+            .map(|v| v.split(',').any(|x| x.trim() == "padtest"))
+            .unwrap_or(false);
         if spec.is_empty() && !test {
             return;
         }
         let count = self.deck_count();
         // Every deck gets a track (deck 1 has the screenshot's own).
         if frame == 3 {
-            let ids: Vec<i64> = self.tracks.iter().filter(|t| t.analyzed == 1 && !t.missing).map(|t| t.id).take(8).collect();
+            let ids: Vec<i64> = self
+                .tracks
+                .iter()
+                .filter(|t| t.analyzed == 1 && !t.missing)
+                .map(|t| t.id)
+                .take(8)
+                .collect();
             for n in 1..count {
                 if self.deck_of(n).track.is_none() {
                     if let Some(id) = ids.get(n as usize).or(ids.first()).copied() {
@@ -84,7 +106,12 @@ impl App {
         }
         if frame == 50 && !spec.is_empty() {
             let mut parts = spec.split(';');
-            let modes: Vec<Option<PadMode>> = parts.next().unwrap_or("").split(',').map(mode_named).collect();
+            let modes: Vec<Option<PadMode>> = parts
+                .next()
+                .unwrap_or("")
+                .split(',')
+                .map(mode_named)
+                .collect();
             let opts: Vec<&str> = parts.collect();
             if opts.iter().any(|o| o.trim() == "pad") {
                 self.prefs.pads.layout = 3;
@@ -93,14 +120,23 @@ impl App {
                 self.pads.editor_open = true;
             }
             let cues = opts.iter().any(|o| o.trim() == "cues");
-            let scroll = opts.iter().find_map(|o| o.trim().strip_prefix("scroll=").and_then(|v| v.parse::<f32>().ok()));
+            let scroll = opts.iter().find_map(|o| {
+                o.trim()
+                    .strip_prefix("scroll=")
+                    .and_then(|v| v.parse::<f32>().ok())
+            });
             for n in 0..count {
                 self.with_deck(n, |a| {
                     if cues && a.deck.track.is_some() {
                         let bl = a.beat_len();
                         let t0 = a.deck.beats.first().map(|b| b.time).unwrap_or(0.0);
                         for (slot, beats) in [(1, 16.0), (2, 32.0), (5, 64.0)] {
-                            if !a.deck.cues.iter().any(|c| c.kind == CueKind::Hot && c.slot == slot) {
+                            if !a
+                                .deck
+                                .cues
+                                .iter()
+                                .any(|c| c.kind == CueKind::Hot && c.slot == slot)
+                            {
                                 a.set_hot_cue_at(slot, t0 + beats * bl);
                             }
                         }
@@ -140,7 +176,12 @@ impl App {
         if frame < START {
             return;
         }
-        let d = std::env::var("PREPDECK_PADTEST_DECK").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).clamp(1, self.deck_count()) - 1;
+        let d = std::env::var("PREPDECK_PADTEST_DECK")
+            .ok()
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(1)
+            .clamp(1, self.deck_count())
+            - 1;
         if frame == START {
             // The deck under test plays (deck 1 does already, muted, by PREPDECK_BENCH).
             if !self.px.muted {
@@ -165,7 +206,12 @@ impl App {
             }
             return;
         };
-        let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
         let state = |a: &mut App| a.with_deck(d, |a| a.pads_state_text());
         match &step.kind {
             Kind::Call(func) => {
@@ -191,7 +237,9 @@ impl App {
             Kind::Drag(a, b) => match f {
                 0 => raw.events.push(egui::Event::PointerMoved(*a)),
                 3 => raw.events.push(button(*a, true)),
-                4..=11 => raw.events.push(egui::Event::PointerMoved(*a + (*b - *a) * ((f - 3) as f32 / 8.0))),
+                4..=11 => raw.events.push(egui::Event::PointerMoved(
+                    *a + (*b - *a) * ((f - 3) as f32 / 8.0),
+                )),
                 12 => raw.events.push(button(*b, false)),
                 _ => {}
             },
@@ -203,8 +251,22 @@ impl App {
             eprintln!("padtest: {} (while held): {}", step.name, state(self));
         }
         if f == 26 {
-            let toast = self.toasts.last().filter(|t| t.until > std::time::Instant::now()).map(|t| t.text.clone()).unwrap_or_default();
-            eprintln!("padtest: {}: {}{}", step.name, state(self), if toast.is_empty() { String::new() } else { format!(" | message: {toast}") });
+            let toast = self
+                .toasts
+                .last()
+                .filter(|t| t.until > std::time::Instant::now())
+                .map(|t| t.text.clone())
+                .unwrap_or_default();
+            eprintln!(
+                "padtest: {}: {}{}",
+                step.name,
+                state(self),
+                if toast.is_empty() {
+                    String::new()
+                } else {
+                    format!(" | message: {toast}")
+                }
+            );
         }
     }
 
@@ -217,14 +279,45 @@ impl App {
         let cw = ((w - 2.0) / 2.0).floor();
         let ch = ((h - 5.0 - 6.0) / 4.0).floor();
         // A pad of a list (two columns showing), and of the slicer's / censor's eight.
-        let cell = |col: usize, row: usize| Rect::from_min_size(area.min + vec2(col as f32 * (cw + 2.0), row as f32 * (ch + 2.0)), vec2(cw, ch));
+        let cell = |col: usize, row: usize| {
+            Rect::from_min_size(
+                area.min + vec2(col as f32 * (cw + 2.0), row as f32 * (ch + 2.0)),
+                vec2(cw, ch),
+            )
+        };
         let ch8 = ((h + 23.0 - 29.0) / 4.0).floor();
-        let cell8 = |col: usize, row: usize| Rect::from_min_size(area.min + vec2(col as f32 * (cw + 2.0), row as f32 * (ch8 + 2.0)), vec2(cw, ch8)).center();
+        let cell8 = |col: usize, row: usize| {
+            Rect::from_min_size(
+                area.min + vec2(col as f32 * (cw + 2.0), row as f32 * (ch8 + 2.0)),
+                vec2(cw, ch8),
+            )
+            .center()
+        };
         let hcw = ((2.0 * w + 1.0 - 6.0) / 4.0).floor();
-        let hot = |col: usize, row: usize| Rect::from_min_size(area.min + vec2(col as f32 * (hcw + 2.0), row as f32 * (ch + 2.0)), vec2(hcw, ch));
-        let ctrl = |cw: f32| if left { pos2(area.max.x - cw, area.max.y + 5.0) } else { pos2(area.min.x, area.max.y + 5.0) };
-        let beside = |off: f32, bw: f32| if left { pos2(area.min.x + off + bw / 2.0, area.max.y + 14.0) } else { pos2(area.max.x - off - bw / 2.0, area.max.y + 14.0) };
-        let bar = (pos2(area.min.x + 30.0, area.max.y - 2.0), pos2(area.max.x - 4.0, area.max.y - 2.0));
+        let hot = |col: usize, row: usize| {
+            Rect::from_min_size(
+                area.min + vec2(col as f32 * (hcw + 2.0), row as f32 * (ch + 2.0)),
+                vec2(hcw, ch),
+            )
+        };
+        let ctrl = |cw: f32| {
+            if left {
+                pos2(area.max.x - cw, area.max.y + 5.0)
+            } else {
+                pos2(area.min.x, area.max.y + 5.0)
+            }
+        };
+        let beside = |off: f32, bw: f32| {
+            if left {
+                pos2(area.min.x + off + bw / 2.0, area.max.y + 14.0)
+            } else {
+                pos2(area.max.x - off - bw / 2.0, area.max.y + 14.0)
+            }
+        };
+        let bar = (
+            pos2(area.min.x + 30.0, area.max.y - 2.0),
+            pos2(area.max.x - 4.0, area.max.y - 2.0),
+        );
         let fwd = |c: Rect| pos2(c.min.x + c.width() * 0.75, c.center().y);
         let back = |c: Rect| pos2(c.min.x + c.width() * 0.25, c.center().y);
         let set = |m: PadMode| {
@@ -243,35 +336,65 @@ impl App {
             click("HOT CUE pad C (empty: sets the cue)", hot(0, 2).center()),
             wait("a moment later"),
             hold("HOT CUE pad C held (jumps to the cue)", hot(0, 2).center()),
-            click("HOT CUE pad C's cross (clears it)", pos2(hot(0, 2).max.x - 17.0, hot(0, 2).center().y)),
+            click(
+                "HOT CUE pad C's cross (clears it)",
+                pos2(hot(0, 2).max.x - 17.0, hot(0, 2).center().y),
+            ),
             // BEAT JUMP
             set(PadMode::BeatJump),
             click("BEAT JUMP 1 forward", fwd(cell(1, 0))),
             click("BEAT JUMP 4 back", back(cell(1, 2))),
             click("BEAT JUMP FINE forward", fwd(cell(0, 0))),
-            Step { name: "BEAT JUMP list dragged to its right end".into(), kind: Kind::Drag(bar.0, bar.1) },
-            click("BEAT JUMP 16 forward (third column)", fwd(Rect::from_min_size(pos2(area.max.x - cw, area.min.y), vec2(cw, ch)))),
+            Step {
+                name: "BEAT JUMP list dragged to its right end".into(),
+                kind: Kind::Drag(bar.0, bar.1),
+            },
+            click(
+                "BEAT JUMP 16 forward (third column)",
+                fwd(Rect::from_min_size(
+                    pos2(area.max.x - cw, area.min.y),
+                    vec2(cw, ch),
+                )),
+            ),
             call("a 4-beat loop, for the next step", |a| a.auto_loop(4.0)),
-            click("BEAT JUMP 32 forward with the loop running (the loop moves)", fwd(Rect::from_min_size(pos2(area.max.x - cw, area.min.y + ch + 2.0), vec2(cw, ch)))),
+            click(
+                "BEAT JUMP 32 forward with the loop running (the loop moves)",
+                fwd(Rect::from_min_size(
+                    pos2(area.max.x - cw, area.min.y + ch + 2.0),
+                    vec2(cw, ch),
+                )),
+            ),
             call("loop off", |a| a.loop_exit()),
             // BEAT LOOP
             set(PadMode::BeatLoop),
             click("BEAT LOOP pad 1", cell(1, 2).center()),
             click("BEAT LOOP pad 1 again (ends the loop)", cell(1, 2).center()),
-            Step { name: "BEAT LOOP list dragged to its right end".into(), kind: Kind::Drag(bar.0, bar.1) },
-            click("BEAT LOOP pad 8 (third column)", pos2(area.max.x - cw - 2.0 - cw / 2.0, area.min.y + ch + 2.0 + ch / 2.0)),
+            Step {
+                name: "BEAT LOOP list dragged to its right end".into(),
+                kind: Kind::Drag(bar.0, bar.1),
+            },
+            click(
+                "BEAT LOOP pad 8 (third column)",
+                pos2(
+                    area.max.x - cw - 2.0 - cw / 2.0,
+                    area.min.y + ch + 2.0 + ch / 2.0,
+                ),
+            ),
             call("loop off", |a| a.loop_exit()),
             // KEY SHIFT
             set(PadMode::KeyShift),
             click("KEY SHIFT pad +11", cell(0, 1).center()),
             click("KEY SHIFT pad +12", cell(0, 0).center()),
             call("SEMITONE UP at +12 (refused: the limit)", |a| a.pad_key(33)),
-            call("KEY RESET without Master Tempo (refused, with rekordbox's message)", |a| {
-                if a.deck.x.master_tempo {
-                    a.toggle_master_tempo();
-                }
-                a.pad_key(36)
-            }),
+            call(
+                "KEY RESET without Master Tempo (refused, with rekordbox's message)",
+                |a| {
+                    if a.deck.x.master_tempo {
+                        a.toggle_master_tempo();
+                    }
+                    a.pad_key(36)
+                },
+            ),
             call("Master Tempo on, KEY RESET", |a| {
                 a.toggle_master_tempo();
                 a.pad_key(36)
@@ -280,14 +403,28 @@ impl App {
             // KEYBOARD
             set(PadMode::Keyboard),
             call("a hot cue A for the key cue, if there is none", |a| {
-                if !a.deck.cues.iter().any(|c| c.kind == CueKind::Hot && c.slot == 0) {
+                if !a
+                    .deck
+                    .cues
+                    .iter()
+                    .any(|c| c.kind == CueKind::Hot && c.slot == 0)
+                {
                     let t = a.deck.beats.first().map(|b| b.time).unwrap_or(0.5);
                     a.set_hot_cue_at(0, t);
                 }
             }),
-            click("KEYBOARD edit: pad A (becomes the key cue)", hot(0, 0).center()),
-            hold("KEYBOARD pad +10 held (the key cue plays 10 semitones up)", cell(0, 2).center()),
-            click("KEYBOARD edit button reopens the Hot Cue picker", beside(84.0, 20.0)),
+            click(
+                "KEYBOARD edit: pad A (becomes the key cue)",
+                hot(0, 0).center(),
+            ),
+            hold(
+                "KEYBOARD pad +10 held (the key cue plays 10 semitones up)",
+                cell(0, 2).center(),
+            ),
+            click(
+                "KEYBOARD edit button reopens the Hot Cue picker",
+                beside(84.0, 20.0),
+            ),
             click("KEYBOARD reselect Hot Cue A", hot(0, 0).center()),
             call("key back to 0", |a| a.pad_key(36)),
             // SLICER
@@ -296,18 +433,39 @@ impl App {
             wait("after letting go"),
             wait("a moment later (back at the background position)"),
             click("SLICER shift forward", s194 + vec2(58.0, 9.0)),
-            click("SLICER LENGTH down (8 -> 4, ROLL 1/4)", s194 + vec2(71.0 + 10.0, 9.0)),
-            click("SLICER ROLL up (1/4 -> 1/2)", s194 + vec2(133.0 + 61.0 - 10.0, 9.0)),
+            click(
+                "SLICER LENGTH down (8 -> 4, ROLL 1/4)",
+                s194 + vec2(71.0 + 10.0, 9.0),
+            ),
+            click(
+                "SLICER ROLL up (1/4 -> 1/2)",
+                s194 + vec2(133.0 + 61.0 - 10.0, 9.0),
+            ),
             click("SLICER LOOP on", s194 + vec2(12.0, 9.0)),
             wait("SLICER LOOP: playing round the domain"),
             wait("SLICER LOOP: still inside"),
             wait("SLICER LOOP: still inside"),
-            call("Slicer Capture (eight slices into the sampler bank of the preferences)", |a| {
-                let ok = a.slicer_capture();
-                let bank = (a.prefs.sampler.slicer_bank.clamp(1, 4) - 1) as usize;
-                let names: Vec<String> = (0..8).filter_map(|i| a.prefs.sampler.slots.get(bank * 16 + i).and_then(|s| s.as_ref()).map(|s| s.name.clone())).collect();
-                eprintln!("padtest: slicer capture ok {ok}, bank {} slots 1-8: {names:?}", bank + 1);
-            }),
+            call(
+                "Slicer Capture (eight slices into the sampler bank of the preferences)",
+                |a| {
+                    let ok = a.slicer_capture();
+                    let bank = (a.prefs.sampler.slicer_bank.clamp(1, 4) - 1) as usize;
+                    let names: Vec<String> = (0..8)
+                        .filter_map(|i| {
+                            a.prefs
+                                .sampler
+                                .slots
+                                .get(bank * 16 + i)
+                                .and_then(|s| s.as_ref())
+                                .map(|s| s.name.clone())
+                        })
+                        .collect();
+                    eprintln!(
+                        "padtest: slicer capture ok {ok}, bank {} slots 1-8: {names:?}",
+                        bank + 1
+                    );
+                },
+            ),
             click("SLICER LOOP off", s194 + vec2(12.0, 9.0)),
             // ACT. CENSR
             set(PadMode::ActiveCensor),
@@ -317,9 +475,15 @@ impl App {
             wait("playing on"),
             click("ACT. CENSR OUT (the region is saved)", cell8(1, 1)),
             click("ACT. CENSR TRANS", cell8(0, 1)),
-            click("ACT. CENSR beat down (TRANS 1/4 -> 1/8)", s120 + vec2(82.0, 9.0)),
+            click(
+                "ACT. CENSR beat down (TRANS 1/4 -> 1/8)",
+                s120 + vec2(82.0, 9.0),
+            ),
             click("ACT. CENSR ON/OFF (on)", cell8(1, 3)),
-            click("ACT. CENSR previous in point (playback is inside the region: the effect runs)", s120 + vec2(15.0, 9.0)),
+            click(
+                "ACT. CENSR previous in point (playback is inside the region: the effect runs)",
+                s120 + vec2(15.0, 9.0),
+            ),
             wait("still inside"),
             wait("a moment later"),
             wait("past the region (the effect is off again)"),
@@ -328,14 +492,23 @@ impl App {
             // (perfrest track) The adjust mode: inside a region IN / OUT read IN ADJ / OUT ADJ;
             // a press starts the adjust (the playhead goes to that edge, which then follows
             // it), the next press ends it and saves the region.
-            click("ACT. CENSR IN ADJ (adjust starts at the in point)", cell8(1, 0)),
+            click(
+                "ACT. CENSR IN ADJ (adjust starts at the in point)",
+                cell8(1, 0),
+            ),
             wait("adjusting: the in point follows the playhead"),
             click("ACT. CENSR IN ADJ (adjust ends, saved)", cell8(1, 0)),
-            click("ACT. CENSR OUT ADJ (adjust starts at the out point)", cell8(1, 1)),
+            click(
+                "ACT. CENSR OUT ADJ (adjust starts at the out point)",
+                cell8(1, 1),
+            ),
             wait("adjusting: the out point follows the playhead"),
             click("ACT. CENSR OUT ADJ (adjust ends, saved)", cell8(1, 1)),
             click("ACT. CENSR previous in point", s120 + vec2(15.0, 9.0)),
-            click("ACT. CENSR CLEAR inside the region (it is removed)", cell8(1, 2)),
+            click(
+                "ACT. CENSR CLEAR inside the region (it is removed)",
+                cell8(1, 2),
+            ),
             click("ACT. CENSR ON/OFF (off)", cell8(1, 3)),
             // USER 1
             call("USER 1 listed and chosen", |a| {
@@ -354,25 +527,37 @@ impl App {
                 a.user_set_item(0, 0, Some(("PadFx1", "1")));
             }),
             hold("USER 1 pad 1 (PAD FX1 pad 1) held", cell(0, 0).center()),
-            call("USER 1 pad 1 back to its template; the Pad Editor opened", |a| {
-                a.user_set_item(0, 0, None);
-                a.pads.editor_open = true;
-            }),
-            call("Pad Editor closed; SP.SCRATCH slot 1 (an empty slot: nothing happens)", |a| {
-                a.pads.editor_open = false;
-                a.sample_scratch_pad(0);
-            }),
+            call(
+                "USER 1 pad 1 back to its template; the Pad Editor opened",
+                |a| {
+                    a.user_set_item(0, 0, None);
+                    a.pads.editor_open = true;
+                },
+            ),
+            call(
+                "Pad Editor closed; SP.SCRATCH slot 1 (an empty slot: nothing happens)",
+                |a| {
+                    a.pads.editor_open = false;
+                    a.sample_scratch_pad(0);
+                },
+            ),
             // PAD Display
             call("PAD Display, BEAT JUMP", |a| {
                 a.prefs.pads.layout = 3;
                 a.set_pad_mode(PadMode::BeatJump);
             }),
             click("BEAT JUMP page up (5 -> 6)", s50 + vec2(38.0, 9.0)),
-            click("BEAT JUMP first cell of page 6 forward (2 beats)", fwd(Rect::from_min_size(area.min, vec2(pcw, pch)))),
+            click(
+                "BEAT JUMP first cell of page 6 forward (2 beats)",
+                fwd(Rect::from_min_size(area.min, vec2(pcw, pch))),
+            ),
             call("PAD Display, KEY SHIFT", |a| {
                 a.set_pad_mode(PadMode::KeyShift);
             }),
-            click("KEY SHIFT page 2, first pad (+4)", Rect::from_min_size(area.min, vec2(((w - 6.0) / 4.0).floor(), pch)).center()),
+            click(
+                "KEY SHIFT page 2, first pad (+4)",
+                Rect::from_min_size(area.min, vec2(((w - 6.0) / 4.0).floor(), pch)).center(),
+            ),
             click("KEY SHIFT page up (2 -> 3)", s50 + vec2(38.0, 9.0)),
             call("LIST Display again, key 0, HOT CUE", |a| {
                 a.prefs.pads.layout = 1;
@@ -381,9 +566,15 @@ impl App {
             }),
             // The pull-down itself.
             click("the pad mode pull-down (opens)", pull.center()),
-            click("its fifth entry (BEAT LOOP)", pos2(pull.min.x + 40.0, pull.max.y + 18.5 + 4.0 * 24.5)),
+            click(
+                "its fifth entry (BEAT LOOP)",
+                pos2(pull.min.x + 40.0, pull.max.y + 18.5 + 4.0 * 24.5),
+            ),
             wait("end"),
-            click("the pad mode pull-down again (left open for the picture)", pull.center()),
+            click(
+                "the pad mode pull-down again (left open for the picture)",
+                pull.center(),
+            ),
         ]
     }
 }

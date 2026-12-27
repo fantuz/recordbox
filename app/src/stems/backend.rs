@@ -1,16 +1,23 @@
 use candle_core::Device;
 use std::sync::OnceLock;
 mod inventory;
+pub use inventory::gpu_capability;
 pub use inventory::GpuState;
 pub(super) use inventory::{adapter_identity, discover_adapters};
-pub use inventory::gpu_capability;
 
 struct Backend {
     #[cfg(all(windows, feature = "directml"))]
     directml: Option<super::directml::Binding>,
     #[cfg(all(target_os = "linux", feature = "vulkan"))]
     vulkan: Option<super::vulkan::Engine>,
-    #[cfg(all(feature = "cuda12", not(any(target_os = "macos", all(windows, feature = "directml"), all(target_os = "linux", feature = "vulkan")))))]
+    #[cfg(all(
+        feature = "cuda12",
+        not(any(
+            target_os = "macos",
+            all(windows, feature = "directml"),
+            all(target_os = "linux", feature = "vulkan")
+        ))
+    ))]
     preview_limit: Option<&'static str>,
     device: Device,
     label: String,
@@ -23,7 +30,14 @@ impl Backend {
             directml: None,
             #[cfg(all(target_os = "linux", feature = "vulkan"))]
             vulkan: None,
-            #[cfg(all(feature = "cuda12", not(any(target_os = "macos", all(windows, feature = "directml"), all(target_os = "linux", feature = "vulkan")))))]
+            #[cfg(all(
+                feature = "cuda12",
+                not(any(
+                    target_os = "macos",
+                    all(windows, feature = "directml"),
+                    all(target_os = "linux", feature = "vulkan")
+                ))
+            ))]
             preview_limit: None,
             device: Device::Cpu,
             label: format!("CPU · {reason}"),
@@ -48,9 +62,13 @@ pub fn backend_hold() -> Option<&'static str> {
 
 pub fn radeon_hold() -> Option<&'static str> {
     #[cfg(all(windows, feature = "directml"))]
-    { backend_hold() }
+    {
+        backend_hold()
+    }
     #[cfg(not(all(windows, feature = "directml")))]
-    { None }
+    {
+        None
+    }
 }
 
 #[cfg(all(windows, feature = "directml"))]
@@ -69,55 +87,86 @@ pub(super) fn vulkan_hold() -> Option<&'static str> {
 }
 
 pub fn force_cpu() {
-    if BACKEND.set(Backend::cpu("selected for this session")).is_ok() {
+    if BACKEND
+        .set(Backend::cpu("selected for this session"))
+        .is_ok()
+    {
         let _ = FORCED_CPU.set(());
     }
 }
 
 pub fn device() -> Device {
-    if backend_hold().is_some() { return Device::Cpu; }
+    if backend_hold().is_some() {
+        return Device::Cpu;
+    }
     BACKEND.get_or_init(select).device.clone()
 }
 
 #[cfg(all(windows, feature = "directml"))]
 pub(super) fn directml_device() -> Option<&'static super::directml::Binding> {
-    if backend_hold().is_some() { return None; }
+    if backend_hold().is_some() {
+        return None;
+    }
     BACKEND.get_or_init(select).directml.as_ref()
 }
 
 #[cfg(all(target_os = "linux", feature = "vulkan"))]
 pub(super) fn vulkan_device() -> Option<&'static super::vulkan::Engine> {
-    if backend_hold().is_some() { return None; }
+    if backend_hold().is_some() {
+        return None;
+    }
     let active = BACKEND.get_or_init(select);
-    if backend_hold().is_some() { None } else { active.vulkan.as_ref() }
+    if backend_hold().is_some() {
+        None
+    } else {
+        active.vulkan.as_ref()
+    }
 }
 
 pub fn uses_directml() -> bool {
     #[cfg(all(windows, feature = "directml"))]
-    { directml_device().is_some() && radeon_hold().is_none() }
+    {
+        directml_device().is_some() && radeon_hold().is_none()
+    }
     #[cfg(not(all(windows, feature = "directml")))]
-    { false }
+    {
+        false
+    }
 }
 
 pub(super) fn gpu_uses_shared_memory() -> bool {
     #[cfg(all(windows, feature = "directml"))]
-    { directml_device().is_some_and(|binding| binding.shared_memory) }
+    {
+        directml_device().is_some_and(|binding| binding.shared_memory)
+    }
     #[cfg(not(all(windows, feature = "directml")))]
-    { false }
+    {
+        false
+    }
 }
 
 pub fn gpu_active() -> bool {
     #[cfg(all(target_os = "linux", feature = "vulkan"))]
-    { vulkan_device().is_some() }
+    {
+        vulkan_device().is_some()
+    }
     #[cfg(not(all(target_os = "linux", feature = "vulkan")))]
-    { uses_directml() || !device().is_cpu() }
+    {
+        uses_directml() || !device().is_cpu()
+    }
 }
 
 #[cfg(all(windows, feature = "directml"))]
 fn select() -> Backend {
-    if let Some(reason) = radeon_hold() { return Backend::cpu(reason); }
+    if let Some(reason) = radeon_hold() {
+        return Backend::cpu(reason);
+    }
     match super::directml::select() {
-        Ok((binding, label)) => Backend { device: Device::Cpu, label, directml: Some(binding) },
+        Ok((binding, label)) => Backend {
+            device: Device::Cpu,
+            label,
+            directml: Some(binding),
+        },
         Err(error) => Backend::cpu(&format!("{error:#}")),
     }
 }
@@ -127,7 +176,11 @@ fn select() -> Backend {
     match super::vulkan::Engine::new() {
         Ok(engine) => Backend {
             device: Device::Cpu,
-            label: format!("Vulkan + CPU · {} · Vulkan transformer linear layers · {}", engine.label(), engine.convolutions().1),
+            label: format!(
+                "Vulkan + CPU · {} · Vulkan transformer linear layers · {}",
+                engine.label(),
+                engine.convolutions().1
+            ),
             vulkan: Some(engine),
         },
         Err(error) => Backend::cpu(&format!("Vulkan initialization failed: {error:#}")),
@@ -142,14 +195,34 @@ pub fn status() -> (bool, &'static str) {
 }
 
 pub(super) fn preview_device_limit() -> Option<&'static str> {
-    #[cfg(all(feature = "cuda12", not(any(target_os = "macos", all(windows, feature = "directml"), all(target_os = "linux", feature = "vulkan")))))]
-    { BACKEND.get().and_then(|b| b.preview_limit) }
-    #[cfg(not(all(feature = "cuda12", not(any(target_os = "macos", all(windows, feature = "directml"), all(target_os = "linux", feature = "vulkan"))))))]
-    { None }
+    #[cfg(all(
+        feature = "cuda12",
+        not(any(
+            target_os = "macos",
+            all(windows, feature = "directml"),
+            all(target_os = "linux", feature = "vulkan")
+        ))
+    ))]
+    {
+        BACKEND.get().and_then(|b| b.preview_limit)
+    }
+    #[cfg(not(all(
+        feature = "cuda12",
+        not(any(
+            target_os = "macos",
+            all(windows, feature = "directml"),
+            all(target_os = "linux", feature = "vulkan")
+        ))
+    )))]
+    {
+        None
+    }
 }
 
 pub fn backend_label() -> &'static str {
-    if let Some(reason) = backend_hold() { return reason; }
+    if let Some(reason) = backend_hold() {
+        return reason;
+    }
     let selected = BACKEND.get_or_init(select);
     backend_hold().unwrap_or(&selected.label)
 }
@@ -170,7 +243,10 @@ pub(super) fn metal_runtime_available() -> bool {
 /// Candle 0.11.1's Display omits the driver text from FailedToCreatePipeline.
 /// Keep it when supplied, and name the operation even if the text was lost upstream.
 #[cfg(target_os = "macos")]
-pub(super) fn metal_pipeline_error(name: &str, error: candle_metal_kernels::MetalKernelError) -> candle_core::Error {
+pub(super) fn metal_pipeline_error(
+    name: &str,
+    error: candle_metal_kernels::MetalKernelError,
+) -> candle_core::Error {
     use candle_metal_kernels::MetalKernelError;
     let mut inner = &error;
     while let MetalKernelError::WithBacktrace { inner: nested, .. } = inner {
@@ -194,7 +270,10 @@ fn select() -> Backend {
             .map_err(|_| "Metal initialization panicked".to_owned())?
     });
     match result {
-        Ok(device) => Backend { device, label: "Apple Metal".into() },
+        Ok(device) => Backend {
+            device,
+            label: "Apple Metal".into(),
+        },
         Err(reason) => {
             crate::applog::try_info(format!("stems: using CPU for this session · {reason}"));
             Backend::cpu(&reason)
@@ -205,15 +284,26 @@ fn select() -> Backend {
 #[cfg(target_os = "macos")]
 fn checked_metal(index: usize) -> Result<Device, String> {
     use objc2_metal::{MTLDevice, MTLGPUFamily};
-    let device = Device::new_metal(index).map_err(|e| format!("Metal initialization failed ({e})"))?;
-    let gpu = device.as_metal_device().map_err(|e| e.to_string())?.metal_device().as_ref();
+    let device =
+        Device::new_metal(index).map_err(|e| format!("Metal initialization failed ({e})"))?;
+    let gpu = device
+        .as_metal_device()
+        .map_err(|e| e.to_string())?
+        .metal_device()
+        .as_ref();
     if !gpu.supportsFamily(MTLGPUFamily::Apple7) {
-        return Err(format!("{} lacks Apple7 SIMD matrix operations", gpu.name()));
+        return Err(format!(
+            "{} lacks Apple7 SIMD matrix operations",
+            gpu.name()
+        ));
     }
     // Once per session, before loading any weights. Both matrix dimensions
     // must exceed one so Candle exercises HTDemucs' MLX GEMM, not GEMV.
     check_matrix_product(&device).map_err(|e| {
-        crate::applog::try_info(format!("stems: Metal GEMM on {} failed ({e:?})", gpu.name()));
+        crate::applog::try_info(format!(
+            "stems: Metal GEMM on {} failed ({e:?})",
+            gpu.name()
+        ));
         format!("Metal matrix check failed on {} ({e})", gpu.name())
     })?;
     Ok(device)
@@ -224,7 +314,9 @@ fn checked_metal(index: usize) -> Result<Device, String> {
 #[cfg(all(test, target_os = "macos"))]
 pub(super) fn test_metal_device() -> Option<Device> {
     match inventory::metal_adapter() {
-        Ok((index, _)) => Some(checked_metal(index).expect("eligible Metal device failed its GEMM check")),
+        Ok((index, _)) => {
+            Some(checked_metal(index).expect("eligible Metal device failed its GEMM check"))
+        }
         Err(reason) => {
             eprintln!("Metal hardware check skipped · {reason}");
             None
@@ -244,12 +336,24 @@ fn check_matrix_product(device: &Device) -> candle_core::Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(target_os = "macos", feature = "cuda12", all(windows, feature = "directml"), all(target_os = "linux", feature = "vulkan"))))]
+#[cfg(not(any(
+    target_os = "macos",
+    feature = "cuda12",
+    all(windows, feature = "directml"),
+    all(target_os = "linux", feature = "vulkan")
+)))]
 fn select() -> Backend {
     Backend::cpu("standard build")
 }
 
-#[cfg(all(feature = "cuda12", not(any(target_os = "macos", all(windows, feature = "directml"), all(target_os = "linux", feature = "vulkan")))))]
+#[cfg(all(
+    feature = "cuda12",
+    not(any(
+        target_os = "macos",
+        all(windows, feature = "directml"),
+        all(target_os = "linux", feature = "vulkan")
+    ))
+))]
 fn select() -> Backend {
     use candle_core::cuda_backend::cudarc::driver::CudaContext;
     // Windows delay-loads the CUDA libraries: never call into them before this check.
@@ -271,7 +375,14 @@ fn select() -> Backend {
     Backend::cpu(&format!("CUDA 12 · {}", reasons.join(", ")))
 }
 
-#[cfg(all(feature = "cuda12", not(any(target_os = "macos", all(windows, feature = "directml"), all(target_os = "linux", feature = "vulkan")))))]
+#[cfg(all(
+    feature = "cuda12",
+    not(any(
+        target_os = "macos",
+        all(windows, feature = "directml"),
+        all(target_os = "linux", feature = "vulkan")
+    ))
+))]
 fn cuda_device(ordinal: usize) -> anyhow::Result<Backend> {
     use candle_core::Tensor;
     // One explicit stream can be used by both the assessment and separation threads.
@@ -280,7 +391,10 @@ fn cuda_device(ordinal: usize) -> anyhow::Result<Backend> {
     let context = stream.context();
     let name = context.name()?;
     let (major, minor) = context.compute_capability()?;
-    anyhow::ensure!((major, minor) >= (6, 1), "{name} is SM {major}.{minor}, this build needs 6.1 or newer");
+    anyhow::ensure!(
+        (major, minor) >= (6, 1),
+        "{name} is SM {major}.{minor}, this build needs 6.1 or newer"
+    );
     let mib = context.total_mem()? / (1024 * 1024);
 
     // Exercise both a Candle convolution kernel and cuBLAS, then synchronize by
@@ -291,8 +405,16 @@ fn cuda_device(ordinal: usize) -> anyhow::Result<Backend> {
     let column = Tensor::new(&[[1f32], [2.]], &device)?;
     let result = conv.matmul(&column)?.flatten_all()?.to_vec1::<f32>()?;
     anyhow::ensure!(result == [18.0], "{name} failed the FP32 calculation check");
-    let preview_limit = if major < 8 || mib < 8192 { Some("CUDA progressive preview needs SM 8.0 or newer and at least 8 GiB VRAM.") } else { None };
-    Ok(Backend { device, preview_limit, label: format!("CUDA 12 · {name} · SM {major}.{minor} · {mib} MiB VRAM") })
+    let preview_limit = if major < 8 || mib < 8192 {
+        Some("CUDA progressive preview needs SM 8.0 or newer and at least 8 GiB VRAM.")
+    } else {
+        None
+    };
+    Ok(Backend {
+        device,
+        preview_limit,
+        label: format!("CUDA 12 · {name} · SM {major}.{minor} · {mib} MiB VRAM"),
+    })
 }
 
 #[cfg(all(test, windows, feature = "directml"))]
@@ -305,16 +427,25 @@ mod tests {
         assert!(report.contains("Windows DirectML build"));
         assert!(report.contains("System RAM:"));
         assert!(report.contains("HTDemucs (recommended):"));
-        assert!(super::BACKEND.get().is_none(), "The passive CLI opened an inference device");
+        assert!(
+            super::BACKEND.get().is_none(),
+            "The passive CLI opened an inference device"
+        );
         let hardware = crate::stems::assess();
         let (detected, label) = super::status();
         assert_eq!(hardware.gpu, detected);
         assert!(!label.is_empty());
-        assert!(super::BACKEND.get().is_none(), "Startup or Preferences opened an inference device");
+        assert!(
+            super::BACKEND.get().is_none(),
+            "Startup or Preferences opened an inference device"
+        );
         super::force_cpu();
         assert!(!super::status().0);
         assert!(crate::stems::SeparationDevice::GpuOnly.device().is_err());
-        assert!(crate::stems::SeparationDevice::Cpu.device().unwrap().is_cpu());
+        assert!(crate::stems::SeparationDevice::Cpu
+            .device()
+            .unwrap()
+            .is_cpu());
     }
 
     #[test]
@@ -323,22 +454,34 @@ mod tests {
         use crate::stems::{self, compare::relative_error, directml::Binding, SeparationDevice};
         use std::sync::Arc;
 
-        let fixture = std::path::PathBuf::from(std::env::var_os("RECORDBOX_TEST_CHECKPOINT").expect("checkpoint"));
-        assert_eq!(stems::models_dir().join(stems::CATALOG[1].files[0]), fixture);
+        let fixture = std::path::PathBuf::from(
+            std::env::var_os("RECORDBOX_TEST_CHECKPOINT").expect("checkpoint"),
+        );
+        assert_eq!(
+            stems::models_dir().join(stems::CATALOG[1].files[0]),
+            fixture
+        );
         let binding = Binding::warp()?.into_standby();
-        assert!(super::BACKEND.set(super::Backend {
-            directml: Some(binding),
-            device: candle_core::Device::Cpu,
-            label: "DirectML WARP with shared GPU memory".into(),
-        }).is_ok());
+        assert!(super::BACKEND
+            .set(super::Backend {
+                directml: Some(binding),
+                device: candle_core::Device::Cpu,
+                label: "DirectML WARP with shared GPU memory".into(),
+            })
+            .is_ok());
         assert!(super::gpu_uses_shared_memory());
 
         let frames = 32_768;
-        let audio: Vec<f32> = (0..frames).flat_map(|i| {
-            let t = i as f32 / 44_100.;
-            let kick = if i % 4096 < 32 { 0.25 } else { 0. };
-            [(t * 440.).sin() * 0.21 + kick, (t * 1293.).sin() * 0.1 + kick]
-        }).collect();
+        let audio: Vec<f32> = (0..frames)
+            .flat_map(|i| {
+                let t = i as f32 / 44_100.;
+                let kick = if i % 4096 < 32 { 0.25 } else { 0. };
+                [
+                    (t * 440.).sin() * 0.21 + kick,
+                    (t * 1293.).sin() * 0.1 + kick,
+                ]
+            })
+            .collect();
         for model in stems::CATALOG.iter().rev() {
             stems::download(model, &mut |_, _, _| {}, &Default::default())?;
             for (file, hash) in model.files.iter().zip(model.sha256) {
@@ -346,15 +489,23 @@ mod tests {
                     assert_eq!(stems::sha_hex(&stems::models_dir().join(file))?, *hash);
                 }
             }
-            let run = |mode| stems::separate_with_device(model, &audio, 44_100, &mut |_| true, mode);
+            let run =
+                |mode| stems::separate_with_device(model, &audio, 44_100, &mut |_| true, mode);
             let actual = run(SeparationDevice::GpuOnly)?;
             let expected = run(SeparationDevice::Cpu)?;
             assert_eq!((actual.len, actual.data.len()), (frames, 8 * frames));
             assert_eq!(actual.data.len(), expected.data.len());
-            for ((name, reference), result) in stems::htdemucs::SOURCES.iter()
-                .zip(expected.data.chunks_exact(2 * frames)).zip(actual.data.chunks_exact(2 * frames)) {
+            for ((name, reference), result) in stems::htdemucs::SOURCES
+                .iter()
+                .zip(expected.data.chunks_exact(2 * frames))
+                .zip(actual.data.chunks_exact(2 * frames))
+            {
                 let error = relative_error(reference, result)?;
-                println!("{} deck {name}: {:.4}% relative RMS difference", model.name, 100. * error);
+                println!(
+                    "{} deck {name}: {:.4}% relative RMS difference",
+                    model.name,
+                    100. * error
+                );
                 assert!(error <= 0.03);
             }
         }
@@ -362,9 +513,15 @@ mod tests {
         let gpu = stems::graph(file, SeparationDevice::GpuOnly)?;
         let weak = Arc::downgrade(&gpu);
         drop(gpu);
-        assert!(weak.upgrade().is_none(), "Idle shared GPU still owns a compiled model");
+        assert!(
+            weak.upgrade().is_none(),
+            "Idle shared GPU still owns a compiled model"
+        );
         let cpu = stems::graph(file, SeparationDevice::Cpu)?;
-        assert!(Arc::ptr_eq(&cpu, &stems::graph(file, SeparationDevice::Cpu)?));
+        assert!(Arc::ptr_eq(
+            &cpu,
+            &stems::graph(file, SeparationDevice::Cpu)?
+        ));
         Ok(())
     }
 }
@@ -394,13 +551,22 @@ mod vulkan_tests {
         assert_eq!(super::status(), (false, super::backend_label()));
         assert!(!super::gpu_active());
         assert!(super::vulkan_device().is_none());
-        for mode in [crate::stems::SeparationDevice::GpuOnly, crate::stems::SeparationDevice::Selected] {
+        for mode in [
+            crate::stems::SeparationDevice::GpuOnly,
+            crate::stems::SeparationDevice::Selected,
+        ] {
             let error = mode.device().unwrap_err();
             assert!(error.to_string().contains("timed out"));
             assert!(error.is::<crate::stems::VulkanFailure>());
         }
-        assert!(crate::stems::SeparationDevice::Cpu.device().unwrap().is_cpu());
-        assert!(super::BACKEND.get().is_none(), "a request reopened the GPU after device loss");
+        assert!(crate::stems::SeparationDevice::Cpu
+            .device()
+            .unwrap()
+            .is_cpu());
+        assert!(
+            super::BACKEND.get().is_none(),
+            "a request reopened the GPU after device loss"
+        );
     }
 
     #[test]
@@ -411,11 +577,13 @@ mod vulkan_tests {
         let path = std::env::var("RECORDBOX_TEST_AUDIO")?;
         let engine = crate::stems::vulkan::Engine::new_for_test()?;
         let label = format!("Vulkan test adapter · {}", engine.label());
-        assert!(super::BACKEND.set(super::Backend {
-            device: candle_core::Device::Cpu,
-            label,
-            vulkan: Some(engine),
-        }).is_ok());
+        assert!(super::BACKEND
+            .set(super::Backend {
+                device: candle_core::Device::Cpu,
+                label,
+                vulkan: Some(engine),
+            })
+            .is_ok());
         crate::stems::compare_track(&path)
     }
 }

@@ -35,7 +35,11 @@ fn sort_del0f(v: &mut Vec<f64>) -> Vec<f64> {
 pub fn short_break_detection(s3960: &[f64], s3832: &[f64], p2: i32, p3: i32) -> Vec<i32> {
     let mut v26 = s3960.to_vec();
     let mx = max_val(&v26);
-    let f = if mx == 0.0 { 333.33333333333331 } else { 1.0 / mx };
+    let f = if mx == 0.0 {
+        333.33333333333331
+    } else {
+        1.0 / mx
+    };
     for x in v26.iter_mut() {
         *x *= f;
     }
@@ -82,8 +86,16 @@ pub fn short_break_detection(s3960: &[f64], s3832: &[f64], p2: i32, p3: i32) -> 
                 v33 += 1;
             }
         }
-        v47 = if v32 != 0 { sum8(&v30) / v32 as f64 } else { 0.003 };
-        v48 = if v33 != 0 { sum8(&v31) / v33 as f64 } else { 0.003 };
+        v47 = if v32 != 0 {
+            sum8(&v30) / v32 as f64
+        } else {
+            0.003
+        };
+        v48 = if v33 != 0 {
+            sum8(&v31) / v33 as f64
+        } else {
+            0.003
+        };
     }
     let mut v91 = v28.clone();
     let v50 = sort_del0f(&mut v91);
@@ -109,7 +121,10 @@ pub fn short_break_detection(s3960: &[f64], s3832: &[f64], p2: i32, p3: i32) -> 
             let a = v27[v56 + 15];
             let b = v27[v56 + 14];
             let v59 = v26[v56 + 15];
-            if v28[v56 + 16] < v51 && v29[v56 + 16] < v48 * 0.94999999999999996 && ((v59 > 0.5 && (a > 0.2 || b > 0.2)) || (v59 > 0.2 && (a > 0.5 || b > 0.5))) {
+            if v28[v56 + 16] < v51
+                && v29[v56 + 16] < v48 * 0.94999999999999996
+                && ((v59 > 0.5 && (a > 0.2 || b > 0.2)) || (v59 > 0.2 && (a > 0.5 || b > 0.5)))
+            {
                 if v57 < v54.len() {
                     v54[v57] = v56 as i32 + 17;
                 } else {
@@ -128,8 +143,16 @@ pub fn short_break_detection(s3960: &[f64], s3832: &[f64], p2: i32, p3: i32) -> 
         if *x != 0 {
             let i = *x as i64;
             let v65 = at(&v26, i - 1);
-            let v67 = if v65 == 0.0 { 333.33333333333331 } else { 1.0 / v65 };
-            if at(&v26, i) * v67 <= 2.5 && at(&v26, i + 1) * v67 <= 2.5 && at(&v26, i + 2) * v67 <= 2.5 && at(&v26, i + 3) * v67 <= 2.5 {
+            let v67 = if v65 == 0.0 {
+                333.33333333333331
+            } else {
+                1.0 / v65
+            };
+            if at(&v26, i) * v67 <= 2.5
+                && at(&v26, i + 1) * v67 <= 2.5
+                && at(&v26, i + 2) * v67 <= 2.5
+                && at(&v26, i + 3) * v67 <= 2.5
+            {
                 *x = 0;
             }
         }
@@ -138,7 +161,9 @@ pub fn short_break_detection(s3960: &[f64], s3832: &[f64], p2: i32, p3: i32) -> 
     if v54.is_empty() {
         return vec![0; p3u];
     }
-    v54.iter().map(|x| x / 4 + if x & 3 != 0 { 2 } else { 1 }).collect()
+    v54.iter()
+        .map(|x| x / 4 + if x & 3 != 0 { 2 } else { 1 })
+        .collect()
 }
 
 /// `SnareFillinDet` → bar numbers of snare fills (bars whose high-band peak sum jumps).
@@ -159,7 +184,11 @@ pub fn snare_fillin_det(hp: &[f64], p2: i32) -> Vec<i32> {
     }
     let v20 = p2u;
     let mx = max_val(&v11);
-    let f = if mx == 0.0 { 333.33333333333331 } else { 1.0 / mx };
+    let f = if mx == 0.0 {
+        333.33333333333331
+    } else {
+        1.0 / mx
+    };
     for x in v11.iter_mut() {
         let y = *x * f;
         *x = if y == 0.0 { 0.003 } else { y };
@@ -170,7 +199,11 @@ pub fn snare_fillin_det(hp: &[f64], p2: i32) -> Vec<i32> {
         v49 = 0.0034499999999999999;
     } else {
         for k in 1..v20 {
-            v12[k] = if v11[k - 1] != 0.0 { v11[k] / v11[k - 1] } else { 0.0 };
+            v12[k] = if v11[k - 1] != 0.0 {
+                v11[k] / v11[k - 1]
+            } else {
+                0.0
+            };
         }
         let (mut v42, mut v43) = (0, 0);
         for k in 1..v20 {
@@ -185,8 +218,16 @@ pub fn snare_fillin_det(hp: &[f64], p2: i32) -> Vec<i32> {
                 v43 += 1;
             }
         }
-        v49 = if v42 != 0 { sum8(&v13) * 1.1499999999999999 / v42 as f64 } else { 0.0034499999999999999 };
-        v48 = if v43 != 0 { sum8(&v14) * 0.84999999999999998 / v43 as f64 } else { 0.0025500000000000002 };
+        v49 = if v42 != 0 {
+            sum8(&v13) * 1.1499999999999999 / v42 as f64
+        } else {
+            0.0034499999999999999
+        };
+        v48 = if v43 != 0 {
+            sum8(&v14) * 0.84999999999999998 / v43 as f64
+        } else {
+            0.0025500000000000002
+        };
     }
     v13.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
     let mut v84 = v13.clone();
@@ -230,20 +271,42 @@ pub fn snare_fillin_det(hp: &[f64], p2: i32) -> Vec<i32> {
             let mut brk = v60 >= 1.0 || v64 <= v48;
             if !brk {
                 let v67 = at(&v11, i - 1);
-                brk = if v60 <= 0.5 { v67 <= 0.5 } else { v67 <= 0.29999999999999999 };
+                brk = if v60 <= 0.5 {
+                    v67 <= 0.5
+                } else {
+                    v67 <= 0.29999999999999999
+                };
             }
             if brk {
                 v55 = false;
             } else {
-                push(if v65 < 0.80000000000000004 { v59 + 1 } else { v59 + 2 }, &mut v56);
+                push(
+                    if v65 < 0.80000000000000004 {
+                        v59 + 1
+                    } else {
+                        v59 + 2
+                    },
+                    &mut v56,
+                );
                 v55 = true;
             }
             // LABEL_97
             if !(v60 <= 1.0 || v64 >= v49) {
                 let v70 = at(&v11, i);
-                let go106 = if v60 >= 2.0 { !(v70 <= 0.5 && !v55) } else { v55 || v70 > 0.40000000000000002 };
+                let go106 = if v60 >= 2.0 {
+                    !(v70 <= 0.5 && !v55)
+                } else {
+                    v55 || v70 > 0.40000000000000002
+                };
                 if go106 {
-                    push(if v65 > 0.80000000000000004 { v59 + 1 } else { v59 + 2 }, &mut v56);
+                    push(
+                        if v65 > 0.80000000000000004 {
+                            v59 + 1
+                        } else {
+                            v59 + 2
+                        },
+                        &mut v56,
+                    );
                     v55 = true;
                 } else {
                     v55 = false;
@@ -262,7 +325,17 @@ fn to_bar(x: i32, bar: i32) -> i32 {
 
 /// `VerseHookAdd_genre1` → boundary beats; also returns the converted `p6`/`p7` lists.
 #[allow(clippy::too_many_arguments)]
-pub fn verse_hook_add_genre1(llv: &[f64], llf: &[f64], lls: &[f64], s3960: &[f64], s3832: &[f64], hp: &[f64], p6in: &[i32], p7in: &[i32], bar: i32) -> Option<Vec<i32>> {
+pub fn verse_hook_add_genre1(
+    llv: &[f64],
+    llf: &[f64],
+    lls: &[f64],
+    s3960: &[f64],
+    s3832: &[f64],
+    hp: &[f64],
+    p6in: &[i32],
+    p7in: &[i32],
+    bar: i32,
+) -> Option<Vec<i32>> {
     let mut p6s = p6in.to_vec();
     sort_del0(&mut p6s);
     let mut v164 = vec![0i32; p6in.len()];
@@ -381,7 +454,10 @@ pub fn verse_hook_add_genre1(llv: &[f64], llf: &[f64], lls: &[f64], s3960: &[f64
                 };
                 let v132 = v123 >= 4 && v124 == 3 && v119 >= 4 && v120 == 1;
                 let v133 = at(lls, v122 as i64 - 1);
-                if v132 && v133 <= 0.82999999999999996 && at(lls, v122 as i64) * v133 >= 0.90000000000000002 {
+                if v132
+                    && v133 <= 0.82999999999999996
+                    && at(lls, v122 as i64) * v133 >= 0.90000000000000002
+                {
                     v161[v121] = v122 + 1;
                 } else if v126 == 2 {
                     v161.remove(v121);

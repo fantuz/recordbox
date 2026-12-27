@@ -40,7 +40,17 @@ impl Biquad {
         let b1 = (-c).mul_add(inv, inv); // inv - c * inv
         let a1 = (c * -2.0) * inv;
         let a2 = (-sk).mul_add(inv, inv); // inv - sk * inv
-        Biquad { b0, b1, b2: b0, a1, a2, x1: 0.0, x2: 0.0, y1: 0.0, y2: 0.0 }
+        Biquad {
+            b0,
+            b1,
+            b2: b0,
+            a1,
+            a2,
+            x1: 0.0,
+            x2: 0.0,
+            y1: 0.0,
+            y2: 0.0,
+        }
     }
 
     pub fn high_pass(f: f64, sr: f64) -> Biquad {
@@ -53,14 +63,26 @@ impl Biquad {
         let b1 = -(c + 1.0) * inv;
         let a1 = (c * -2.0) * inv;
         let a2 = (-sk).mul_add(inv, inv);
-        Biquad { b0, b1, b2: b0, a1, a2, x1: 0.0, x2: 0.0, y1: 0.0, y2: 0.0 }
+        Biquad {
+            b0,
+            b1,
+            b2: b0,
+            a1,
+            a2,
+            x1: 0.0,
+            x2: 0.0,
+            y1: 0.0,
+            y2: 0.0,
+        }
     }
 
     /// `operate(x, y, 1)`: y = x b0 + x1 b1 + x2 b2 - (y1 a1 + y2 a2), with rekordbox's fmadds.
     #[inline]
     pub fn run(&mut self, x: f64) -> f64 {
         let fb = self.y2.mul_add(self.a2, self.y1 * self.a1);
-        let ff = self.x2.mul_add(self.b2, self.x1.mul_add(self.b1, x * self.b0));
+        let ff = self
+            .x2
+            .mul_add(self.b2, self.x1.mul_add(self.b1, x * self.b0));
         let y = ff - fb;
         self.x2 = self.x1;
         self.x1 = x;
@@ -99,15 +121,18 @@ impl Uba {
     /// `create(sr, total)` + `putSample` over the whole track. `pcm16` = interleaved stereo as
     /// rekordbox's `setSample` truncates it (see [`to_i16`]); blocks of sr/75 frames as there.
     pub fn new(sr: i32, pcm16: &[i16]) -> Uba {
-        Self::from_frames(sr, pcm16.len() / 2, |f| f64::from(pcm16[2*f]) + f64::from(pcm16[2*f+1]))
+        Self::from_frames(sr, pcm16.len() / 2, |f| {
+            f64::from(pcm16[2 * f]) + f64::from(pcm16[2 * f + 1])
+        })
     }
 
     /// Only every fourth stereo frame feeds these envelopes. Quantize those
     /// frames directly rather than constructing another full-track PCM buffer.
     pub(super) fn from_audio(sr: u32, samples: &[f32]) -> Uba {
-        Self::from_frames(sr as i32, samples.len() / 2, |f|
-            f64::from(super::super::rb_beat1::reader_sample(samples[2*f])) +
-            f64::from(super::super::rb_beat1::reader_sample(samples[2*f+1])))
+        Self::from_frames(sr as i32, samples.len() / 2, |f| {
+            f64::from(super::super::rb_beat1::reader_sample(samples[2 * f]))
+                + f64::from(super::super::rb_beat1::reader_sample(samples[2 * f + 1]))
+        })
     }
 
     fn from_frames(sr: i32, frames: usize, stereo_sum: impl Fn(usize) -> f64) -> Uba {
@@ -115,8 +140,13 @@ impl Uba {
         let sr4 = sr >> 2;
         let cap = (total / 4).min(900 * (sr / 4));
         let fs = sr4 as f64;
-        let (mut hp, mut lp1, mut lp2, mut lp3, mut lp4) =
-            (Biquad::high_pass(2000.0, fs), Biquad::low_pass(1000.0, fs), Biquad::low_pass(100.0, fs), Biquad::low_pass(25.0, fs), Biquad::low_pass(1000.0, fs));
+        let (mut hp, mut lp1, mut lp2, mut lp3, mut lp4) = (
+            Biquad::high_pass(2000.0, fs),
+            Biquad::low_pass(1000.0, fs),
+            Biquad::low_pass(100.0, fs),
+            Biquad::low_pass(25.0, fs),
+            Biquad::low_pass(1000.0, fs),
+        );
         let n = cap.max(0) as usize;
         let mut high = Vec::with_capacity(n + 1);
         let mut low = Vec::with_capacity(n + 1);
@@ -130,8 +160,16 @@ impl Uba {
         while start < frames {
             let len = block.min(frames - start);
             let remaining = total - 4 * count;
-            let rounded = if remaining >= 0 { remaining & !3 } else { remaining };
-            let v43 = if (remaining as i64) < len as i64 { rounded } else { len as i32 };
+            let rounded = if remaining >= 0 {
+                remaining & !3
+            } else {
+                remaining
+            };
+            let v43 = if (remaining as i64) < len as i64 {
+                rounded
+            } else {
+                len as i32
+            };
             let v44 = 4 * (900 * sr4 - count);
             let v45 = v43.min(v44);
             let mut i = 0;
@@ -150,7 +188,15 @@ impl Uba {
             start += len;
         }
         let high_f = high.iter().map(|&v| v as f64).collect();
-        Uba { total, sr4, cap, high, low, all, high_f }
+        Uba {
+            total,
+            sr4,
+            cap,
+            high,
+            low,
+            all,
+            high_f,
+        }
     }
 
     fn integ(&self, buf: &[i16], beat_frac: f64, bpm: f32, pos: i32) -> f64 {
@@ -197,7 +243,14 @@ pub struct BeatInfo {
 
 impl BeatInfo {
     pub fn new(pos: i32, interval: f32, num: i32) -> BeatInfo {
-        BeatInfo { pos, zero: 0, interval, num, minus1: -1, flag: false }
+        BeatInfo {
+            pos,
+            zero: 0,
+            interval,
+            num,
+            minus1: -1,
+            flag: false,
+        }
     }
 }
 
@@ -348,7 +401,11 @@ pub fn findpeaks_x(n: usize, x: &[f64]) -> (Vec<i32>, Vec<f64>, Vec<f64>, Vec<f6
             v65 = v110 + 1;
             (xa(v110), xa(v110 + 1) - xa(v110))
         };
-        v115 = if v114 != 0.0 { (v108 - v113) / v114 } else { 0.0 };
+        v115 = if v114 != 0.0 {
+            (v108 - v113) / v114
+        } else {
+            0.0
+        };
         if v109 <= a2 {
             let mut v117 = a2 - v109;
             let mut v118 = v109 - 1;
@@ -375,7 +432,11 @@ pub fn findpeaks_x(n: usize, x: &[f64]) -> (Vec<i32>, Vec<f64>, Vec<f64>, Vec<f6
         let v104 = v64 - 1;
         let v105 = xa(v64 - 2);
         let v106 = xa(v104) - v105;
-        let v107 = if v106 == 0.0 { 0.0 } else { (v108 - v105) / v106 };
+        let v107 = if v106 == 0.0 {
+            0.0
+        } else {
+            (v108 - v105) / v106
+        };
         wid[p] = (v104 as i32) as f64 - (v115 + v65 as f64) + v107;
     }
     for p in 0..m {
@@ -468,7 +529,21 @@ pub struct UbaRefine<'a> {
 impl<'a> UbaRefine<'a> {
     pub fn new(env: &'a Uba) -> UbaRefine<'a> {
         let w = (2 * ((env.sr4 as f64 * 0.05) as i32)).max(1) as usize;
-        UbaRefine { env, counter: 0, count: 0, peak40: 0.0, pushed: 0, beat_data: Default::default(), fold: [vec![0.0; w], vec![0.0; w], vec![0.0; w], vec![0.0; w], vec![0.0; w]] }
+        UbaRefine {
+            env,
+            counter: 0,
+            count: 0,
+            peak40: 0.0,
+            pushed: 0,
+            beat_data: Default::default(),
+            fold: [
+                vec![0.0; w],
+                vec![0.0; w],
+                vec![0.0; w],
+                vec![0.0; w],
+                vec![0.0; w],
+            ],
+        }
     }
 
     fn half_window(&self) -> i32 {
@@ -543,7 +618,8 @@ impl<'a> UbaRefine<'a> {
                 let c = v[k];
                 let lo = c - v7;
                 let hi = c + v7;
-                if lo >= 0 && hi > lo && cap >= hi && 2 * v7 >= 1 && 2 * v7 <= v12 && 2 * v7 <= cap {
+                if lo >= 0 && hi > lo && cap >= hi && 2 * v7 >= 1 && 2 * v7 <= v12 && 2 * v7 <= cap
+                {
                     let a = (lo as usize).min(self.env.high_f.len());
                     let b = (lo as usize + v12 as usize).min(self.env.high_f.len());
                     for (x, e) in buf[..b - a].iter_mut().zip(&self.env.high_f[a..b]) {
@@ -598,19 +674,40 @@ impl<'a> UbaRefine<'a> {
 
     /// `getPeakBpm(bpm, steps, start, beats, &bpm_out, &peak_out, &idx_out, &more)` (0x10113c028).
     #[allow(clippy::too_many_arguments)]
-    fn get_peak_bpm(&mut self, bpm0: f64, a2: i32, start: i32, beats: i32, out_bpm: &mut f64, out_peak: &mut f64, out_idx: &mut i32, more: &mut bool) {
+    fn get_peak_bpm(
+        &mut self,
+        bpm0: f64,
+        a2: i32,
+        start: i32,
+        beats: i32,
+        out_bpm: &mut f64,
+        out_peak: &mut f64,
+        out_idx: &mut i32,
+        more: &mut bool,
+    ) {
         // A rejected window must never inherit the previous continuation flag.
         *more = false;
-        if start < 0 || !bpm0.is_finite() || bpm0 <= 0.0 || !(1..=51).contains(&a2) || beats < 1 || self.env.cap <= start {
+        if start < 0
+            || !bpm0.is_finite()
+            || bpm0 <= 0.0
+            || !(1..=51).contains(&a2)
+            || beats < 1
+            || self.env.cap <= start
+        {
             return;
         }
         let mut local = 0f64;
         let n = (32 * a2) as usize;
         let mut bpms = vec![0f64; n];
         let mut peaks = vec![0f64; n];
-        let cand: Vec<f64> = (0..n).map(|i| ((i as f64).mul_add(0.0000625, bpm0)).max(70.0).min(180.0)).collect();
+        let cand: Vec<f64> = (0..n)
+            .map(|i| ((i as f64).mul_add(0.0000625, bpm0)).max(70.0).min(180.0))
+            .collect();
         // every candidate's folded peak, computed in parallel (independent of each other)
-        let threads = std::thread::available_parallelism().map(|v| v.get()).unwrap_or(4).clamp(1, 8);
+        let threads = std::thread::available_parallelism()
+            .map(|v| v.get())
+            .unwrap_or(4)
+            .clamp(1, 8);
         let mut folded: Vec<(bool, Option<f64>)> = vec![(false, None); n];
         {
             let this = &*self;
@@ -716,7 +813,17 @@ impl<'a> UbaRefine<'a> {
 
     /// One scan of `bpmAdjust`: repeated `getPeakBpm` from `from` in steps of `step` while
     /// it asks for more. Returns the last BPM, or None if the scan cannot finish.
-    fn scan(&mut self, from: f64, step: f64, start: i32, beats: i32, pre_step: bool, best_bpm: &mut f64, best_idx: &mut i32, best_peak: &mut f64) -> Option<f64> {
+    fn scan(
+        &mut self,
+        from: f64,
+        step: f64,
+        start: i32,
+        beats: i32,
+        pre_step: bool,
+        best_bpm: &mut f64,
+        best_idx: &mut i32,
+        best_peak: &mut f64,
+    ) -> Option<f64> {
         let mut b = from;
         let mut out_bpm = 0f64;
         let mut out_idx = 0i32;
@@ -726,12 +833,26 @@ impl<'a> UbaRefine<'a> {
             if pre_step {
                 b += step;
             }
-            if !b.is_finite() || b <= 0.0 || b + step == b || start < 0
-                || start >= self.env.cap || beats < 1 {
+            if !b.is_finite()
+                || b <= 0.0
+                || b + step == b
+                || start < 0
+                || start >= self.env.cap
+                || beats < 1
+            {
                 return None;
             }
             let mut peak = 0f64;
-            self.get_peak_bpm(b, 51, start, beats, &mut out_bpm, &mut peak, &mut out_idx, &mut more);
+            self.get_peak_bpm(
+                b,
+                51,
+                start,
+                beats,
+                &mut out_bpm,
+                &mut peak,
+                &mut out_idx,
+                &mut more,
+            );
             if !pre_step {
                 b += step;
             }
@@ -780,7 +901,16 @@ impl<'a> UbaRefine<'a> {
             let mut b2 = 0f64;
             let mut i2 = 0;
             let mut p2 = 0f64;
-            let _ = self.scan(*bpm as f64, -0.05, v44, beats, true, &mut b2, &mut i2, &mut p2)?;
+            let _ = self.scan(
+                *bpm as f64,
+                -0.05,
+                v44,
+                beats,
+                true,
+                &mut b2,
+                &mut i2,
+                &mut p2,
+            )?;
             if p1 >= p2 {
                 v57 = b1;
                 v47 = i1;
@@ -790,14 +920,25 @@ impl<'a> UbaRefine<'a> {
             }
             v48 = p1.max(p2);
         } else if frac <= 0.5 {
-            v50 = self.scan(start, -0.05, v44, beats, false, &mut v57, &mut v47, &mut v48)?;
+            v50 = self.scan(
+                start, -0.05, v44, beats, false, &mut v57, &mut v47, &mut v48,
+            )?;
         } else {
             v50 = self.scan(start, 0.05, v44, beats, false, &mut v57, &mut v47, &mut v48)?;
         }
         let v58 = v50.round();
         if v50 != v58 && v50 >= v58 * 0.9995 && v50 <= v58 * 1.0005 {
             let (mut ob, mut oi, mut pk, mut more) = (0f64, 0i32, 0f64, true);
-            self.get_peak_bpm(v58 + -0.05, 51, v44, beats, &mut ob, &mut pk, &mut oi, &mut more);
+            self.get_peak_bpm(
+                v58 + -0.05,
+                51,
+                v44,
+                beats,
+                &mut ob,
+                &mut pk,
+                &mut oi,
+                &mut more,
+            );
             if v48 < pk {
                 v57 = ob;
                 v47 = oi;
@@ -839,14 +980,27 @@ impl<'a> UbaRefine<'a> {
                 v77 = b2;
             }
         } else if frac2 <= 0.5 {
-            v75 = self.scan(start2, -0.05, v67, beats, false, &mut v77, &mut v70, &mut v80)?;
+            v75 = self.scan(
+                start2, -0.05, v67, beats, false, &mut v77, &mut v70, &mut v80,
+            )?;
         } else {
-            v75 = self.scan(start2, 0.05, v67, beats, false, &mut v77, &mut v70, &mut v80)?;
+            v75 = self.scan(
+                start2, 0.05, v67, beats, false, &mut v77, &mut v70, &mut v80,
+            )?;
         }
         let v83 = v75.round();
         if v75 != v83 && v75 >= v83 * 0.9995 && v75 <= v83 * 1.0005 {
             let (mut ob, mut oi, mut pk, mut more) = (0f64, 0i32, 0f64, true);
-            self.get_peak_bpm(v83 + -0.05, 51, v67, beats, &mut ob, &mut pk, &mut oi, &mut more);
+            self.get_peak_bpm(
+                v83 + -0.05,
+                51,
+                v67,
+                beats,
+                &mut ob,
+                &mut pk,
+                &mut oi,
+                &mut more,
+            );
             if v80 < pk {
                 v77 = ob;
                 v70 = oi;
@@ -870,7 +1024,9 @@ impl<'a> UbaRefine<'a> {
         if !(a5 > 0.0) || idx < 0 || idx >= self.pushed || !(*bpm > 0.0) {
             return;
         }
-        let Some(v12) = self.beat_data.get(&idx).cloned() else { return };
+        let Some(v12) = self.beat_data.get(&idx).cloned() else {
+            return;
+        };
         if list.is_empty() || (*bpm as f64 * 1000.0) as i32 == (a5 * 1000.0) as i32 {
             return;
         }
@@ -947,7 +1103,12 @@ impl<'a> UbaRefine<'a> {
                 let c = list[i].pos / 4;
                 let lo = c - v17;
                 let hi = c + v17;
-                let valid = lo >= 0 && hi > lo && cap >= hi && (hi - lo) >= 1 && (hi - lo) <= v18 && (hi - lo) <= cap;
+                let valid = lo >= 0
+                    && hi > lo
+                    && cap >= hi
+                    && (hi - lo) >= 1
+                    && (hi - lo) <= v18
+                    && (hi - lo) <= cap;
                 if !valid {
                     continue;
                 }
@@ -1163,7 +1324,14 @@ impl<'a> UbaRefine<'a> {
     }
 
     /// `findBeatPositionForBeatSubEach(buf, n, &val, &pos, &bad)` (0x10113e538).
-    fn sub_each(&mut self, a2: &[f64], a3: i32, out_val: &mut f64, out_pos: &mut i32, bad: &mut bool) {
+    fn sub_each(
+        &mut self,
+        a2: &[f64],
+        a3: i32,
+        out_val: &mut f64,
+        out_pos: &mut i32,
+        bad: &mut bool,
+    ) {
         if a3 < 34 || a3 > 2 * self.half_window() {
             return;
         }
@@ -1380,7 +1548,11 @@ impl<'a> UbaRefine<'a> {
                 v189 = d + v189;
             }
         }
-        let v223 = if v186.abs() > 2.22044605e-16 { v186 } else { 1.0 };
+        let v223 = if v186.abs() > 2.22044605e-16 {
+            v186
+        } else {
+            1.0
+        };
         let v224 = v139 * 0.7;
         let v225 = if v132 >= v224 {
             let mut v226 = 1usize;
@@ -1475,7 +1647,10 @@ impl<'a> UbaRefine<'a> {
 /// The samples `Analyzer::setSample` gives the envelope units: float scaled to 16-bit range,
 /// truncated to an integer and narrowed without saturation.
 pub fn to_i16(samples: &[f32]) -> Vec<i16> {
-    samples.iter().map(|&v| super::super::rb_beat1::reader_sample(v) as i16).collect()
+    samples
+        .iter()
+        .map(|&v| super::super::rb_beat1::reader_sample(v) as i16)
+        .collect()
 }
 
 #[cfg(test)]
@@ -1488,11 +1663,14 @@ mod tests {
         let mut refine = UbaRefine::new(&env);
         for (candidate, start) in [(-0.05, 0), (f64::NAN, 0), (120.0, -1), (120.0, env.cap)] {
             let (mut bpm, mut peak, mut index, mut more) = (0., 0., 0, true);
-            refine.get_peak_bpm(candidate, 51, start, 33, &mut bpm, &mut peak, &mut index, &mut more);
+            refine.get_peak_bpm(
+                candidate, 51, start, 33, &mut bpm, &mut peak, &mut index, &mut more,
+            );
             assert!(!more);
             assert_eq!(refine.counter, 0);
-            assert!(refine.scan(candidate, -0.05, start, 33, false,
-                                &mut bpm, &mut index, &mut peak).is_none());
+            assert!(refine
+                .scan(candidate, -0.05, start, 33, false, &mut bpm, &mut index, &mut peak)
+                .is_none());
         }
     }
 
@@ -1530,15 +1708,33 @@ mod tests {
     #[test]
     #[ignore]
     fn envelopes_against_oracle() {
-        let (Ok(envp), Ok(pcmp)) = (std::env::var("PREPDECK_HP_ENV"), std::env::var("PREPDECK_HP_PCM")) else { return };
+        let (Ok(envp), Ok(pcmp)) = (
+            std::env::var("PREPDECK_HP_ENV"),
+            std::env::var("PREPDECK_HP_PCM"),
+        ) else {
+            return;
+        };
         let e = std::fs::read(envp).unwrap();
         let cnt = i32::from_le_bytes(e[0..4].try_into().unwrap()) as usize;
-        let want: Vec<i16> = e[8..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
-        let pcm: Vec<f32> = std::fs::read(pcmp).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
-        let sr: i32 = std::env::var("PREPDECK_HP_SR").ok().and_then(|v| v.parse().ok()).unwrap_or(44100);
+        let want: Vec<i16> = e[8..]
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let pcm: Vec<f32> = std::fs::read(pcmp)
+            .unwrap()
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        let sr: i32 = std::env::var("PREPDECK_HP_SR")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(44100);
         let u = Uba::new(sr, &to_i16(&pcm));
         eprintln!("count mine {} oracle {cnt}", u.high.len());
-        for (b, (name, mine)) in [("high", &u.high), ("low", &u.low), ("all", &u.all)].iter().enumerate() {
+        for (b, (name, mine)) in [("high", &u.high), ("low", &u.low), ("all", &u.all)]
+            .iter()
+            .enumerate()
+        {
             let w = &want[b * cnt..(b + 1) * cnt];
             let diff = mine.iter().zip(w).filter(|(a, b)| a != b).count();
             let first = mine.iter().zip(w).position(|(a, b)| a != b);
@@ -1557,9 +1753,22 @@ mod oracle_tests {
     #[test]
     #[ignore]
     fn uba_analyze_against_oracle() {
-        let (Ok(pcmp), Ok(legp), Ok(ubap)) = (std::env::var("PREPDECK_HP_PCM"), std::env::var("PREPDECK_HP_LEG"), std::env::var("PREPDECK_HP_UBA")) else { return };
-        let pcm: Vec<f32> = std::fs::read(pcmp).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
-        let sr: i32 = std::env::var("PREPDECK_HP_SR").ok().and_then(|v| v.parse().ok()).unwrap_or(44100);
+        let (Ok(pcmp), Ok(legp), Ok(ubap)) = (
+            std::env::var("PREPDECK_HP_PCM"),
+            std::env::var("PREPDECK_HP_LEG"),
+            std::env::var("PREPDECK_HP_UBA"),
+        ) else {
+            return;
+        };
+        let pcm: Vec<f32> = std::fs::read(pcmp)
+            .unwrap()
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        let sr: i32 = std::env::var("PREPDECK_HP_SR")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(44100);
         let leg = std::fs::read_to_string(legp).unwrap();
         let mut bpm100 = 0;
         let mut list = vec![];
@@ -1571,14 +1780,26 @@ mod oracle_tests {
                 list.push((w[1].parse::<i32>().unwrap(), w[2].parse::<i32>().unwrap()));
             }
         }
-        let n: usize = std::env::var("PREPDECK_HP_UBAN").ok().and_then(|v| v.parse().ok()).unwrap_or(list.len()).min(list.len());
+        let n: usize = std::env::var("PREPDECK_HP_UBAN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(list.len())
+            .min(list.len());
         let mut bpm = bpm100 as f32 / 100.0;
-        let mut v: Vec<BeatInfo> = list[..n].iter().map(|&(p, num)| BeatInfo::new(p, 60000.0f32 / bpm, num)).collect();
+        let mut v: Vec<BeatInfo> = list[..n]
+            .iter()
+            .map(|&(p, num)| BeatInfo::new(p, 60000.0f32 / bpm, num))
+            .collect();
         let env = Uba::new(sr, &to_i16(&pcm));
         let t0 = std::time::Instant::now();
         let mut r = UbaRefine::new(&env);
         r.analyze(&mut bpm, &mut v).expect("valid reference");
-        eprintln!("mine: bpm {bpm} n {} first {:?} time {:?}", v.len(), v.first(), t0.elapsed());
+        eprintln!(
+            "mine: bpm {bpm} n {} first {:?} time {:?}",
+            v.len(),
+            v.first(),
+            t0.elapsed()
+        );
         let want = std::fs::read_to_string(ubap).unwrap();
         let mut w = vec![];
         let mut wbpm = 0f32;
@@ -1587,11 +1808,26 @@ mod oracle_tests {
             if x.len() >= 3 && x[1] == "bpm" {
                 wbpm = x[2].parse().unwrap();
             } else if x.len() == 5 {
-                w.push((x[1].parse::<i32>().unwrap(), x[2].parse::<f32>().unwrap(), x[3].parse::<i32>().unwrap()));
+                w.push((
+                    x[1].parse::<i32>().unwrap(),
+                    x[2].parse::<f32>().unwrap(),
+                    x[3].parse::<i32>().unwrap(),
+                ));
             }
         }
-        let same = v.len() == w.len() && v.iter().zip(&w).all(|(a, b)| (a.pos, a.interval, a.num) == *b);
-        let first = v.iter().zip(&w).position(|(a, b)| (a.pos, a.interval, a.num) != *b);
-        eprintln!("oracle: bpm {wbpm} n {} first {:?}; identical {same}, first difference {:?}", w.len(), w.first(), first.map(|i| (i, v[i], w[i])));
+        let same = v.len() == w.len()
+            && v.iter()
+                .zip(&w)
+                .all(|(a, b)| (a.pos, a.interval, a.num) == *b);
+        let first = v
+            .iter()
+            .zip(&w)
+            .position(|(a, b)| (a.pos, a.interval, a.num) != *b);
+        eprintln!(
+            "oracle: bpm {wbpm} n {} first {:?}; identical {same}, first difference {:?}",
+            w.len(),
+            w.first(),
+            first.map(|i| (i, v[i], w[i]))
+        );
     }
 }

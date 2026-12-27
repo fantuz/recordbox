@@ -136,8 +136,13 @@ fn heap_retained_counts_what_stays_allocated_on_this_thread() {
     let ((), freed) = heap_retained(|| drop(kept));
     assert_eq!(freed, -8000);
     let other = std::thread::spawn(|| vec![0u8; 1 << 20].len());
-    let ((), unrelated) = heap_retained(|| { other.join().unwrap(); });
-    assert!(unrelated.abs() < 4096, "another thread's megabyte is not counted ({unrelated})");
+    let ((), unrelated) = heap_retained(|| {
+        other.join().unwrap();
+    });
+    assert!(
+        unrelated.abs() < 4096,
+        "another thread's megabyte is not counted ({unrelated})"
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -154,9 +159,15 @@ fn page_faults_count_this_threads_first_touches() {
         pages.set_len(pages.capacity());
     }
     let touched = page_faults() - before;
-    assert!(touched >= 1000, "64 MiB of fresh pages fault on first touch ({touched})");
+    assert!(
+        touched >= 1000,
+        "64 MiB of fresh pages fault on first touch ({touched})"
+    );
     let before = page_faults();
     let sum: u64 = pages.iter().step_by(4096).map(|&b| u64::from(b)).sum();
     assert_eq!(sum, (64 << 20) / 4096);
-    assert!(page_faults() - before < 16, "touched pages do not fault again");
+    assert!(
+        page_faults() - before < 16,
+        "touched pages do not fault again"
+    );
 }

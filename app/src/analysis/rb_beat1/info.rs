@@ -16,7 +16,11 @@ pub(super) const BAND_OFFSET_MS: [f64; 6] = [-30.0, -20.0, -3.0, -3.0, -20.0, -3
 /// `a % b` as AArch64 computes it (`sdiv` by zero gives 0, so the remainder is `a`).
 #[inline]
 fn rem(a: i32, b: i32) -> i32 {
-    if b == 0 { a } else { a.wrapping_rem(b) }
+    if b == 0 {
+        a
+    } else {
+        a.wrapping_rem(b)
+    }
 }
 
 #[inline]
@@ -109,7 +113,16 @@ pub(super) struct Bia {
 impl Bia {
     /// `BeatInfoAnalyzer::analyze(info, out, total, 4, 16, 12, varied)`. Returns the BPM; the
     /// candidate `list` is consumed (the original works on a copy).
-    pub(super) fn analyze(&self, list: &mut Vec<BeatInfo>, out: &mut Vec<BeatInfo>, total: i32, a5: i32, a6: i32, a7: i32, varied: bool) -> f32 {
+    pub(super) fn analyze(
+        &self,
+        list: &mut Vec<BeatInfo>,
+        out: &mut Vec<BeatInfo>,
+        total: i32,
+        a5: i32,
+        a6: i32,
+        a7: i32,
+        varied: bool,
+    ) -> f32 {
         self.analyze_with(list, out, total, a5, a6, a7, varied, None)
     }
 
@@ -117,7 +130,17 @@ impl Bia {
     /// working list when `None`): 2_0's varied pass hands its `segAdjust` the list the constant
     /// pass left behind (`BeatAnalyzer_2_0`, 0x10119d.. call with the caller's `info`).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn analyze_with(&self, list: &mut Vec<BeatInfo>, out: &mut Vec<BeatInfo>, total: i32, a5: i32, a6: i32, a7: i32, varied: bool, seg_list: Option<&[BeatInfo]>) -> f32 {
+    pub(super) fn analyze_with(
+        &self,
+        list: &mut Vec<BeatInfo>,
+        out: &mut Vec<BeatInfo>,
+        total: i32,
+        a5: i32,
+        a6: i32,
+        a7: i32,
+        varied: bool,
+        seg_list: Option<&[BeatInfo]>,
+    ) -> f32 {
         out.clear();
         if list.is_empty() {
             return 0.0;
@@ -126,7 +149,11 @@ impl Bia {
         let c1 = 10.0f64; // __exp10(1.0)
         let k1 = c0 * 600000.0;
         let k2 = c1 * 600000.0;
-        let segs0 = if varied { self.varied_segments(list) } else { self.normal_segment(list, total, k1, k2, c0, c1) };
+        let segs0 = if varied {
+            self.varied_segments(list)
+        } else {
+            self.normal_segment(list, total, k1, k2, c0, c1)
+        };
         let Some(mut segs) = segs0 else { return 0.0 };
         // --- P2 (LABEL_348): tempo per segment, merging neighbours of the same tempo.
         self.seg_tempo(list, &mut segs, total, k1, k2, c0, c1);
@@ -154,7 +181,11 @@ impl Bia {
             let mut ppos = src[0].pos;
             let nseg = segs.len();
             for j in 0..nseg {
-                let end = if j == nseg - 1 { total } else { segs[j + 1].pos };
+                let end = if j == nseg - 1 {
+                    total
+                } else {
+                    segs[j + 1].pos
+                };
                 if i < src.len() {
                     let min_d = (((segs[j].iv * (self.sr as f32)) as f64) * 0.000125) as i32;
                     while i < src.len() {
@@ -167,7 +198,9 @@ impl Bia {
                             kept.push(cur);
                             pstat = cur.stat;
                             ppos = cur.pos;
-                        } else if first_cnt[(pstat >> 8) as usize] >= first_cnt[(cur.stat >> 8) as usize] {
+                        } else if first_cnt[(pstat >> 8) as usize]
+                            >= first_cnt[(cur.stat >> 8) as usize]
+                        {
                             // drop the current one
                         } else {
                             kept.pop();
@@ -197,7 +230,11 @@ impl Bia {
                 bpm = 60000.0f32 / segs[0].iv;
             }
             for j in 1..nseg {
-                let end = if j == nseg - 1 { total } else { segs[j + 1].pos };
+                let end = if j == nseg - 1 {
+                    total
+                } else {
+                    segs[j + 1].pos
+                };
                 let len = end - segs[j].pos;
                 if best < len {
                     best = len;
@@ -219,11 +256,19 @@ impl Bia {
         let mut v697: i32 = -1;
         let mut v700: i32 = -1;
         let mut v354: f64 = 0.0;
-        let max_off = BAND_OFFSET_MS.iter().fold(f64::from_bits(0xffef_ffff_ffff_ffff), |a, b| a.max(*b));
-        let off = |band: i32| -> Option<f64> { ((band as u32) <= 5).then(|| BAND_OFFSET_MS[band as usize]) };
+        let max_off = BAND_OFFSET_MS
+            .iter()
+            .fold(f64::from_bits(0xffef_ffff_ffff_ffff), |a, b| a.max(*b));
+        let off = |band: i32| -> Option<f64> {
+            ((band as u32) <= 5).then(|| BAND_OFFSET_MS[band as usize])
+        };
         let sr20 = self.sr / 20;
         for j in 0..nseg {
-            let end_i = if j == nseg - 1 { total } else { segs[j + 1].pos };
+            let end_i = if j == nseg - 1 {
+                total
+            } else {
+                segs[j + 1].pos
+            };
             let end = end_i as f64;
             let prev_last = out.last().map(|b| b.pos as f64).unwrap_or(0.0);
             let prev_last_i = prev_last as i32;
@@ -270,7 +315,16 @@ impl Bia {
                 v661 = v368 as i32;
             }
             let v370 = v354 * 0.25;
-            let push = |out: &mut Vec<BeatInfo>, pos: i32, iv: f32, band: i32, flag: u8| out.push(BeatInfo { pos, f1: 0.0, iv, stat: 0, band, flag });
+            let push = |out: &mut Vec<BeatInfo>, pos: i32, iv: f32, band: i32, flag: u8| {
+                out.push(BeatInfo {
+                    pos,
+                    f1: 0.0,
+                    iv,
+                    stat: 0,
+                    band,
+                    flag,
+                })
+            };
             // Inner loop: one beat (four quarters) per pass.
             let mut seg_end = false;
             'beats: loop {
@@ -320,10 +374,18 @@ impl Bia {
                         loop {
                             let p = (-v354).mul_add((segs[j].band + v423) as f64, v368) as i32;
                             let d = if p < prev_last_i {
-                                if v422 >= 0 { -1 } else { 0 }
+                                if v422 >= 0 {
+                                    -1
+                                } else {
+                                    0
+                                }
                             } else {
                                 push(out, p, v353, -1, 0);
-                                if v422 < 0 { 1 } else { 0 }
+                                if v422 < 0 {
+                                    1
+                                } else {
+                                    0
+                                }
                             };
                             v425 += d;
                             v422 += 1;
@@ -349,7 +411,11 @@ impl Bia {
                             break;
                         }
                         let v456 = rem(v455 + 4, v693);
-                        let v457 = if v456 != 0 { -1 } else { buf[(v455 + 4) as usize] };
+                        let v457 = if v456 != 0 {
+                            -1
+                        } else {
+                            buf[(v455 + 4) as usize]
+                        };
                         push(out, v368 as i32, v353, v457, 0);
                         if v456 == 0 && (v457 as u32) <= 5 {
                             if v700 >= 0 {
@@ -430,10 +496,18 @@ impl Bia {
                             loop {
                                 let p = (-v354).mul_add((segs[j].band + v520) as f64, v368) as i32;
                                 let d = if p < prev_last_i {
-                                    if v519 >= 0 { -1 } else { 0 }
+                                    if v519 >= 0 {
+                                        -1
+                                    } else {
+                                        0
+                                    }
                                 } else {
                                     push(out, p, v353, -1, 0);
-                                    if v519 < 0 { 1 } else { 0 }
+                                    if v519 < 0 {
+                                        1
+                                    } else {
+                                        0
+                                    }
                                 };
                                 v521 += d;
                                 v519 += 1;
@@ -465,7 +539,11 @@ impl Bia {
                                     break;
                                 }
                                 let v552 = rem(v551 + 4, v693);
-                                let v553 = if v552 != 0 { -1 } else { buf[(v551 + 4) as usize] };
+                                let v553 = if v552 != 0 {
+                                    -1
+                                } else {
+                                    buf[(v551 + 4) as usize]
+                                };
                                 push(out, v368 as i32, v353, v553, 0);
                                 if v552 == 0 && (v553 as u32) <= 5 {
                                     if v700 >= 0 {
@@ -556,7 +634,15 @@ impl Bia {
     /// The normal path's start (before LABEL_348): whole-track tempo from the candidates'
     /// intervals, removal of candidates that fit neither it nor their predecessor, and one
     /// segment from the first remaining candidate.
-    fn normal_segment(&self, list: &mut Vec<BeatInfo>, total: i32, k1: f64, k2: f64, c0: f64, c1: f64) -> Option<Vec<BeatInfo>> {
+    fn normal_segment(
+        &self,
+        list: &mut Vec<BeatInfo>,
+        total: i32,
+        k1: f64,
+        k2: f64,
+        c0: f64,
+        c1: f64,
+    ) -> Option<Vec<BeatInfo>> {
         // --- P1: whole-track tempo from the candidates' intervals.
         let n = list.len() as i32;
         let mut h1 = vec![0i32; 400];
@@ -637,15 +723,32 @@ impl Bia {
     /// LABEL_348: per segment, the tempo histogram of its candidates; a segment whose tempo
     /// matches the previous one (or its double or half) is merged into it.
     #[allow(clippy::too_many_arguments)]
-    fn seg_tempo(&self, list: &[BeatInfo], segs: &mut Vec<BeatInfo>, total: i32, k1: f64, k2: f64, c0: f64, c1: f64) {
+    fn seg_tempo(
+        &self,
+        list: &[BeatInfo],
+        segs: &mut Vec<BeatInfo>,
+        total: i32,
+        k1: f64,
+        k2: f64,
+        c0: f64,
+        c1: f64,
+    ) {
         let mut j: usize = 0;
         'outer: while j < segs.len() {
             let count = segs.len();
             let last = count - 1;
             let mut jj = j;
             loop {
-                let (start, range) = if jj == last { (segs[last].pos, total) } else { (segs[jj].pos, segs[jj + 1].pos - segs[jj].pos) };
-                let k = list.iter().position(|e| e.pos == start).map(|k| k as i32).unwrap_or(-1);
+                let (start, range) = if jj == last {
+                    (segs[last].pos, total)
+                } else {
+                    (segs[jj].pos, segs[jj + 1].pos - segs[jj].pos)
+                };
+                let k = list
+                    .iter()
+                    .position(|e| e.pos == start)
+                    .map(|k| k as i32)
+                    .unwrap_or(-1);
                 let ku = k.max(0) as usize; // k = -1 reads before the list in the original
                 let mut h1 = vec![0i32; 400];
                 h1[(bin1(k1, list[ku].iv) / 10) as usize] += 1;
@@ -772,7 +875,10 @@ impl Bia {
                 } else {
                     let w5 = segs[j].pos;
                     let w13 = near_bound(w5, d24);
-                    (w13 as f64).max(segs[j - 1].pos as f64).min(w5 as f64).max(0.0)
+                    (w13 as f64)
+                        .max(segs[j - 1].pos as f64)
+                        .min(w5 as f64)
+                        .max(0.0)
                 };
                 let w13 = (d24 * 0.125) as i32;
                 let w5 = w12.max(w13);
@@ -799,7 +905,8 @@ impl Bia {
                                         if idx >= 0 {
                                             let p = list[idx as usize].pos;
                                             if p >= 0 {
-                                                d10 += (w5 - p.wrapping_sub(w22).wrapping_abs()) as f64;
+                                                d10 += (w5 - p.wrapping_sub(w22).wrapping_abs())
+                                                    as f64;
                                                 d12 = p as f64;
                                                 if !(d11 >= 0.0) {
                                                     d11 = d12;
@@ -883,7 +990,14 @@ impl Bia {
         v.clear();
         let iv = (period / ((self.sr as f64) * 0.001)) as f32;
         let k0 = k;
-        let mk = |pos: i32| BeatInfo { pos, f1: 0.0, iv, stat: 0, band: -1, flag: 0 };
+        let mk = |pos: i32| BeatInfo {
+            pos,
+            f1: 0.0,
+            iv,
+            stat: 0,
+            band: -1,
+            flag: 0,
+        };
         if k >= 0 {
             loop {
                 v.push(mk(x as i32));
@@ -1167,7 +1281,11 @@ impl Bia {
                 }
                 // Tempo change: the segment starts at the earliest candidate of the new tempo.
                 let len = list.len() as i32;
-                let find = |b: i32, from: i32| -> i32 { (from..len).find(|&j| bin(&list[j as usize]) == b).unwrap_or(-1) };
+                let find = |b: i32, from: i32| -> i32 {
+                    (from..len)
+                        .find(|&j| bin(&list[j as usize]) == b)
+                        .unwrap_or(-1)
+                };
                 let v194 = if k >= len {
                     -1
                 } else if b0 == w13 {

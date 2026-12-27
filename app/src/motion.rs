@@ -160,18 +160,24 @@ thread_local! {
 pub(crate) struct PerWindow<T>([T; 2]);
 
 impl<T> PerWindow<T> {
-    pub(crate) fn new(make: impl Fn() -> T) -> Self { Self([make(), make()]) }
+    pub(crate) fn new(make: impl Fn() -> T) -> Self {
+        Self([make(), make()])
+    }
 }
 
 impl<T> Deref for PerWindow<T> {
     type Target = T;
-    fn deref(&self) -> &T { &self.0[LIBRARY_WINDOW.with(Cell::get) as usize] }
+    fn deref(&self) -> &T {
+        &self.0[LIBRARY_WINDOW.with(Cell::get) as usize]
+    }
 }
 
 pub fn in_library<T>(draw: impl FnOnce() -> T) -> T {
     struct Reset(bool);
     impl Drop for Reset {
-        fn drop(&mut self) { LIBRARY_WINDOW.with(|v| v.set(self.0)); }
+        fn drop(&mut self) {
+            LIBRARY_WINDOW.with(|v| v.set(self.0));
+        }
     }
     let _reset = Reset(LIBRARY_WINDOW.with(|v| v.replace(true)));
     draw()
@@ -186,11 +192,19 @@ thread_local! {
 
 /// Start of a frame (main.rs, before anything is drawn). `shot`: the frame number of a
 /// `--screenshot` run and whether its picture is about to be taken.
-pub fn begin_frame(ctx: &egui::Context, db: &crate::db::Db, shot: Option<(u32, bool)>, performance: bool) {
+pub fn begin_frame(
+    ctx: &egui::Context,
+    db: &crate::db::Db,
+    shot: Option<(u32, bool)>,
+    performance: bool,
+) {
     // This app's preference follows its library. A new GUI context performs a fresh read.
     let loaded = egui::Id::new("recordbox_motion_setting");
     if ctx.data(|d| d.get_temp::<bool>(loaded)) != Some(true) {
-        let v = db.setting("recordbox_motion").and_then(|s| s.trim().parse::<u8>().ok()).unwrap_or(0);
+        let v = db
+            .setting("recordbox_motion")
+            .and_then(|s| s.trim().parse::<u8>().ok())
+            .unwrap_or(0);
         SETTING.set(v.min(2));
         ctx.data_mut(|d| d.insert_temp(loaded, true));
     }
@@ -208,9 +222,15 @@ pub fn begin_frame(ctx: &egui::Context, db: &crate::db::Db, shot: Option<(u32, b
             l = Level::Reduced;
         }
     }
-    if performance { l = Level::Off; }
+    if performance {
+        l = Level::Off;
+    }
     if LEVEL.replace(l as u8) != l as u8 {
-        STORE.with(|s| { for state in &s.0 { state.borrow_mut().map.clear(); } });
+        STORE.with(|s| {
+            for state in &s.0 {
+                state.borrow_mut().map.clear();
+            }
+        });
     }
 }
 
@@ -230,10 +250,13 @@ pub fn start_clock(ctx: &egui::Context) -> bool {
         if s.frame % 120 == 0 || s.map.len() >= MAX_VALUES {
             let frame = s.frame;
             let retain_for = if s.map.len() >= MAX_VALUES { 2 } else { 240 };
-            s.map.retain(|_, a| frame.saturating_sub(a.seen) <= retain_for);
+            s.map
+                .retain(|_, a| frame.saturating_sub(a.seen) <= retain_for);
         }
         let due = now - s.last_poll > 2.0;
-        if due { s.last_poll = now; }
+        if due {
+            s.last_poll = now;
+        }
         due
     })
 }
@@ -245,7 +268,11 @@ fn step_clock(s: &mut Store, now: f64, stable_dt: f32) {
     let gap = (now - s.now) as f32;
     s.prev = s.now;
     s.now = now;
-    s.dt = if gap > 0.0 && gap <= 0.1 { gap } else { stable_dt.clamp(0.0, 1.0 / 60.0) };
+    s.dt = if gap > 0.0 && gap <= 0.1 {
+        gap
+    } else {
+        stable_dt.clamp(0.0, 1.0 / 60.0)
+    };
     s.lead = s.dt.min(1.0 / 60.0);
     s.frame += 1;
     s.active = 0;
@@ -351,17 +378,37 @@ fn sample(a: &Anim, now: f64) -> (f32, bool) {
 /// A 0..1 state shown eased: `rise` seconds going up, `fall` coming down (a part of the way
 /// takes that part of the time). Unseen ids start at their target.
 pub fn toward(id: Id, target: f32, rise: f32, fall: f32, kind: Kind) -> f32 {
-    if !on() || (kind == Kind::Move && !moves()) { return target; }
+    if !on() || (kind == Kind::Move && !moves()) {
+        return target;
+    }
     STORE.with(|s| {
         let mut s = s.borrow_mut();
-        if !s.can_track(id) { return target; }
+        if !s.can_track(id) {
+            return target;
+        }
         let (now, lead, frame) = (s.now, s.lead, s.frame);
-        let a = s.map.entry(id).or_insert(Anim { from: target, to: target, t0: now, dur: 0.0, seen: frame });
+        let a = s.map.entry(id).or_insert(Anim {
+            from: target,
+            to: target,
+            t0: now,
+            dur: 0.0,
+            seen: frame,
+        });
         a.seen = frame;
         if a.to != target {
             let (cur, _) = sample(a, now);
-            let d = if target > cur { scaled(rise, kind) } else { scaled(fall, kind) };
-            *a = Anim { from: cur, to: target, t0: now - lead as f64, dur: d * (target - cur).abs().min(1.0), seen: frame };
+            let d = if target > cur {
+                scaled(rise, kind)
+            } else {
+                scaled(fall, kind)
+            };
+            *a = Anim {
+                from: cur,
+                to: target,
+                t0: now - lead as f64,
+                dur: d * (target - cur).abs().min(1.0),
+                seen: frame,
+            };
         }
         let (v, done) = sample(a, now);
         if !done {
@@ -374,16 +421,32 @@ pub fn toward(id: Id, target: f32, rise: f32, fall: f32, kind: Kind) -> f32 {
 /// A value that jumps (a click, a reset, a new scroll target) shown travelling to it over
 /// `dur` seconds; a new target mid-way starts from where the value is drawn.
 pub fn tween(id: Id, target: f32, dur: f32, kind: Kind) -> f32 {
-    if !on() || (kind == Kind::Move && !moves()) { return target; }
+    if !on() || (kind == Kind::Move && !moves()) {
+        return target;
+    }
     STORE.with(|s| {
         let mut s = s.borrow_mut();
-        if !s.can_track(id) { return target; }
+        if !s.can_track(id) {
+            return target;
+        }
         let (now, lead, frame) = (s.now, s.lead, s.frame);
-        let a = s.map.entry(id).or_insert(Anim { from: target, to: target, t0: now, dur: 0.0, seen: frame });
+        let a = s.map.entry(id).or_insert(Anim {
+            from: target,
+            to: target,
+            t0: now,
+            dur: 0.0,
+            seen: frame,
+        });
         a.seen = frame;
         if a.to != target {
             let (cur, _) = sample(a, now);
-            *a = Anim { from: cur, to: target, t0: now - lead as f64, dur: scaled(dur, kind), seen: frame };
+            *a = Anim {
+                from: cur,
+                to: target,
+                t0: now - lead as f64,
+                dur: scaled(dur, kind),
+                seen: frame,
+            };
         }
         let (v, done) = sample(a, now);
         if !done {
@@ -396,19 +459,41 @@ pub fn tween(id: Id, target: f32, dur: f32, kind: Kind) -> f32 {
 /// Like `tween`, but a change smaller than `jump` is followed at once (a drag tracks the
 /// pointer exactly; only a jump, such as a click on the track, glides).
 pub fn glide(id: Id, target: f32, jump: f32, dur: f32, kind: Kind) -> f32 {
-    if !on() || (kind == Kind::Move && !moves()) { return target; }
+    if !on() || (kind == Kind::Move && !moves()) {
+        return target;
+    }
     STORE.with(|s| {
         let mut s = s.borrow_mut();
-        if !s.can_track(id) { return target; }
+        if !s.can_track(id) {
+            return target;
+        }
         let (now, lead, frame) = (s.now, s.lead, s.frame);
-        let a = s.map.entry(id).or_insert(Anim { from: target, to: target, t0: now, dur: 0.0, seen: frame });
+        let a = s.map.entry(id).or_insert(Anim {
+            from: target,
+            to: target,
+            t0: now,
+            dur: 0.0,
+            seen: frame,
+        });
         a.seen = frame;
         if a.to != target {
             let (cur, done) = sample(a, now);
             if (target - a.to).abs() >= jump {
-                *a = Anim { from: cur, to: target, t0: now - lead as f64, dur: scaled(dur, kind), seen: frame };
+                *a = Anim {
+                    from: cur,
+                    to: target,
+                    t0: now - lead as f64,
+                    dur: scaled(dur, kind),
+                    seen: frame,
+                };
             } else if done || jump.is_infinite() {
-                *a = Anim { from: target, to: target, t0: now, dur: 0.0, seen: frame };
+                *a = Anim {
+                    from: target,
+                    to: target,
+                    t0: now,
+                    dur: 0.0,
+                    seen: frame,
+                };
             } else {
                 // A small move while gliding: keep gliding, to the new place.
                 a.to = target;
@@ -426,12 +511,22 @@ pub fn glide(id: Id, target: f32, jump: f32, dur: f32, kind: Kind) -> f32 {
 /// smoothing (`tau` seconds to cover 63 % of the way); it arrives exactly once it is within
 /// `eps`.
 pub fn follow(id: Id, target: f32, tau: f32, eps: f32, kind: Kind) -> f32 {
-    if !on() || (kind == Kind::Move && !moves()) { return target; }
+    if !on() || (kind == Kind::Move && !moves()) {
+        return target;
+    }
     STORE.with(|s| {
         let mut s = s.borrow_mut();
-        if !s.can_track(id) { return target; }
+        if !s.can_track(id) {
+            return target;
+        }
         let (now, dt, frame) = (s.now, s.dt, s.frame);
-        let a = s.map.entry(id).or_insert(Anim { from: target, to: target, t0: now, dur: 0.0, seen: frame });
+        let a = s.map.entry(id).or_insert(Anim {
+            from: target,
+            to: target,
+            t0: now,
+            dur: 0.0,
+            seen: frame,
+        });
         let tau = scaled(tau, kind);
         let gap = (frame - a.seen).max(1);
         a.seen = frame;
@@ -457,9 +552,20 @@ pub fn follow(id: Id, target: f32, tau: f32, eps: f32, kind: Kind) -> f32 {
 pub fn set(id: Id, v: f32) {
     STORE.with(|s| {
         let mut s = s.borrow_mut();
-        if !s.can_track(id) { return; }
+        if !s.can_track(id) {
+            return;
+        }
         let (now, frame) = (s.now, s.frame);
-        s.map.insert(id, Anim { from: v, to: v, t0: now, dur: 0.0, seen: frame });
+        s.map.insert(
+            id,
+            Anim {
+                from: v,
+                to: v,
+                t0: now,
+                dur: 0.0,
+                seen: frame,
+            },
+        );
     })
 }
 
@@ -467,10 +573,21 @@ pub fn set(id: Id, v: f32) {
 pub fn pulse(id: Id, dur: f32) {
     STORE.with(|s| {
         let mut s = s.borrow_mut();
-        if !s.can_track(id) { return; }
+        if !s.can_track(id) {
+            return;
+        }
         let (now, lead, frame) = (s.now, s.lead, s.frame);
         let d = scaled(dur, Kind::Fade);
-        s.map.insert(id, Anim { from: 1.0, to: 0.0, t0: now - lead as f64, dur: d, seen: frame });
+        s.map.insert(
+            id,
+            Anim {
+                from: 1.0,
+                to: 0.0,
+                t0: now - lead as f64,
+                dur: d,
+                seen: frame,
+            },
+        );
     })
 }
 
@@ -479,7 +596,9 @@ pub fn pulse_value(id: Id) -> f32 {
     STORE.with(|s| {
         let mut s = s.borrow_mut();
         let (now, frame) = (s.now, s.frame);
-        let Some(a) = s.map.get_mut(&id) else { return 0.0 };
+        let Some(a) = s.map.get_mut(&id) else {
+            return 0.0;
+        };
         a.seen = frame;
         let (v, done) = sample(a, now);
         if !done {
@@ -543,7 +662,9 @@ pub fn fade(c: Color32, t: f32) -> Color32 {
 #[cfg(target_os = "macos")]
 fn query_reduce_motion() -> bool {
     use objc2::runtime::{AnyClass, AnyObject};
-    let Some(cls) = AnyClass::get(c"NSWorkspace") else { return false };
+    let Some(cls) = AnyClass::get(c"NSWorkspace") else {
+        return false;
+    };
     unsafe {
         let ws: *mut AnyObject = objc2::msg_send![cls, sharedWorkspace];
         if ws.is_null() {
@@ -556,9 +677,19 @@ fn query_reduce_motion() -> bool {
 
 #[cfg(target_os = "windows")]
 fn query_reduce_motion() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
+    };
     let mut enabled = 1i32;
-    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut enabled as *mut i32).cast(), 0) != 0 && enabled == 0 }
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut enabled as *mut i32).cast(),
+            0,
+        ) != 0
+            && enabled == 0
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -583,7 +714,9 @@ mod tests {
         db.set_setting("recordbox_motion", "1");
         let ctx = egui::Context::default();
         let run_mode = |performance| {
-            let _ = ctx.run(Default::default(), |ctx| begin_frame(ctx, &db, None, performance));
+            let _ = ctx.run(Default::default(), |ctx| {
+                begin_frame(ctx, &db, None, performance)
+            });
             (setting(), level())
         };
         assert_eq!(run_mode(false), (Level::Reduced, Level::Reduced));
@@ -594,7 +727,11 @@ mod tests {
     /// The level is one global: the tests that set it run one at a time.
 
     fn frame(ctx: &egui::Context, t: f64, f: impl FnOnce()) {
-        let raw = egui::RawInput { time: Some(t), predicted_dt: 1.0 / 120.0, ..Default::default() };
+        let raw = egui::RawInput {
+            time: Some(t),
+            predicted_dt: 1.0 / 120.0,
+            ..Default::default()
+        };
         let mut f = Some(f);
         let _ = ctx.run(raw, |ctx| {
             let (now, dt) = ctx.input(|i| (i.time, i.stable_dt));
@@ -612,17 +749,27 @@ mod tests {
         let ctx = egui::Context::default();
         let id = Id::new("t_hover");
         let mut v = 0.0;
-        frame(&ctx, 0.0, || v = toward(id, 0.0, HOVER_IN, HOVER_OUT, Kind::Fade));
+        frame(&ctx, 0.0, || {
+            v = toward(id, 0.0, HOVER_IN, HOVER_OUT, Kind::Fade)
+        });
         assert_eq!(v, 0.0);
-        frame(&ctx, 1.0, || v = toward(id, 1.0, HOVER_IN, HOVER_OUT, Kind::Fade));
+        frame(&ctx, 1.0, || {
+            v = toward(id, 1.0, HOVER_IN, HOVER_OUT, Kind::Fade)
+        });
         assert!(v > 0.0 && v < 1.0, "first frame shows some progress: {v}");
-        frame(&ctx, 1.03, || v = toward(id, 1.0, HOVER_IN, HOVER_OUT, Kind::Fade));
+        frame(&ctx, 1.03, || {
+            v = toward(id, 1.0, HOVER_IN, HOVER_OUT, Kind::Fade)
+        });
         assert!(v > 0.5 && v < 1.0, "{v}");
-        frame(&ctx, 1.2, || v = toward(id, 1.0, HOVER_IN, HOVER_OUT, Kind::Fade));
+        frame(&ctx, 1.2, || {
+            v = toward(id, 1.0, HOVER_IN, HOVER_OUT, Kind::Fade)
+        });
         assert_eq!(v, 1.0);
         // Off: always the target.
         LEVEL.set(Level::Off as u8);
-        frame(&ctx, 1.21, || v = toward(id, 0.0, HOVER_IN, HOVER_OUT, Kind::Fade));
+        frame(&ctx, 1.21, || {
+            v = toward(id, 0.0, HOVER_IN, HOVER_OUT, Kind::Fade)
+        });
         assert_eq!(v, 0.0);
         LEVEL.set(Level::Full as u8);
     }
@@ -674,7 +821,9 @@ mod tests {
             frame(&ctx, 0.0, || v = follow(id, 0.0, 0.03, 0.01, Kind::Move));
             let n = (0.05 * hz) as i32;
             for k in 1..=n {
-                frame(&ctx, k as f64 / hz, || v = follow(id, 100.0, 0.03, 0.01, Kind::Move));
+                frame(&ctx, k as f64 / hz, || {
+                    v = follow(id, 100.0, 0.03, 0.01, Kind::Move)
+                });
             }
             v
         };
@@ -692,10 +841,12 @@ mod tests {
             frame(&ctx, t, || {
                 assert_eq!(toward(id, 1.0, HOVER_IN, HOVER_OUT, Kind::Fade), 1.0);
             });
-            in_library(|| frame(&ctx, t, || {
-                assert_eq!(toward(id, 0.0, HOVER_IN, HOVER_OUT, Kind::Fade), 0.0);
-                assert_eq!(STORE.with(|s| s.borrow().active), 0);
-            }));
+            in_library(|| {
+                frame(&ctx, t, || {
+                    assert_eq!(toward(id, 0.0, HOVER_IN, HOVER_OUT, Kind::Fade), 0.0);
+                    assert_eq!(STORE.with(|s| s.borrow().active), 0);
+                })
+            });
             assert_eq!(STORE.with(|s| s.borrow().active), 0);
         }
     }
@@ -705,8 +856,12 @@ mod tests {
         let ctx = egui::Context::default();
         LEVEL.set(Level::Full as u8);
         let id = Id::new("mix fader");
-        frame(&ctx, 0.0, || { glide(id, 0.1, f32::INFINITY, GLIDE, Kind::Move); });
-        frame(&ctx, 0.1, || { assert!(glide(id, 0.9, 0.0, GLIDE, Kind::Move) < 0.9); });
+        frame(&ctx, 0.0, || {
+            glide(id, 0.1, f32::INFINITY, GLIDE, Kind::Move);
+        });
+        frame(&ctx, 0.1, || {
+            assert!(glide(id, 0.9, 0.0, GLIDE, Kind::Move) < 0.9);
+        });
         frame(&ctx, 0.12, || {
             assert_eq!(glide(id, 0.0, f32::INFINITY, GLIDE, Kind::Move), 0.0);
             assert_eq!(STORE.with(|s| s.borrow().active), 0);
@@ -716,13 +871,18 @@ mod tests {
     #[test]
     fn an_unbounded_stream_of_new_ids_is_capped_per_viewport() {
         LEVEL.set(Level::Full as u8);
-        for n in 0..MAX_VALUES + 128 { toward(Id::new(n), 0.0, HOVER_IN, HOVER_OUT, Kind::Fade); }
+        for n in 0..MAX_VALUES + 128 {
+            toward(Id::new(n), 0.0, HOVER_IN, HOVER_OUT, Kind::Fade);
+        }
         assert!(STORE.with(|s| s.borrow().map.len()) <= MAX_VALUES);
     }
 
     #[test]
     fn mix_is_exact_at_the_ends_and_linear_between() {
-        let (a, b) = (Color32::from_rgb(0x28, 0x28, 0x28), Color32::from_rgb(0x3C, 0x3C, 0x3C));
+        let (a, b) = (
+            Color32::from_rgb(0x28, 0x28, 0x28),
+            Color32::from_rgb(0x3C, 0x3C, 0x3C),
+        );
         assert_eq!(mix(a, b, 0.0), a);
         assert_eq!(mix(a, b, 1.0), b);
         let m = mix(Color32::BLACK, Color32::WHITE, 0.5);

@@ -48,22 +48,51 @@ pub struct TrafficPrefs {
 
 impl Default for TrafficPrefs {
     fn default() -> Self {
-        TrafficPrefs { on: false, target_export: PLAYER_A, target_perf: MASTER, range: 4 }
+        TrafficPrefs {
+            on: false,
+            target_export: PLAYER_A,
+            target_perf: MASTER,
+            range: 4,
+        }
     }
 }
 
-pub const RANGE_NAMES: [&str; 4] = ["Same Key", "Related Key 1", "Related Key 2", "Related Key 3"];
+pub const RANGE_NAMES: [&str; 4] = [
+    "Same Key",
+    "Related Key 1",
+    "Related Key 2",
+    "Related Key 3",
+];
 pub const RANGE_HELP: &str = "The range of keys to be highlighted can be set with the Traffic Light feature.\nFor example, if the KEY of the loaded track is 2A(Alphanumeric), \ntracks with the following keys in the library are highlighted.\nSame Key:\n2A\nRelated Key 1:\n2A/2B\nRelated Key 2:\n2A/2B/1A/3A\nRelated Key 3:\n2A/2B/1A/3A/1B/3B";
 pub const TIP_ENABLE: &str = "Enable/disable Traffic Light feature.\nTraffic Light feature:\nWhen it is enabled, tracks in browser area that match the key of the loaded track are highlighted in green.";
 pub const TIP_TARGET: &str = "Select the target deck for Traffic Light feature.";
 
 /// Paint the header button (see the notes above): fill, then the 1 pt blue outline when on.
-pub fn paint_button(p: &eframe::egui::Painter, left: eframe::egui::Rect, right: eframe::egui::Rect, on: bool) {
+pub fn paint_button(
+    p: &eframe::egui::Painter,
+    left: eframe::egui::Rect,
+    right: eframe::egui::Rect,
+    on: bool,
+) {
     use crate::theme::{BLUE, BTN};
     use eframe::egui::{CornerRadius, Stroke, StrokeKind};
-    let lr = CornerRadius { nw: 2, sw: 2, ne: 0, se: 0 };
+    let lr = CornerRadius {
+        nw: 2,
+        sw: 2,
+        ne: 0,
+        se: 0,
+    };
     p.rect_filled(left, lr, BTN);
-    p.rect_filled(right, CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, BTN);
+    p.rect_filled(
+        right,
+        CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: 2,
+            se: 2,
+        },
+        BTN,
+    );
     if on {
         p.rect_stroke(left, lr, Stroke::new(1.0_f32, BLUE), StrokeKind::Inside);
     }
@@ -133,7 +162,11 @@ impl App {
 
     /// The chosen target of the current mode (PLAYER B only while the layout has it).
     pub fn traffic_target(&self) -> u8 {
-        let t = if self.performance() { self.prefs.traffic.target_perf } else { self.prefs.traffic.target_export };
+        let t = if self.performance() {
+            self.prefs.traffic.target_perf
+        } else {
+            self.prefs.traffic.target_export
+        };
         if self.traffic_targets().contains(&t) {
             t
         } else if self.performance() {
@@ -167,9 +200,17 @@ impl App {
 
     /// The key the target deck sounds in, or -1 (no track there, or its key is unknown).
     pub fn traffic_key(&self) -> i32 {
-        let Some(n) = self.traffic_deck(self.traffic_target()) else { return -1 };
-        let deck = if n == self.px.active { &self.deck } else { &self.px.parked[n as usize] };
-        let Some(t) = deck.track.and_then(|id| self.track(id)) else { return -1 };
+        let Some(n) = self.traffic_deck(self.traffic_target()) else {
+            return -1;
+        };
+        let deck = if n == self.px.active {
+            &self.deck
+        } else {
+            &self.px.parked[n as usize]
+        };
+        let Some(t) = deck.track.and_then(|id| self.track(id)) else {
+            return -1;
+        };
         let speed = self.player.decks[n as usize].lock().tempo;
         sounding_key(t.key, deck.x.master_tempo, deck.x.key_shift, speed)
     }
@@ -199,10 +240,19 @@ mod tests {
         assert_eq!(names(&matching_keys(k, 1)), ["2A"]);
         assert_eq!(names(&matching_keys(k, 2)), ["2A", "2B"]);
         assert_eq!(names(&matching_keys(k, 3)), ["2A", "2B", "1A", "3A"]);
-        assert_eq!(names(&matching_keys(k, 4)), ["2A", "2B", "1A", "3A", "1B", "3B"]);
+        assert_eq!(
+            names(&matching_keys(k, 4)),
+            ["2A", "2B", "1A", "3A", "1B", "3B"]
+        );
         // The wheel wraps: 1A's lower neighbour is 12A, 12B's upper one is 1B.
-        assert_eq!(names(&matching_keys(parse_key("1A"), 3)), ["1A", "1B", "12A", "2A"]);
-        assert_eq!(names(&matching_keys(parse_key("12B"), 4)), ["12B", "12A", "11B", "1B", "11A", "1A"]);
+        assert_eq!(
+            names(&matching_keys(parse_key("1A"), 3)),
+            ["1A", "1B", "12A", "2A"]
+        );
+        assert_eq!(
+            names(&matching_keys(parse_key("12B"), 4)),
+            ["12B", "12A", "11B", "1B", "11A", "1A"]
+        );
         assert!(matching_keys(-1, 4).is_empty());
     }
 
@@ -224,7 +274,10 @@ mod tests {
     fn settings_default_as_in_rekordbox_and_old_prefs_load() {
         let d = TrafficPrefs::default();
         assert!(!d.on);
-        assert_eq!((d.target_export, d.target_perf, d.range), (PLAYER_A, MASTER, 4));
+        assert_eq!(
+            (d.target_export, d.target_perf, d.range),
+            (PLAYER_A, MASTER, 4)
+        );
         let p: TrafficPrefs = serde_json::from_str("{}").unwrap();
         assert_eq!(p, d);
         let p: TrafficPrefs = serde_json::from_str(r#"{"on":true,"range":2}"#).unwrap();

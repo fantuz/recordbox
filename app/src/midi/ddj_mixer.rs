@@ -36,7 +36,11 @@ pub(super) fn alias(model: Option<&str>, e: &Entry) -> Option<&'static str> {
         ("PageLeft_", Kind::Button) if !shift => (0x90 + deck, 0x24 + bank),
         ("PageRight_", Kind::Button) if !shift => (0x90 + deck, 0x2c + bank),
         (s, Kind::Pad(_)) => {
-            let n = s.strip_prefix("PAD")?.strip_suffix('_')?.parse::<u8>().ok()?;
+            let n = s
+                .strip_prefix("PAD")?
+                .strip_suffix('_')?
+                .parse::<u8>()
+                .ok()?;
             if !(1..=16).contains(&n) {
                 return None;
             }
@@ -96,7 +100,10 @@ mod tests {
     fn published_generic_profiles_parse_and_replay_transport_faders_and_display_pairs() {
         for (model, profile) in [
             ("DDJ-800", include_bytes!("profiles/DDJ-800.csv").as_slice()),
-            ("DDJ-1000", include_bytes!("profiles/DDJ-1000.csv").as_slice()),
+            (
+                "DDJ-1000",
+                include_bytes!("profiles/DDJ-1000.csv").as_slice(),
+            ),
         ] {
             let file = CsvFile::parse(profile).unwrap();
             for row in file.rows() {
@@ -153,7 +160,11 @@ mod tests {
         assert_eq!(imported_action("DDJ-800", &e), None, "remapped note");
         e.name = "PAD1_PadMode7+Shift".into();
         e.code = 0x9c60;
-        assert_eq!(imported_action("DDJ-800", &e), None, "unassigned shift in beat loop");
+        assert_eq!(
+            imported_action("DDJ-800", &e),
+            None,
+            "unassigned shift in beat loop"
+        );
         for (name, code, expected) in [
             ("PAD9_PadMode3+Shift", 0x9c28, "PAD1_BeatJump"),
             ("PAD16_PadMode4", 0x9b3f, "PAD8_Sampler"),

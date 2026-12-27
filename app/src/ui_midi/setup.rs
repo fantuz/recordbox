@@ -1,6 +1,11 @@
 use crate::{app::App, midi, midi_csv::TrialProfile};
 use eframe::egui;
-use std::{path::PathBuf, sync::{mpsc, Arc}, sync::atomic::Ordering::Relaxed, time::{Duration, Instant}};
+use std::{
+    path::PathBuf,
+    sync::atomic::Ordering::Relaxed,
+    sync::{mpsc, Arc},
+    time::{Duration, Instant},
+};
 
 type Inventory = Result<Vec<midi::setup::FolderEntry>, String>;
 
@@ -16,7 +21,9 @@ pub(super) struct State {
 
 impl State {
     fn stop_check(&mut self) {
-        if let Some(device) = self.checked.take() { device.stop_input_check(); }
+        if let Some(device) = self.checked.take() {
+            device.stop_input_check();
+        }
     }
 
     fn scan(&mut self, path: Option<PathBuf>, ctx: &egui::Context) {
@@ -53,9 +60,17 @@ fn check_status(mapped: bool, observed: bool) -> &'static str {
 }
 
 #[cfg(any(feature = "rmx-hid", feature = "x1-usb"))]
-fn direct_switch(ui: &mut egui::Ui, saved: &mut bool, forced: bool, label: &str, status: Option<String>) -> bool {
+fn direct_switch(
+    ui: &mut egui::Ui,
+    saved: &mut bool,
+    forced: bool,
+    label: &str,
+    status: Option<String>,
+) -> bool {
     let mut active = forced || *saved;
-    let changed = ui.add_enabled(!forced, egui::Checkbox::new(&mut active, label)).changed();
+    let changed = ui
+        .add_enabled(!forced, egui::Checkbox::new(&mut active, label))
+        .changed();
     if changed {
         *saved = active;
     }
@@ -81,7 +96,10 @@ fn direct_input_switch_honours_session_flags_without_overwriting_preferences() {
             if let Some(pressed) = press {
                 input.events.push(egui::Event::PointerMoved(point));
                 input.events.push(egui::Event::PointerButton {
-                    pos: point, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
                 });
             }
             let _ = ctx.run(input, |ctx| {
@@ -109,7 +127,10 @@ fn show_check(ui: &mut egui::Ui, dev: &midi::Device) {
     } else if remaining.is_zero() {
         ui.label("Check ended. “Not seen” does not mean unsupported.");
     } else {
-        ui.label(format!("{} s left. Press Play and Cue; turn both ways; touch and lift off.", remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0)));
+        ui.label(format!(
+            "{} s left. Press Play and Cue; turn both ways; touch and lift off.",
+            remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0)
+        ));
         ui.ctx().request_repaint_after(Duration::from_millis(150));
     }
     ui.label(format!("Input packets seen: {}", report.packets));
@@ -117,14 +138,25 @@ fn show_check(ui: &mut egui::Ui, dev: &midi::Device) {
         ui.label("The selected mapping has no supported deck transport or jog rows to check.");
         return;
     }
-    for (index, d) in report.decks.into_iter().enumerate().filter(|(_, d)| d.any_mapped()) {
+    for (index, d) in report
+        .decks
+        .into_iter()
+        .enumerate()
+        .filter(|(_, d)| d.any_mapped())
+    {
         ui.label(format!("Deck {}", index + 1));
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("Play: {}", check_status(d.play_mapped, d.play)));
             ui.label(format!("Cue: {}", check_status(d.cue_mapped, d.cue)));
             let mut show_rotation = |label: &str, motion: midi::input_check::RotationCheck| {
-                ui.label(format!("{label} +: {}", check_status(motion.mapped, motion.positive)));
-                ui.label(format!("{label} −: {}", check_status(motion.mapped, motion.negative)));
+                ui.label(format!(
+                    "{label} +: {}",
+                    check_status(motion.mapped, motion.positive)
+                ));
+                ui.label(format!(
+                    "{label} −: {}",
+                    check_status(motion.mapped, motion.negative)
+                ));
             };
             match (d.rim.mapped, d.platter.mapped) {
                 (true, true) => {
@@ -135,7 +167,10 @@ fn show_check(ui: &mut egui::Ui, dev: &midi::Device) {
                 _ => show_rotation("Jog", d.platter),
             }
             ui.label(format!("Touch: {}", check_status(d.touch_mapped, d.touch)));
-            ui.label(format!("Release: {}", check_status(d.touch_mapped, d.release)));
+            ui.label(format!(
+                "Release: {}",
+                check_status(d.touch_mapped, d.release)
+            ));
         });
     }
 }
@@ -159,7 +194,9 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
                 state.pending = None;
             }
             Err(mpsc::TryRecvError::Disconnected) => {
-                state.result = Some(Err("The inventory stopped. Choose Rescan folder to try again.".into()));
+                state.result = Some(Err(
+                    "The inventory stopped. Choose Rescan folder to try again.".into(),
+                ));
                 state.pending = None;
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -284,7 +321,9 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
             }
         });
     state.open = open;
-    if !open { state.stop_check(); }
+    if !open {
+        state.stop_check();
+    }
     if changed {
         if let Some(hub) = &app.midi.hub {
             hub.set_auto_setup(&app.prefs.midi);

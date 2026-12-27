@@ -136,11 +136,29 @@ pub enum Ka {
 impl Ka {
     /// Held keys repeat the command (steps of a value).
     pub fn repeats(self) -> bool {
-        matches!(self, Ka::TempoStep(..) | Ka::Crossfader(..) | Ka::Trim(..) | Ka::Fader(..) | Ka::AutoGain(..) | Ka::Volume(_) | Ka::Zoom(_) | Ka::GridShift(..) | Ka::GridInterval(..) | Ka::FxParam(..))
+        matches!(
+            self,
+            Ka::TempoStep(..)
+                | Ka::Crossfader(..)
+                | Ka::Trim(..)
+                | Ka::Fader(..)
+                | Ka::AutoGain(..)
+                | Ka::Volume(_)
+                | Ka::Zoom(_)
+                | Ka::GridShift(..)
+                | Ka::GridInterval(..)
+                | Ka::FxParam(..)
+        )
     }
     /// The command acts while its key is held, and its release matters.
     pub fn gate(self) -> bool {
-        matches!(self, Ka::Cue | Ka::Hot(_) | Ka::Bend(_) | Ka::Pad(_) | Ka::FxReleaseOn) || matches!(self, Ka::Midi("SlipReverse") | Ka::Midi("PitchBendUp") | Ka::Midi("PitchBendDown")) || matches!(self, Ka::Action(a) if a.starts_with("smp_play"))
+        matches!(
+            self,
+            Ka::Cue | Ka::Hot(_) | Ka::Bend(_) | Ka::Pad(_) | Ka::FxReleaseOn
+        ) || matches!(
+            self,
+            Ka::Midi("SlipReverse") | Ka::Midi("PitchBendUp") | Ka::Midi("PitchBendDown")
+        ) || matches!(self, Ka::Action(a) if a.starts_with("smp_play"))
     }
 }
 
@@ -174,7 +192,12 @@ pub fn missing_reason(id: u16) -> &'static str {
 
 /// The base command id (the per-unit offset taken away) and the unit.
 pub fn split_id(id: u16) -> (u16, u8) {
-    let base_scoped = |b: u16| CMDS.iter().find(|c| c.id == b).map(|c| c.scope != 0).unwrap_or(false);
+    let base_scoped = |b: u16| {
+        CMDS.iter()
+            .find(|c| c.id == b)
+            .map(|c| c.scope != 0)
+            .unwrap_or(false)
+    };
     let u = ((id >> 8) & 0x3) as u8;
     let base = id - ((u as u16) << 8);
     if u > 0 && base_scoped(base) {
@@ -207,7 +230,24 @@ pub fn action(base: u16) -> Option<Ka> {
             _ => (i - 0x308b + 4) as u8,
         }
     };
-    const LOOPS: [(u16, f64); 16] = [(0x30bf, 1.0 / 64.0), (0x300d, 1.0 / 32.0), (0x300e, 1.0 / 16.0), (0x300f, 0.125), (0x3010, 0.25), (0x3011, 0.5), (0x3012, 1.0), (0x3013, 2.0), (0x3014, 4.0), (0x3015, 8.0), (0x3016, 16.0), (0x3017, 32.0), (0x30c0, 64.0), (0x30c1, 128.0), (0x30c2, 256.0), (0x30c3, 512.0)];
+    const LOOPS: [(u16, f64); 16] = [
+        (0x30bf, 1.0 / 64.0),
+        (0x300d, 1.0 / 32.0),
+        (0x300e, 1.0 / 16.0),
+        (0x300f, 0.125),
+        (0x3010, 0.25),
+        (0x3011, 0.5),
+        (0x3012, 1.0),
+        (0x3013, 2.0),
+        (0x3014, 4.0),
+        (0x3015, 8.0),
+        (0x3016, 16.0),
+        (0x3017, 32.0),
+        (0x30c0, 64.0),
+        (0x30c1, 128.0),
+        (0x30c2, 256.0),
+        (0x30c3, 512.0),
+    ];
     if let Some(l) = LOOPS.iter().find(|l| l.0 == base) {
         return Some(BeatLoop(l.1));
     }
@@ -399,7 +439,9 @@ pub fn action(base: u16) -> Option<Ka> {
         // ---- sampler, sequencer, recordings: recordbox's own actions of the same names
         // (rekordbox's "Quantize" of the sampler is recordbox's "Quantize (Sampler)".)
         0xf028 => Action("smp_quantize"),
-        0xf000..=0xf04f | 0xd0f0..=0xd0f4 => return keys::action_of(base, CMDS.iter().find(|c| c.id == base)?.name).map(Action),
+        0xf000..=0xf04f | 0xd0f0..=0xd0f4 => {
+            return keys::action_of(base, CMDS.iter().find(|c| c.id == base)?.name).map(Action)
+        }
         // ---- effects
         0xe000..=0xe005 => FxAssign((base - 0xe000) as u8),
         0xe006 => FxMode,
@@ -438,8 +480,38 @@ pub fn action(base: u16) -> Option<Ka> {
 /// Commands that only make sense in PERFORMANCE mode (the mixer, the effects, pads ...).
 fn performance_only(a: Ka) -> bool {
     use Ka::*;
-    matches!(a, Midi(_) | PadMode(_) | Pad(_) | PadParam(..) | DrumBank(_) | DrumSlot(_) | Crossfader(..) | Trim(..) | HeadCue | Fader(..) | AutoGain(..) | FxAssign(_) | FxMode | FxSelect(_) | FxOn(_) | FxParam(..) | FxReleaseSelect | FxReleaseOn | FxReleaseBeat(_) | FxSlotBeat(..) | FxSingleBeat(_) | Cfx(_) | StemFx(_) | Mpl(_) | PerfLayout(_) | StemPart(_) | BeatJump(_) | MemLoopActive(_) | HotLoopActive(_))
-        || matches!(a, Action(x) if x.starts_with("smp_") || x.starts_with("seq_") || x.starts_with("rec_") || x.starts_with("padmode_"))
+    matches!(
+        a,
+        Midi(_)
+            | PadMode(_)
+            | Pad(_)
+            | PadParam(..)
+            | DrumBank(_)
+            | DrumSlot(_)
+            | Crossfader(..)
+            | Trim(..)
+            | HeadCue
+            | Fader(..)
+            | AutoGain(..)
+            | FxAssign(_)
+            | FxMode
+            | FxSelect(_)
+            | FxOn(_)
+            | FxParam(..)
+            | FxReleaseSelect
+            | FxReleaseOn
+            | FxReleaseBeat(_)
+            | FxSlotBeat(..)
+            | FxSingleBeat(_)
+            | Cfx(_)
+            | StemFx(_)
+            | Mpl(_)
+            | PerfLayout(_)
+            | StemPart(_)
+            | BeatJump(_)
+            | MemLoopActive(_)
+            | HotLoopActive(_)
+    ) || matches!(a, Action(x) if x.starts_with("smp_") || x.starts_with("seq_") || x.starts_with("rec_") || x.starts_with("padmode_"))
 }
 
 /// Whether the command `id` (with its unit offset) acts in recordbox in `mode`.
@@ -498,13 +570,20 @@ fn build_table(prefs: &Prefs, mode: Mode) -> Vec<Bind> {
         if k.is_empty() {
             continue;
         }
-        let Some(sc) = keys::juce_to_stored(&k).and_then(|s| Shortcut::parse(&s)) else { continue };
+        let Some(sc) = keys::juce_to_stored(&k).and_then(|s| Shortcut::parse(&s)) else {
+            continue;
+        };
         let (base, unit) = split_id(row.id);
         let Some(ka) = action(base) else { continue };
         if mode != Mode::Performance && performance_only(ka) {
             continue;
         }
-        v.push(Bind { sc, id: row.id, ka, unit: row_unit(&row).max(unit) });
+        v.push(Bind {
+            sc,
+            id: row.id,
+            ka,
+            unit: row_unit(&row).max(unit),
+        });
     }
     v
 }
@@ -515,8 +594,17 @@ fn row_unit(r: &Row) -> u8 {
 
 fn signature(prefs: &Prefs, mode: Mode) -> (Mode, String, String) {
     let cur = keys::current(prefs, mode);
-    let m = prefs.rb.key_mappings.get(&cur).map(|m| format!("{m:?}")).unwrap_or_default();
-    let own = if cur == keys::OWN { format!("{:?}", prefs.keymap) } else { String::new() };
+    let m = prefs
+        .rb
+        .key_mappings
+        .get(&cur)
+        .map(|m| format!("{m:?}"))
+        .unwrap_or_default();
+    let own = if cur == keys::OWN {
+        format!("{:?}", prefs.keymap)
+    } else {
+        String::new()
+    };
     (mode, cur, m + &own)
 }
 
@@ -528,8 +616,15 @@ pub fn old_loop_runs(prefs: &Prefs, action: &str) -> bool {
     if keys::current(prefs, mode) == keys::OWN {
         return true;
     }
-    static WITH_ROWS: std::sync::OnceLock<std::collections::HashSet<&'static str>> = std::sync::OnceLock::new();
-    let set = WITH_ROWS.get_or_init(|| keys::commands(Mode::Performance).iter().chain(keys::commands(Mode::Export).iter()).filter_map(|r| keys::action_of(r.id, &r.name)).collect());
+    static WITH_ROWS: std::sync::OnceLock<std::collections::HashSet<&'static str>> =
+        std::sync::OnceLock::new();
+    let set = WITH_ROWS.get_or_init(|| {
+        keys::commands(Mode::Performance)
+            .iter()
+            .chain(keys::commands(Mode::Export).iter())
+            .filter_map(|r| keys::action_of(r.id, &r.name))
+            .collect()
+    });
     !set.contains(action)
 }
 
@@ -541,18 +636,31 @@ pub(crate) fn custom_f11_binding(prefs: &Prefs) -> bool {
     if keys::is_preset(&mapping, mode) {
         return false;
     }
-    if mode != Mode::Edit && prefs.keymap.iter().any(|(action, key)| {
-        action != "fullscreen" && key == "F11" && old_loop_runs(prefs, action)
-            && (mode == Mode::Performance || !crate::sampler_ext::is_sampler_action(action))
-    }) {
+    if mode != Mode::Edit
+        && prefs.keymap.iter().any(|(action, key)| {
+            action != "fullscreen"
+                && key == "F11"
+                && old_loop_runs(prefs, action)
+                && (mode == Mode::Performance || !crate::sampler_ext::is_sampler_action(action))
+        })
+    {
         return true;
     }
-    let Some(rows) = prefs.rb.key_mappings.get(&mapping) else { return false };
-    if !rows.values().any(|key| key.trim().eq_ignore_ascii_case("F11")) {
+    let Some(rows) = prefs.rb.key_mappings.get(&mapping) else {
+        return false;
+    };
+    if !rows
+        .values()
+        .any(|key| key.trim().eq_ignore_ascii_case("F11"))
+    {
         return false;
     }
     keys::commands(mode).iter().any(|row| {
-        row.id != 0xb04e && acts(row.id, mode) && keys::key_of(prefs, mode, &mapping, row).trim().eq_ignore_ascii_case("F11")
+        row.id != 0xb04e
+            && acts(row.id, mode)
+            && keys::key_of(prefs, mode, &mapping, row)
+                .trim()
+                .eq_ignore_ascii_case("F11")
     })
 }
 
@@ -564,7 +672,13 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
         release_all(app);
         return;
     }
-    let events: Vec<egui::Event> = ctx.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { .. })).cloned().collect());
+    let events: Vec<egui::Event> = ctx.input(|i| {
+        i.events
+            .iter()
+            .filter(|e| matches!(e, egui::Event::Key { .. }))
+            .cloned()
+            .collect()
+    });
     let focused = ctx.input(|i| i.focused);
     let held_any = with_state(|s| !s.held.is_empty());
     if events.is_empty() && !held_any {
@@ -587,7 +701,16 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
     let typing = ctx.wants_keyboard_input() || prefs_waits_for_key(ctx);
     let mut ran: Vec<(egui::Key, egui::Modifiers)> = vec![];
     for e in events {
-        let egui::Event::Key { key, pressed, repeat, modifiers, .. } = e else { continue };
+        let egui::Event::Key {
+            key,
+            pressed,
+            repeat,
+            modifiers,
+            ..
+        } = e
+        else {
+            continue;
+        };
         if !pressed {
             let rel: Vec<(egui::Key, u16, Ka, u8)> = with_state(|s| {
                 let (r, keep): (Vec<_>, Vec<_>) = s.held.drain(..).partition(|h| h.0 == key);
@@ -611,7 +734,13 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
             ran.push((key, modifiers));
             continue;
         }
-        let hits: Vec<Bind> = with_state(|s| s.table.iter().filter(|b| b.sc.key == key && b.sc.mods_match(&modifiers, false)).cloned().collect());
+        let hits: Vec<Bind> = with_state(|s| {
+            s.table
+                .iter()
+                .filter(|b| b.sc.key == key && b.sc.mods_match(&modifiers, false))
+                .cloned()
+                .collect()
+        });
         for b in hits {
             if repeat && !b.ka.repeats() {
                 ran.push((key, modifiers));
@@ -637,8 +766,12 @@ pub fn tree_key(app: &mut App, key: egui::Key) -> bool {
         K::ArrowUp => crate::prefs_ext::tree_step(app, -1),
         K::ArrowDown => crate::prefs_ext::tree_step(app, 1),
         K::ArrowLeft | K::ArrowRight | K::Enter => {
-            let View::Playlist(id) = app.view else { return true };
-            let Some(node) = app.node(id).cloned() else { return true };
+            let View::Playlist(id) = app.view else {
+                return true;
+            };
+            let Some(node) = app.node(id).cloned() else {
+                return true;
+            };
             let folder = node.kind == NodeKind::Folder;
             let open = app.expanded.contains(&id);
             match key {
@@ -656,7 +789,8 @@ pub fn tree_key(app: &mut App, key: egui::Key) -> bool {
                     if folder && !open {
                         app.expanded.insert(id);
                     } else if folder {
-                        let first = crate::browser_ext::PlaylistTreeFilter::new(app).first_child(&app.nodes, id);
+                        let first = crate::browser_ext::PlaylistTreeFilter::new(app)
+                            .first_child(&app.nodes, id);
                         if let Some(c) = first {
                             app.set_view(View::Playlist(c));
                         }
@@ -680,12 +814,18 @@ pub fn tree_key(app: &mut App, key: egui::Key) -> bool {
 
 /// The Preferences > Keyboard page is waiting for the key of a command.
 fn prefs_waits_for_key(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<Option<u16>>(egui::Id::new("prefs_key_wait"))).flatten().is_some()
+    ctx.data(|d| d.get_temp::<Option<u16>>(egui::Id::new("prefs_key_wait")))
+        .flatten()
+        .is_some()
 }
 
 /// A key holds a hot cue or a pad of deck `n` (the on-screen pads leave its preview alone).
 pub fn holding(n: u8) -> bool {
-    with_state(|s| s.held.iter().any(|h| h.3 == n && matches!(h.2, Ka::Hot(_) | Ka::Pad(_) | Ka::Cue)))
+    with_state(|s| {
+        s.held
+            .iter()
+            .any(|h| h.3 == n && matches!(h.2, Ka::Hot(_) | Ka::Pad(_) | Ka::Cue))
+    })
 }
 
 /// Let go of every held command (focus lost, mode changed).
@@ -707,7 +847,18 @@ fn hub(app: &App) -> Arc<crate::midi::Hub> {
     if let Some(h) = app.midi.hub.clone() {
         return h;
     }
-    with_state(|s| s.hub.get_or_insert_with(|| crate::midi::Hub::new(app.player.decks.clone(), crate::db::data_dir().join("MidiMappings"), !app.deck_options.disable_play).0).clone())
+    with_state(|s| {
+        s.hub
+            .get_or_insert_with(|| {
+                crate::midi::Hub::new(
+                    app.player.decks.clone(),
+                    crate::db::data_dir().join("MidiMappings"),
+                    !app.deck_options.disable_play,
+                )
+                .0
+            })
+            .clone()
+    })
 }
 
 /// A registry function run as a press or release of a button on deck `unit`.
@@ -716,11 +867,25 @@ fn midi(app: &mut App, name: &str, unit: u8, press: bool) {
     let Some(f) = reg.by_name(name) else { return };
     let h = hub(app);
     let deck = if f.per_deck { unit + 1 } else { 0 };
-    crate::midi::apply(app, &h, "keyboard", f, deck, crate::midi_map::Val::On(press, if press { 127 } else { 0 }), false, 0);
+    crate::midi::apply(
+        app,
+        &h,
+        "keyboard",
+        f,
+        deck,
+        crate::midi_map::Val::On(press, if press { 127 } else { 0 }),
+        false,
+        0,
+    );
 }
 
 fn selected(app: &App) -> Vec<i64> {
-    let mut v: Vec<i64> = app.list.iter().copied().filter(|id| app.selected.contains(id)).collect();
+    let mut v: Vec<i64> = app
+        .list
+        .iter()
+        .copied()
+        .filter(|id| app.selected.contains(id))
+        .collect();
     if v.is_empty() {
         if let Some(a) = app.anchor_id {
             v.push(a);
@@ -733,7 +898,9 @@ fn anchor(app: &mut App) -> Option<i64> {
     if app.list_dirty {
         app.rebuild_list();
     }
-    app.anchor_id.filter(|id| app.list.contains(id)).or_else(|| app.selected.iter().next().copied())
+    app.anchor_id
+        .filter(|id| app.list.contains(id))
+        .or_else(|| app.selected.iter().next().copied())
 }
 
 /// Steps of the mixer's keys as parts of the control's range: small, medium, large
@@ -763,7 +930,10 @@ pub fn run(app: &mut App, ka: Ka, unit: u8, press: bool) {
             }
             Midi(n) => midi(app, n, unit, false),
             Action(a) => {
-                if let Some(n) = a.strip_prefix("smp_play").and_then(|n| n.parse::<usize>().ok()) {
+                if let Some(n) = a
+                    .strip_prefix("smp_play")
+                    .and_then(|n| n.parse::<usize>().ok())
+                {
                     app.sampler_pad_up(n - 1);
                 }
             }
@@ -773,7 +943,13 @@ pub fn run(app: &mut App, ka: Ka, unit: u8, press: bool) {
     }
     match ka {
         // ---- a deck
-        Play => on_deck(app, unit, |a| if a.performance() { a.play_pause_synced() } else { a.play_pause() }),
+        Play => on_deck(app, unit, |a| {
+            if a.performance() {
+                a.play_pause_synced()
+            } else {
+                a.play_pause()
+            }
+        }),
         Cue => on_deck(app, unit, |a| a.cue_down()),
         JumpDefault(d) => on_deck(app, unit, |a| {
             let b = a.prefs.beat_jump;
@@ -784,14 +960,32 @@ pub fn run(app: &mut App, ka: Ka, unit: u8, press: bool) {
         Reloop => on_deck(app, unit, |a| a.exit_reloop()),
         BeatLoop(b) => on_deck(app, unit, |a| beat_loop(a, b)),
         LoopResize(f) => on_deck(app, unit, |a| a.resize_loop(f)),
-        Track(d) => on_deck(app, unit, |a| if d > 0 { a.load_adjacent(1) } else { a.previous_track() }),
-        Quantize => on_deck(app, unit, |a| if a.performance() { a.toggle_quantize() } else { crate::prefs_ext::run_action(a, crate::prefs_ext::Act::Quantize) }),
+        Track(d) => on_deck(app, unit, |a| {
+            if d > 0 {
+                a.load_adjacent(1)
+            } else {
+                a.previous_track()
+            }
+        }),
+        Quantize => on_deck(app, unit, |a| {
+            if a.performance() {
+                a.toggle_quantize()
+            } else {
+                crate::prefs_ext::run_action(a, crate::prefs_ext::Act::Quantize)
+            }
+        }),
         TimeMode => crate::prefs_ext::run_action(app, crate::prefs_ext::Act::TimeMode),
         Hot(s) => on_deck(app, unit, |a| a.hot_cue_down(s as i32)),
-        HotClear(s) => on_deck(app, unit, |a| crate::prefs_ext::run_action(a, crate::prefs_ext::Act::ClearHot(s as i32))),
+        HotClear(s) => on_deck(app, unit, |a| {
+            crate::prefs_ext::run_action(a, crate::prefs_ext::Act::ClearHot(s as i32))
+        }),
         MemSet => on_deck(app, unit, |a| a.memory_set()),
-        MemCall(n) => on_deck(app, unit, |a| crate::prefs_ext::run_action(a, crate::prefs_ext::Act::MemCall(n as usize))),
-        MemDelete(n) => on_deck(app, unit, |a| crate::prefs_ext::run_action(a, crate::prefs_ext::Act::MemDelete(n as usize))),
+        MemCall(n) => on_deck(app, unit, |a| {
+            crate::prefs_ext::run_action(a, crate::prefs_ext::Act::MemCall(n as usize))
+        }),
+        MemDelete(n) => on_deck(app, unit, |a| {
+            crate::prefs_ext::run_action(a, crate::prefs_ext::Act::MemDelete(n as usize))
+        }),
         MemStep(d) => on_deck(app, unit, |a| a.memory_jump(d as i32)),
         MemDeleteCurrent => on_deck(app, unit, |a| a.memory_delete_current()),
         Panel(p) => on_deck(app, unit, |a| {
@@ -802,7 +996,9 @@ pub fn run(app: &mut App, ka: Ka, unit: u8, press: bool) {
                 _ => 0,
             };
         }),
-        GridShift(d, large) => on_deck(app, unit, |a| a.grid_shift(d as f64 * if large { 0.005 } else { 0.001 })),
+        GridShift(d, large) => on_deck(app, unit, |a| {
+            a.grid_shift(d as f64 * if large { 0.005 } else { 0.001 })
+        }),
         GridCenter => on_deck(app, unit, |a| a.grid_center()),
         GridInterval(d, large) => on_deck(app, unit, |a| {
             // (Expand = the beats further apart = a lower BPM; 0.01 BPM a step, 0.1 large.)
@@ -868,11 +1064,21 @@ pub fn run(app: &mut App, ka: Ka, unit: u8, press: bool) {
         }
         GridHalfDouble(d) => on_deck(app, unit, |a| a.grid_double_half(d)),
         SetDownbeat => on_deck(app, unit, |a| a.grid_set_downbeat()),
-        GridUndo(undo) => on_deck(app, unit, |a| if undo { a.grid_undo() } else { a.grid_redo() }),
-        MemLoopActive(n) => on_deck(app, unit, |a| toggle_active_loop(a, CueKind::Memory, n as i32)),
+        GridUndo(undo) => on_deck(
+            app,
+            unit,
+            |a| if undo { a.grid_undo() } else { a.grid_redo() },
+        ),
+        MemLoopActive(n) => on_deck(app, unit, |a| {
+            toggle_active_loop(a, CueKind::Memory, n as i32)
+        }),
         HotLoopActive(n) => on_deck(app, unit, |a| toggle_active_loop(a, CueKind::Hot, n as i32)),
         StemPart(src) => {
-            let srcs: Vec<usize> = if app.prefs.stem_parts == 3 && src == 2 { vec![2, 1] } else { vec![src as usize] };
+            let srcs: Vec<usize> = if app.prefs.stem_parts == 3 && src == 2 {
+                vec![2, 1]
+            } else {
+                vec![src as usize]
+            };
             on_deck(app, unit, |a| {
                 if a.deck.track.is_some() {
                     crate::prefs_ext::stem_part_click(a, &srcs)
@@ -900,10 +1106,15 @@ pub fn run(app: &mut App, ka: Ka, unit: u8, press: bool) {
         }
         // ---- all decks, the browser, the menus
         Zoom(d) => crate::prefs_ext::run_action(app, crate::prefs_ext::Act::Zoom(-(d as i32))),
-        Volume(d) => crate::prefs_ext::run_action(app, crate::prefs_ext::Act::Volume(d as f32 * 0.05)),
+        Volume(d) => {
+            crate::prefs_ext::run_action(app, crate::prefs_ext::Act::Volume(d as f32 * 0.05))
+        }
         Menu(id) => crate::menus::handle(app, id),
         Action(id) => {
-            if let Some(n) = id.strip_prefix("smp_play").and_then(|n| n.parse::<usize>().ok()) {
+            if let Some(n) = id
+                .strip_prefix("smp_play")
+                .and_then(|n| n.parse::<usize>().ok())
+            {
                 // (A slot's key held is a gate; the release stops gate samples.)
                 app.sampler_pad_down(n - 1, 1.0, false, false);
             } else if let Some(a) = crate::prefs_ext::Act::parse(id) {
@@ -926,15 +1137,19 @@ pub fn run(app: &mut App, ka: Ka, unit: u8, press: bool) {
             }
         }
         PerfLayout(k) => crate::app_hooks::set_perf_layout(app, k),
-        SearchList => app.ctx.data_mut(|d| d.insert_temp(egui::Id::new("kc_search_focus"), true)),
+        SearchList => app
+            .ctx
+            .data_mut(|d| d.insert_temp(egui::Id::new("kc_search_focus"), true)),
         SearchCollection => {
             app.side = SideMode::Collection;
             app.set_view(View::Collection);
-            app.ctx.data_mut(|d| d.insert_temp(egui::Id::new("kc_search_focus"), true));
+            app.ctx
+                .data_mut(|d| d.insert_temp(egui::Id::new("kc_search_focus"), true));
         }
         SearchTree => {
             app.ext.tree_search_open = true;
-            app.ctx.data_mut(|d| d.insert_temp(egui::Id::new("tree_search_focus"), true));
+            app.ctx
+                .data_mut(|d| d.insert_temp(egui::Id::new("tree_search_focus"), true));
         }
         PreviewPlay => {
             if app.preview_status().is_some() {
@@ -961,7 +1176,11 @@ pub fn run(app: &mut App, ka: Ka, unit: u8, press: bool) {
         }
         ShortcutAdd(n) => {
             let ids = selected(app);
-            if let Some(node) = app.prefs.shortcuts.get(n as usize).copied().filter(|nd| app.node(*nd).map(|x| x.kind == NodeKind::Playlist).unwrap_or(false)) {
+            if let Some(node) = app.prefs.shortcuts.get(n as usize).copied().filter(|nd| {
+                app.node(*nd)
+                    .map(|x| x.kind == NodeKind::Playlist)
+                    .unwrap_or(false)
+            }) {
                 if !ids.is_empty() {
                     app.add_to_playlist(node, &ids);
                 }
@@ -979,13 +1198,25 @@ pub fn run(app: &mut App, ka: Ka, unit: u8, press: bool) {
             app.save_prefs();
         }
         PaletteOpen(n) => {
-            if let Some(pl) = app.prefs.palette.get(n as usize).copied().filter(|p| *p != 0) {
+            if let Some(pl) = app
+                .prefs
+                .palette
+                .get(n as usize)
+                .copied()
+                .filter(|p| *p != 0)
+            {
                 app.jump_to_playlist(pl);
             }
         }
         PaletteAdd(n) => {
             let ids = selected(app);
-            if let Some(pl) = app.prefs.palette.get(n as usize).copied().filter(|p| *p != 0) {
+            if let Some(pl) = app
+                .prefs
+                .palette
+                .get(n as usize)
+                .copied()
+                .filter(|p| *p != 0)
+            {
                 if !ids.is_empty() {
                     app.add_to_playlist(pl, &ids);
                 }
@@ -1007,7 +1238,11 @@ pub fn run(app: &mut App, ka: Ka, unit: u8, press: bool) {
             }
         }
         Related => {
-            let v = if app.view == View::Related { View::Collection } else { View::Related };
+            let v = if app.view == View::Related {
+                View::Collection
+            } else {
+                View::Related
+            };
             app.set_view(v);
         }
         UndoLoad => {
@@ -1049,7 +1284,10 @@ pub fn run(app: &mut App, ka: Ka, unit: u8, press: bool) {
         AnalysisLockSel(on) => crate::menus::handle(app, if on { "lock_on" } else { "lock_off" }),
         Quit => app.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         // ---- mixer
-        Crossfader(d, size) => app.px.crossfader = (app.px.crossfader + d as f32 * STEPS[size.min(2) as usize]).clamp(0.0, 1.0),
+        Crossfader(d, size) => {
+            app.px.crossfader =
+                (app.px.crossfader + d as f32 * STEPS[size.min(2) as usize]).clamp(0.0, 1.0)
+        }
         Trim(d, large) => {
             let m = &mut app.px.mix[unit as usize % 4];
             m.trim = (m.trim + d as f32 * STEPS[large as usize]).clamp(0.0, 1.0);
@@ -1089,7 +1327,12 @@ pub fn run(app: &mut App, ka: Ka, unit: u8, press: bool) {
                 }
             }
         }
-        FxMode => midi(app, if unit == 0 { "FX1FXMode" } else { "FX2FXMode" }, 0, true),
+        FxMode => midi(
+            app,
+            if unit == 0 { "FX1FXMode" } else { "FX2FXMode" },
+            0,
+            true,
+        ),
         FxSelect(s) => midi(app, &format!("FX{}-{}Select", unit % 2 + 1, s + 1), 0, true),
         FxOn(s) => midi(app, &format!("FX{}-{}On", unit % 2 + 1, s + 1), 0, true),
         FxParam(s, d) => {
@@ -1099,7 +1342,10 @@ pub fn run(app: &mut App, ka: Ka, unit: u8, press: bool) {
                 // Single mode: LEVEL/DEPTH, then the two knobs.
                 match s {
                     0 => fx.params.one.level = (fx.params.one.level + step).clamp(0.0, 1.0),
-                    k => fx.params.one.knob[(k - 1) as usize % 2] = (fx.params.one.knob[(k - 1) as usize % 2] + step).clamp(0.0, 1.0),
+                    k => {
+                        fx.params.one.knob[(k - 1) as usize % 2] =
+                            (fx.params.one.knob[(k - 1) as usize % 2] + step).clamp(0.0, 1.0)
+                    }
                 }
             } else {
                 let sl = &mut fx.params.slots[s as usize % 3];
@@ -1114,11 +1360,42 @@ pub fn run(app: &mut App, ka: Ka, unit: u8, press: bool) {
             // Held until key-up (see `FxUi::key_release`), at the selected type and beat.
             let fx = &mut app.px.fx[unit as usize % 2];
             let k = fx.release_kind as usize % 3;
-            fx.key_release = Some((k as u8, crate::fx::RELEASE_BEATS[fx.release_idx[k].min(crate::fx::RELEASE_BEATS.len() - 1)]));
+            fx.key_release = Some((
+                k as u8,
+                crate::fx::RELEASE_BEATS[fx.release_idx[k].min(crate::fx::RELEASE_BEATS.len() - 1)],
+            ));
         }
-        FxReleaseBeat(d) => midi(app, &format!("FX{}ReleaseFXBeat{}", unit % 2 + 1, if d > 0 { "Up" } else { "Down" }), 0, true),
-        FxSlotBeat(s, d) => midi(app, &format!("FX{}-{}Beat{}", unit % 2 + 1, s + 1, if d > 0 { "Up" } else { "Down" }), 0, true),
-        FxSingleBeat(d) => midi(app, &format!("FX{}Beat{}", unit % 2 + 1, if d > 0 { "Up" } else { "Down" }), 0, true),
+        FxReleaseBeat(d) => midi(
+            app,
+            &format!(
+                "FX{}ReleaseFXBeat{}",
+                unit % 2 + 1,
+                if d > 0 { "Up" } else { "Down" }
+            ),
+            0,
+            true,
+        ),
+        FxSlotBeat(s, d) => midi(
+            app,
+            &format!(
+                "FX{}-{}Beat{}",
+                unit % 2 + 1,
+                s + 1,
+                if d > 0 { "Up" } else { "Down" }
+            ),
+            0,
+            true,
+        ),
+        FxSingleBeat(d) => midi(
+            app,
+            &format!(
+                "FX{}Beat{}",
+                unit % 2 + 1,
+                if d > 0 { "Up" } else { "Down" }
+            ),
+            0,
+            true,
+        ),
         Cfx(i) => {
             let list: Vec<u8> = crate::cfx::LIST.iter().filter_map(|x| x.1).collect();
             if let Some(k) = list.get(i as usize).copied() {
@@ -1169,7 +1446,9 @@ fn on_deck(app: &mut App, unit: u8, f: impl FnOnce(&mut App)) {
 }
 
 fn beat_loop(a: &mut App, beats: f64) {
-    let cur = a.loop_active().map(|(s, e)| (e - s) / a.beat_len().max(1e-9));
+    let cur = a
+        .loop_active()
+        .map(|(s, e)| (e - s) / a.beat_len().max(1e-9));
     if cur.map(|c| (c / beats - 1.0).abs() < 0.02).unwrap_or(false) {
         a.loop_exit();
     } else {
@@ -1181,15 +1460,27 @@ fn beat_loop(a: &mut App, beats: f64) {
 /// The BEAT JUMP pad id (`pads::jump_beats`) of a jump of `b` beats (negative: back).
 pub fn beat_jump_id(b: f64) -> u8 {
     let fwd = b > 0.0;
-    let id = (2..24u8).step_by(2).find(|i| crate::pads::jump_beats(*i).is_some_and(|x| (x - b.abs()).abs() < 1e-9)).unwrap_or(8);
+    let id = (2..24u8)
+        .step_by(2)
+        .find(|i| crate::pads::jump_beats(*i).is_some_and(|x| (x - b.abs()).abs() < 1e-9))
+        .unwrap_or(8);
     id + fwd as u8
 }
 
 /// A memory or hot loop's ACTIVE flag on / off ("Memory Loop n Active On/Off").
 fn toggle_active_loop(a: &mut App, kind: CueKind, n: i32) {
     let c = match kind {
-        CueKind::Memory => a.memory_cues().into_iter().filter(|c| c.end.is_some()).nth(n as usize),
-        _ => a.deck.cues.iter().find(|c| c.kind == CueKind::Hot && c.slot == n && c.end.is_some()).cloned(),
+        CueKind::Memory => a
+            .memory_cues()
+            .into_iter()
+            .filter(|c| c.end.is_some())
+            .nth(n as usize),
+        _ => a
+            .deck
+            .cues
+            .iter()
+            .find(|c| c.kind == CueKind::Hot && c.slot == n && c.end.is_some())
+            .cloned(),
     };
     if let Some(mut c) = c {
         c.active_loop = !c.active_loop;
@@ -1202,7 +1493,11 @@ fn side_deck(app: &App, right: bool) -> u8 {
     let a = app.px.active;
     let left = if a == 2 { 2 } else { 0 };
     let r = if a == 3 { 3 } else { 1 };
-    if right { r } else { left }
+    if right {
+        r
+    } else {
+        left
+    }
 }
 
 fn load_to(app: &mut App, n: u8) {
@@ -1222,7 +1517,12 @@ fn doubles(app: &mut App, n: u8) {
     }
     let count = app.deck_count();
     let playing = |app: &App, k: u8| app.player.decks[k as usize].lock().playing;
-    let Some(src) = (0..count).filter(|k| *k != n && app.deck_of(*k).track.is_some()).max_by_key(|k| playing(app, *k)) else { return };
+    let Some(src) = (0..count)
+        .filter(|k| *k != n && app.deck_of(*k).track.is_some())
+        .max_by_key(|k| playing(app, *k))
+    else {
+        return;
+    };
     app.with_deck(n, |a| a.instant_double_from(src));
 }
 
@@ -1236,7 +1536,13 @@ fn pad(app: &mut App, unit: u8, i: u8, down: bool) {
     let mode = app.with_deck(n, |a| a.pad_mode());
     let idx = i as usize;
     match mode {
-        P::HotCue => app.with_deck(n, |a| if down { a.hot_cue_down(i as i32) } else { a.hot_cue_up() }),
+        P::HotCue => app.with_deck(n, |a| {
+            if down {
+                a.hot_cue_down(i as i32)
+            } else {
+                a.hot_cue_up()
+            }
+        }),
         P::BeatJump => {
             if down {
                 let page = app.prefs.pads.beat_jump_page[(n as usize).min(3)];
@@ -1258,7 +1564,13 @@ fn pad(app: &mut App, unit: u8, i: u8, down: bool) {
             }
         }
         P::Keyboard => {
-            app.with_deck(n, |a| if down { a.keyboard_slot_down(i); } else { a.pad_keyboard_up() });
+            app.with_deck(n, |a| {
+                if down {
+                    a.keyboard_slot_down(i);
+                } else {
+                    a.pad_keyboard_up()
+                }
+            });
         }
         P::Slicer => {
             if i < 8 {
@@ -1266,7 +1578,12 @@ fn pad(app: &mut App, unit: u8, i: u8, down: bool) {
             }
         }
         P::Sampler => {
-            let p = idx + if n % 2 == 1 && app.sampler_pads() > 8 { 8 } else { 0 };
+            let p = idx
+                + if n % 2 == 1 && app.sampler_pads() > 8 {
+                    8
+                } else {
+                    0
+                };
             if down {
                 app.sampler_deck_pad_down(n, p, false);
             } else {
@@ -1287,7 +1604,9 @@ fn pad(app: &mut App, unit: u8, i: u8, down: bool) {
         }
         P::MemoryCue => {
             if down {
-                app.with_deck(n, |a| crate::prefs_ext::run_action(a, crate::prefs_ext::Act::MemCall(idx)));
+                app.with_deck(n, |a| {
+                    crate::prefs_ext::run_action(a, crate::prefs_ext::Act::MemCall(idx))
+                });
             }
         }
         P::User(u) => app.with_deck(n, |a| {
@@ -1304,7 +1623,11 @@ fn pad(app: &mut App, unit: u8, i: u8, down: bool) {
             // controllers orders them.)
             if down && i < 4 {
                 let src = [3usize, 2, 1, 0][idx];
-                let srcs: Vec<usize> = if app.prefs.stem_parts == 3 && src == 2 { vec![2, 1] } else { vec![src] };
+                let srcs: Vec<usize> = if app.prefs.stem_parts == 3 && src == 2 {
+                    vec![2, 1]
+                } else {
+                    vec![src]
+                };
                 app.with_deck(n, |a| crate::prefs_ext::stem_part_click(a, &srcs));
             }
         }
@@ -1402,7 +1725,17 @@ pub fn edit_keys(app: &App, ctx: &egui::Context) -> Vec<crate::ui_edit::Cmd> {
             match sc {
                 Some(sc) => Some((sc, None, r.id)),
                 // (A key egui has no name for, such as "*": matched by its text.)
-                None if last.chars().count() == 1 => Some((Shortcut { key: egui::Key::Space, ctrl: false, alt: false, shift: false, cmd: false }, Some(last), r.id)),
+                None if last.chars().count() == 1 => Some((
+                    Shortcut {
+                        key: egui::Key::Space,
+                        ctrl: false,
+                        alt: false,
+                        shift: false,
+                        cmd: false,
+                    },
+                    Some(last),
+                    r.id,
+                )),
                 None => None,
             }
         })
@@ -1411,11 +1744,25 @@ pub fn edit_keys(app: &App, ctx: &egui::Context) -> Vec<crate::ui_edit::Cmd> {
     ctx.input(|i| {
         for e in &i.events {
             match e {
-                egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                    ..
+                } => {
                     for (sc, text, id) in &binds {
                         // (Delete answers to both of the Mac's delete keys, as in rekordbox.)
-                        let k = if *key == egui::Key::Delete { egui::Key::Backspace } else { *key };
-                        let want = if sc.key == egui::Key::Delete { egui::Key::Backspace } else { sc.key };
+                        let k = if *key == egui::Key::Delete {
+                            egui::Key::Backspace
+                        } else {
+                            *key
+                        };
+                        let want = if sc.key == egui::Key::Delete {
+                            egui::Key::Backspace
+                        } else {
+                            sc.key
+                        };
                         if text.is_none() && k == want && sc.mods_match(modifiers, false) {
                             if let Some(c) = edit_cmd(*id) {
                                 out.push(c);
@@ -1455,7 +1802,12 @@ pub fn coverage(mode: Mode) -> Vec<(String, usize, usize, Vec<u16>)> {
                     x.3.push(r.id);
                 }
             }
-            None => v.push((r.cat.clone(), 1, a as usize, if a { vec![] } else { vec![r.id] })),
+            None => v.push((
+                r.cat.clone(),
+                1,
+                a as usize,
+                if a { vec![] } else { vec![r.id] },
+            )),
         }
     }
     v
@@ -1483,7 +1835,12 @@ mod tests {
             for r in keys::commands(m) {
                 let (base, _) = split_id(r.id);
                 if action(base).is_none() {
-                    assert!(!missing_reason_in(base, m).is_empty(), "{:x} {} has neither", r.id, r.name);
+                    assert!(
+                        !missing_reason_in(base, m).is_empty(),
+                        "{:x} {} has neither",
+                        r.id,
+                        r.name
+                    );
                 }
             }
         }
@@ -1500,11 +1857,21 @@ mod tests {
         }
         for u in 1..=2 {
             for s in 1..=3 {
-                for n in [format!("FX{u}-{s}Select"), format!("FX{u}-{s}On"), format!("FX{u}-{s}BeatUp"), format!("FX{u}-{s}BeatDown")] {
+                for n in [
+                    format!("FX{u}-{s}Select"),
+                    format!("FX{u}-{s}On"),
+                    format!("FX{u}-{s}BeatUp"),
+                    format!("FX{u}-{s}BeatDown"),
+                ] {
                     assert!(reg.by_name(&n).is_some(), "{n}");
                 }
             }
-            for n in [format!("FX{u}FXMode"), format!("FX{u}ReleaseFXOn"), format!("FX{u}ReleaseFXBeatUp"), format!("FX{u}BeatDown")] {
+            for n in [
+                format!("FX{u}FXMode"),
+                format!("FX{u}ReleaseFXOn"),
+                format!("FX{u}ReleaseFXBeatUp"),
+                format!("FX{u}BeatDown"),
+            ] {
                 assert!(reg.by_name(&n).is_some(), "{n}");
             }
         }
@@ -1513,10 +1880,21 @@ mod tests {
     #[test]
     fn edit_rows_all_act_and_the_browser_key_is_b() {
         let rows = keys::commands(Mode::Edit);
-        assert!(rows.iter().all(|r| edit_cmd(r.id).is_some()), "every EDIT row has a command");
-        let b = rows.iter().find(|r| r.id == 0xcc1b).expect("the Browser row is listed in EDIT");
+        assert!(
+            rows.iter().all(|r| edit_cmd(r.id).is_some()),
+            "every EDIT row has a command"
+        );
+        let b = rows
+            .iter()
+            .find(|r| r.id == 0xcc1b)
+            .expect("the Browser row is listed in EDIT");
         assert_eq!(keys::preset_key(b, keys::EDIT_PRESET.0), "B");
-        assert_eq!(edit_cmd(0xcc0e), Some(crate::ui_edit::Cmd::Select(crate::edit_model::SelectCmd::ByBeat(4))));
+        assert_eq!(
+            edit_cmd(0xcc0e),
+            Some(crate::ui_edit::Cmd::Select(
+                crate::edit_model::SelectCmd::ByBeat(4)
+            ))
+        );
         // EDIT's keys follow a mapping of one's own: a copy of the preset, with a key added.
         let mut p = Prefs::default();
         let m = Mode::Edit;
@@ -1526,10 +1904,16 @@ mod tests {
         let sel4 = rows.iter().find(|r| r.id == 0xcc0e).unwrap();
         keys::assign(&mut p, m, "mine (edit)", sel4, "F1");
         assert_eq!(keys::key_of(&p, m, "mine (edit)", sel4), "F1");
-        assert_eq!(keys::key_of(&p, m, "mine (edit)", b), "B", "the copy keeps the preset's keys");
+        assert_eq!(
+            keys::key_of(&p, m, "mine (edit)", b),
+            "B",
+            "the copy keeps the preset's keys"
+        );
         // It is listed in EDIT, not in the other modes; the PERFORMANCE mapping is untouched.
         assert!(keys::mappings(&p, m).iter().any(|x| x.0 == "mine (edit)"));
-        assert!(!keys::mappings(&p, Mode::Performance).iter().any(|x| x.0 == "mine (edit)"));
+        assert!(!keys::mappings(&p, Mode::Performance)
+            .iter()
+            .any(|x| x.0 == "mine (edit)"));
         assert_eq!(keys::current(&p, Mode::Performance), keys::OWN);
         keys::select(&mut p, m, keys::EDIT_PRESET.0);
         assert_eq!(keys::current(&p, m), keys::EDIT_PRESET.0);
@@ -1540,20 +1924,35 @@ mod tests {
         let mut p = Prefs::default();
         keys::select(&mut p, Mode::Performance, "0000000000000");
         let t = build_table(&p, Mode::Performance);
-        let find = |id: u16| t.iter().find(|b| b.id == id).map(|b| (b.sc.name(), b.unit, b.ka));
+        let find = |id: u16| {
+            t.iter()
+                .find(|b| b.id == id)
+                .map(|b| (b.sc.name(), b.unit, b.ka))
+        };
         assert_eq!(find(0x3006), Some(("Z".into(), 0, Ka::Play)));
         assert_eq!(find(0x3106), Some(("N".into(), 1, Ka::Play)));
-        assert_eq!(find(0x3306), Some(("N".into(), 3, Ka::Play)), "deck 4 has deck 2's keys in Performance 1");
+        assert_eq!(
+            find(0x3306),
+            Some(("N".into(), 3, Ka::Play)),
+            "deck 4 has deck 2's keys in Performance 1"
+        );
         assert_eq!(find(0x3061).map(|x| x.2), Some(Ka::Midi("SlipReverse")));
-        assert_eq!(find(0xb129).map(|x| x.0), Shortcut::parse("Shift+ArrowLeft").map(|s| s.name()));
+        assert_eq!(
+            find(0xb129).map(|x| x.0),
+            Shortcut::parse("Shift+ArrowLeft").map(|s| s.name())
+        );
         // The old loop leaves the commands to this table under a preset, but keeps the list keys.
-        assert!(!old_loop_runs(&p, "play") && old_loop_runs(&p, "list_up") && old_loop_runs(&p, "load"));
+        assert!(
+            !old_loop_runs(&p, "play") && old_loop_runs(&p, "list_up") && old_loop_runs(&p, "load")
+        );
         // With recordbox's own mapping the old loop keeps deck 1's actions and this table has
         // the rest only.
         keys::select(&mut p, Mode::Performance, keys::OWN);
         assert!(old_loop_runs(&p, "play"));
         let t = build_table(&p, Mode::Performance);
-        assert!(t.iter().all(|b| !(b.unit == 0 && keys::action_of(b.id, "x").is_some() && b.id < 0xf000)));
+        assert!(t
+            .iter()
+            .all(|b| !(b.unit == 0 && keys::action_of(b.id, "x").is_some() && b.id < 0xf000)));
         // EXPORT: Player B is Player A with Shift.
         keys::select(&mut p, Mode::Export, "0000000000030");
         p.app_mode = 0;
@@ -1576,7 +1975,11 @@ mod tests {
                     .iter()
                     .map(|id| {
                         let (b, _) = split_id(*id);
-                        let name = CMDS.iter().find(|c| c.id == b).map(|c| c.name).unwrap_or("?");
+                        let name = CMDS
+                            .iter()
+                            .find(|c| c.id == b)
+                            .map(|c| c.name)
+                            .unwrap_or("?");
                         format!("{id:x} {name} ({})", missing_reason_in(b, m))
                     })
                     .collect();
@@ -1596,7 +1999,12 @@ mod tests {
                 }
             }
         }
-        eprintln!("commands listed in some mode {} of {}, acting in some mode {}", ids.len(), CMDS.len(), acting.len());
+        eprintln!(
+            "commands listed in some mode {} of {}, acting in some mode {}",
+            ids.len(),
+            CMDS.len(),
+            acting.len()
+        );
         assert!(acting.len() * 10 > ids.len() * 8, "most commands act");
     }
 
@@ -1608,7 +2016,10 @@ mod tests {
         assert_eq!(beat_jump_id(-32.0), 18);
         for b in [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0] {
             assert_eq!(crate::pads::jump_beats(beat_jump_id(b)), Some(b));
-            assert!(crate::pads::jump_forward(beat_jump_id(b)) && !crate::pads::jump_forward(beat_jump_id(-b)));
+            assert!(
+                crate::pads::jump_forward(beat_jump_id(b))
+                    && !crate::pads::jump_forward(beat_jump_id(-b))
+            );
         }
     }
 }

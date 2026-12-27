@@ -69,7 +69,14 @@ pub fn reader_sample(x: f32) -> f32 {
 /// The analyser on interleaved stereo: `samples` through `reader_sample` when `reader` is set
 /// (what rekordbox does), otherwise `samples * scale` as they are. `keep` = also return the
 /// intermediate stages.
-fn pipeline(samples: &[f32], scale: f32, reader: bool, sr: u32, varied: bool, keep: bool) -> Stages {
+fn pipeline(
+    samples: &[f32],
+    scale: f32,
+    reader: bool,
+    sr: u32,
+    varied: bool,
+    keep: bool,
+) -> Stages {
     pipeline_with_front(samples, scale, reader, sr, varied, keep, None)
 }
 
@@ -91,8 +98,14 @@ impl Front {
     }
 }
 
-fn feed(samples: &[f32], scale: f32, reader: bool, sr: u32, log: bool,
-    mut uba: Option<&mut adjust::Uba>) -> Option<(Front, Option<String>)> {
+fn feed(
+    samples: &[f32],
+    scale: f32,
+    reader: bool,
+    sr: u32,
+    log: bool,
+    mut uba: Option<&mut adjust::Uba>,
+) -> Option<(Front, Option<String>)> {
     let total = (samples.len() / 2) as i32;
     if !(sr == 44100 || sr == 48000) || total < 1 {
         return None;
@@ -130,25 +143,59 @@ fn feed(samples: &[f32], scale: f32, reader: bool, sr: u32, log: bool,
         }
         done += n;
     }
-    Some((Front { list: sensor.list, uem, total }, sensor.log))
+    Some((
+        Front {
+            list: sensor.list,
+            uem,
+            total,
+        },
+        sensor.log,
+    ))
 }
 
-pub(super) fn bia_analyze(sr: i32, list: &mut Vec<BeatInfo>, out: &mut Vec<BeatInfo>, total: i32,
-    varied: bool, seg_list: Option<&[BeatInfo]>) -> f32 {
+pub(super) fn bia_analyze(
+    sr: i32,
+    list: &mut Vec<BeatInfo>,
+    out: &mut Vec<BeatInfo>,
+    total: i32,
+    varied: bool,
+    seg_list: Option<&[BeatInfo]>,
+) -> f32 {
     info::Bia { sr }.analyze_with(list, out, total, 4, 16, 12, varied, seg_list)
 }
 
-fn pipeline_with_front(samples: &[f32], scale: f32, reader: bool, sr: u32, varied: bool, keep: bool,
-    saved: Option<&mut Option<Front>>) -> Stages {
+fn pipeline_with_front(
+    samples: &[f32],
+    scale: f32,
+    reader: bool,
+    sr: u32,
+    varied: bool,
+    keep: bool,
+    saved: Option<&mut Option<Front>>,
+) -> Stages {
     let mut st = Stages::default();
     let total = (samples.len() / 2) as i32;
-    if !matches!(sr, 44_100 | 48_000) || total < 1 { return st; }
+    if !matches!(sr, 44_100 | 48_000) || total < 1 {
+        return st;
+    }
     let mut uba = (!varied).then(|| adjust::Uba::new(sr as i32, total));
     let log = keep && std::env::var_os("PREPDECK_RBLOG").is_some();
-    let Some((Front { mut list, mut uem, .. }, log)) = feed(samples, scale, reader, sr, log, uba.as_mut()) else { return st };
+    let Some((
+        Front {
+            mut list, mut uem, ..
+        },
+        log,
+    )) = feed(samples, scale, reader, sr, log, uba.as_mut())
+    else {
+        return st;
+    };
     let bia = info::Bia { sr: sr as i32 };
     if let Some(saved) = saved {
-        *saved = Some(Front { list: list.clone(), uem: uem.clone(), total });
+        *saved = Some(Front {
+            list: list.clone(),
+            uem: uem.clone(),
+            total,
+        });
     }
     if keep {
         st.sensor = list.clone();
@@ -230,7 +277,9 @@ fn resample(x: &[f32], from: u32, to: u32) -> Vec<f32> {
         .map(|k| {
             let t = (k as f64 - hn as f64) / P as f64;
             let u = (t / half).clamp(-1.0, 1.0);
-            let w = 0.42 + 0.5 * (std::f64::consts::PI * u).cos() + 0.08 * (2.0 * std::f64::consts::PI * u).cos();
+            let w = 0.42
+                + 0.5 * (std::f64::consts::PI * u).cos()
+                + 0.08 * (2.0 * std::f64::consts::PI * u).cos();
             let a = std::f64::consts::PI * fc * t;
             fc * (if a.abs() < 1e-12 { 1.0 } else { a.sin() / a }) * w
         })
@@ -261,17 +310,32 @@ fn resample(x: &[f32], from: u32, to: u32) -> Vec<f32> {
 /// `convertToMicrosec` does. Files at rates other than 44.1 and 48 kHz are resampled first,
 /// as rekordbox does (see `analysis_rate`). Unsupported inputs and unusable results allow
 /// the caller to retry with its own detector. Silence has no beat grid.
-pub fn tempo_and_grid(samples: &[f32], sr: u32, dynamic: bool, bpm_min: f64, bpm_max: f64) -> Option<(f64, Option<BeatGrid>)> {
+pub fn tempo_and_grid(
+    samples: &[f32],
+    sr: u32,
+    dynamic: bool,
+    bpm_min: f64,
+    bpm_max: f64,
+) -> Option<(f64, Option<BeatGrid>)> {
     grid_with_front(samples, sr, dynamic, bpm_min, bpm_max, None)
 }
 
-pub(super) fn grid_with_front(samples: &[f32], sr: u32, dynamic: bool, bpm_min: f64,
-    bpm_max: f64, saved: Option<&mut Option<Front>>) -> Option<(f64, Option<BeatGrid>)> {
+pub(super) fn grid_with_front(
+    samples: &[f32],
+    sr: u32,
+    dynamic: bool,
+    bpm_min: f64,
+    bpm_max: f64,
+    saved: Option<&mut Option<Front>>,
+) -> Option<(f64, Option<BeatGrid>)> {
     // UnitBeatAdjust retains fifteen minutes of signal; longer sets use the existing
     // estimator. Bound both the input rate and the duration before allocating a resample.
-    if !(8_000..=384_000).contains(&sr) || samples.len() % 2 != 0 ||
-        samples.len() / 2 > 900 * sr as usize || !(1.0..=1000.0).contains(&bpm_min) ||
-        !(bpm_min..=1000.0).contains(&bpm_max) {
+    if !(8_000..=384_000).contains(&sr)
+        || samples.len() % 2 != 0
+        || samples.len() / 2 > 900 * sr as usize
+        || !(1.0..=1000.0).contains(&bpm_min)
+        || !(bpm_min..=1000.0).contains(&bpm_max)
+    {
         return None;
     }
     let to = analysis_rate(sr);
@@ -284,9 +348,13 @@ pub(super) fn grid_with_front(samples: &[f32], sr: u32, dynamic: bool, bpm_min: 
     let duration = samples.len() as f64 / 2.0 / sr as f64;
     let (bpm, grid) = grid_from(&st, sr, dynamic, duration, bpm_min, bpm_max);
     if let Some(g) = &grid {
-        if !(bpm_min..=bpm_max).contains(&bpm) || g.anchors.is_empty() ||
-            g.anchors.iter().any(|a| !(0.0..=duration).contains(&a.time) || !a.bpm.is_finite() || a.bpm <= 0.0) ||
-            g.anchors.windows(2).any(|w| w[0].time >= w[1].time) {
+        if !(bpm_min..=bpm_max).contains(&bpm)
+            || g.anchors.is_empty()
+            || g.anchors
+                .iter()
+                .any(|a| !(0.0..=duration).contains(&a.time) || !a.bpm.is_finite() || a.bpm <= 0.0)
+            || g.anchors.windows(2).any(|w| w[0].time >= w[1].time)
+        {
             return None;
         }
     }
@@ -294,11 +362,23 @@ pub(super) fn grid_with_front(samples: &[f32], sr: u32, dynamic: bool, bpm_min: 
 }
 
 /// The library's final beat list as recordbox's grid, folded into `bpm_min..bpm_max`.
-fn grid_from(st: &Stages, sr: u32, dynamic: bool, duration: f64, bpm_min: f64, bpm_max: f64) -> (f64, Option<BeatGrid>) {
+fn grid_from(
+    st: &Stages,
+    sr: u32,
+    dynamic: bool,
+    duration: f64,
+    bpm_min: f64,
+    bpm_max: f64,
+) -> (f64, Option<BeatGrid>) {
     let beats = &st.fin;
-    if beats.is_empty() || !st.bpm.is_finite() || st.bpm <= 0.0 ||
-        beats.iter().any(|b| b.pos < 0 || !b.iv.is_finite() || b.iv <= 0.0) ||
-        beats.windows(2).any(|w| w[0].pos >= w[1].pos) {
+    if beats.is_empty()
+        || !st.bpm.is_finite()
+        || st.bpm <= 0.0
+        || beats
+            .iter()
+            .any(|b| b.pos < 0 || !b.iv.is_finite() || b.iv <= 0.0)
+        || beats.windows(2).any(|w| w[0].pos >= w[1].pos)
+    {
         return (0.0, None);
     }
     let mut v19 = bpm100(st.bpm);
@@ -323,7 +403,8 @@ fn grid_from(st: &Stages, sr: u32, dynamic: bool, duration: f64, bpm_min: f64, b
             let t = beat_time(b.pos, sr);
             let fits = j > 0 && {
                 let (a, ta, ba) = cur;
-                (t - (ta + (j - a) as f64 * 60.0 / ba)).abs() <= TOL && beat_bpm100(b.iv) == beat_bpm100(beats[a].iv)
+                (t - (ta + (j - a) as f64 * 60.0 / ba)).abs() <= TOL
+                    && beat_bpm100(b.iv) == beat_bpm100(beats[a].iv)
             };
             if !fits {
                 if let Some(last) = anchors.last_mut() {
@@ -334,19 +415,30 @@ fn grid_from(st: &Stages, sr: u32, dynamic: bool, duration: f64, bpm_min: f64, b
                         if (last.time - prev_t).abs() < 1e-9 {
                             last.bpm = 60.0 / (t - prev_t);
                         } else {
-                            anchors.push(crate::model::GridAnchor { time: prev_t, bpm: 60.0 / (t - prev_t), beat: beat_no(&beats[j - 1]) });
+                            anchors.push(crate::model::GridAnchor {
+                                time: prev_t,
+                                bpm: 60.0 / (t - prev_t),
+                                beat: beat_no(&beats[j - 1]),
+                            });
                         }
                     }
                 }
                 let bpm = beat_bpm(b.iv);
-                anchors.push(crate::model::GridAnchor { time: t, bpm, beat: beat_no(b) });
+                anchors.push(crate::model::GridAnchor {
+                    time: t,
+                    bpm,
+                    beat: beat_no(b),
+                });
                 cur = (j, t, bpm);
             }
             prev_t = t;
         }
         BeatGrid::from_anchors(anchors)
     };
-    let (lo, hi) = ((bpm_min * 100.0).round() as i32, (bpm_max * 100.0).round() as i32);
+    let (lo, hi) = (
+        (bpm_min * 100.0).round() as i32,
+        (bpm_max * 100.0).round() as i32,
+    );
     if v19 < lo || v19 > hi {
         while v19 < lo && v19 > 0 {
             grid = grid.doubled(duration);
@@ -369,24 +461,51 @@ pub(super) mod test_signals {
         (180.0, |t| if t < 60.0 { 120.0 } else { 126.0 }, 2, None),
         (200.0, |t| 118.0 + 14.0 * (t / 200.0), 3, None),
         (180.0, |t| if t < 90.0 { 128.0 } else { 86.0 }, 4, None),
-        (160.0, |t| 100.0 * (1.0 + 0.01 * (t * 1.7).sin() + 0.006 * (t * 0.31).sin()), 5, None),
+        (
+            160.0,
+            |t| 100.0 * (1.0 + 0.01 * (t * 1.7).sin() + 0.006 * (t * 0.31).sin()),
+            5,
+            None,
+        ),
         (200.0, |_| 126.0, 6, Some((80.0, 110.0))),
         (150.0, |_| 174.0, 7, None),
         (150.0, |_| 72.0, 8, None),
-        (240.0, |t| if t < 70.0 { 124.0 } else if t < 150.0 { 132.0 } else { 124.0 }, 9, None),
+        (
+            240.0,
+            |t| {
+                if t < 70.0 {
+                    124.0
+                } else if t < 150.0 {
+                    132.0
+                } else {
+                    124.0
+                }
+            },
+            9,
+            None,
+        ),
         (200.0, |t| 90.0 + 50.0 * (t / 200.0), 10, None),
     ];
 
     /// Synthetic drum loops with a tempo program (beats per minute as a function of time), for
     /// checking the multi-segment (Dynamic) paths: kick on every beat, snare on 2 and 4, hats
     /// on the off-beats, a little noise. Returns interleaved stereo in [-1, 1] at 44.1 kHz.
-    pub(crate) fn synth(secs: f64, tempo: &dyn Fn(f64) -> f64, seed: u64, gap: Option<(f64, f64)>) -> Vec<f32> {
+    pub(crate) fn synth(
+        secs: f64,
+        tempo: &dyn Fn(f64) -> f64,
+        seed: u64,
+        gap: Option<(f64, f64)>,
+    ) -> Vec<f32> {
         let sr = 44100.0;
         let n = (secs * sr) as usize;
         let mut v = vec![0f32; n];
-        let mut rng = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let mut rng = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let mut rnd = move || {
-            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             ((rng >> 33) as f64 / (1u64 << 31) as f64) - 0.5
         };
         let mut t = 0.37;
@@ -402,7 +521,9 @@ pub(super) mod test_signals {
                     }
                     let x = i as f64 / sr;
                     let f = 50.0 + 90.0 * (-x / 0.03).exp();
-                    v[start + i] += (0.8 * (-x / 0.06).exp() * (2.0 * std::f64::consts::PI * f * x).sin()) as f32;
+                    v[start + i] +=
+                        (0.8 * (-x / 0.06).exp() * (2.0 * std::f64::consts::PI * f * x).sin())
+                            as f32;
                     if k % 2 == 1 && i < (0.08 * sr) as usize {
                         v[start + i] += (0.35 * (-x / 0.04).exp() * rnd() * 2.0) as f32;
                     }
@@ -410,7 +531,8 @@ pub(super) mod test_signals {
                 let h = ((t + p / 2.0) * sr) as usize;
                 for i in 0..(0.03 * sr) as usize {
                     if h + i < n {
-                        v[h + i] += (0.15 * (-(i as f64) / (0.008 * sr)).exp() * rnd() * 2.0) as f32;
+                        v[h + i] +=
+                            (0.15 * (-(i as f64) / (0.008 * sr)).exp() * rnd() * 2.0) as f32;
                     }
                 }
             }
@@ -425,15 +547,14 @@ pub(super) mod test_signals {
         }
         out
     }
-
 }
 
 #[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
 mod oracle {
     //! `PREPDECK_RBBEAT=<dir with rbbeat and fixups.txt> PREPDECK_RBSLICE=<arm64 slice>
     //! PREPDECK_GT=<tsv: path TAB ...> cargo test --release -- --ignored rb_beat1_oracle --nocapture`
-    use super::*;
     use super::test_signals::{synth, SYNTH};
+    use super::*;
 
     fn parse_list(text: &str) -> Vec<BeatInfo> {
         text.lines()
@@ -444,7 +565,14 @@ mod oracle {
                     return None;
                 }
                 let f5: f32 = v[5].parse().ok()?;
-                Some(BeatInfo { pos: v[0].parse().ok()?, f1: v[1].parse().ok()?, iv: v[2].parse().ok()?, stat: v[3].parse().ok()?, band: v[4].parse().ok()?, flag: f5.to_bits() as u8 })
+                Some(BeatInfo {
+                    pos: v[0].parse().ok()?,
+                    f1: v[1].parse().ok()?,
+                    iv: v[2].parse().ok()?,
+                    stat: v[3].parse().ok()?,
+                    band: v[4].parse().ok()?,
+                    flag: f5.to_bits() as u8,
+                })
             })
             .collect()
     }
@@ -464,7 +592,10 @@ mod oracle {
     }
 
     fn parse_bpm(text: &str) -> f32 {
-        text.lines().find_map(|l| l.strip_prefix("# bpm ")).and_then(|v| v.trim().parse().ok()).unwrap_or(f32::NAN)
+        text.lines()
+            .find_map(|l| l.strip_prefix("# bpm "))
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(f32::NAN)
     }
 
     /// A scratch folder that is removed when dropped, so a track's PCM copy (about 100 MB) goes
@@ -483,7 +614,9 @@ mod oracle {
     }
 
     fn tmp_root() -> std::path::PathBuf {
-        std::env::var("PREPDECK_RBTMP").map(std::path::PathBuf::from).unwrap_or_else(|_| std::env::temp_dir())
+        std::env::var("PREPDECK_RBTMP")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir())
     }
 
     extern "C" {
@@ -492,18 +625,32 @@ mod oracle {
 
     /// Removes `rbbeat1-<pid>-*` folders left by runs that were killed (their process is gone).
     fn sweep_stale() {
-        let Ok(rd) = std::fs::read_dir(tmp_root()) else { return };
+        let Ok(rd) = std::fs::read_dir(tmp_root()) else {
+            return;
+        };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            let Some(rest) = name.strip_prefix("rbbeat1-") else { continue };
-            let pid: i32 = rest.split('-').next().and_then(|p| p.parse().ok()).unwrap_or(0);
+            let Some(rest) = name.strip_prefix("rbbeat1-") else {
+                continue;
+            };
+            let pid: i32 = rest
+                .split('-')
+                .next()
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(0);
             if pid > 0 && unsafe { kill(pid, 0) } != 0 {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
     }
 
-    fn run_oracle(dir: &str, slice: &str, d: &crate::audio::Decoded, tag: usize, varied: bool) -> Option<OracleOut> {
+    fn run_oracle(
+        dir: &str,
+        slice: &str,
+        d: &crate::audio::Decoded,
+        tag: usize,
+        varied: bool,
+    ) -> Option<OracleOut> {
         let tmp = TmpDir(tmp_root().join(format!("rbbeat1-{}-{tag}", std::process::id())));
         let _ = std::fs::create_dir_all(&*tmp);
         let pcm = tmp.join("pcm.f32");
@@ -526,7 +673,14 @@ mod oracle {
             .env("RB_DUMP_LIST", &infof)
             .env("RB_SKIP_UEM", "1")
             .env("RB_SKIP_UBA", "1")
-            .args([slice, "fixups.txt", pcm.to_str().unwrap(), &d.sr.to_string(), "1", if varied { "1" } else { "0" }])
+            .args([
+                slice,
+                "fixups.txt",
+                pcm.to_str().unwrap(),
+                &d.sr.to_string(),
+                "1",
+                if varied { "1" } else { "0" },
+            ])
             .output()
             .ok()?;
         let secs = t0.elapsed().as_secs_f64();
@@ -542,7 +696,14 @@ mod oracle {
             .env("RB_ALL", "1")
             .env("RB_DUMP_LIST", &envf)
             .env("RB_SKIP_UBA", "1")
-            .args([slice, "fixups.txt", pcm.to_str().unwrap(), &d.sr.to_string(), "1", if varied { "1" } else { "0" }])
+            .args([
+                slice,
+                "fixups.txt",
+                pcm.to_str().unwrap(),
+                &d.sr.to_string(),
+                "1",
+                if varied { "1" } else { "0" },
+            ])
             .output()
             .ok()?;
         let env = parse_list(&std::fs::read_to_string(&envf).ok()?);
@@ -552,7 +713,14 @@ mod oracle {
             .env("RB_SCALE", "32768")
             .env("RB_ALL", "1")
             .env("RB_DUMP_LIST", &finf)
-            .args([slice, "fixups.txt", pcm.to_str().unwrap(), &d.sr.to_string(), "1", if varied { "1" } else { "0" }])
+            .args([
+                slice,
+                "fixups.txt",
+                pcm.to_str().unwrap(),
+                &d.sr.to_string(),
+                "1",
+                if varied { "1" } else { "0" },
+            ])
             .output()
             .ok()?;
         let ft = std::fs::read_to_string(&finf).ok()?;
@@ -565,21 +733,49 @@ mod oracle {
         let api_bpm = lines.next()?.split_whitespace().nth(1)?.parse().ok()?;
         let api = lines
             .filter_map(|l| {
-                let w: Vec<i32> = l.split_whitespace().take(3).filter_map(|x| x.parse().ok()).collect();
+                let w: Vec<i32> = l
+                    .split_whitespace()
+                    .take(3)
+                    .filter_map(|x| x.parse().ok())
+                    .collect();
                 (w.len() == 3).then(|| (w[0], w[1], w[2]))
             })
             .collect();
         drop(tmp);
-        Some(OracleOut { sensor, info, info_bpm, env, fin, fin_bpm, api_bpm, api, secs })
+        Some(OracleOut {
+            sensor,
+            info,
+            info_bpm,
+            env,
+            fin,
+            fin_bpm,
+            api_bpm,
+            api,
+            secs,
+        })
     }
 
     fn first_diff_full(a: &[BeatInfo], b: &[BeatInfo]) -> Option<usize> {
-        let key = |x: &BeatInfo| (x.pos, x.f1.to_bits(), x.iv.to_bits(), x.stat, x.band, x.flag);
+        let key = |x: &BeatInfo| {
+            (
+                x.pos,
+                x.f1.to_bits(),
+                x.iv.to_bits(),
+                x.stat,
+                x.band,
+                x.flag,
+            )
+        };
         (0..a.len().max(b.len())).find(|&i| a.get(i).map(key) != b.get(i).map(key))
     }
 
     fn first_diff(a: &[BeatInfo], b: &[BeatInfo]) -> Option<usize> {
-        (0..a.len().max(b.len())).find(|&i| a.get(i).map(|x| (x.pos, x.f1.to_bits(), x.iv.to_bits(), x.stat, x.band)) != b.get(i).map(|x| (x.pos, x.f1.to_bits(), x.iv.to_bits(), x.stat, x.band)))
+        (0..a.len().max(b.len())).find(|&i| {
+            a.get(i)
+                .map(|x| (x.pos, x.f1.to_bits(), x.iv.to_bits(), x.stat, x.band))
+                != b.get(i)
+                    .map(|x| (x.pos, x.f1.to_bits(), x.iv.to_bits(), x.stat, x.band))
+        })
     }
 
     #[repr(C)]
@@ -605,9 +801,25 @@ mod oracle {
     #[test]
     #[ignore]
     fn rb_beat1_speed() {
-        let (Ok(dir), Ok(slice), Ok(gt)) = (std::env::var("PREPDECK_RBBEAT"), std::env::var("PREPDECK_RBSLICE"), std::env::var("PREPDECK_GT")) else { return };
-        let limit: usize = std::env::var("PREPDECK_LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
-        let paths: Vec<String> = std::fs::read_to_string(gt).unwrap().lines().filter_map(|l| l.split('\t').next()).map(|s| s.to_string()).filter(|p| std::path::Path::new(p).exists()).take(limit).collect();
+        let (Ok(dir), Ok(slice), Ok(gt)) = (
+            std::env::var("PREPDECK_RBBEAT"),
+            std::env::var("PREPDECK_RBSLICE"),
+            std::env::var("PREPDECK_GT"),
+        ) else {
+            return;
+        };
+        let limit: usize = std::env::var("PREPDECK_LIMIT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(20);
+        let paths: Vec<String> = std::fs::read_to_string(gt)
+            .unwrap()
+            .lines()
+            .filter_map(|l| l.split('\t').next())
+            .map(|s| s.to_string())
+            .filter(|p| std::path::Path::new(p).exists())
+            .take(limit)
+            .collect();
         sweep_stale();
         let tmp = TmpDir(tmp_root().join(format!("rbbeat1-{}-speed", std::process::id())));
         let _ = std::fs::create_dir_all(&*tmp);
@@ -615,28 +827,59 @@ mod oracle {
         let mut t = [(0.0f64, 0.0f64); 5];
         let (mut n, mut audio) = (0, 0.0);
         let oracle = |pcm: &std::path::Path, sr: u32, varied: bool| -> Option<(f64, f64)> {
-            let out = std::process::Command::new(format!("{dir}/rbbeat")).current_dir(&dir).env("RB_SCALE", "32768").env("RB_TIME", "1").args([slice.as_str(), "fixups.txt", pcm.to_str().unwrap(), &sr.to_string(), "1", if varied { "1" } else { "0" }]).output().ok()?;
+            let out = std::process::Command::new(format!("{dir}/rbbeat"))
+                .current_dir(&dir)
+                .env("RB_SCALE", "32768")
+                .env("RB_TIME", "1")
+                .args([
+                    slice.as_str(),
+                    "fixups.txt",
+                    pcm.to_str().unwrap(),
+                    &sr.to_string(),
+                    "1",
+                    if varied { "1" } else { "0" },
+                ])
+                .output()
+                .ok()?;
             let e = String::from_utf8_lossy(&out.stderr);
             let l = e.lines().find(|l| l.starts_with("rbtime "))?;
-            let w: Vec<f64> = l.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            let w: Vec<f64> = l
+                .split_whitespace()
+                .filter_map(|x| x.parse().ok())
+                .collect();
             Some((w[0], w[1]))
         };
         for p in &paths {
-            let Ok(d) = crate::audio::decode_file(p) else { continue };
+            let Ok(d) = crate::audio::decode_file(p) else {
+                continue;
+            };
             let pcm = tmp.join("pcm.f32");
             let bytes: Vec<u8> = d.samples.iter().flat_map(|v| v.to_le_bytes()).collect();
             std::fs::write(&pcm, bytes).unwrap();
-            let (Some(on), Some(od)) = (oracle(&pcm, d.sr, false), oracle(&pcm, d.sr, true)) else { continue };
+            let (Some(on), Some(od)) = (oracle(&pcm, d.sr, false), oracle(&pcm, d.sr, true)) else {
+                continue;
+            };
             let mut run = |k: usize, f: &mut dyn FnMut()| {
                 let (c, w) = (thread_cpu(), std::time::Instant::now());
                 f();
                 t[k].0 += thread_cpu() - c;
                 t[k].1 += w.elapsed().as_secs_f64();
             };
-            run(0, &mut || drop(tempo_and_grid(&d.samples, d.sr, false, 70.0, 180.0)));
-            run(1, &mut || drop(tempo_and_grid(&d.samples, d.sr, true, 70.0, 180.0)));
+            run(0, &mut || {
+                drop(tempo_and_grid(&d.samples, d.sr, false, 70.0, 180.0))
+            });
+            run(1, &mut || {
+                drop(tempo_and_grid(&d.samples, d.sr, true, 70.0, 180.0))
+            });
             let mono = d.mono();
-            run(4, &mut || drop(crate::analysis::tempo_and_grid(&mono, d.sr as f64, 70.0, 180.0)));
+            run(4, &mut || {
+                drop(crate::analysis::tempo_and_grid(
+                    &mono,
+                    d.sr as f64,
+                    70.0,
+                    180.0,
+                ))
+            });
             t[2].0 += on.0;
             t[2].1 += on.1;
             t[3].0 += od.0;
@@ -656,14 +899,39 @@ mod oracle {
     #[test]
     #[ignore]
     fn rb_beat1_oracle() {
-        let (Ok(dir), Ok(slice)) = (std::env::var("PREPDECK_RBBEAT"), std::env::var("PREPDECK_RBSLICE")) else { return };
+        let (Ok(dir), Ok(slice)) = (
+            std::env::var("PREPDECK_RBBEAT"),
+            std::env::var("PREPDECK_RBSLICE"),
+        ) else {
+            return;
+        };
         let gt = std::env::var("PREPDECK_GT").unwrap_or_default();
-        let limit: usize = std::env::var("PREPDECK_LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+        let limit: usize = std::env::var("PREPDECK_LIMIT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(usize::MAX);
         // PREPDECK_RBVARIED=1: Analysis Mode Dynamic (the library's "varied" analyser).
-        let varied = std::env::var("PREPDECK_RBVARIED").map(|v| v == "1").unwrap_or(false);
-        let mut paths: Vec<String> = if gt.is_empty() { vec![] } else { std::fs::read_to_string(gt).unwrap().lines().filter_map(|l| l.split('\t').next()).map(|s| s.to_string()).filter(|p| std::path::Path::new(p).exists()).take(limit).collect() };
+        let varied = std::env::var("PREPDECK_RBVARIED")
+            .map(|v| v == "1")
+            .unwrap_or(false);
+        let mut paths: Vec<String> = if gt.is_empty() {
+            vec![]
+        } else {
+            std::fs::read_to_string(gt)
+                .unwrap()
+                .lines()
+                .filter_map(|l| l.split('\t').next())
+                .map(|s| s.to_string())
+                .filter(|p| std::path::Path::new(p).exists())
+                .take(limit)
+                .collect()
+        };
         // PREPDECK_AUDIO: more files (joined by '|'); PREPDECK_RBSYNTH=1: synthetic tempo programs.
-        for p in std::env::var("PREPDECK_AUDIO").unwrap_or_default().split('|').filter(|p| !p.is_empty()) {
+        for p in std::env::var("PREPDECK_AUDIO")
+            .unwrap_or_default()
+            .split('|')
+            .filter(|p| !p.is_empty())
+        {
             paths.push(p.to_string());
         }
         if std::env::var("PREPDECK_RBSYNTH").is_ok() {
@@ -676,7 +944,11 @@ mod oracle {
         // Each thread holds at most one scratch folder at a time, so this also caps how many
         // PCM copies exist at once.
         sweep_stale();
-        let threads: usize = std::env::var("PREPDECK_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(4).clamp(1, 6);
+        let threads: usize = std::env::var("PREPDECK_THREADS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(4)
+            .clamp(1, 6);
         std::thread::scope(|s| {
             for _ in 0..threads {
                 s.spawn(|| loop {
@@ -808,14 +1080,19 @@ mod tests {
             for i in 0..(0.1 * sr) as usize {
                 if s0 + i < n {
                     let x = i as f64 / sr;
-                    v[s0 + i] += (amp * (-x / 0.04).exp() * (2.0 * std::f64::consts::PI * (55.0 + 80.0 * (-x / 0.02).exp()) * x).sin()) as f32;
+                    v[s0 + i] += (amp
+                        * (-x / 0.04).exp()
+                        * (2.0 * std::f64::consts::PI * (55.0 + 80.0 * (-x / 0.02).exp()) * x)
+                            .sin()) as f32;
                 }
             }
             let h = ((t + p / 2.0) * sr) as usize;
             for i in 0..(0.02 * sr) as usize {
                 if h + i < n {
                     let i44 = (i as f64 * 44100.0 / sr) as usize;
-                    v[h + i] += (((i44 * 7919 % 97) as f32 / 97.0) - 0.5) * 0.2 * (-(i44 as f32) / 300.0).exp();
+                    v[h + i] += (((i44 * 7919 % 97) as f32 / 97.0) - 0.5)
+                        * 0.2
+                        * (-(i44 as f32) / 300.0).exp();
                 }
             }
             t += p;
@@ -831,13 +1108,16 @@ mod tests {
         grid_with_front(&pcm, 44_100, false, 70.0, 180.0, Some(&mut shared));
         let shared = shared.unwrap();
         let positions = |front: &Front| front.list.iter().map(|b| b.pos).collect::<Vec<_>>();
-        let separate = Front::from_audio(&pcm[..pcm.len()-2], 44_100).unwrap();
+        let separate = Front::from_audio(&pcm[..pcm.len() - 2], 44_100).unwrap();
         assert!(!shared.list.is_empty());
         assert_eq!(positions(&shared), positions(&separate));
         // Reuse the same allocation for another track of identical duration.
         // The fresh sensor pass must see silence, even while the first Front exists.
         pcm.fill(0.0);
-        assert!(Front::from_audio(&pcm[..pcm.len()-2], 44_100).unwrap().list.is_empty());
+        assert!(Front::from_audio(&pcm[..pcm.len() - 2], 44_100)
+            .unwrap()
+            .list
+            .is_empty());
     }
 
     #[test]
@@ -861,7 +1141,14 @@ mod tests {
         let (_, grid) = tempo_and_grid(&x, 44100, true, 70.0, 180.0).unwrap();
         let g = grid.unwrap();
         let near = |b: f64| g.anchors.iter().any(|a| (a.bpm - b).abs() < 0.5);
-        assert!(near(120.0) && near(128.0), "{:?}", g.anchors.iter().map(|a| (a.time, a.bpm)).collect::<Vec<_>>());
+        assert!(
+            near(120.0) && near(128.0),
+            "{:?}",
+            g.anchors
+                .iter()
+                .map(|a| (a.time, a.bpm))
+                .collect::<Vec<_>>()
+        );
         // Normal mode keeps one tempo.
         let (_, gn) = tempo_and_grid(&x, 44100, false, 70.0, 180.0).unwrap();
         assert_eq!(gn.unwrap().anchors.len(), 1);
@@ -870,17 +1157,41 @@ mod tests {
     #[test]
     fn other_rates_are_resampled_first() {
         assert_eq!((analysis_rate(44100), analysis_rate(48000)), (44100, 48000));
-        assert_eq!((analysis_rate(96000), analysis_rate(32000), analysis_rate(16000)), (48000, 48000, 48000));
-        assert_eq!((analysis_rate(88200), analysis_rate(22050), analysis_rate(11025)), (44100, 44100, 44100));
+        assert_eq!(
+            (
+                analysis_rate(96000),
+                analysis_rate(32000),
+                analysis_rate(16000)
+            ),
+            (48000, 48000, 48000)
+        );
+        assert_eq!(
+            (
+                analysis_rate(88200),
+                analysis_rate(22050),
+                analysis_rate(11025)
+            ),
+            (44100, 44100, 44100)
+        );
         // A 1 kHz tone keeps its level and frequency through 96 → 48 kHz and 22.05 → 44.1 kHz.
         for &(from, to) in &[(96000u32, 48000u32), (22050, 44100)] {
-            let x: Vec<f32> = (0..from as usize).flat_map(|i| {
-                let v = (0.5 * (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / from as f64).sin()) as f32;
-                [v, v]
-            }).collect();
+            let x: Vec<f32> = (0..from as usize)
+                .flat_map(|i| {
+                    let v = (0.5
+                        * (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / from as f64).sin())
+                        as f32;
+                    [v, v]
+                })
+                .collect();
             let y = resample(&x, from, to);
             assert_eq!(y.len(), 2 * to as usize);
-            let err = (100..to as usize - 100).map(|i| (y[2 * i] as f64 - 0.5 * (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / to as f64).sin()).abs()).fold(0.0, f64::max);
+            let err = (100..to as usize - 100)
+                .map(|i| {
+                    (y[2 * i] as f64
+                        - 0.5 * (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / to as f64).sin())
+                    .abs()
+                })
+                .fold(0.0, f64::max);
             assert!(err < 2e-3, "{from} -> {to}: {err}");
         }
         for &sr in &[96000.0, 88200.0] {
@@ -908,10 +1219,21 @@ mod tests {
             assert!(st.fin.len() > 100);
             for b in &st.fin {
                 let t = beat_time(b.pos, 44100);
-                let n = gb.iter().min_by(|x, y| (x.time - t).abs().total_cmp(&(y.time - t).abs())).unwrap();
-                assert!((n.time - t).abs() <= 0.0005 + 1e-9, "program {k}: beat at {t} is {} ms off", (n.time - t) * 1e3);
+                let n = gb
+                    .iter()
+                    .min_by(|x, y| (x.time - t).abs().total_cmp(&(y.time - t).abs()))
+                    .unwrap();
+                assert!(
+                    (n.time - t).abs() <= 0.0005 + 1e-9,
+                    "program {k}: beat at {t} is {} ms off",
+                    (n.time - t) * 1e3
+                );
                 assert_eq!(n.beat as i32, b.stat.clamp(1, 4), "program {k} at {t}");
-                assert_eq!((n.bpm * 100.0).round() as i32, beat_bpm100(b.iv), "program {k} at {t}");
+                assert_eq!(
+                    (n.bpm * 100.0).round() as i32,
+                    beat_bpm100(b.iv),
+                    "program {k} at {t}"
+                );
             }
         }
     }
@@ -929,7 +1251,14 @@ mod tests {
 
     #[test]
     fn find_near_matches_the_original_contract() {
-        let mk = |p: &[i32]| p.iter().map(|&pos| BeatInfo { pos, ..Default::default() }).collect::<Vec<_>>();
+        let mk = |p: &[i32]| {
+            p.iter()
+                .map(|&pos| BeatInfo {
+                    pos,
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>()
+        };
         let v = mk(&[100, 200, 300, 400]);
         assert_eq!(info::find_near(&v, 210, 50), Some(1));
         assert_eq!(info::find_near(&v, 250, 49), Some(-1));

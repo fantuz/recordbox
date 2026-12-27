@@ -145,7 +145,9 @@ impl crate::app::App {
         } else {
             // Beats set without `set_deck_grid` (some tests): the same values, derived here.
             let table = |value: fn(&crate::model::Beat) -> f64| {
-                Some(std::sync::Arc::new(beats.iter().map(value).collect::<Vec<_>>()))
+                Some(std::sync::Arc::new(
+                    beats.iter().map(value).collect::<Vec<_>>(),
+                ))
             };
             (table(|b| b.time), table(|b| b.bpm))
         };

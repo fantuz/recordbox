@@ -105,15 +105,27 @@ fn has_lamp_output(descriptor: &[u8]) -> bool {
         let prefix = descriptor[offset];
         offset += 1;
         if prefix == 0xfe {
-            let Some((&size, rest)) = descriptor.get(offset).zip(descriptor.get(offset + 1..)) else { return false };
+            let Some((&size, rest)) = descriptor.get(offset).zip(descriptor.get(offset + 1..))
+            else {
+                return false;
+            };
             offset += 2 + usize::from(size);
-            if offset > descriptor.len() || rest.is_empty() { return false; }
+            if offset > descriptor.len() || rest.is_empty() {
+                return false;
+            }
             continue;
         }
-        let size = match prefix & 0x03 { 3 => 4, n => usize::from(n) };
-        let Some(data) = descriptor.get(offset..offset + size) else { return false };
+        let size = match prefix & 0x03 {
+            3 => 4,
+            n => usize::from(n),
+        };
+        let Some(data) = descriptor.get(offset..offset + size) else {
+            return false;
+        };
         offset += size;
-        let value = data.iter().enumerate().fold(0u32, |value, (shift, byte)| value | (u32::from(*byte) << (shift * 8)));
+        let value = data.iter().enumerate().fold(0u32, |value, (shift, byte)| {
+            value | (u32::from(*byte) << (shift * 8))
+        });
         let item_type = (prefix >> 2) & 0x03;
         let tag = prefix >> 4;
         match (item_type, tag) {
@@ -316,7 +328,12 @@ impl Decoder {
                 0x31 | 0x3b => 255 - raw,
                 _ => raw,
             };
-            let position = Val::Abs { v: i32::from(v), lo: 0, mid: 128, hi: 255 };
+            let position = Val::Abs {
+                v: i32::from(v),
+                lo: 0,
+                mid: 128,
+                hi: 255,
+            };
             emit([0xb1, cc, midi], Some(position));
         }
     }
@@ -423,20 +440,24 @@ fn run(hub: &Weak<Hub>, hid: HidDevice, session: &direct_reader::Session<'_>) ->
             "No compatible Rmx report received. Move a control or run --rmx-hid-probe"
         );
     }
-    if !session.active() { return Ok(()); }
+    if !session.active() {
+        return Ok(());
+    }
     // A mode switch may race an in-progress MIDI scan. Let it retire the
     // original port before registering the HID copy of the same controller.
     if let Some(owner) = hub.upgrade() {
-        let Some(_scan) = owner.scan_ports.try_lock() else { return Ok(()) };
+        let Some(_scan) = owner.scan_ports.try_lock() else {
+            return Ok(());
+        };
         if owner.devices.lock().iter().any(|d| shadows_midi(&d.name)) {
             owner.retry_midi_ports();
             return Ok(());
         }
     }
     let device = mapped_device()?;
-    let Some(connection) = Connection::connect(hub, &device, session, || {
-        Ok(Box::new(open_output(&hid)?))
-    }) else {
+    let Some(connection) =
+        Connection::connect(hub, &device, session, || Ok(Box::new(open_output(&hid)?)))
+    else {
         return Ok(());
     };
     eprintln!("Rmx HID: connected · {}", connection.status);
@@ -456,7 +477,9 @@ fn run(hub: &Weak<Hub>, hid: HidDevice, session: &direct_reader::Session<'_>) ->
         let Some(hub) = hub.upgrade() else {
             return Ok(());
         };
-        if !session.active() { return Ok(()); }
+        if !session.active() {
+            return Ok(());
+        }
         let now = Instant::now();
         let mode_epoch = hub.mode_epoch.load(Relaxed);
         let input_epoch = device.input_epoch.load(Relaxed);
@@ -464,14 +487,16 @@ fn run(hub: &Weak<Hub>, hid: HidDevice, session: &direct_reader::Session<'_>) ->
             if matches!(event[1], 0x2f | 0x30) {
                 jog_until = now + Duration::from_millis(250);
             }
-            hub.contained(&device, || hub.mapped_message(
-                &device,
-                event,
-                now.duration_since(hub.born).as_secs_f64() * 1000.0,
-                mode_epoch,
-                input_epoch,
-                position,
-            ));
+            hub.contained(&device, || {
+                hub.mapped_message(
+                    &device,
+                    event,
+                    now.duration_since(hub.born).as_secs_f64() * 1000.0,
+                    mode_epoch,
+                    input_epoch,
+                    position,
+                )
+            });
         });
         if check_jog {
             hub.contained(&device, || hub.idle_jogs(&device, now));
@@ -486,9 +511,9 @@ mod tests {
     use std::sync::mpsc::{channel, Receiver, Sender};
 
     const MACOS_RMX_DESCRIPTOR: &[u8] = &[
-        0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x01, 0x06, 0x00, 0x01, 0x09, 0x01,
-        0x75, 0x08, 0x95, 0x04, 0x15, 0x00, 0x26, 0xff, 0x00, 0x91, 0x02, 0x09, 0x02,
-        0x75, 0x08, 0x95, 0x18, 0x81, 0x02, 0xc0,
+        0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x01, 0x06, 0x00, 0x01, 0x09, 0x01, 0x75, 0x08,
+        0x95, 0x04, 0x15, 0x00, 0x26, 0xff, 0x00, 0x91, 0x02, 0x09, 0x02, 0x75, 0x08, 0x95, 0x18,
+        0x81, 0x02, 0xc0,
     ];
 
     #[test]
@@ -624,7 +649,11 @@ mod tests {
         assert!(hook.shutdown(timeout));
         assert_eq!(
             wire.reports(),
-            [DARK_LAMPS.to_vec(), vec![1, 0x20, 0, 0, 0], DARK_LAMPS.to_vec()]
+            [
+                DARK_LAMPS.to_vec(),
+                vec![1, 0x20, 0, 0, 0],
+                DARK_LAMPS.to_vec()
+            ]
         );
         let fresh = mapped_device().unwrap();
         let before = wire.started();
@@ -824,12 +853,27 @@ mod tests {
         for (_, _, byte, bit) in LAMP_PROBE {
             let frame = lamp_report(byte, bit);
             assert_eq!(frame[0], LAMP_REPORT_ID);
-            assert_eq!(frame[1..].iter().map(|byte| byte.count_ones()).sum::<u32>(), 1);
+            assert_eq!(
+                frame[1..].iter().map(|byte| byte.count_ones()).sum::<u32>(),
+                1
+            );
             assert!(frames.insert(frame));
         }
         assert_eq!(frames.len(), 10);
-        assert_eq!(LAMP_PROBE.iter().filter(|(_, _, byte, _)| *byte == 0).fold(0, |mask, (_, _, _, bit)| mask | bit), 0x6e);
-        assert_eq!(LAMP_PROBE.iter().filter(|(_, _, byte, _)| *byte == 1).fold(0, |mask, (_, _, _, bit)| mask | bit), 0xae);
+        assert_eq!(
+            LAMP_PROBE
+                .iter()
+                .filter(|(_, _, byte, _)| *byte == 0)
+                .fold(0, |mask, (_, _, _, bit)| mask | bit),
+            0x6e
+        );
+        assert_eq!(
+            LAMP_PROBE
+                .iter()
+                .filter(|(_, _, byte, _)| *byte == 1)
+                .fold(0, |mask, (_, _, _, bit)| mask | bit),
+            0xae
+        );
         assert_eq!(DARK_LAMPS, [1, 0, 0, 0, 0]);
     }
 
@@ -842,9 +886,14 @@ mod tests {
         for row in &map.outputs {
             let [status, cc, value] = map.led_message(row, 127);
             assert_eq!((status, value), (0xb1, 127));
-            let &(_, _, byte, bit) = LAMP_PROBE.iter().find(|(_, mapped_cc, _, _)| *mapped_cc == cc)
+            let &(_, _, byte, bit) = LAMP_PROBE
+                .iter()
+                .find(|(_, mapped_cc, _, _)| *mapped_cc == cc)
                 .unwrap_or_else(|| panic!("Rmx output CC {cc:02x} has no HID lamp bit"));
-            assert!(found.insert((byte, bit)), "two Rmx outputs share one HID lamp bit");
+            assert!(
+                found.insert((byte, bit)),
+                "two Rmx outputs share one HID lamp bit"
+            );
         }
         assert_eq!(found.len(), LAMP_PROBE.len());
     }
@@ -1016,7 +1065,9 @@ mod tests {
         decoder.update(&report, |_| panic!("initial HID report must be quiet"));
         report[7] = 4; // +8 across the byte wrap.
         report[8] = 252; // -8 across the byte wrap.
-        decoder.update(&report, |packet| hub.input_message_contained(&dev, packet, 8.0, 0, 0));
+        decoder.update(&report, |packet| {
+            hub.input_message_contained(&dev, packet, 8.0, 0, 0)
+        });
         assert!(hub.decks[0].lock().bend > 0.0);
         assert!(hub.decks[1].lock().bend < 0.0);
         let deadline = Instant::now() + Duration::from_secs(1);

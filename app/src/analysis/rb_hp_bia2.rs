@@ -103,13 +103,28 @@ pub fn analyze(sr: i32, sensor: &[BeatInfo], total: i32, low: Option<&[i16]>) ->
     // caller's `info`, whose list the constant pass filtered in place)
     let vbpm = bia_analyze(sr, &mut lv, &mut v, total, true, Some(&lc));
     if cbpm.abs() <= 1.1920929e-7 || vbpm.abs() <= 1.1920929e-7 || v.is_empty() || sr == 0 {
-        return Out { bpm: 0.0, list: vec![], hendou: false, halved: false };
+        return Out {
+            bpm: 0.0,
+            list: vec![],
+            hendou: false,
+            halved: false,
+        };
     }
     let p = post::check(sr, &v, cbpm, vbpm, judge);
     if p.hendou {
-        Out { bpm: p.vbpm, list: v, hendou: true, halved: p.halved }
+        Out {
+            bpm: p.vbpm,
+            list: v,
+            hendou: true,
+            halved: p.halved,
+        }
     } else {
-        Out { bpm: p.cbpm, list: c, hendou: false, halved: p.halved }
+        Out {
+            bpm: p.cbpm,
+            list: c,
+            hendou: false,
+            halved: p.halved,
+        }
     }
 }
 
@@ -139,7 +154,15 @@ mod post {
 
     /// Mean of the longest run (at least `need` long) of intervals whose change stays within
     /// `lim` ms (0x1011a0c.. loops at 11, 20 and 30 ms).
-    fn run_mean(a: &[f64], e: &[f64], n: usize, need: i32, lim: f64, best: &mut i32, best_sum: &mut f64) {
+    fn run_mean(
+        a: &[f64],
+        e: &[f64],
+        n: usize,
+        need: i32,
+        lim: f64,
+        best: &mut i32,
+        best_sum: &mut f64,
+    ) {
         let (mut run, mut acc) = (0i32, 0f64);
         for i in 0..n {
             if e[i] <= lim {
@@ -208,9 +231,17 @@ mod post {
             let (a, b);
             if st == 1 {
                 a = 0;
-                b = if en >= n { ((tm[(n - 1) as usize] - tm[0]) * inv).round() as i64 } else { ((tm[en as usize] - tm[0]) * inv).round() as i64 - 1 };
+                b = if en >= n {
+                    ((tm[(n - 1) as usize] - tm[0]) * inv).round() as i64
+                } else {
+                    ((tm[en as usize] - tm[0]) * inv).round() as i64 - 1
+                };
             } else {
-                a = if en >= n { ((tm[(n - 1) as usize] - tm[(st - 2) as usize]) * inv).round() as i64 } else { ((tm[en as usize] - tm[(st - 2) as usize]) * inv).round() as i64 - 1 };
+                a = if en >= n {
+                    ((tm[(n - 1) as usize] - tm[(st - 2) as usize]) * inv).round() as i64
+                } else {
+                    ((tm[en as usize] - tm[(st - 2) as usize]) * inv).round() as i64 - 1
+                };
                 b = a;
             }
             if k != 0 {
@@ -239,9 +270,31 @@ mod post {
         let srf = sr as f64;
         let k_v = 1000.0 / srf;
         let inv_sr = 1.0 / srf;
-        let simd = if n > 2 { n - if n & 1 == 1 { 1 } else { 2 } } else { 0 };
-        let t: Vec<f64> = v.iter().enumerate().map(|(i, b)| if (i as i32) < simd { (b.pos as f64 * k_v).round() * 0.001 } else { ((b.pos as f64 * 1000.0) * inv_sr).round() * 0.001 }).collect();
-        let v1132: i32 = if n <= 21 { if n <= 1 { 0 } else { n - 2 } } else { 20 };
+        let simd = if n > 2 {
+            n - if n & 1 == 1 { 1 } else { 2 }
+        } else {
+            0
+        };
+        let t: Vec<f64> = v
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                if (i as i32) < simd {
+                    (b.pos as f64 * k_v).round() * 0.001
+                } else {
+                    ((b.pos as f64 * 1000.0) * inv_sr).round() * 0.001
+                }
+            })
+            .collect();
+        let v1132: i32 = if n <= 21 {
+            if n <= 1 {
+                0
+            } else {
+                n - 2
+            }
+        } else {
+            20
+        };
         let v1135: i32 = if n <= 52 { n.max(16) - 17 } else { 36 };
         let mut a = vec![0f64; nu];
         let mut b = vec![0f64; nu];
@@ -296,7 +349,7 @@ mod post {
             }
         }
         let vb = vbpm as f64; // v1434
-        // smoothed intervals: means over 16
+                              // smoothed intervals: means over 16
         let k16 = n - v1135 - 1; // v1435
         for i in 0..k16.max(0) {
             let w = if i + 16 >= n { n - i - 1 } else { 16 };
@@ -311,7 +364,7 @@ mod post {
         let need = n.min(37);
         let span = (m.max(1)) as usize; // v1449
         let beat_s = 60.0 / vb; // v1450
-        // the reference interval (v1465): the longest steady run, else the median
+                                // the reference interval (v1465): the longest steady run, else the median
         let mut best = 0i32;
         let mut best_sum = 0f64;
         let refv: f64;
@@ -388,10 +441,15 @@ mod post {
                 run = nxt;
             }
         }
-        let dev_hendou = (dev >= 2.25 && steady as f64 / n as f64 <= 0.19) || (dev > 1.56 && (steady as f64 / n as f64) < 0.057); // v1509
-        // the tempo the regression uses (v1512)
+        let dev_hendou = (dev >= 2.25 && steady as f64 / n as f64 <= 0.19)
+            || (dev > 1.56 && (steady as f64 / n as f64) < 0.057); // v1509
+                                                                   // the tempo the regression uses (v1512)
         let rv = vbpm.round();
-        let mut tb: f32 = if rv as f64 * 1.0005 >= vb && rv as f64 * 0.9995 <= vb { rv } else { vbpm };
+        let mut tb: f32 = if rv as f64 * 1.0005 >= vb && rv as f64 * 0.9995 <= vb {
+            rv
+        } else {
+            vbpm
+        };
         let rbpm = 60000.0 / refv; // v1513
         if rbpm >= tb as f64 * 1.98 && rbpm <= tb as f64 * 2.02 {
             if tb <= 90.0 {
@@ -415,7 +473,12 @@ mod post {
             tb *= 0.5;
         }
         if dev_hendou || judge || seg_hendou {
-            return Verdict { hendou: true, cbpm, vbpm, halved };
+            return Verdict {
+                hendou: true,
+                cbpm,
+                vbpm,
+                halved,
+            };
         }
         // --- the regression part (LABEL_2027 onwards)
         let mut tm = vec![0f64; nu];
@@ -441,18 +504,39 @@ mod post {
         // the positions the regression works on: the varied list, made as long as the count
         // expected from the stretches (copies of the last beat appended, or cut)
         let tables_10 = in10 as f64 / n as f64 >= 0.5;
-        let (ss, ee) = if tables_10 { (s10.clone(), e10.clone()) } else if ran { stretches(&x, n, 20.0) } else { (vec![], vec![]) };
+        let (ss, ee) = if tables_10 {
+            (s10.clone(), e10.clone())
+        } else if ran {
+            stretches(&x, n, 20.0)
+        } else {
+            (vec![], vec![])
+        };
         let exp_count = expected(&ss, &ee, &tm, n, inv);
-        let total_exp = if let Some(&last) = ee.last() { (if last >= n { 0 } else { !last + n }) + exp_count } else { exp_count + (n - 1) };
+        let total_exp = if let Some(&last) = ee.last() {
+            (if last >= n { 0 } else { !last + n }) + exp_count
+        } else {
+            exp_count + (n - 1)
+        };
         let nf = n as f64;
         let lo = (nf * 0.05 + 0.5) as i32;
         let hi = (nf * 0.8 + 0.5) as i32;
-        let verdict = |h: bool, cbpm: f32, vbpm: f32| Verdict { hendou: h, cbpm, vbpm, halved };
+        let verdict = |h: bool, cbpm: f32, vbpm: f32| Verdict {
+            hendou: h,
+            cbpm,
+            vbpm,
+            halved,
+        };
         if hi - lo < 65 {
             return verdict(true, cbpm, vbpm);
         }
         // windows between the 10 ms stretches, inside [5 %, 80 %] of the list
-        let mut mm = (0..128).find(|&k| { let s = s10.get(k).copied().unwrap_or(0); s == 0 || s > hi }).map(|k| k as i32).unwrap_or(0);
+        let mut mm = (0..128)
+            .find(|&k| {
+                let s = s10.get(k).copied().unwrap_or(0);
+                s == 0 || s > hi
+            })
+            .map(|k| k as i32)
+            .unwrap_or(0);
         let mut q1 = vec![0i32; (mm + 1) as usize];
         let mut q2 = vec![0i32; (mm + 1) as usize];
         q1[0] = lo;
@@ -492,7 +576,13 @@ mod post {
             return verdict(true, cbpm, vbpm);
         }
         // Read the logical truncated or last-beat-padded list in place.
-        let p = |i: i32| if (0..total_exp).contains(&i) { v[i.min(n - 1) as usize].pos } else { 0 };
+        let p = |i: i32| {
+            if (0..total_exp).contains(&i) {
+                v[i.min(n - 1) as usize].pos
+            } else {
+                0
+            }
+        };
         // deviations of the beats from a grid at `beat_interval`, window by window
         let mut r = vec![0i32; total as usize];
         if q3[0] >= 1 {
@@ -506,7 +596,8 @@ mod post {
                 let off = (beat_interval * b0 as f64 + 0.5) as i32;
                 w = 1;
                 while q3[0] > w {
-                    r[w as usize] = p(w + b0) + off - (p0 + (beat_interval * (w + b0) as f64 + 0.5) as i32);
+                    r[w as usize] =
+                        p(w + b0) + off - (p0 + (beat_interval * (w + b0) as f64 + 0.5) as i32);
                     w += 1;
                 }
             }
@@ -524,7 +615,8 @@ mod post {
                             let base = prev - pg + (beat_interval * bg as f64 + 0.5) as i32;
                             let mut t2 = 1;
                             while t2 < q3[g] {
-                                r[(base_w + t2) as usize] = base + p(t2 + bg) - (beat_interval * (t2 + bg) as f64 + 0.5) as i32;
+                                r[(base_w + t2) as usize] = base + p(t2 + bg)
+                                    - (beat_interval * (t2 + bg) as f64 + 0.5) as i32;
                                 t2 += 1;
                             }
                             w = base_w + t2;
@@ -558,11 +650,19 @@ mod post {
                 let srd = srf;
                 let s60 = srd * 60.0;
                 let ds = slope / srd;
-                let vcorr: f32 = if (beat_s - ds).abs() <= EPS { 0.0 } else { (60.0 / (beat_s - ds)) as f32 };
+                let vcorr: f32 = if (beat_s - ds).abs() <= EPS {
+                    0.0
+                } else {
+                    (60.0 / (beat_s - ds)) as f32
+                };
                 let b_iv = s60 / beat_interval;
                 let c_period = 60.0 / cbpm as f64;
                 let b_iv2 = s60 / iv2;
-                let ccorr: f32 = if (c_period - ds).abs() > EPS { (60.0 / (c_period - ds)) as f32 } else { 0.0 };
+                let ccorr: f32 = if (c_period - ds).abs() > EPS {
+                    (60.0 / (c_period - ds)) as f32
+                } else {
+                    0.0
+                };
                 let (r1, r2) = (b_iv.round(), b_iv2.round());
                 if r1 == r2 && (b_iv - r1).abs() > (b_iv2 - r2).abs() {
                     beat_interval = iv2;
@@ -636,7 +736,10 @@ mod post {
         let var_du: f64 = du.iter().map(|&y| (y - mean_du) * (y - mean_du)).sum();
         let n4 = cnt - 63;
         let s_d2: f64 = (0..n4).map(|i| (dw[i + 16] - dw[i]).abs()).sum();
-        let h = mx * nf > beat_interval * 0.13 * n2 as f64 && s_dw * nf / n3f > n3f * 380.0 && s_d2 * nf / n4 as f64 > n4 as f64 * 130.0 && var_du * nf / n3f > beat_interval * 6.4 * n3f;
+        let h = mx * nf > beat_interval * 0.13 * n2 as f64
+            && s_dw * nf / n3f > n3f * 380.0
+            && s_d2 * nf / n4 as f64 > n4 as f64 * 130.0
+            && var_du * nf / n3f > beat_interval * 6.4 * n3f;
         verdict(h, cbpm, vbpm)
     }
 
@@ -704,7 +807,8 @@ mod post {
     fn phase_deviations(mut r: Vec<i32>, beat_interval: f64) -> (Vec<i32>, Vec<i32>) {
         let deltas = r.windows(2).map(|p| (p[1] - p[0]).abs());
         let smallest = deltas.clone().min().unwrap_or(0);
-        let mut jumps: Vec<usize> = deltas.enumerate()
+        let mut jumps: Vec<usize> = deltas
+            .enumerate()
             .filter_map(|(i, d)| (beat_interval * 0.0625 < (d - smallest) as f64).then_some(i))
             .collect();
         merge_jumps(&mut r, &mut jumps);
@@ -714,8 +818,12 @@ mod post {
         let last_start = jumps.last().map_or(end, |j| (j + 5).min(end));
         // For each interior stretch k, the reference compares r[k] to the
         // minimum, even if k is outside that stretch. Keep that behaviour.
-        let minimum = r[..first_end].iter().chain(&r[last_start..end])
-            .chain(&r[..jumps.len().saturating_sub(1)]).copied().fold(r[0], i32::min);
+        let minimum = r[..first_end]
+            .iter()
+            .chain(&r[last_start..end])
+            .chain(&r[..jumps.len().saturating_sub(1)])
+            .copied()
+            .fold(r[0], i32::min);
         for y in &mut r {
             *y -= minimum;
         }
@@ -728,7 +836,11 @@ mod post {
             }
             let sum: f64 = stretch.iter().map(|&y| y as f64).sum();
             let n = stretch.len() as f64;
-            let mean = if interior { sum / n * (1.0 / beat_interval) } else { sum / (beat_interval * n) };
+            let mean = if interior {
+                sum / n * (1.0 / beat_interval)
+            } else {
+                sum / (beat_interval * n)
+            };
             let offset = phase_offset(mean, beat_interval);
             for &y in stretch {
                 if let Some(o) = offset {
@@ -786,16 +898,30 @@ mod post {
         assert_eq!(signed, vec![0; 159 - 3 * 10]);
         assert_eq!(absolute, signed);
         // Closely spaced jumps at both ends leave no measurable stretch.
-        assert_eq!(phase_deviations(vec![0, 250, 250, 750], 1000.0), (vec![], vec![]));
+        assert_eq!(
+            phase_deviations(vec![0, 250, 250, 750], 1000.0),
+            (vec![], vec![])
+        );
         // A clean stream still uses the whole list except the final sample.
-        assert_eq!(phase_deviations(vec![13; 80], 1000.0), (vec![0; 79], vec![0; 79]));
+        assert_eq!(
+            phase_deviations(vec![13; 80], 1000.0),
+            (vec![0; 79], vec![0; 79])
+        );
     }
 
     /// Segments of one tempo between interval jumps (0x1011a07.. to 0x1011a14..): each
     /// segment's intervals normalised by its mean and scaled back by the reference segment's
     /// mean when the two are related by 1/2, 2/3, 3/2 or 2; true when at least two long
     /// segments have near-whole but different tempi and none dominates.
-    fn segments(a: &mut [f64], t: &[f64], st: &[i32; 32], en: &[i32; 32], mean: &mut [f64; 34], count: i32, m: i32) -> bool {
+    fn segments(
+        a: &mut [f64],
+        t: &[f64],
+        st: &[i32; 32],
+        en: &[i32; 32],
+        mean: &mut [f64; 34],
+        count: i32,
+        m: i32,
+    ) -> bool {
         let c = count as usize;
         let s0 = st[0];
         if s0 < 1 {
@@ -874,7 +1000,12 @@ mod post {
         f[c] = (t[m as usize] - t[(last + 1) as usize]) as f32;
         let rj = if gmax >= g[c] { arg } else { c };
         let refm = mean[rj];
-        let test = |x: f64| (x > refm * 0.485 && x < refm * 0.515) || (x > refm * 0.646666667 && x < refm * 0.686666667) || (x > refm * 1.455 && x < refm * 1.545) || (x > refm * 1.94 && x < refm * 2.06);
+        let test = |x: f64| {
+            (x > refm * 0.485 && x < refm * 0.515)
+                || (x > refm * 0.646666667 && x < refm * 0.686666667)
+                || (x > refm * 1.455 && x < refm * 1.545)
+                || (x > refm * 1.94 && x < refm * 2.06)
+        };
         let m0 = mean[0];
         let e0 = en[0];
         if e0 >= 0 {
@@ -910,11 +1041,20 @@ mod post {
         let mut fr = vec![0f32; c + 1];
         for j in 0..=c {
             let mf = mean[j] as f32;
-            let (b, ib) = if mf.abs() <= 1.1920929e-7 { (120.0f32, 120i64) } else { let b = 60000.0f32 / mf; (b, b.round() as i64) };
+            let (b, ib) = if mf.abs() <= 1.1920929e-7 {
+                (120.0f32, 120i64)
+            } else {
+                let b = 60000.0f32 / mf;
+                (b, b.round() as i64)
+            };
             bpm[j] = b;
             ibpm[j] = ib;
             dv[j] = (b - ib as f32).abs();
-            fr[j] = if tm.abs() > EPS { (f[j] as f64 * inv_t) as f32 } else { 0.5 };
+            fr[j] = if tm.abs() > EPS {
+                (f[j] as f64 * inv_t) as f32
+            } else {
+                0.5
+            };
         }
         let maxdv = dv.iter().copied().fold(dv[0], f32::max);
         let maxfr = fr.iter().copied().fold(fr[0], f32::max);

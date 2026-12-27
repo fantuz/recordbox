@@ -60,7 +60,13 @@ pub(crate) struct Controls {
 
 impl Default for Controls {
     fn default() -> Self {
-        Self { enabled: false, timing: Timing::Half, time_ms: 250, mix_pct: 25, feedback_pct: 30 }
+        Self {
+            enabled: false,
+            timing: Timing::Half,
+            time_ms: 250,
+            mix_pct: 25,
+            feedback_pct: 30,
+        }
     }
 }
 
@@ -77,9 +83,13 @@ impl Controls {
     pub(crate) const FEEDBACK_RANGE: std::ops::RangeInclusive<u8> = 0..=MAX_FEEDBACK;
 
     fn snapshot(self, performance: bool, master_bpm: Option<f32>) -> Snapshot {
-        let bpm = master_bpm.filter(|bpm| bpm.is_finite() && *bpm > 0.0).unwrap_or(120.0);
+        let bpm = master_bpm
+            .filter(|bpm| bpm.is_finite() && *bpm > 0.0)
+            .unwrap_or(120.0);
         let seconds = match self.timing.beats() {
-            Some(beats) => (beats * 60.0 / bpm).clamp(f32::from(MIN_MS) / 1_000., f32::from(MAX_MS) / 1_000.),
+            Some(beats) => {
+                (beats * 60.0 / bpm).clamp(f32::from(MIN_MS) / 1_000., f32::from(MAX_MS) / 1_000.)
+            }
             None => f32::from(self.time_ms.clamp(MIN_MS, MAX_MS)) / 1_000.0,
         };
         Snapshot {
@@ -107,10 +117,10 @@ impl Controls {
 
 impl Snapshot {
     fn pack(self) -> u64 {
-        u64::from(self.seconds.to_bits()) |
-            (u64::from(self.mix_pct) << 32) |
-            (u64::from(self.feedback_pct) << 40) |
-            (u64::from(self.active) << 48)
+        u64::from(self.seconds.to_bits())
+            | (u64::from(self.mix_pct) << 32)
+            | (u64::from(self.feedback_pct) << 40)
+            | (u64::from(self.active) << 48)
     }
 
     fn unpack(bits: u64) -> Self {
@@ -161,7 +171,12 @@ pub(crate) enum Route {
 impl Route {
     /// The legacy rack has no public per-slot insertion point. Do not double
     /// process, reorder its effects, or assume it is quiet after a failed lock.
-    pub(crate) fn select(stereo: bool, rack_observed: bool, legacy_active: bool, safety_bypass: bool) -> Self {
+    pub(crate) fn select(
+        stereo: bool,
+        rack_observed: bool,
+        legacy_active: bool,
+        safety_bypass: bool,
+    ) -> Self {
         if !stereo || safety_bypass {
             Self::Bypassed
         } else if !rack_observed {
@@ -190,12 +205,28 @@ impl MasterDelay {
     pub(crate) fn for_stream(rate: u32) -> Self {
         let (tx, rx) = crossbeam_channel::bounded(1);
         *PREPARATION.lock() = Some((rate, tx));
-        Self { core: None, prepared: Some(rx), preparation_done: false, mix: 0.0, feedback: 0.0, paused_once: false, rate }
+        Self {
+            core: None,
+            prepared: Some(rx),
+            preparation_done: false,
+            mix: 0.0,
+            feedback: 0.0,
+            paused_once: false,
+            rate,
+        }
     }
 
     #[cfg(test)]
     fn new(rate: u32) -> Self {
-        Self { core: SafetyDelay::new(rate, rate), prepared: None, preparation_done: true, mix: 0.0, feedback: 0.0, paused_once: false, rate }
+        Self {
+            core: SafetyDelay::new(rate, rate),
+            prepared: None,
+            preparation_done: true,
+            mix: 0.0,
+            feedback: 0.0,
+            paused_once: false,
+            rate,
+        }
     }
 
     pub(crate) fn wants_route(&self) -> bool {
@@ -223,18 +254,34 @@ impl MasterDelay {
         }
     }
 
-    fn process(&mut self, p: Snapshot, performance: bool, route: Route, rate: u32, buf: &mut [f32]) -> Status {
+    fn process(
+        &mut self,
+        p: Snapshot,
+        performance: bool,
+        route: Route,
+        rate: u32,
+        buf: &mut [f32],
+    ) -> Status {
         // A missed mixer lock cannot run the delay safely. Pause one period,
         // then fade in on the next safe period. Longer gaps discard the tail.
-        if performance && p.active && p.mix_pct > 0 && rate == self.rate
-            && buf.len().is_multiple_of(2) && route == Route::RackUnobserved
-            && !self.paused_once && self.mix > 0.0
+        if performance
+            && p.active
+            && p.mix_pct > 0
+            && rate == self.rate
+            && buf.len().is_multiple_of(2)
+            && route == Route::RackUnobserved
+            && !self.paused_once
+            && self.mix > 0.0
         {
             self.paused_once = true;
             self.mix = 0.0;
             return Status::Bypassed;
         }
-        if !performance || route != Route::Ready || rate != self.rate || !buf.len().is_multiple_of(2) {
+        if !performance
+            || route != Route::Ready
+            || rate != self.rate
+            || !buf.len().is_multiple_of(2)
+        {
             self.clear();
             return if !p.active {
                 Status::Off
@@ -244,27 +291,44 @@ impl MasterDelay {
                 Status::Bypassed
             };
         }
-        let target = if p.active { f32::from(p.mix_pct) / 100.0 } else { 0.0 };
+        let target = if p.active {
+            f32::from(p.mix_pct) / 100.0
+        } else {
+            0.0
+        };
         if target == 0.0 && self.mix == 0.0 {
             self.clear();
-            return if p.active { Status::Active } else { Status::Off };
+            return if p.active {
+                Status::Active
+            } else {
+                Status::Off
+            };
         }
         self.paused_once = false;
         if !self.preparation_done {
             if let Some(rx) = &self.prepared {
                 match rx.try_recv() {
-                    Ok(core) => { self.core = core; self.preparation_done = true; }
+                    Ok(core) => {
+                        self.core = core;
+                        self.preparation_done = true;
+                    }
                     Err(TryRecvError::Empty) => return Status::Preparing,
                     Err(TryRecvError::Disconnected) => self.preparation_done = true,
                 }
                 // Keep the receiver in the stream; freeing the channel here is forbidden.
             }
         }
-        let Some(c) = &mut self.core else { return Status::Unavailable };
+        let Some(c) = &mut self.core else {
+            return Status::Unavailable;
+        };
         if target > 0.0 {
             c.set_time(p.seconds);
         }
-        let feedback_target = if target > 0.0 { f32::from(p.feedback_pct) / 100.0 } else { 0.0 };
+        let feedback_target = if target > 0.0 {
+            f32::from(p.feedback_pct) / 100.0
+        } else {
+            0.0
+        };
         let step = 1.0 / (rate as f32 * FADE_SECONDS).max(1.0);
         for pair in buf.chunks_exact_mut(2) {
             self.mix = move_to(self.mix, target, step);
@@ -281,14 +345,22 @@ impl MasterDelay {
                 pair[i] = dry + wet[i] * self.mix;
             }
         }
-        if p.active { Status::Active } else { Status::Off }
+        if p.active {
+            Status::Active
+        } else {
+            Status::Off
+        }
     }
 }
 
 #[inline]
 fn move_to(current: f32, target: f32, step: f32) -> f32 {
     let change = target - current;
-    if change.abs() <= step { target } else { current + step.copysign(change) }
+    if change.abs() <= step {
+        target
+    } else {
+        current + step.copysign(change)
+    }
 }
 
 #[cfg(test)]
@@ -296,20 +368,48 @@ mod tests {
     use super::*;
 
     fn p(active: bool, mix_pct: u8, feedback_pct: u8) -> Snapshot {
-        Snapshot { active, seconds: 0.25, mix_pct, feedback_pct }
+        Snapshot {
+            active,
+            seconds: 0.25,
+            mix_pct,
+            feedback_pct,
+        }
     }
 
     #[test]
     fn defaults_are_dry_and_controls_have_one_exact_snapshot() {
         assert!(!Controls::default().snapshot(true, None).active);
-        let c = Controls { enabled: true, timing: Timing::Half, mix_pct: 27, feedback_pct: 30, ..Default::default() };
+        let c = Controls {
+            enabled: true,
+            timing: Timing::Half,
+            mix_pct: 27,
+            feedback_pct: 30,
+            ..Default::default()
+        };
         let got = Snapshot::unpack(c.snapshot(true, Some(120.0)).pack());
         assert!(got.active);
         assert_eq!((got.seconds, got.mix_pct, got.feedback_pct), (0.25, 27, 30));
         assert_eq!(c.snapshot(true, Some(f32::NAN)).seconds, 0.25);
         assert!(!c.snapshot(false, Some(120.)).active);
-        assert_eq!(Controls { timing: Timing::Fixed, time_ms: 0, ..c }.snapshot(true, None).seconds, 0.010);
-        assert_eq!(Controls { timing: Timing::Four, ..c }.snapshot(true, Some(1.0)).seconds, 4.0);
+        assert_eq!(
+            Controls {
+                timing: Timing::Fixed,
+                time_ms: 0,
+                ..c
+            }
+            .snapshot(true, None)
+            .seconds,
+            0.010
+        );
+        assert_eq!(
+            Controls {
+                timing: Timing::Four,
+                ..c
+            }
+            .snapshot(true, Some(1.0))
+            .seconds,
+            4.0
+        );
     }
 
     #[test]
@@ -328,10 +428,16 @@ mod tests {
             d.process(s, performance, route, rate, &mut actual);
             assert_eq!(actual.map(f32::to_bits), dry.map(f32::to_bits));
         }
-        assert_eq!(Route::select(true, false, false, false), Route::RackUnobserved);
+        assert_eq!(
+            Route::select(true, false, false, false),
+            Route::RackUnobserved
+        );
         assert_eq!(Route::select(false, true, false, false), Route::Bypassed);
         assert_eq!(Route::select(true, true, false, true), Route::Bypassed);
-        assert_eq!(Route::select(true, true, true, false), Route::LegacyRackBusy);
+        assert_eq!(
+            Route::select(true, true, true, false),
+            Route::LegacyRackBusy
+        );
         assert_eq!(Route::select(true, true, false, false), Route::Ready);
     }
 
@@ -388,7 +494,13 @@ mod tests {
         let mut x = [1.0; 600];
         d.process(p(true, 100, 90), true, Route::Ready, 48_000, &mut x);
         let mut silence = vec![0.; 48_000];
-        d.process(p(true, 100, 90), true, Route::LegacyRackBusy, 48_000, &mut silence[..8]);
+        d.process(
+            p(true, 100, 90),
+            true,
+            Route::LegacyRackBusy,
+            48_000,
+            &mut silence[..8],
+        );
         d.process(p(true, 100, 90), true, Route::Ready, 48_000, &mut silence);
         assert!(silence.iter().all(|x| *x == 0.));
         let mut bad_input = [f32::NAN, f32::INFINITY];
@@ -400,7 +512,10 @@ mod tests {
 
         let mut failed = MasterDelay::new(192_001);
         let mut dry = [0.125, -0.125];
-        assert!(matches!(failed.process(p(true, 100, 90), true, Route::Ready, 192_001, &mut dry), Status::Unavailable));
+        assert!(matches!(
+            failed.process(p(true, 100, 90), true, Route::Ready, 192_001, &mut dry),
+            Status::Unavailable
+        ));
         assert_eq!(dry, [0.125, -0.125]);
     }
 
@@ -409,7 +524,16 @@ mod tests {
         let mut d = MasterDelay::new(48_000);
         let mut buf = [0.125; 882];
         let (_, n) = crate::rt_guard::forbid_alloc(|| {
-            for (i, route) in [Route::Ready, Route::Ready, Route::LegacyRackBusy, Route::Ready, Route::Ready].into_iter().enumerate() {
+            for (i, route) in [
+                Route::Ready,
+                Route::Ready,
+                Route::LegacyRackBusy,
+                Route::Ready,
+                Route::Ready,
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 let mut control = p(i < 4, 50, 70);
                 control.seconds = 0.125 * (i + 1) as f32;
                 d.process(control, true, route, 48_000, &mut buf);

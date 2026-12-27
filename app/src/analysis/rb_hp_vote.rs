@@ -75,12 +75,20 @@ fn sq8(v: &[f64], mean: f64) -> f64 {
 
 /// The next beat number in the bar (4 -> 1).
 fn next(n: i32) -> i32 {
-    if n < 4 { n + 1 } else { n - 3 }
+    if n < 4 {
+        n + 1
+    } else {
+        n - 3
+    }
 }
 
 /// The previous beat number (1 -> 4).
 fn prev(n: i32) -> i32 {
-    if n >= 2 { n - 1 } else { n + 3 }
+    if n >= 2 {
+        n - 1
+    } else {
+        n + 3
+    }
 }
 
 /// How the numbers are changed, as the original writes each case.
@@ -104,12 +112,20 @@ fn apply(list: &mut [BeatInfo], r: Renumber) {
             Renumber::Keep => b.num,
             Renumber::Next => next(b.num),
             Renumber::Two => {
-                if b.num > 2 { b.num - 2 } else { b.num + 2 }
+                if b.num > 2 {
+                    b.num - 2
+                } else {
+                    b.num + 2
+                }
             }
             Renumber::Prev => prev(b.num),
             Renumber::Shift(s) => {
                 let v = b.num + s;
-                if v < 1 { v + 4 } else { v }
+                if v < 1 {
+                    v + 4
+                } else {
+                    v
+                }
             }
         };
     }
@@ -159,7 +175,11 @@ pub fn bar_phase_vote(env: &Uba, bpm: f32, sr: i32, list: &mut [BeatInfo]) -> Vo
     let mut low = vec![0f64; n + 2];
     let mut all = vec![0f64; n + 2];
     if v3089 >= 0.5 {
-        let v3090 = if pos0 != 0 { v3088 / pos0 as f64 } else { 120.0 };
+        let v3090 = if pos0 != 0 {
+            v3088 / pos0 as f64
+        } else {
+            120.0
+        };
         let s8 = v3090 as f32;
         low[0] = env.calc_low_integ(s8 * 0.5, 0) * v3090 / bpm as f64;
         all[0] = env.calc_all_integ(s8, 0) * v3090 / bpm as f64;
@@ -258,18 +278,33 @@ pub fn bar_phase_vote(env: &Uba, bpm: f32, sr: i32, list: &mut [BeatInfo]) -> Vo
     tr.scattered = (scat_low, scat_all);
     // --- where the music starts
     let v3234 = ni.min(48) as usize;
-    let first_number = |k: usize, list: &[BeatInfo]| -> i32 { if k != 0 { num(list, k - 1) } else { prev(num(list, 0)) } };
+    let first_number = |k: usize, list: &[BeatInfo]| -> i32 {
+        if k != 0 {
+            num(list, k - 1)
+        } else {
+            prev(num(list, 0))
+        }
+    };
     let (intro, intro_all);
     if v3089 >= 0.5 {
-        intro = (0..=n).find(|&k| dlow[k] > 0.35).map(|k| first_number(k, list)).unwrap_or(0);
+        intro = (0..=n)
+            .find(|&k| dlow[k] > 0.35)
+            .map(|k| first_number(k, list))
+            .unwrap_or(0);
         let vals: Vec<f64> = dall[0..=v3234].iter().map(|x| x.abs()).collect();
         let cnt = (v3234 + 1) as f64;
         let mean = sum8(&vals) / cnt;
         let var = sq8(&vals, mean);
         let thr = (var / cnt).sqrt().mul_add(1.5, mean);
-        intro_all = (0..=n).find(|&k| dall[k] > thr).map(|k| first_number(k, list)).unwrap_or(0);
+        intro_all = (0..=n)
+            .find(|&k| dall[k] > thr)
+            .map(|k| first_number(k, list))
+            .unwrap_or(0);
     } else {
-        intro = (1..=n).find(|&k| dlow[k] > 0.35).map(|k| num(list, k - 1)).unwrap_or(0);
+        intro = (1..=n)
+            .find(|&k| dlow[k] > 0.35)
+            .map(|k| num(list, k - 1))
+            .unwrap_or(0);
         let (mean, var) = if v3234 == 0 {
             (0.0, 0.0)
         } else {
@@ -278,13 +313,19 @@ pub fn bar_phase_vote(env: &Uba, bpm: f32, sr: i32, list: &mut [BeatInfo]) -> Vo
             (mean, sq8(&vals, mean))
         };
         let thr = (var / v3234 as f64).sqrt().mul_add(1.5, mean);
-        intro_all = (1..=n).find(|&k| dall[k] > thr).map(|k| num(list, k - 1)).unwrap_or(0);
+        intro_all = (1..=n)
+            .find(|&k| dall[k] > thr)
+            .map(|k| num(list, k - 1))
+            .unwrap_or(0);
     }
     // --- where it ends: the last drop below -(mean + sd / 2) of the last 48 changes
     let outro_of = |d: &[f64]| -> i32 {
         let bottom = (n + 1) as i64 - v3234 as i64; // v3346
         let (mean, var) = if bottom <= ni as i64 {
-            let vals: Vec<f64> = ((bottom + 1) as usize..=n + 1).rev().map(|k| d[k].abs()).collect();
+            let vals: Vec<f64> = ((bottom + 1) as usize..=n + 1)
+                .rev()
+                .map(|k| d[k].abs())
+                .collect();
             let mean = sum8(&vals) / v3234 as f64;
             (mean, sq8(&vals, mean))
         } else {
@@ -295,7 +336,11 @@ pub fn bar_phase_vote(env: &Uba, bpm: f32, sr: i32, list: &mut [BeatInfo]) -> Vo
         let mut k = n + 1;
         loop {
             if d[k] < thr {
-                return if k <= n { num(list, k - 1) } else { next(num(list, k - 2)) };
+                return if k <= n {
+                    num(list, k - 1)
+                } else {
+                    next(num(list, k - 2))
+                };
             }
             if k <= 2 {
                 return 0;
@@ -320,7 +365,11 @@ pub fn bar_phase_vote(env: &Uba, bpm: f32, sr: i32, list: &mut [BeatInfo]) -> Vo
                 }
             }
         }
-        if len % 2 == 1 { a[len >> 1] } else { (a[len >> 1] + a[(len >> 1) - 1]) * 0.5 }
+        if len % 2 == 1 {
+            a[len >> 1]
+        } else {
+            (a[len >> 1] + a[(len >> 1) - 1]) * 0.5
+        }
     };
     // onsets: changes above median + 0.2 (+ 0.1 when that finds at most 4), the beat number of the
     // beat the change leads into
@@ -330,13 +379,21 @@ pub fn bar_phase_vote(env: &Uba, bpm: f32, sr: i32, list: &mut [BeatInfo]) -> Vo
             for k in 1..=(n + 1) {
                 if d[k] > thr {
                     ks.push(k as i32);
-                    nums.push(if k <= n { num(list, k - 1) } else { next(num(list, k - 2)) });
+                    nums.push(if k <= n {
+                        num(list, k - 1)
+                    } else {
+                        next(num(list, k - 2))
+                    });
                 }
             }
             (ks, nums)
         };
         let r = pick(med + 0.2);
-        if r.0.len() > 4 { r } else { pick(med + 0.1) }
+        if r.0.len() > 4 {
+            r
+        } else {
+            pick(med + 0.1)
+        }
     };
     // keep an onset when it is at least 5 beats after each of the (up to) four before it
     let spaced = |ks: &[i32], nums: &[i32]| -> Vec<i32> {
@@ -498,7 +555,11 @@ pub fn bar_phase_vote(env: &Uba, bpm: f32, sr: i32, list: &mut [BeatInfo]) -> Vo
         let v3629 = v3625 < d3;
         v3625 = v3625.max(d3);
         let v3630 = if v3629 { 3 } else { v3628 };
-        if v3625 >= d4 { v3630 } else { 4 }
+        if v3625 >= d4 {
+            v3630
+        } else {
+            4
+        }
     };
     tr.winner = v3530;
     // --- the decision
@@ -525,7 +586,10 @@ pub fn bar_phase_vote(env: &Uba, bpm: f32, sr: i32, list: &mut [BeatInfo]) -> Vo
             let pa = v3632 + outro_all;
             let cond_x = i0 != 1
                 && i0 == i1
-                && ((i0 == outro && i0 == outro_all) || (i0 == po && i0 == pa) || (i0 == po && i0 == outro_all) || (i0 == outro && i0 == pa));
+                && ((i0 == outro && i0 == outro_all)
+                    || (i0 == po && i0 == pa)
+                    || (i0 == po && i0 == outro_all)
+                    || (i0 == outro && i0 == pa));
             if v3653 && c1 <= 1 && c2 != 0 && c3 <= 1 && c4 <= 1 {
                 rot = Renumber::Prev;
             } else if v3722 && c1 <= 1 && c2 <= 1 && c3 != 0 && c4 <= 1 {
@@ -563,7 +627,9 @@ mod tests {
     #[test]
     fn sum8_uses_the_original_lane_order() {
         // 11 values: lanes 0..7 take the first 8, the last 3 are added one by one
-        let v: Vec<f64> = (0..11).map(|i| 1.0 + i as f64 * 1e-17 + if i == 3 { 1e16 } else { 0.0 }).collect();
+        let v: Vec<f64> = (0..11)
+            .map(|i| 1.0 + i as f64 * 1e-17 + if i == 3 { 1e16 } else { 0.0 })
+            .collect();
         let r0 = ((v[0] + v[2]) + v[4]) + v[6];
         let r1 = ((v[1] + v[3]) + v[5]) + v[7];
         let want = v[10] + (v[9] + (v[8] + (r0 + r1)));

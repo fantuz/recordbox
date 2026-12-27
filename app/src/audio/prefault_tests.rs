@@ -200,10 +200,11 @@ fn a_pinned_deck_stays_resident_when_the_system_reclaims_memory() {
     let end = (audio.samples.as_ptr() as usize + audio.samples.len() * 4) & !4095;
     // SAFETY: the page-aligned range lies inside the deck's own private anonymous memory;
     // MADV_PAGEOUT is non-destructive (the pages read back unchanged).
-    let reclaimed = unsafe {
-        libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_PAGEOUT)
-    };
-    let refusal = (reclaimed == -1).then(|| std::io::Error::last_os_error().raw_os_error()).flatten();
+    let reclaimed =
+        unsafe { libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_PAGEOUT) };
+    let refusal = (reclaimed == -1)
+        .then(|| std::io::Error::last_os_error().raw_os_error())
+        .flatten();
     assert_eq!(
         (pinned, refusal),
         (true, Some(libc::EINVAL)),
@@ -218,11 +219,31 @@ fn a_pinned_deck_stays_resident_when_the_system_reclaims_memory() {
     let mut recovery = stream_state();
     let mut gain = MasterGain::default();
     for _ in 0..64 {
-        render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None, &mut gain, None);
+        render_cue(
+            &decks,
+            &mut out,
+            &mut cue,
+            2,
+            RATE,
+            &mut recovery,
+            None,
+            &mut gain,
+            None,
+        );
     }
     let before = page_faults();
     for _ in 0..500 {
-        render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None, &mut gain, None);
+        render_cue(
+            &decks,
+            &mut out,
+            &mut cue,
+            2,
+            RATE,
+            &mut recovery,
+            None,
+            &mut gain,
+            None,
+        );
     }
     let faults = page_faults() - before;
     assert!(faults <= 8, "a pinned deck faulted {faults} times");
