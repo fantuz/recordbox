@@ -229,7 +229,7 @@ The one-song comparison runs on a physical GPU. [CUDA setup and test](CUDA12.md)
 
 Apple Silicon packaging requests the free native macOS 26 image. Every retry (attempt 2 or later) requests macOS 15 and uses the matching build cache; the Homebrew install check does the same except when it promotes a tap revision. Both images build the ARM64 archive and launch the extracted app.
 
-A new push cancels the older run of the same branch or pull request. A rerun never cancels another run: it waits for a running one to finish. A rerun of a pull request run whose head is no longer the pull request's head stops in its first step once it starts, so rerunning an obsolete run no longer cancels the current head's run. Use **Re-run** on the current head's run instead.
+A new push cancels the older run of the same branch or pull request. A rerun (attempt 2 or later) queues in a concurrency group of its own, keyed by the head SHA it builds, so rerunning an obsolete run cannot cancel the current head's run, and a full rerun of a pull request run whose head has moved on stops in its first step. Reruns keep `cancel-in-progress` on within their own group: with it off, GitHub cancelled a rerun's own macOS job as superseded by "a higher priority waiting request" (#299, 27 Dec). Use **Re-run** on the current head's run.
 
 **Packages from 0.10.0.** Each platform has one main archive with every feature
 it can use, plus CUDA 12 archives for NVIDIA GPUs:

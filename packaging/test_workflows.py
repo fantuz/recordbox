@@ -86,10 +86,16 @@ class RerunConcurrencyTests(unittest.TestCase):
         cls.build = (WORKFLOWS / "build.yml").read_text(encoding="utf-8")
         cls.version = job(cls.build, "version")
 
-    def test_only_first_attempts_cancel_older_runs_and_tags_never_do(self):
+    def test_reruns_queue_apart_from_first_attempts_and_tags_never_cancel(self):
         block = self.build.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
-        self.assertIn("group: build-${{ github.workflow }}-${{ github.ref }}", block)
-        self.assertIn("cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.run_attempt == '1' }}", block)
+        # A first attempt shares the ref's group, so a new push cancels the older run. A rerun gets a
+        # group of its own (per head SHA), so rerunning an obsolete run cannot cancel the current one.
+        self.assertIn("group: build-${{ github.workflow }}-${{ github.ref }}${{ github.run_attempt != '1' && "
+                      "format('-rerun-{0}', github.event.pull_request.head.sha || github.sha) || '' }}", block)
+        # cancel-in-progress stays true for reruns: with false, GitHub cancelled the rerun of #299's
+        # macOS arm64 package itself ("a higher priority waiting request ... exists", 27 Dec).
+        self.assertIn("cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}", block)
+        self.assertNotIn("run_attempt == '1'", block)
         # Publication keeps its own queue that never cancels.
         publish = job(self.build, "publish")
         self.assertIn("group: recordbox-release-publication-${{ github.repository }}", publish)
