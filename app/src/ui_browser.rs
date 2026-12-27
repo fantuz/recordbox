@@ -229,7 +229,7 @@ pub fn header_bar(app: &mut App, ui: &mut Ui) -> (bool, Option<f32>) {
     // The mode list: EXPORT and PERFORMANCE (rekordbox also has LIGHTING and EDIT).
     let mode = ui.interact(mode_r, ui.id().with("mode"), Sense::click());
     mode.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Change application mode"));
-    let mode = tipf(mode, "Change application mode · Export, Performance or Edit");
+    let mode = tipf(mode, "Change application mode or open LAN Mix in Export and Performance");
     dropdown(ui, &mode, "modepop", |ui| {
         for (i, name) in ["EXPORT", "PERFORMANCE"].iter().enumerate() {
             if ui.selectable_label(app.prefs.app_mode == i as u8, *name).clicked() {
@@ -243,6 +243,13 @@ pub fn header_bar(app: &mut App, ui: &mut Ui) -> (bool, Option<f32>) {
         if ui.selectable_label(crate::ui_edit::is_edit(app), "EDIT").clicked() {
             app.set_app_mode(crate::ui_edit::MODE_EDIT);
             ui.memory_mut(|m| m.close_popup());
+        }
+        if !crate::ui_edit::is_edit(app) {
+            ui.separator();
+            if ui.button("LAN Mix…").clicked() {
+                app.lan_mix.open();
+                ui.memory_mut(|m| m.close_popup());
+            }
         }
     });
     let window_button = Rect::from_min_max(pos2(r.right() - 28.0, r.top()), r.max);
@@ -320,6 +327,82 @@ pub fn header_bar(app: &mut App, ui: &mut Ui) -> (bool, Option<f32>) {
     (toggle_library, meter_redraw)
 }
 
+#[cfg(test)]
+mod lan_mix_menu_tests {
+    use super::*;
+
+    fn menu_text(shape: &egui::Shape) -> Option<Rect> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.job.text == "LAN Mix…" => {
+                Some(text.visual_bounding_rect())
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(menu_text),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn lan_mix_opens_from_the_header_without_a_native_menu() -> anyhow::Result<()> {
+        const TEST: &str = "ui_browser::lan_mix_menu_tests::lan_mix_opens_from_the_header_without_a_native_menu";
+        const PROFILE: &str = "RECORDBOX_LAN_MIX_MENU_TEST";
+        if std::env::var_os(PROFILE).is_none() {
+            let dir = tempfile::tempdir()?;
+            let child = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", TEST, "--nocapture"])
+                .env(PROFILE, dir.path())
+                .env("PREPDECK_DATA", dir.path())
+                .env("PREPDECK_MIDI", "off")
+                .output()?;
+            let stdout = String::from_utf8_lossy(&child.stdout);
+            anyhow::ensure!(child.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}", String::from_utf8_lossy(&child.stderr));
+            return Ok(());
+        }
+        assert_eq!(std::env::var_os(PROFILE), std::env::var_os("PREPDECK_DATA"));
+        for mode in [0, 1] {
+            let ctx = egui::Context::default();
+            let mut app = App::open_library(&ctx, None, crate::DeckOptions {
+                disable_load: true,
+                disable_play: true,
+            });
+            app.prefs.app_mode = mode;
+            assert!(app.menu.is_none());
+
+            let click = |app: &mut App, pos| {
+                let mut output = egui::FullOutput::default();
+                for pressed in [None, Some(true), Some(false), None] {
+                    let mut input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0))),
+                        events: vec![egui::Event::PointerMoved(pos)],
+                        ..Default::default()
+                    };
+                    if let Some(pressed) = pressed {
+                        input.events.push(egui::Event::PointerButton {
+                            pos, pressed, button: egui::PointerButton::Primary,
+                            modifiers: Default::default(),
+                        });
+                    }
+                    output = ctx.run(input, |ctx| {
+                        egui::TopBottomPanel::top("header").exact_height(28.0)
+                            .show_separator_line(false).frame(egui::Frame::default())
+                            .show(ctx, |ui| header_bar(app, ui));
+                    });
+                }
+                output
+            };
+
+            let output = click(&mut app, pos2(50.0, 14.0));
+            let item = output.shapes.iter().find_map(|shape| menu_text(&shape.shape))
+                .expect("LAN Mix is visible in the mode menu");
+            click(&mut app, item.center());
+            assert!(app.lan_mix.is_open());
+            assert!(!app.lan_mix.needs_output());
+            assert_eq!(app.prefs.app_mode, mode);
+        }
+        Ok(())
+    }
+}
+
 fn menus(app: &mut App, ui: &mut Ui) {
     let small = |s: &str| RichText::new(s).size(11.5).color(DIM2);
     ui.menu_button(small("File"), |ui| {
@@ -373,10 +456,6 @@ fn menus(app: &mut App, ui: &mut Ui) {
         }
     });
     ui.menu_button(small("View"), |ui| {
-        if !crate::ui_edit::is_edit(app) && ui.button("LAN Mix…").clicked() {
-            app.lan_mix.open();
-            ui.close_menu();
-        }
         if ui.checkbox(&mut app.prefs.browser_only, "Full Browser").clicked() {
             app.save_prefs();
             ui.close_menu();

@@ -5,7 +5,7 @@ LAN Mix sends one stereo program feed from a guest to a host over a trusted wire
 ## Start and stop a session
 
 1. Connect both computers to the same wired LAN. Use **Preferences → Audio** to select the internal mixer and a 48 kHz output on each computer.
-2. On the host, open **View → LAN Mix…**, choose **Host**, enter the local wired IPv4 address and select **Start hosting**. Share the displayed address, port and pairing code with the guest.
+2. On the host, click **EXPORT ▼** or **PERFORMANCE ▼** at the upper left and choose **LAN Mix…**. Select **Host**, enter the local wired IPv4 address and select **Start hosting**. Share the displayed address, port and pairing code with the guest. On macOS, **View → LAN Mix…** also opens the window.
 3. On the guest, choose **Guest** in the same window and enter the guest's wired IPv4 address, the host address with its port, and the pairing code. Select **Join and send master audio**. Keep the guest's headphone cue separate from their master output.
 4. The guest strip starts muted on the host. Check the level, then clear **Mute guest** when ready to bring the guest into the room mix. On either computer, select **End session** or close the LAN Mix window to stop.
 

@@ -2057,7 +2057,7 @@ pub(crate) fn link_button(ui: &mut Ui, bar: Rect, last_right: f32, tooltips: boo
     p.text(pos2(r.center().x + 0.25, bar.min.y + 11.0), Align2::CENTER_CENTER, "LINK", arial_b(14.0), OFF.c());
     p.rect_filled(Rect::from_min_size(pos2(r.min.x, bar.min.y + 20.0), vec2(40.0, 2.0)), 0.0, gy(0x292929));
     if tooltips {
-        let _ = resp.on_hover_text("Ableton Link is unavailable. For wired audio sharing, open View → LAN Mix…");
+        let _ = resp.on_hover_text("Ableton Link is unavailable. For wired audio sharing, choose LAN Mix in the Performance menu at the upper left.");
     }
 }
 
