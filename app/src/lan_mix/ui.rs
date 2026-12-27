@@ -196,7 +196,7 @@ impl Panel {
     }
 
     fn setup(&mut self, ui: &mut Ui, can_start: bool) {
-        ui.label("Mix one guest over a trusted wired LAN. The pairing code authenticates the session. Audio on the LAN is unencrypted.");
+        ui.label("Mix with one guest on a trusted local network. Wired Ethernet gives the most stable connection. The pairing code authenticates the session. Audio travels unencrypted.");
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.role, Role::Host, "Host");
             ui.selectable_value(&mut self.role, Role::Guest, "Guest");
