@@ -27,6 +27,8 @@ mod hot_cue_persistence_tests;
 mod phrase_grid_tests;
 #[cfg(test)]
 mod library_write_tests;
+#[cfg(test)]
+mod restore_worker_tests;
 mod analysis_save;
 mod analysis_writer;
 mod collection_import;
