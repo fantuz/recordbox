@@ -23,7 +23,7 @@ Set the receive buffer on the host before starting the session. It sets the marg
 | --- | --- | --- |
 | **Low latency (wired)** | 1 ms | A direct or switched wired LAN with steady audio devices |
 | **Balanced** | 2 ms | Most wired networks (default) |
-| **Extra buffering (Wi-Fi)** | 6 ms | Wi-Fi, powerline adapters or a busy network |
+| **Extra buffering (Wi-Fi)** | 10 ms | Wi-Fi, powerline adapters or a busy network |
 
 The two computers' sound cards never run at exactly the same rate. The host reads the guest's audio at a rate corrected within ±0.1 %, through the same band-limited resampler the decks use. The correction changes smoothly, so drift adds no clicks, pitch steps or dull passages.
 

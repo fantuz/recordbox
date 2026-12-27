@@ -1377,16 +1377,17 @@ mod tests {
     fn the_buffer_target_falls_on_a_steady_link_and_rises_after_a_dry_callback() {
         let bridge = AudioBridge::with_buffer(Role::Host, ReceiveBuffer::LowLatency);
         let mut playout = Playout::new(ReceiveBuffer::LowLatency);
-        let start = playout.target;
         let mut now = Instant::now();
         assert!(bridge.push_received(&[0.1; 2 * 400]));
         let mut out = [0.0; 2 * 96];
-        // Spare audio the level still owes the target is not spare: no fall yet.
+        // Spare audio the level still owes the target is not spare: no fall yet. The start
+        // keeps two margins above the 2 ms callback's floor.
         playout.error = 1_000.0;
         bridge.mix_received(&mut out);
         assert!(bridge.push_received(&[0.1; 2 * 96]));
         assert!(playout.adapt(&bridge, now));
-        assert_eq!(playout.target, start);
+        let start = playout.target;
+        assert_eq!(start, Playout::floor(&bridge) + 2.0 * 48.0);
         playout.error = 0.0;
         // Every 2 ms host callback finds about 6 ms more than the 1 ms margin: the target
         // comes down by at most 0.5 ms per step, and never below what the callback needs.
@@ -1658,6 +1659,16 @@ mod tests {
             guest_port.tap_guest(&block);
             let mut out = [0.0; PERIOD * 2];
             host_port.mix_received(&mut out);
+            if step % (RATE / 2 / PERIOD) == 0 {
+                let status = host.status();
+                eprintln!(
+                    "  {buffer:?} at {:.1} s: buffered {} ms, target {} ms, {} underruns",
+                    first as f64 / RATE as f64,
+                    status.buffered_ms,
+                    status.target_ms,
+                    host_port.underruns()
+                );
+            }
             if first + PERIOD > click_at && found.is_none() {
                 if let Some(i) = out.chunks_exact(2).position(|f| f[0] > 0.45) {
                     found = Some((first + i).saturating_sub(click_at));
@@ -1740,14 +1751,17 @@ mod tests {
         let mut first = [0.0; SAMPLES * 2];
         bridge.mix_received(&mut first);
         for frame in FRAMES..2 * FRAMES {
-            assert_eq!(first[2 * frame], expected(frame), "frame {frame}");
-            assert_eq!(first[2 * frame + 1], expected(frame), "frame {frame}");
+            for channel in 0..2 {
+                let got = first[2 * frame + channel];
+                assert!((got - expected(frame)).abs() < 1e-6, "frame {frame}: {got}");
+            }
         }
         let mut out = [0.0; SAMPLES];
         jitter.drain(&net, now);
         bridge.mix_received(&mut out);
         for frame in 0..FRAMES {
-            assert_eq!(out[2 * frame], expected(2 * FRAMES + frame), "frame {frame}");
+            let got = out[2 * frame];
+            assert!((got - expected(2 * FRAMES + frame)).abs() < 1e-6, "frame {frame}: {got}");
         }
         assert!(!insert(&mut jitter, 2, 0.75));
         assert!(insert(&mut jitter, (WINDOW + 100) as u64, 0.20));

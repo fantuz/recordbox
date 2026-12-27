@@ -392,6 +392,8 @@ mod tests {
     const PRIME_SAMPLES: usize = ReceiveBuffer::Balanced.start_frames() * 2;
     // Whole 480-sample callbacks that reach the start threshold.
     const REFILL: usize = PRIME_SAMPLES.div_ceil(480) * 480;
+    // The muted test needs two whole callbacks queued.
+    const _: () = assert!(REFILL >= 960);
 
     #[test]
     fn lan_mix_callback_gate_stays_closed_until_primed_and_sleeps_after_a_fade() {
@@ -486,7 +488,7 @@ mod tests {
     fn a_host_muted_before_priming_never_leaks_guest_audio() {
         let host = AudioBridge::new(Role::Host);
         host.set_muted(true);
-        assert!(host.push_received(&[0.5; PRIME_SAMPLES]));
+        assert!(host.push_received(&[0.5; REFILL]));
         let mut mix = [0.25; 480];
         host.mix_received(&mut mix);
         assert_eq!(mix, [0.25; 480]);

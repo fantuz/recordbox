@@ -25,7 +25,7 @@ enum ReceiveBuffer {
     /// 2 ms spare.
     #[default]
     Balanced,
-    /// 6 ms spare: Wi-Fi, powerline or a busy network.
+    /// 10 ms spare: Wi-Fi, powerline or a busy network. Covers an 18 ms stall from the start.
     ExtraBuffering,
 }
 
@@ -35,7 +35,7 @@ impl ReceiveBuffer {
         match self {
             Self::LowLatency => 48,
             Self::Balanced => 96,
-            Self::ExtraBuffering => 288,
+            Self::ExtraBuffering => 480,
         }
     }
 
