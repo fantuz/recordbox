@@ -276,6 +276,15 @@ impl LiveDepthLimit {
         (Self::Full, "100%"),
     ];
 
+    /// The limit for new preferences (#107: "about 20–25% of today's scale at most"). The
+    /// enum's own default stays `Full`, no cap, for authored and test paths.
+    pub const NEW_SETTINGS: Self = Self::Quarter;
+
+    /// The limit preferences saved before #107 ran with when they lack the field: 100%.
+    pub fn saved_default() -> Self {
+        Self::Full
+    }
+
     fn factor(self) -> f32 {
         match self {
             Self::Quarter => 0.25,

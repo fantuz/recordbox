@@ -353,6 +353,7 @@ pub struct FxSaved {
     /// The PAD FX pads, the MERGE FX settings and Preferences > Controller > Effect.
     pub padfx: crate::ui_padfx::PadFxPrefs,
     pub mfx: crate::mfx::MfxPrefs,
+    #[serde(default = "EffectPrefs::saved_default")]
     pub effect: EffectPrefs,
 }
 
@@ -363,6 +364,9 @@ pub struct FxSaved {
 pub struct EffectPrefs {
     pub release_units: u8,
     pub release_on_cfx: bool,
+    /// New preferences start at `LiveDepthLimit::NEW_SETTINGS` (#107). Preferences saved
+    /// without this field ran at 100% and keep it.
+    #[serde(default = "LiveDepthLimit::saved_default")]
     pub live_depth_limit: LiveDepthLimit,
     /// #180: echo decay follows LEVEL (off: rekordbox) and rekordbox parity (off: improved).
     pub live_sound: fx::LiveSound,
@@ -370,7 +374,21 @@ pub struct EffectPrefs {
 
 impl Default for EffectPrefs {
     fn default() -> Self {
-        EffectPrefs { release_units: 2, release_on_cfx: false, live_depth_limit: LiveDepthLimit::Full, live_sound: fx::LiveSound::default() }
+        EffectPrefs { release_units: 2, release_on_cfx: false, live_depth_limit: LiveDepthLimit::NEW_SETTINGS, live_sound: fx::LiveSound::default() }
+    }
+}
+
+impl EffectPrefs {
+    /// What saved preferences without an `effect` section ran with: the limit at 100%.
+    fn saved_default() -> Self {
+        EffectPrefs { live_depth_limit: LiveDepthLimit::saved_default(), ..Self::default() }
+    }
+}
+
+impl FxSaved {
+    /// What saved preferences without an `fx` section ran with: the limit at 100%.
+    pub fn saved_default() -> Self {
+        FxSaved { effect: EffectPrefs::saved_default(), ..Self::default() }
     }
 }
 
@@ -1985,7 +2003,7 @@ pub fn prefs_effect_page(app: &mut App, ui: &mut Ui) {
                 changed |= ui.selectable_value(limit, value, label).changed();
             }
         });
-        kit::note(ui, "Caps each effect in FX1 and FX2, including controller input. 100% keeps the current response. Pad, Merge, Release and Color FX are unchanged.");
+        kit::note(ui, "Caps each effect in FX1 and FX2, including controller input. New settings start at 25%; 100% gives the full response. Pad, Merge, Release and Color FX are unchanged.");
     });
     kit::card(ui, "Beat FX sound", |ui| {
         let sound = &mut app.prefs.fx.effect.live_sound;
@@ -2252,6 +2270,30 @@ mod tests {
     }
 
     #[test]
+    fn new_preferences_cap_beat_fx_at_a_quarter_and_saved_ones_keep_their_limit() {
+        // #107: "about 20-25% of today's scale at most". New preferences start at 25%.
+        assert_eq!(LiveDepthLimit::NEW_SETTINGS, LiveDepthLimit::Quarter);
+        assert_eq!(crate::app::Prefs::default().fx.effect.live_depth_limit, LiveDepthLimit::Quarter);
+        assert_eq!(EffectPrefs::default().live_depth_limit, LiveDepthLimit::Quarter);
+        // Preferences saved before the limit existed ran at 100%, wherever the field is
+        // missing: no fx section, no effect section, or an effect section without it.
+        for saved in [r#"{}"#, r#"{"fx":{}}"#, r#"{"fx":{"effect":{}}}"#, r#"{"fx":{"effect":{"release_units":1}}}"#] {
+            let prefs: crate::app::Prefs = serde_json::from_str(saved).unwrap();
+            assert_eq!(prefs.fx.effect.live_depth_limit, LiveDepthLimit::Full, "{saved}");
+        }
+        // A saved choice stays as it was, whatever the new default.
+        for limit in [LiveDepthLimit::Quarter, LiveDepthLimit::Half, LiveDepthLimit::ThreeQuarters, LiveDepthLimit::Full] {
+            let mut prefs = crate::app::Prefs::default();
+            prefs.fx.effect.live_depth_limit = limit;
+            let back: crate::app::Prefs = serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+            assert_eq!(back.fx.effect.live_depth_limit, limit);
+        }
+        // Other effect choices in a saved file are kept beside the old limit.
+        let prefs: crate::app::Prefs = serde_json::from_str(r#"{"fx":{"effect":{"release_units":1,"release_on_cfx":true}}}"#).unwrap();
+        assert_eq!((prefs.fx.effect.release_units, prefs.fx.effect.release_on_cfx), (1, true));
+    }
+
+    #[test]
     fn beat_fx_log_only_reports_meaningful_routed_transitions() {
         let mut fx = [FxUi::new(), FxUi::new()];
         let mut prior = [None; 2];
@@ -2382,7 +2424,8 @@ mod tests {
         assert!(!v.params.one.on && v.params.slots.iter().all(|s| !s.on));
         // An older settings file without the FX part, and one with a broken part, load.
         let old: FxSaved = serde_json::from_str("{}").unwrap();
-        assert_eq!(old, FxSaved::default());
+        assert_eq!(old, FxSaved::saved_default());
+        assert_eq!(old, FxSaved { effect: EffectPrefs { live_depth_limit: LiveDepthLimit::Full, ..EffectPrefs::default() }, ..FxSaved::default() });
         let odd: FxSaved = serde_json::from_str(r#"{"units":[{"single_fx":99,"multi_fx":[-1,77,5],"multi_beat":[[200],[],[]]},{}]}"#).unwrap();
         let mut w = FxUi::new();
         w.load(&odd.units[0]);

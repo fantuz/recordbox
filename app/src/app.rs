@@ -426,7 +426,9 @@ pub struct Prefs {
     /// Automix, MIX POINT LINK and the sampler lists (automix.rs, mpl.rs, sampler_lib.rs).
     pub mixx: crate::automix::MixPrefs,
     /// The FX panel's choices (rekordbox's FxUnitSettings): modes, effects, beat values,
-    /// single-mode snapshots, RELEASE FX and the CFX row.
+    /// single-mode snapshots, RELEASE FX and the CFX row. Saved preferences without them keep
+    /// the Beat FX intensity limit at 100% (#107).
+    #[serde(default = "crate::ui_fx::FxSaved::saved_default")]
     pub fx: crate::ui_fx::FxSaved,
     /// 0 = EXPORT, 1 = PERFORMANCE (the header's mode list).
     pub app_mode: u8,
