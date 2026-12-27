@@ -105,6 +105,7 @@ mod pads;
 mod pads_ext;
 mod pads_selftest;
 mod mpl;
+mod lan_mix;
 mod pro_link_follow;
 mod pro_link_packet;
 mod pro_link_tool;
@@ -597,6 +598,7 @@ impl eframe::App for Gui {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.app.lan_mix.stop();
         live_env::keep_awake(false);
         live_env::release_power_profile_at_exit();
         self.frame_stats.finish_at_exit();
@@ -632,6 +634,7 @@ impl Gui {
         self.app.link_tool.tick(ctx);
         self.shutdown.begin(&mut self.app, ctx);
         if self.shutdown.owns_window() {
+            self.app.lan_mix.stop();
             self.app.link_tool.stop_share();
             self.frame_stats.stop();
         }
@@ -837,6 +840,10 @@ impl Gui {
             step!(library_panel(app, ctx));
         }
         step!(ui_prefs::prefs_window(app, ctx));
+        if app.lan_mix.is_open() {
+            let in_edit = ui_edit::is_edit(app);
+            step!(app.lan_mix.window(ctx, &app.player, in_edit));
+        }
         step!(app.link_tool.window(ctx, app.export_job.is_some(), app.midi.hub.as_ref()));
         step!(ui_package::notice(app, ctx));
         if app.library_window.is_none() {

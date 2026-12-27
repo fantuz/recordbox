@@ -1472,6 +1472,8 @@ pub(crate) struct OutputPath {
     pub(crate) low_latency_fallback: Option<String>,
     /// The engine period a low-latency shared output got, against the one it asked for.
     pub(crate) engine_period: Option<shared_period::EnginePeriod>,
+    /// The actual opened route can send or receive the LAN mix's 48 kHz stereo bus.
+    pub(crate) lan_stereo: bool,
 }
 
 /// Prefix of ASIO drivers' names in the output list and in saved preferences (#61).
@@ -1743,6 +1745,8 @@ impl Player {
             && (held(&self.output_path.host) || twin.is_some() || low_latency || asio(new_host) || card_exclusive || single_open());
         if retired {
             self.retire_lost_output();
+        } else if self.stream.is_some() {
+            crate::lan_mix::bridge::detach_current();
         }
         #[cfg(target_os = "linux")]
         claim.current_closed();
@@ -1817,12 +1821,24 @@ impl Player {
 
     /// Retire an invalid stream before retrying, including exclusive-mode streams.
     pub(crate) fn retire_lost_output(&mut self) {
+        crate::lan_mix::bridge::detach_current();
         self.stream = None;
         #[cfg(target_os = "linux")]
         linux_reserve::pause(&self.card_hold);
         self.parked = false;
         self.idle_since = None;
         HP_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn lan_mix_ready(&self) -> bool {
+        self.stream.is_some()
+            && self.output_path.lan_stereo
+            && !self.lost.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// An explicit LAN start can wake a compatible Linux device parked by idle output.
+    pub(crate) fn lan_mix_needs_wakeup(&self) -> bool {
+        self.parked && self.output_path.lan_stereo
     }
 
     /// Change mixer topology only at rest. Retire the previous callback before
@@ -1967,6 +1983,7 @@ impl Player {
         let since = self.idle_since.get_or_insert_with(Instant::now);
         let remaining = Duration::from_secs(2).saturating_sub(since.elapsed());
         if !remaining.is_zero() { return Some(remaining); }
+        crate::lan_mix::bridge::detach_current();
         self.stream = None;
         #[cfg(target_os = "linux")]
         linux_reserve::pause(&self.card_hold);
@@ -2052,8 +2069,8 @@ impl Player {
             // Exclusive mode is off, or this output is exclusive by nature (ASIO).
             None | Some(Ok(None)) => None,
             Some(Ok(Some(exclusive))) => match Self::start_stream(state.clone(), &exclusive, lost.clone(), invalidated.clone(), buffer_load.clone(), EXCLUSIVE_HOST) {
-                Ok((stream, rate, requested)) => {
-                    return Ok((stream, rate, requested, OutputPath { host: EXCLUSIVE_HOST.into(), ..OutputPath::default() }));
+                Ok((stream, rate, requested, lan_stereo)) => {
+                    return Ok((stream, rate, requested, OutputPath { host: EXCLUSIVE_HOST.into(), lan_stereo, ..OutputPath::default() }));
                 }
                 Err(error) => Some(error.to_string()),
             },
@@ -2066,12 +2083,12 @@ impl Player {
             // Low-latency shared mode is off, or this output belongs to another host (ASIO).
             None | Some(Ok(None)) => None,
             Some(Ok(Some(twin))) => match Self::start_stream(state.clone(), &twin.device, lost.clone(), invalidated.clone(), buffer_load.clone(), LOW_LATENCY_HOST) {
-                Ok((stream, rate, requested)) => {
+                Ok((stream, rate, requested, lan_stereo)) => {
                     let engine_period = *twin.period.lock();
                     if let Some(period) = engine_period {
                         crate::applog::try_info(format!("WASAPI low-latency shared mode: {}", period.describe()));
                     }
-                    return Ok((stream, rate, requested, OutputPath { host: LOW_LATENCY_HOST.into(), engine_period, ..OutputPath::default() }));
+                    return Ok((stream, rate, requested, OutputPath { host: LOW_LATENCY_HOST.into(), engine_period, lan_stereo, ..OutputPath::default() }));
                 }
                 Err(error) => Some(error.to_string()),
             },
@@ -2080,11 +2097,11 @@ impl Player {
         if let Some(reason) = &low_latency_fallback {
             crate::applog::try_info(format!("WASAPI low-latency shared mode unavailable, using standard shared mode: {reason}"));
         }
-        let (stream, rate, requested) = Self::start_stream(state, &dev, lost, invalidated, buffer_load, &host)?;
-        Ok((stream, rate, requested, OutputPath { host, exclusive_fallback: fallback, low_latency_fallback, engine_period: None }))
+        let (stream, rate, requested, lan_stereo) = Self::start_stream(state, &dev, lost, invalidated, buffer_load, &host)?;
+        Ok((stream, rate, requested, OutputPath { host, exclusive_fallback: fallback, low_latency_fallback, engine_period: None, lan_stereo }))
     }
 
-    fn start_stream(state: [Arc<Mutex<PlayState>>; 4], dev: &cpal::Device, lost: Arc<std::sync::atomic::AtomicBool>, invalidated: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>, host: &str) -> Result<(cpal::Stream, u32, Option<u32>)> {
+    fn start_stream(state: [Arc<Mutex<PlayState>>; 4], dev: &cpal::Device, lost: Arc<std::sync::atomic::AtomicBool>, invalidated: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>, host: &str) -> Result<(cpal::Stream, u32, Option<u32>, bool)> {
         use cpal::traits::StreamTrait;
         // Sample rate, buffer size and output channel pair from Preferences > Audio.
         let (cfg, config, route) = crate::prefs_ext::stream_config(dev)?;
@@ -2096,6 +2113,7 @@ impl Player {
         };
         let rate = cfg.sample_rate();
         let channels = cfg.channels() as usize;
+        let lan_stereo = !external && channels >= 2 && rate == crate::lan_mix::bridge::RATE;
         let activity = Arc::clone(&buffer_load);
         let errors = Arc::clone(&buffer_load);
         let record_time = move |start: std::time::Instant, samples: usize, latency: Option<std::time::Duration>| {
@@ -2113,11 +2131,13 @@ impl Player {
                 out.fill(0.0);
                 return;
             }
+            let lan_port = if lan_stereo { crate::lan_mix::bridge::try_audio_port() } else { None };
+            let lan = lan_port.as_ref().and_then(|port| port.bridge());
             if !route_stereo_output(out, channels, first_ch, second, &mut pair, &mut cue, |a, b| {
                 if external {
                     render_external(&state, a, b, rate, &mut deck_recovery, &activity.decks);
                 } else {
-                    render_cue(&state, a, b, 2, rate, &mut deck_recovery, Some(&activity.decks), &mut master_gain, master_delay.as_mut());
+                    render_cue_with_lan(&state, a, b, 2, rate, &mut deck_recovery, Some(&activity.decks), &mut master_gain, master_delay.as_mut(), lan);
                 }
             }) {
                 OVERSIZED_OUTPUT_BUFFERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2149,7 +2169,7 @@ impl Player {
             requested_buffer_frames.map_or_else(|| "default".to_string(), |frames| format!("{frames} frames")),
         ));
         HP_ACTIVE.store(!external && second.is_some(), std::sync::atomic::Ordering::Relaxed);
-        Ok((stream, rate, requested_buffer_frames))
+        Ok((stream, rate, requested_buffer_frames, lan_stereo))
     }
 }
 
@@ -3759,9 +3779,14 @@ fn render_external(states: &[Arc<Mutex<PlayState>>; 4], a: &mut [f32], b: &mut [
 
 /// Fill the master and optional stereo headphone buses. The headphone bus combines cued
 /// decks before their faders with the master mix, as the MIX knob balances them.
+#[cfg(test)]
 fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, recovery: &mut StreamDecks, activity: Option<&DeckActivity>, master_gain: &mut MasterGain, master_delay: Option<&mut crate::live_delay::MasterDelay>) {
+    render_cue_with_lan(states, out, cue, channels, rate, recovery, activity, master_gain, master_delay, None);
+}
+
+fn render_cue_with_lan(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, recovery: &mut StreamDecks, activity: Option<&DeckActivity>, master_gain: &mut MasterGain, master_delay: Option<&mut crate::live_delay::MasterDelay>, lan: Option<&crate::lan_mix::bridge::AudioBridge>) {
     if channels != 2 || out.len() <= crate::fx::SCRATCH_SAMPLES {
-        render_cue_period(states, out, cue, channels, rate, recovery, activity, master_gain, master_delay);
+        render_cue_period(states, out, cue, channels, rate, recovery, activity, master_gain, master_delay, lan);
         return;
     }
     let mut master_delay = master_delay;
@@ -3775,13 +3800,13 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
         let n = cue.len().min(block.len());
         let (headphones, rest) = cue.split_at_mut(n);
         cue = rest;
-        render_cue_period(states, block, headphones, channels, rate, recovery, activity, master_gain, master_delay.as_deref_mut());
+        render_cue_period(states, block, headphones, channels, rate, recovery, activity, master_gain, master_delay.as_deref_mut(), lan);
     }
     cue.fill(0.0);
 }
 
 /// Render one stereo scratch-sized period (or the unsplit non-stereo path).
-fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, stream: &mut StreamDecks, activity: Option<&DeckActivity>, master_gain: &mut MasterGain, master_delay: Option<&mut crate::live_delay::MasterDelay>) {
+fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, stream: &mut StreamDecks, activity: Option<&DeckActivity>, master_gain: &mut MasterGain, master_delay: Option<&mut crate::live_delay::MasterDelay>, lan: Option<&crate::lan_mix::bridge::AudioBridge>) {
     let StreamDecks { recovery, out: iso_out, cue: iso_cue, sampler_panics, mpl_panics, edit_panics, rec_panics, mpl_silent } = stream;
     for v in cue.iter_mut() {
         *v = 0.0;
@@ -3997,6 +4022,9 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
         }
         note_source(edit_panics, SOURCE_EDIT, ok);
     }
+    if let Some(lan) = lan {
+        lan.mix_received(out);
+    }
     // Keep invalid FX or auxiliary results out of the recorder and limiter.
     let master_faults = master_fx_faults + crate::fx_health::sanitize(out);
     if master_faults != 0 {
@@ -4020,10 +4048,78 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     }
     let hp_master = f32::from_bits(HP_MASTER_GAIN.load(Relaxed));
     master_gain.finish(out, cue, channels, rate, hp_master, |out| {
+        if let Some(lan) = lan {
+            lan.tap_guest(out);
+        }
         if rec_lift.post_master() {
             rec_tap_contained(out, channels, rate, rec_lift, rec_panics);
         }
     });
+}
+
+#[cfg(test)]
+mod lan_mix_render_tests {
+    use super::*;
+    use crate::lan_mix::{bridge::AudioBridge, Role};
+
+    const FRAMES: usize = 240;
+    const RATE: u32 = crate::lan_mix::bridge::RATE;
+
+    fn render_test_period(lan: Option<&AudioBridge>) -> ([f32; FRAMES * 2], [f32; FRAMES * 2]) {
+        let audio = Arc::new(Decoded {
+            sr: RATE,
+            samples: [0.25, -0.25].repeat(FRAMES * 4),
+            raw_frames: FRAMES * 4,
+            damaged: 0,
+            truncated: false,
+        });
+        let decks = [Arc::new(Mutex::new(PlayState {
+            audio: Some(audio),
+            playing: true,
+            volume: 1.0,
+            ch_fader: 0.25,
+            cue_gain: 1.0,
+            ..PlayState::default()
+        }))];
+        let mut recovery = StreamDecks::new();
+        let mut gain = MasterGain::for_stream();
+        let mut master = [0.0; FRAMES * 2];
+        let mut cue = [0.0; FRAMES * 2];
+        render_cue(&decks, &mut master, &mut cue, 2, RATE, &mut recovery, None, &mut gain, None);
+        let ((), allocations) = crate::rt_guard::forbid_alloc(|| {
+            render_cue_with_lan(
+                &decks, &mut master, &mut cue, 2, RATE, &mut recovery, None, &mut gain, None, lan,
+            );
+        });
+        assert_eq!(allocations, 0);
+        (master, cue)
+    }
+
+    #[test]
+    fn lan_audio_changes_the_host_master_and_leaves_local_cue_bit_for_bit() {
+        let saved = HP_MASTER_GAIN.swap(0, std::sync::atomic::Ordering::Relaxed);
+        let host = AudioBridge::new(Role::Host);
+        assert!(host.push_received(&[0.25; FRAMES * 2 * 3]));
+        let (master, cue) = render_test_period(None);
+        let (host_master, host_cue) = render_test_period(Some(&host));
+        HP_MASTER_GAIN.store(saved, std::sync::atomic::Ordering::Relaxed);
+        assert!(cue.iter().any(|sample| *sample != 0.0));
+        assert_ne!(master, host_master);
+        assert_eq!(host_cue, cue);
+    }
+
+    #[test]
+    fn lan_guest_captures_post_master_audio_without_the_headphone_bus() {
+        let saved = HP_MASTER_GAIN.swap(0, std::sync::atomic::Ordering::Relaxed);
+        let guest = AudioBridge::new(Role::Guest);
+        guest.set_transmit(true);
+        let (master, cue) = render_test_period(Some(&guest));
+        HP_MASTER_GAIN.store(saved, std::sync::atomic::Ordering::Relaxed);
+        let mut sent = [0.0; FRAMES * 2];
+        assert_eq!(guest.pop_sent(&mut sent), sent.len());
+        assert_eq!(sent, master);
+        assert_ne!(sent, cue);
+    }
 }
 
 /// The recorder's tap, contained like a source: a panic there loses that block of the

@@ -83,6 +83,7 @@ pub const COMMANDS: &[(&str, &str, bool)] = &[
     ("undo", "Undo", false),
     ("redo", "Redo", false),
     ("fullscreen", "Full screen", true),
+    ("lan_mix", "LAN Mix…", false),
     ("appearance_dark", "Dark", true),
     ("appearance_light", "Light", true),
     ("layout_player", "1 Player", true),
@@ -223,6 +224,9 @@ fn layout(mode: u8) -> Vec<(&'static str, Vec<It>)> {
     view.extend([C("mytag_window"), C("related_subpanel"), C("suggest_subpanel"), C("info_window"), C("sub_browser"), C("sub_browser_h")]);
     if perf {
         view.push(C("automix"));
+    }
+    if mode != 2 {
+        view.extend([Sep, C("lan_mix")]);
     }
 
     let track = vec![
@@ -687,6 +691,10 @@ const AUDIO_EXT: [&str; 9] = ["mp3", "m4a", "aac", "wav", "aif", "aiff", "flac",
 
 pub fn handle(app: &mut App, id: &str) {
     if app.ext.cleanup.is_some() && !matches!(id, "edit_cut" | "edit_copy" | "edit_paste" | "edit_select_all") {
+        return;
+    }
+    if id == "lan_mix" {
+        app.lan_mix.open();
         return;
     }
     if crate::ui_edit::menu_command(app, id) { return; }

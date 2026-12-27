@@ -65,42 +65,45 @@ pub fn artwork_texture(app: &mut App, path: &str) -> Option<egui::TextureHandle>
 }
 
 // ------------------------------------------------------------------------------------ header
-/// Header bar, 28 pt. Positions measured in the original (x in pt from the window's left edge;
-/// The rest of the top bar in PERFORMANCE mode (rekordbox 7.2.19, `MainComponent::resized`):
-/// the layout selector, the panel buttons (20 pt tiles from x 195, 37 pt apart: FX, SAMPLER,
-/// Groove Circuit, MIXER, REC), then on the right the gear, the master level meter and the
-/// clock.
+/// The Performance layout selector and its panel controls. Each tile describes
+/// the next action so its active colour is not the only indication of state.
 fn performance_header(app: &mut App, ui: &mut Ui, r: Rect) {
     let p = ui.painter().clone();
-    // Layout selector: rekordbox's five layouts with their marks (ui_perf_layouts.rs).
     crate::ui_perf_layouts::layout_selector(app, ui, r);
-    // Panel buttons, in the order rekordbox's `MainComponent::resized` places them: FX,
-    // GROOVE CIRCUIT (only while its function is enabled), Mix Point Link, Sampler, Mixer, Rec;
-    // each 20 pt, 17 pt after the one before. `kind`: 0 FX, 1 Mix Point Link, 2 Sampler,
-    // 3 Mixer, 4 Rec (the numbers `ui_perf_layouts::panel_tile` knows), 5 GROOVE CIRCUIT.
-    let mut tiles: Vec<(u8, &str, bool)> = vec![(0, "FX", true)];
-    if app.prefs.groove.enable {
-        tiles.push((5, "GROOVE CIRCUIT", true));
-    }
-    tiles.extend([(1, "Mix Point Link", crate::app_hooks::mpl_available(app)), (2, "Sampler", true), (3, "Mixer", true), (4, "Rec", true)]);
+    // The tile IDs match the artwork and existing control bindings.
+    let tiles = [
+        (0u8, "Effects panel", "Show Effects · Beat FX and Color FX", "Hide Effects panel"),
+        (5, "Groove Circuit panel", "Show Groove Circuit · Drum controls", "Hide Groove Circuit panel"),
+        (1, "Mix Point Link panel", "Show Mix Point Link · Cue-based transitions", "Hide Mix Point Link panel"),
+        (2, "Sampler panel", "Show Sampler · Sample banks and pads", "Hide Sampler panel"),
+        (3, "Mixer panel", "Show Mixer · Channel EQ, faders and cue", "Hide Mixer panel"),
+        (4, "Recording panel", "Show Recording controls", "Hide Recording controls"),
+    ];
+    let show_groove = app.prefs.groove.enable;
+    let layout = crate::ui_perf_layouts::layout(app);
     let mut last_right = r.min.x + 195.0;
-    for (i, (kind, name, built)) in tiles.iter().enumerate() {
+    for (i, (kind, name, show, hide)) in tiles.into_iter().filter(|tile| tile.0 != 5 || show_groove).enumerate() {
         let tr = Rect::from_min_size(pos2(r.min.x + 195.0 + 37.0 * i as f32, r.min.y + 4.0), vec2(20.0, 20.0));
         last_right = tr.max.x;
-        let resp = ui.interact(tr, ui.id().with(("panel", *kind)), Sense::click());
-        if *kind == 1 {
-            // (Where the scripted Mix Point Link run finds the panel button.)
-            app.mixx.mpl.ui.rects.retain(|x| x.0 != "panel");
-            app.mixx.mpl.ui.rects.push(("panel".into(), tr));
-        }
-        let lit = match kind {
-            0 => app.prefs.perf_fx,
-            1 => crate::app_hooks::mpl_shown(app),
-            2 => app.prefs.perf_sampler,
-            3 => crate::ui_perf_layouts::mixer_shown(app),
-            4 => app.prefs.rec.panel,
-            _ => app.groove_visible(),
+        let unavailable = match kind {
+            1 if !crate::app_hooks::mpl_available(app) => Some("Enable Mix Point Link in Preferences to show its controls."),
+            1 if layout.vertical() || !layout.full() || layout.simple() => Some("Choose a horizontal Performance layout with pads and platters visible."),
+            5 if !app.groove_available() => Some("Enable STEMS and Groove Circuit in Preferences to show its controls."),
+            4 if !layout.full() => Some("Switch out of Browse to show Recording controls."),
+            0 | 2 | 3 | 5 if !crate::ui_perf_layouts::panel_enabled(app, kind as usize) => Some("Choose a Performance deck layout with pads and platters visible."),
+            _ => None,
         };
+        let enabled = unavailable.is_none();
+        let resp = ui.interact(tr, ui.id().with(("panel", kind)), if enabled { Sense::click() } else { Sense::hover() });
+        if kind == 1 {
+            // (Where the scripted Mix Point Link run finds the panel button.)
+            let rects = &mut app.mixx.mpl.ui.rects;
+            if let Some((_, rect)) = rects.iter_mut().find(|(name, _)| name == "panel") {
+                *rect = tr;
+            } else {
+                rects.push(("panel".into(), tr));
+            }
+        }
         if resp.clicked() {
             match kind {
                 0 => {
@@ -117,16 +120,29 @@ fn performance_header(app: &mut App, ui: &mut Ui, r: Rect) {
                 _ => crate::ui_groove::toggle_panel(app),
             }
         }
+        let lit = enabled && match kind {
+            0 => app.prefs.perf_fx,
+            1 => crate::app_hooks::mpl_shown(app),
+            2 => app.prefs.perf_sampler,
+            3 => crate::ui_perf_layouts::mixer_shown(app),
+            4 => app.prefs.rec.panel,
+            _ => app.groove_visible(),
+        };
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, lit, name));
         p.rect_filled(tr, 2.0, if lit { BLUE } else { BTN });
-        if *kind == 5 {
+        if kind == 5 {
             crate::ui_groove::header_icon(app, ui, tr, lit);
         } else {
-            // rekordbox's own tile; dimmed where the layout has no such panel.
-            crate::ui_perf_layouts::panel_tile(app, ui, *kind as usize, tr, lit);
+            crate::ui_perf_layouts::panel_tile(app, ui, kind as usize, tr, lit);
         }
-        let _ = resp.on_hover_text(if *built { format!("Show/Hide {name} panel") } else { format!("{name} panel: not built in recordbox yet.") });
+        if enabled && (resp.hovered() || resp.has_focus()) {
+            p.rect_stroke(tr.expand(1.0), 2.0, Stroke::new(1.0_f32, WHITE), egui::StrokeKind::Inside);
+        }
+        if app.prefs.tooltips {
+            let _ = resp.on_hover_text(unavailable.unwrap_or(if lit { hide } else { show }));
+        }
     }
-    crate::ui_perf_layouts::link_button(ui, r, last_right);
+    crate::ui_perf_layouts::link_button(ui, r, last_right, app.prefs.tooltips);
     crate::ui_perf_layouts::performance_tools(app, ui, r);
 }
 
@@ -212,6 +228,8 @@ pub fn header_bar(app: &mut App, ui: &mut Ui) -> (bool, Option<f32>) {
     ip(&p, pos2(r.min.x + 115.75, r.min.y + 14.5), 1.0, WHITE.c());
     // The mode list: EXPORT and PERFORMANCE (rekordbox also has LIGHTING and EDIT).
     let mode = ui.interact(mode_r, ui.id().with("mode"), Sense::click());
+    mode.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Change application mode"));
+    let mode = tipf(mode, "Change application mode · Export, Performance or Edit");
     dropdown(ui, &mode, "modepop", |ui| {
         for (i, name) in ["EXPORT", "PERFORMANCE"].iter().enumerate() {
             if ui.selectable_label(app.prefs.app_mode == i as u8, *name).clicked() {
@@ -251,6 +269,8 @@ pub fn header_bar(app: &mut App, ui: &mut Ui) -> (bool, Option<f32>) {
     // Layout selector: an 18 × 9 frame at x 136–154, y 9.5–18.5.
     let lay_r = Rect::from_min_max(pos2(r.min.x + 130.0, r.min.y + 3.0), pos2(r.min.x + 180.0, r.max.y - 3.0));
     let lay = ui.interact(lay_r, ui.id().with("layout"), Sense::click());
+    lay.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Change Export player layout"));
+    let lay = tipf(lay, "Change Export player layout");
     if lay.hovered() {
         p.rect_filled(lay_r, 2.0, gy(0x1E1E1E));
     }
@@ -280,20 +300,23 @@ pub fn header_bar(app: &mut App, ui: &mut Ui) -> (bool, Option<f32>) {
             app.link_tool.open_window();
         }
     }
-    // Auto-analysis switch in the place of the original's circle mark: a 20 pt #282828 tile
-    // at x 310–330, y 4–24 with a 13 pt ring and a 7 pt dot.
+    // The recording tile opens the controls without starting a recording.
     let rec_r = Rect::from_min_size(pos2(r.min.x + 310.0, r.min.y + 4.0), vec2(20.0, 20.0));
     let rec = ui.interact(rec_r, ui.id().with("autoan"), Sense::click());
+    if rec.clicked() {
+        app.rec_toggle_panel();
+    }
+    let rec_shown = app.prefs.rec.panel_export;
+    rec.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, rec_shown, "Recording panel"));
     p.rect_filled(rec_r, 2.0, crate::ui_feel::hl(&rec, BTN.c(), gy(0x323232)));
-    // (rekordbox's circle mark here is the recording panel's button; Auto Analysis has its
-    // switch in Preferences > Analysis.)
-    if app.prefs.rec.panel_export {
+    if rec_shown {
         p.rect_filled(rec_r, 2.0, BLUE);
     }
     crate::icons_player::record(&p, rec_r.center(), WHITE.c());
-    if tipf(rec, "Show/Hide Rec panel").clicked() {
-        app.rec_toggle_panel();
+    if rec.has_focus() {
+        p.rect_stroke(rec_r.expand(1.0), 2.0, Stroke::new(1.0_f32, WHITE), egui::StrokeKind::Inside);
     }
+    let _ = tipf(rec, if rec_shown { "Hide Recording controls" } else { "Show Recording controls" });
     (toggle_library, meter_redraw)
 }
 
@@ -350,6 +373,10 @@ fn menus(app: &mut App, ui: &mut Ui) {
         }
     });
     ui.menu_button(small("View"), |ui| {
+        if !crate::ui_edit::is_edit(app) && ui.button("LAN Mix…").clicked() {
+            app.lan_mix.open();
+            ui.close_menu();
+        }
         if ui.checkbox(&mut app.prefs.browser_only, "Full Browser").clicked() {
             app.save_prefs();
             ui.close_menu();

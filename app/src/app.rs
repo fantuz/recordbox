@@ -2019,6 +2019,7 @@ fn output_recovery_names_only_the_decks_that_were_playing() {
 
 pub struct App {
     pub deck_options: crate::DeckOptions,
+    pub(crate) lan_mix: crate::lan_mix::Panel,
     pub(crate) link_tool: crate::pro_link_tool::ToolPanel,
     pub(crate) link_follow: Option<crate::pro_link_follow::Follower>,
     pub db: Db,
@@ -2414,6 +2415,7 @@ impl App {
         }
         App {
             deck_options,
+            lan_mix: Default::default(),
             link_tool: Default::default(),
             link_follow: None,
             db,
@@ -5018,7 +5020,7 @@ impl App {
         #[cfg(target_os = "linux")]
         {
             let needed = linux_output_needed(
-                running || self.performance() || self.rec.recording(),
+                running || self.performance() || self.rec.recording() || self.lan_mix.needs_output(),
                 &crate::sampler::SAMPLER,
                 &crate::edit_audio::EDIT,
             );

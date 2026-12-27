@@ -1,0 +1,22 @@
+# LAN Mix for two DJs
+
+LAN Mix sends one stereo program feed from a guest to a host over a trusted wired LAN. The guest controls their own decks, FX and headphone cue. The host sets the guest's level and uses their own master output for the room.
+
+## Start and stop a session
+
+1. Connect both computers to the same wired LAN. Use **Preferences → Audio** to select the internal mixer and a 48 kHz output on each computer.
+2. On the host, open **View → LAN Mix…**, choose **Host**, enter the local wired IPv4 address and select **Start hosting**. Share the displayed address, port and pairing code with the guest.
+3. On the guest, choose **Guest** in the same window and enter the guest's wired IPv4 address, the host address with its port, and the pairing code. Select **Join and send master audio**. Keep the guest's headphone cue separate from their master output.
+4. The guest strip starts muted on the host. Check the level, then clear **Mute guest** when ready to bring the guest into the room mix. On either computer, select **End session** or close the LAN Mix window to stop.
+
+LAN audio stays idle until you start a session. Opening the window allocates no audio buffer, opens no network socket and keeps no audio device awake. Selecting **Start hosting** starts listening. The application connects the audio callback only after a guest and host pair successfully. The guest's feed is taken from the master output and excludes the separate cue signal. The host's local cue keeps its normal timing.
+
+The session uses an explicit private or link-local IPv4 address with a random pairing code. Use a trusted wired network. Audio packets are authenticated and sent in clear text. Reconnection is automatic while the same host keeps listening. A newly started host shows a new pairing code. Changing or losing the audio output ends the session.
+
+## Measure latency and reconnect on two computers
+
+- Start with short pulses or clicks you generated yourself. Measure from the guest's program output to the host's master using a shared recorder and compare their sample onsets. Record the audio devices, output buffer sizes and sample rate. The on-screen buffered duration and network round trip measure parts of the path. Use the recorded waveform to measure the complete delay and its variation.
+- During a set on the host, disconnect the guest's Ethernet cable. Listen through the fade of the guest strip and check the host's master for gaps. Reconnect the cable, wait for the guest indication, then verify level and cue routing. Repeat while both laptops are playing continuously.
+- Compare the host's callback timing with LAN Mix closed, open without a session, listening without a guest, and connected. Save the buffer-load and overrun readings separately from missing network packets. Repeat with the same local tracks, interface and buffer sizes.
+
+The loopback tests cover the software path. Measurements with two wired computers and their audio devices are needed for a stage latency result. Shared beat phase, master return monitoring and internet sessions are separate follow-ups. [Feature discussion](https://github.com/fantuz/recordbox/issues/301)

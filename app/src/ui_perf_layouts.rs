@@ -1970,6 +1970,7 @@ pub(crate) fn layout_selector(app: &mut App, ui: &mut Ui, bar: Rect) {
     let p = ui.painter().clone();
     let r = Rect::from_min_size(bar.min + vec2(130.0, 3.0), vec2(50.0, 22.0));
     let resp = ui.interact(r, ui.id().with("perflayout"), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Change Performance deck layout"));
     if let Some(c) = crate::ui_feel::hover_fill(&resp, gy(0x1E1E1E)) {
         p.rect_filled(r, 2.0, c);
     }
@@ -2011,7 +2012,7 @@ pub(crate) fn layout_selector(app: &mut App, ui: &mut Ui, bar: Rect) {
         }
     });
     if tips_on {
-        let _ = resp.on_hover_text("Change Layout");
+        let _ = resp.on_hover_text("Change Performance deck layout");
     }
 }
 
@@ -2047,15 +2048,17 @@ pub(crate) fn toggle_mixer(app: &mut App) {
     }
 }
 
-/// LINK (Ableton Link), 35 pt after the last panel button: the label over its lamp line.
-/// Ableton Link is not built in recordbox: the button is there, unlit, and says so.
-pub(crate) fn link_button(ui: &mut Ui, bar: Rect, last_right: f32) {
+/// The inactive Ableton Link indicator next to the panel controls.
+pub(crate) fn link_button(ui: &mut Ui, bar: Rect, last_right: f32, tooltips: bool) {
     let p = ui.painter().clone();
     let r = Rect::from_min_size(pos2(last_right + 35.0, bar.min.y + 4.0), vec2(40.0, 19.0));
-    let resp = ui.interact(r, ui.id().with("ablink"), Sense::click());
-    p.text(pos2(r.center().x + 0.25, bar.min.y + 11.0), Align2::CENTER_CENTER, "LINK", arial_b(14.0), if resp.hovered() { WHITE.c() } else { gy(0xF0F0F0) });
+    let resp = ui.interact(r, ui.id().with("ablink"), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, false, "Ableton Link unavailable"));
+    p.text(pos2(r.center().x + 0.25, bar.min.y + 11.0), Align2::CENTER_CENTER, "LINK", arial_b(14.0), OFF.c());
     p.rect_filled(Rect::from_min_size(pos2(r.min.x, bar.min.y + 20.0), vec2(40.0, 2.0)), 0.0, gy(0x292929));
-    let _ = resp.on_hover_text("Ableton Link: not built in recordbox yet.");
+    if tooltips {
+        let _ = resp.on_hover_text("Ableton Link is unavailable. For wired audio sharing, open View → LAN Mix…");
+    }
 }
 
 /// The right-hand side of the Performance top bar, at rekordbox's places (measured from the
