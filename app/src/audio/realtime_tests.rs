@@ -77,7 +77,8 @@ fn the_deck_and_mixer_render_path_never_touches_the_heap() {
     let mut out = vec![0.0f32; FRAMES * 2];
     let mut cue = vec![0.0f32; FRAMES * 2];
     let mut recovery = StreamDecks::new();
-    let mut gain = MasterGain::default();
+    // A live stream's master section: the limiter looks ahead and delays the cue bus (#120).
+    let mut gain = MasterGain::for_stream();
     // Warm-up: first-use buffers (scratch, stretch grains) are sized here, as they are in the
     // first callbacks after a stream opens.
     for _ in 0..64 {

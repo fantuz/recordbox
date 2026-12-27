@@ -407,6 +407,8 @@ pub struct FxExtra {
     /// The pending `panic_reset` came from automatic recovery, not the Reset button.
     auto_rebuild: bool,
     rack_sync: RackSyncCache,
+    /// The controller hub the live Beat FX settings were last published for (#117).
+    rides_hub: u16,
     transport: [FxTransport; 4],
     /// CFX multi mode: an effect and an on/off per channel (decks 1 to 4, master, sampler).
     pub cfx_multi: bool,
@@ -425,7 +427,7 @@ pub struct FxExtra {
 
 impl Default for FxExtra {
     fn default() -> Self {
-        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], independent_delay: Default::default(), limited_fx_capacity: None, panic_reset: None, auto_recovery: Default::default(), auto_rebuild: false, rack_sync: RackSyncCache::default(), transport: Default::default(), cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_focus: crate::cfx::DEFAULT_LIST[0], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
+        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], independent_delay: Default::default(), limited_fx_capacity: None, panic_reset: None, auto_recovery: Default::default(), auto_rebuild: false, rack_sync: RackSyncCache::default(), rides_hub: 0, transport: Default::default(), cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_focus: crate::cfx::DEFAULT_LIST[0], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
     }
 }
 
@@ -1196,9 +1198,17 @@ pub fn sync(app: &mut App) {
     } else {
         None
     };
+    // Controller LEVEL rides up to the last message handled are in these settings (#117).
+    // Rides apply only on top of settings published for their own hub: a new hub (the first,
+    // or a restarted one) has the settings published again.
+    let absorbed = crate::midi::handled_message(app);
+    if absorbed.hub != app.px.fxx.rides_hub {
+        app.px.fxx.rides_hub = absorbed.hub;
+        app.px.fxx.rack_sync.applied(None);
+    }
     if app.px.fxx.rack_sync.matches(state) { return; }
     if let Some(knobs) = app.px.fxx.rack_sync.controls_only(state) {
-        MAIL.knobs(knobs);
+        MAIL.knobs(knobs, absorbed);
         app.player.apply_offline_fx();
         app.px.fxx.rack_sync.applied(state);
         return;
@@ -1218,7 +1228,7 @@ pub fn sync(app: &mut App) {
         settings, enabled: on, performance: perf, color: [master_cfx, sampler_cfx],
         release, master_bpm, pads: pad_sets, pad_bpm,
         pad_quantize: std::array::from_fn(|i| quantize[i]),
-        merge: commands, cancel: app.px.fxx.mfx.units.map(|u| u.cancel),
+        merge: commands, cancel: app.px.fxx.mfx.units.map(|u| u.cancel), absorbed,
     };
     let prepared = MAIL.submit(route, pad_wanted, prepare_master_release, rate, samples);
     app.player.apply_offline_fx();

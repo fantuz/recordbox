@@ -49,10 +49,53 @@ impl Knobs {
 
 pub(crate) static CONTROLS: Controls = Controls::new();
 
+/// The newest controller message the interface had handled, and from which controller hub
+/// (#117). Rides from another hub (an earlier one, or none at all) never apply.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Handled {
+    pub hub: u16,
+    pub seq: u64,
+}
+
+impl Handled {
+    const SEQ: u64 = (1 << 48) - 1;
+
+    fn pack(self) -> u64 {
+        (u64::from(self.hub) << 48) | (self.seq & Self::SEQ)
+    }
+
+    fn unpack(v: u64) -> Self {
+        Self {
+            hub: (v >> 48) as u16,
+            seq: v & Self::SEQ,
+        }
+    }
+
+    /// Whether the ride with message number `stamp` (low 32 bits; 0 for none) from `hub` is
+    /// newer than these settings. Compared on 32 bits so a long session can wrap.
+    #[inline]
+    fn behind(self, hub: u16, stamp: u32) -> bool {
+        stamp != 0
+            && hub != 0
+            && hub == self.hub
+            && (stamp.wrapping_sub(self.seq as u32) as i32) > 0
+    }
+}
+
 pub(crate) struct Controls {
     revision: AtomicU64,
     applied: AtomicU64,
     rows: [[AtomicU32; 5]; 8],
+    /// The newest controller message the interface had handled when it wrote `rows`
+    /// (`Handled`, packed), inside the revision window, so it always describes those rows.
+    absorbed: AtomicU64,
+    /// The newest controller message the rack's own settings include (audio side, packed).
+    heard: AtomicU64,
+    /// LEVEL/DEPTH knobs the controller worker applied before the interface (#117): per row,
+    /// the message's number (high 32 bits) and the level (low 32 bits), 0 for none, and the
+    /// hub they came from. Only the worker writes them, under the hub's routing lock.
+    rides: [AtomicU64; 8],
+    ride_hub: AtomicU32,
 }
 
 impl Controls {
@@ -61,14 +104,20 @@ impl Controls {
             revision: AtomicU64::new(0),
             applied: AtomicU64::new(0),
             rows: [const { [const { AtomicU32::new(0) }; 5] }; 8],
+            absorbed: AtomicU64::new(0),
+            heard: AtomicU64::new(0),
+            rides: [const { AtomicU64::new(0) }; 8],
+            ride_hub: AtomicU32::new(0),
         }
     }
 
-    pub(crate) fn publish(&self, knobs: Knobs) {
-        self.write(knobs, || {});
+    /// `absorbed`: the newest controller message the interface had handled (its rows include
+    /// every ride up to it).
+    pub(crate) fn publish(&self, knobs: Knobs, absorbed: Handled) {
+        self.write(knobs, absorbed, || {});
     }
 
-    fn write(&self, knobs: Knobs, halfway: impl FnOnce()) {
+    fn write(&self, knobs: Knobs, absorbed: Handled, halfway: impl FnOnce()) {
         // All cells share the revision's sequential ordering. Odd means a
         // partial edit. The reader can never combine rows from two revisions.
         self.revision.fetch_add(1, SeqCst);
@@ -84,7 +133,32 @@ impl Controls {
         for i in 4..8 {
             store(i);
         }
+        self.absorbed.store(absorbed.pack(), SeqCst);
         self.revision.fetch_add(1, SeqCst);
+    }
+
+    /// The controller worker turned a LEVEL/DEPTH knob (#117): `row` is unit x 4 + slot (3 is
+    /// single mode), as `Knobs` orders them. The next audio period plays it, with or without
+    /// an interface frame, until the interface's own rows include that message.
+    pub(crate) fn ride(&self, row: usize, level: f32, from: Handled) {
+        let Some(cell) = self.rides.get(row) else {
+            return;
+        };
+        if !level.is_finite() {
+            return;
+        }
+        if self.ride_hub.swap(u32::from(from.hub), SeqCst) != u32::from(from.hub) {
+            // Another hub's rides are void.
+            for other in &self.rides {
+                other.store(0, SeqCst);
+            }
+        }
+        // Message number 0 does not exist (the hub starts at 1); a wrapped 0 is skipped.
+        let stamp = (from.seq as u32).max(1);
+        cell.store(
+            (u64::from(stamp) << 32) | u64::from(level.clamp(0.0, 1.0).to_bits()),
+            SeqCst,
+        );
     }
 
     /// Retire rides authored for a previous route before applying a new one.
@@ -92,25 +166,45 @@ impl Controls {
         self.applied.store(self.revision.load(SeqCst), SeqCst);
     }
 
+    /// Audio: a new route's settings include every controller message up to `absorbed`.
+    pub(crate) fn route_applied(&self, absorbed: Handled) {
+        self.heard.store(absorbed.pack(), SeqCst);
+    }
+
     /// One bounded attempt. Keep rendering the last complete settings if the UI
     /// is busy or suspended. Never spin, wait or acquire another lock.
-    pub(super) fn apply(&self, rack: &mut Rack) {
+    pub(crate) fn apply(&self, rack: &mut Rack) {
         let revision = self.revision.load(SeqCst);
-        if revision & 1 != 0 || revision == self.applied.load(SeqCst) {
-            return;
+        if revision & 1 == 0 && revision != self.applied.load(SeqCst) {
+            let knobs = Knobs(
+                self.rows
+                    .each_ref()
+                    .map(|row| row.each_ref().map(|cell| f32::from_bits(cell.load(SeqCst)))),
+            );
+            let absorbed = self.absorbed.load(SeqCst);
+            if self.revision.load(SeqCst) == revision {
+                for (i, unit) in rack.units.iter_mut().enumerate() {
+                    knobs.update(&mut unit.params, i);
+                }
+                self.applied.store(revision, SeqCst);
+                self.heard.store(absorbed, SeqCst);
+            }
         }
-        let knobs = Knobs(
-            self.rows
-                .each_ref()
-                .map(|row| row.each_ref().map(|cell| f32::from_bits(cell.load(SeqCst)))),
-        );
-        if self.revision.load(SeqCst) != revision {
-            return;
+        // Controller rides the settings above do not include yet.
+        let heard = Handled::unpack(self.heard.load(SeqCst));
+        let hub = self.ride_hub.load(SeqCst) as u16;
+        for (i, cell) in self.rides.iter().enumerate() {
+            let ride = cell.load(SeqCst);
+            if heard.behind(hub, (ride >> 32) as u32) {
+                let unit = &mut rack.units[i / 4].params;
+                let slot = if i % 4 == 3 {
+                    &mut unit.one
+                } else {
+                    &mut unit.slots[i % 4]
+                };
+                slot.level = f32::from_bits(ride as u32);
+            }
         }
-        for (i, unit) in rack.units.iter_mut().enumerate() {
-            knobs.update(&mut unit.params, i);
-        }
-        self.applied.store(revision, SeqCst);
     }
 }
 
@@ -147,9 +241,62 @@ mod tests {
     }
 
     #[test]
+    fn a_controller_ride_plays_until_the_interface_rows_include_it() {
+        // #117: FX LEVEL from the controller worker, with or without an interface frame.
+        let controls = Controls::new();
+        let mut rack = Rack::new();
+        let level = |rack: &Rack| rack.units[0].params.one.level;
+        let hub = |seq| Handled { hub: 7, seq };
+        controls.publish(Knobs::read(&settings(0.2)), hub(10));
+        controls.apply(&mut rack);
+        assert_eq!(level(&rack), 0.2);
+        // The worker rides message 11 to 0.7: the next period plays it.
+        controls.ride(3, 0.7, hub(11));
+        let ((), heap) = crate::rt_guard::forbid_alloc(|| controls.apply(&mut rack));
+        assert_eq!(heap, 0);
+        assert_eq!(level(&rack), 0.7);
+        assert_eq!(
+            rack.units[1].params.slots[2].level, 0.8,
+            "other rows untouched"
+        );
+        // An interface frame that has not handled message 11 yet cannot put 0.2 back.
+        controls.publish(Knobs::read(&settings(0.2)), hub(10));
+        controls.apply(&mut rack);
+        assert_eq!(level(&rack), 0.7);
+        // Once it has, its rows rule again, a later mouse edit included.
+        controls.publish(Knobs::read(&settings(0.7)), hub(11));
+        controls.apply(&mut rack);
+        assert_eq!(level(&rack), 0.7);
+        controls.publish(Knobs::read(&settings(0.4)), hub(12));
+        controls.apply(&mut rack);
+        assert_eq!(level(&rack), 0.4);
+        // A route that already includes the ride also retires it.
+        controls.ride(3, 0.9, hub(13));
+        controls.apply(&mut rack);
+        assert_eq!(level(&rack), 0.9);
+        controls.discard();
+        controls.route_applied(hub(13));
+        rack.units[0].params.one.level = 0.3;
+        controls.apply(&mut rack);
+        assert_eq!(level(&rack), 0.3);
+        // Not a number never reaches the rack, and neither does another hub's ride (an
+        // interface with no controller, or a replaced hub).
+        controls.ride(3, f32::NAN, hub(14));
+        controls.apply(&mut rack);
+        assert_eq!(level(&rack), 0.3);
+        controls.ride(3, 0.6, Handled { hub: 8, seq: 20 });
+        controls.apply(&mut rack);
+        assert_eq!(level(&rack), 0.3);
+        controls.publish(Knobs::read(&settings(0.3)), Handled::default());
+        controls.ride(3, 0.6, hub(21));
+        controls.apply(&mut rack);
+        assert_eq!(level(&rack), 0.3);
+    }
+
+    #[test]
     fn rack_replacement_discards_a_pending_edit() {
         let controls = Controls::new();
-        controls.publish(Knobs::read(&settings(0.9)));
+        controls.publish(Knobs::read(&settings(0.9)), Handled::default());
         controls.discard();
         let mut rack = Rack::new();
         let original = rack.units[0].params;
@@ -179,6 +326,7 @@ mod tests {
                 pad_quantize: [false; 4],
                 merge: None,
                 cancel: [0; 2],
+                absorbed: Handled::default(),
             },
             [false; 4],
             false,
@@ -285,7 +433,7 @@ mod tests {
                     if route == Route::Structural {
                         MAIL.stall_producer(pause);
                     } else {
-                        CONTROLS.write(Knobs::read(&settings(0.8)), pause);
+                        CONTROLS.write(Knobs::read(&settings(0.8)), Handled::default(), pause);
                     }
                 });
                 paused.recv().unwrap();
@@ -315,13 +463,13 @@ mod tests {
                     if i != 0 {
                         submit(edited);
                     }
-                    MAIL.knobs(Knobs::read(&settings(0.1)));
-                    MAIL.knobs(Knobs::read(&edited));
+                    MAIL.knobs(Knobs::read(&settings(0.1)), Handled::default());
+                    MAIL.knobs(Knobs::read(&edited), Handled::default());
                 }
                 Route::Published if i != 0 => {
                     // Multiple UI edits in one period. Only the newest is audible.
-                    CONTROLS.publish(Knobs::read(&settings(0.1)));
-                    CONTROLS.publish(Knobs::read(&edited));
+                    CONTROLS.publish(Knobs::read(&settings(0.1)), Handled::default());
+                    CONTROLS.publish(Knobs::read(&edited), Handled::default());
                 }
                 _ => {}
             }

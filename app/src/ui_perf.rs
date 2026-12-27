@@ -407,14 +407,8 @@ pub(crate) fn pads(app: &mut App, ui: &mut Ui, r: Rect, n: u8, c4: bool) {
             slot < pads_on && app.prefs.sampler.slots.get(idx).is_some_and(Option::is_some)
                 && app.px.sampler.ready(idx)
         });
-        // Take one display-only snapshot, never hold the engine lock while painting or handling input.
-        let playing: [bool; 8] = if ready.iter().any(|&ready| ready) {
-            crate::sampler::SAMPLER.lock().as_ref().map_or([false; 8], |engine| {
-                std::array::from_fn(|i| ready[i] && engine.slot_state(first_slot + i, bank).0)
-            })
-        } else {
-            [false; 8]
-        };
+        // A display-only snapshot: never hold the engine lock while painting or handling input.
+        let playing = crate::sampler::pads_playing(bank, first_slot, ready);
         for i in 0..8usize {
             let slot = first_slot + i;
             let idx = bank * 16 + slot;
@@ -451,10 +445,7 @@ pub(crate) fn pads(app: &mut App, ui: &mut Ui, r: Rect, n: u8, c4: bool) {
         // SEQ. CALL: the eight patterns ("P1".."P8", the name, "<n>Bars"). A press starts the
         // pattern, Shift + press stops it; right-click names it; the cross clears a saved one.
         let shift = ui.input(|i| i.modifiers.shift);
-        let (cur, reserved, playing, bars) = match crate::sampler::SAMPLER.lock().as_ref() {
-            Some(e) => (e.seq.current(), e.seq.reserved(), e.seq.playing, std::array::from_fn::<u8, 8, _>(|k| e.seq.pattern(k).bars)),
-            None => (0, None, false, [1; 8]),
-        };
+        let (cur, reserved, playing, bars) = crate::sampler::seq_display();
         let blink = (ui.input(|i| i.time) / 0.3) as i64 % 2 == 0;
         for i in 0..8usize {
             let pr = pad(i / 4, i % 4);

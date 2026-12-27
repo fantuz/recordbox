@@ -56,7 +56,7 @@ frame per output frame, the output's when it reads faster, down to an eighth of 
 The kernel's transition band is the top tenth below the lower Nyquist frequency, so images
 and aliases are at least 90 dB down unless they land there (above 19.8 kHz for a 44.1 kHz
 file, above 21.6 kHz on a 48 kHz output). The time stretcher and the sampler and Groove
-Circuit clips read through it too; stem parts keep 4-point cubic reads.
+Circuit clips read through it too, and since 0.11.11 so do stem parts (below).
 
 - The tables hold 32 cutoffs per octave (about 12 MB, built in 50–80 ms). The player builds
   them when it starts and before each output stream, and every decode (deck loads, sampler
@@ -75,6 +75,17 @@ Circuit clips read through it too; stem parts keep 4-point cubic reads.
   frames. A whole frame at exactly half rate (44.1 kHz on 88.2 kHz) is read directly too. A
   constant reads back exactly anywhere.
 - The kernel adds no latency: the track is in memory, so it is centred on the position.
+- A separated track's parts are read with the same kernel at the parts' own rate (44.1 kHz),
+  each channel from its own plane, with the same partial sums in the same order. Before 0.11.11
+  they were read with the cubic while the original used the kernel. The instruments are the
+  original less the other parts, so the two interpolations' difference stayed in them: with a
+  44.1 kHz track at +3 % on a 48 kHz output, a muted vocal's 15 kHz came back at -15.2 dB. It
+  is now below -60 dB (`audio::stem_mix_tests::a_muted_part_leaves_no_treble_at_fractional_reads`;
+  for 44.1 kHz files the parts and the original read bit for bit alike). Parts are read only
+  while one is muted or off unity, so the extra cost (three parts' kernels besides the
+  original's) applies then. A progressive separation's parts are read from one slab where the
+  kernel's span fits, frame by frame across two slabs, and they fade into the original
+  before the kernel's reach first needs an unfinished frame.
 
 | Measured (#123, the sound report's measures) | 4-point cubic | Band-limited |
 |---|---|---|
@@ -322,6 +333,23 @@ During ordinary playback, controller lamps can use the audio callback's last
 sample for the same track, including the slip switch, search direction and
 stem mutes. Stopped decks, loop pad details and stale samples use a
 nonblocking read. An unavailable deck keeps its previous lights.
+
+Each frame's deck hand-off ([#60](https://github.com/fantuz/recordbox/issues/60))
+compares what it would write (about 30 controls per deck: tempo, bend, faders, EQ, COLOR,
+CUE level, sync state and so on) with what it last handed over for the same loaded audio.
+When nothing changed it takes no deck lock at all, so a frame never waits for the audio
+callback or a controller worker, and the callback never waits for the frame. A change takes
+the lock and writes every control, as before. The positions it reads for MASTER handover come
+from the callback's published record; without a running output a busy deck keeps its last
+reading instead of being waited for. Every 250 ms an unchanged deck is handed over
+again, only if its lock is free, in case another writer replaced a value. Hand-offs after an
+interface action (a button, a menu) still write every deck. Decks the layout hides are put
+away only when their lock is free, on a later frame otherwise. The Performance pads and SEQ.
+CALL read the sampler's state from a snapshot the audio callback publishes after each period,
+without the sampler's lock. Without a running output they take the lock only if it is free.
+`player_ext::frame_publish_tests` holds a deck, a hidden deck and the sampler from another
+thread for 300 ms: before, a frame waited 300 ms for each and 100 unchanged frames took 200
+deck locks; now they take none and the frame does not wait.
 
 In debug builds, the player and MIDI control paths log deck locks held longer
 than 100 microseconds. Timing starts after acquisition. The lock is released

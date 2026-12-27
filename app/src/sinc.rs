@@ -239,62 +239,300 @@ pub fn cutoff(rate: f64) -> f64 {
 /// outside the audio read as at its first or last frame.
 #[inline]
 pub fn read(samples: &[f32], frames: usize, p: f64, rate: f64, out_rate: u32) -> (f32, f32) {
-    if frames == 0 {
-        return (0.0, 0.0);
+    Read::new(frames, p, rate, out_rate).from(&Inter(samples))
+}
+
+/// How one read is made: which frames it uses and with which weights.
+#[derive(Clone, Copy)]
+enum Plan {
+    /// No frames.
+    Empty,
+    /// The sample at frame i itself.
+    Exact(usize),
+    /// Before `warm`: the cubic between frames i and i + 1.
+    Cubic(usize, f32),
+    /// Kernel rows: `a` alone (t = 0), `b` alone (t = 1) or the two blended.
+    Kernel {
+        i: usize,
+        fr: f64,
+        a: &'static Level,
+        b: &'static Level,
+        t: f32,
+    },
+}
+
+/// One read worked out once and applied to several signals of the same length and rate: the
+/// separated parts of a track, stored as one plane per channel (#123). Each part is then read
+/// exactly as `read` reads the original, so the instruments (the mix less the other parts)
+/// keep nothing of a muted part, at any tempo or output rate.
+#[derive(Clone, Copy)]
+pub struct Read {
+    plan: Plan,
+    last: usize,
+}
+
+impl Read {
+    /// A read at fractional frame `p` of a signal of `frames` frames, as `read` makes it.
+    #[inline]
+    pub fn new(frames: usize, p: f64, rate: f64, out_rate: u32) -> Read {
+        if frames == 0 {
+            return Read {
+                plan: Plan::Empty,
+                last: 0,
+            };
+        }
+        let last = frames - 1;
+        let p = if p.is_finite() {
+            p.clamp(0.0, last as f64)
+        } else if p == f64::INFINITY {
+            last as f64
+        } else {
+            0.0
+        };
+        let i = p as usize;
+        let fr = p - i as f64;
+        let r = if rate.is_finite() { rate.abs() } else { 1.0 };
+        // The short kernel's share, fading in and out continuously with both the read rate and
+        // the rate the file's frames arrive at.
+        let input = r * f64::from(out_rate);
+        let short = ((SHORT_BLEND_TO - r) / (SHORT_BLEND_TO - SHORT_RATE)).clamp(0.0, 1.0)
+            * ((input - SHORT_MIN_INPUT_HZ) / (SHORT_FULL_INPUT_HZ - SHORT_MIN_INPUT_HZ))
+                .clamp(0.0, 1.0);
+        if fr == 0.0 && r <= 1.0 && short == 0.0 {
+            // A whole frame at full cutoff: the kernel is a unit impulse there.
+            return Read {
+                plan: Plan::Exact(i),
+                last,
+            };
+        }
+        let Some(tables) = TABLES.get() else {
+            return Read {
+                plan: Plan::Cubic(i, fr as f32),
+                last,
+            };
+        };
+        // Which tables, and how far into the next one.
+        let (a, b, t) = if short > 0.0 {
+            (&tables.short, &tables.levels[0], (1.0 - short) as f32)
+        } else {
+            // The nearest step, blending into the next across the middle of each step.
+            let k = (-cutoff(r).log2() * PER_OCTAVE as f64).clamp(0.0, (LEVELS - 1) as f64);
+            let k0 = (k as usize).min(LEVELS - 1);
+            let next = (k0 + 1).min(LEVELS - 1);
+            let t = ((k - k0 as f64 - (0.5 - BLEND / 2.0)) / BLEND).clamp(0.0, 1.0);
+            (&tables.levels[k0], &tables.levels[next], t as f32)
+        };
+        Read {
+            plan: Plan::Kernel { i, fr, a, b, t },
+            last,
+        }
     }
-    let last = frames - 1;
-    let p = if p.is_finite() {
-        p.clamp(0.0, last as f64)
-    } else if p == f64::INFINITY {
-        last as f64
-    } else {
-        0.0
-    };
-    let i = p as usize;
-    let fr = p - i as f64;
-    let r = if rate.is_finite() { rate.abs() } else { 1.0 };
-    // The short kernel's share, fading in and out continuously with both the read rate and
-    // the rate the file's frames arrive at.
-    let input = r * f64::from(out_rate);
-    let short = ((SHORT_BLEND_TO - r) / (SHORT_BLEND_TO - SHORT_RATE)).clamp(0.0, 1.0)
-        * ((input - SHORT_MIN_INPUT_HZ) / (SHORT_FULL_INPUT_HZ - SHORT_MIN_INPUT_HZ))
-            .clamp(0.0, 1.0);
-    if fr == 0.0 && r <= 1.0 && short == 0.0 {
-        // A whole frame at full cutoff: the kernel is a unit impulse there.
-        return (samples[i * 2], samples[i * 2 + 1]);
+
+    /// The first and last frame the read uses (inclusive, within the signal).
+    #[inline]
+    pub fn span(&self) -> (usize, usize) {
+        let last = self.last;
+        match self.plan {
+            Plan::Empty => (0, 0),
+            Plan::Exact(i) => (i, i),
+            Plan::Cubic(i, _) => (i.saturating_sub(1), (i + 2).min(last)),
+            Plan::Kernel { i, a, b, t, .. } => {
+                let reach = if t <= 0.0 {
+                    a.reach
+                } else if t >= 1.0 {
+                    b.reach
+                } else {
+                    a.reach.max(b.reach)
+                };
+                ((i + 1).saturating_sub(reach), (i + reach).min(last))
+            }
+        }
     }
-    let Some(tables) = TABLES.get() else {
-        let at = |k: isize, ch: usize| samples[k.clamp(0, last as isize) as usize * 2 + ch];
-        let (ii, t) = (i as isize, fr as f32);
-        return (
-            cubic(at(ii - 1, 0), at(ii, 0), at(ii + 1, 0), at(ii + 2, 0), t),
-            cubic(at(ii - 1, 1), at(ii, 1), at(ii + 1, 1), at(ii + 2, 1), t),
-        );
-    };
-    #[cfg(test)]
-    KERNEL_READS.with(|n| n.set(n.get() + 1));
-    // Which tables, and how far into the next one.
-    let (a, b, t) = if short > 0.0 {
-        (&tables.short, &tables.levels[0], (1.0 - short) as f32)
-    } else {
-        // The nearest step, blending into the next across the middle of each step.
-        let k = (-cutoff(r).log2() * PER_OCTAVE as f64).clamp(0.0, (LEVELS - 1) as f64);
-        let k0 = (k as usize).min(LEVELS - 1);
-        let next = (k0 + 1).min(LEVELS - 1);
-        let t = ((k - k0 as f64 - (0.5 - BLEND / 2.0)) / BLEND).clamp(0.0, 1.0);
-        (&tables.levels[k0], &tables.levels[next], t as f32)
-    };
-    // Filter the differences from frame i and add it back: the rows sum to one, and a
-    // constant (or DC) reads back exactly instead of within the weights' rounding.
-    let (cl, cr) = (samples[i * 2], samples[i * 2 + 1]);
-    let (dl, dr) = if t <= 0.0 {
-        mac(samples, last, i, a, fr, cl, cr)
-    } else if t >= 1.0 {
-        mac(samples, last, i, b, fr, cl, cr)
-    } else {
-        blend(samples, last, i, a, b, t, fr, cl, cr)
-    };
-    (cl + dl, cr + dr)
+
+    /// Read a stereo signal stored as two planes of the whole length.
+    #[inline]
+    pub fn planes(&self, l: &[f32], r: &[f32]) -> (f32, f32) {
+        self.from(&Planes { l, r, base: 0 })
+    }
+
+    /// Read a stereo signal of which only the frames from `base` are at hand: `l` and `r`
+    /// must cover the read's `span`.
+    #[inline]
+    pub fn planes_from(&self, base: usize, l: &[f32], r: &[f32]) -> (f32, f32) {
+        self.from(&Planes { l, r, base })
+    }
+
+    /// Read frames that are not stored in one piece, one at a time (absolute frame index).
+    #[inline]
+    pub fn frames(&self, at: impl Fn(usize) -> (f32, f32)) -> (f32, f32) {
+        self.from(&Fun(at))
+    }
+
+    #[inline]
+    fn from<L: Layout>(&self, src: &L) -> (f32, f32) {
+        let last = self.last;
+        match self.plan {
+            Plan::Empty => (0.0, 0.0),
+            Plan::Exact(i) => src.frame(i),
+            Plan::Cubic(i, t) => {
+                let at = |k: isize| src.frame(k.clamp(0, last as isize) as usize);
+                let ii = i as isize;
+                let (y0, y1, y2, y3) = (at(ii - 1), at(ii), at(ii + 1), at(ii + 2));
+                (
+                    cubic(y0.0, y1.0, y2.0, y3.0, t),
+                    cubic(y0.1, y1.1, y2.1, y3.1, t),
+                )
+            }
+            Plan::Kernel { i, fr, a, b, t } => {
+                #[cfg(test)]
+                KERNEL_READS.with(|n| n.set(n.get() + 1));
+                // Filter the differences from frame i and add it back: the rows sum to one,
+                // and a constant (or DC) reads back exactly instead of within the weights'
+                // rounding.
+                let (cl, cr) = src.frame(i);
+                let (dl, dr) = if t <= 0.0 {
+                    mac(src, last, i, a, fr, cl, cr)
+                } else if t >= 1.0 {
+                    mac(src, last, i, b, fr, cl, cr)
+                } else {
+                    blend(src, last, i, a, b, t, fr, cl, cr)
+                };
+                (cl + dl, cr + dr)
+            }
+        }
+    }
+}
+
+/// Where a read's frames are kept. `frame` and the sums take absolute frame indices.
+trait Layout {
+    type Acc: Acc;
+    fn frame(&self, k: usize) -> (f32, f32);
+    /// Add the `x0.len()` frames from `first`, weighted `a0 * x0 + a1 * x1`.
+    fn add(&self, acc: &mut Self::Acc, first: usize, x0: &[f32], x1: &[f32], a0: f32, a1: f32);
+    /// Add the `x.0.len()` frames from `first`, weighted `a0 * x0 + a1 * x1 + b0 * y0 + b1 * y1`.
+    fn add2(
+        &self,
+        acc: &mut Self::Acc,
+        first: usize,
+        x: (&[f32], &[f32]),
+        y: (&[f32], &[f32]),
+        a: (f32, f32),
+        b: (f32, f32),
+    );
+}
+
+trait Acc {
+    fn new(cl: f32, cr: f32) -> Self;
+    fn total(&self) -> (f32, f32);
+}
+
+/// Interleaved stereo (left, right, left, right, ...): decoded audio.
+struct Inter<'a>(&'a [f32]);
+
+impl Layout for Inter<'_> {
+    type Acc = Sums;
+    #[inline(always)]
+    fn frame(&self, k: usize) -> (f32, f32) {
+        (self.0[k * 2], self.0[k * 2 + 1])
+    }
+    #[inline(always)]
+    fn add(&self, acc: &mut Sums, first: usize, x0: &[f32], x1: &[f32], a0: f32, a1: f32) {
+        acc.add(&self.0[first * 2..(first + x0.len()) * 2], x0, x1, a0, a1);
+    }
+    #[inline(always)]
+    fn add2(
+        &self,
+        acc: &mut Sums,
+        first: usize,
+        x: (&[f32], &[f32]),
+        y: (&[f32], &[f32]),
+        a: (f32, f32),
+        b: (f32, f32),
+    ) {
+        acc.add2(&self.0[first * 2..(first + x.0.len()) * 2], x, y, a, b);
+    }
+}
+
+/// One plane per channel, holding the frames from `base`: separated parts.
+struct Planes<'a> {
+    l: &'a [f32],
+    r: &'a [f32],
+    base: usize,
+}
+
+impl Layout for Planes<'_> {
+    type Acc = PlaneSums;
+    #[inline(always)]
+    fn frame(&self, k: usize) -> (f32, f32) {
+        (self.l[k - self.base], self.r[k - self.base])
+    }
+    #[inline(always)]
+    fn add(&self, acc: &mut PlaneSums, first: usize, x0: &[f32], x1: &[f32], a0: f32, a1: f32) {
+        let s = first - self.base..first - self.base + x0.len();
+        acc.add(&self.l[s.clone()], &self.r[s], x0, x1, a0, a1);
+    }
+    #[inline(always)]
+    fn add2(
+        &self,
+        acc: &mut PlaneSums,
+        first: usize,
+        x: (&[f32], &[f32]),
+        y: (&[f32], &[f32]),
+        a: (f32, f32),
+        b: (f32, f32),
+    ) {
+        let s = first - self.base..first - self.base + x.0.len();
+        acc.add2(&self.l[s.clone()], &self.r[s], x, y, a, b);
+    }
+}
+
+/// Frames fetched one at a time: a progressive separation's parts across two of its slabs.
+struct Fun<F>(F);
+
+impl<F: Fn(usize) -> (f32, f32)> Layout for Fun<F> {
+    // The same partial sums, in the same order, as the planes: the same numbers.
+    type Acc = PlaneSums;
+    #[inline(always)]
+    fn frame(&self, k: usize) -> (f32, f32) {
+        (self.0)(k)
+    }
+    fn add(&self, acc: &mut PlaneSums, first: usize, x0: &[f32], x1: &[f32], a0: f32, a1: f32) {
+        let full = x0.len() / 4 * 4;
+        for c in (0..full).step_by(4) {
+            let f: [(f32, f32); 4] = std::array::from_fn(|j| (self.0)(first + c + j));
+            let w = std::array::from_fn(|j| a0 * x0[c + j] + a1 * x1[c + j]);
+            acc.four(&f.map(|v| v.0), &f.map(|v| v.1), w);
+        }
+        for k in full..x0.len() {
+            let (l, r) = (self.0)(first + k);
+            acc.one(l, r, a0 * x0[k] + a1 * x1[k]);
+        }
+    }
+    fn add2(
+        &self,
+        acc: &mut PlaneSums,
+        first: usize,
+        x: (&[f32], &[f32]),
+        y: (&[f32], &[f32]),
+        a: (f32, f32),
+        b: (f32, f32),
+    ) {
+        let n = x.0.len();
+        let weight = |k: usize| a.0 * x.0[k] + a.1 * x.1[k] + b.0 * y.0[k] + b.1 * y.1[k];
+        let full = n / 4 * 4;
+        for c in (0..full).step_by(4) {
+            let f: [(f32, f32); 4] = std::array::from_fn(|j| (self.0)(first + c + j));
+            acc.four(
+                &f.map(|v| v.0),
+                &f.map(|v| v.1),
+                std::array::from_fn(|j| weight(c + j)),
+            );
+        }
+        for k in full..n {
+            let (l, r) = (self.0)(first + k);
+            acc.one(l, r, weight(k));
+        }
+    }
 }
 
 /// Running sums of weighted differences from the centre frame, kept interleaved like the
@@ -305,7 +543,7 @@ struct Sums {
     centre: [f32; 8],
 }
 
-impl Sums {
+impl Acc for Sums {
     fn new(cl: f32, cr: f32) -> Self {
         Self {
             acc: [0.0; 8],
@@ -313,6 +551,13 @@ impl Sums {
         }
     }
 
+    fn total(&self) -> (f32, f32) {
+        let a = &self.acc;
+        ((a[0] + a[2]) + (a[4] + a[6]), (a[1] + a[3]) + (a[5] + a[7]))
+    }
+}
+
+impl Sums {
     #[inline(always)]
     fn four(&mut self, fs: &[f32; 8], w: [f32; 4]) {
         for k in 0..8 {
@@ -371,17 +616,94 @@ impl Sums {
             self.one(fs, a.0 * x0 + a.1 * x1 + b.0 * y0 + b.1 * y1);
         }
     }
+}
+
+/// `Sums` for one plane per channel: four partial sums each, added in the same order as the
+/// interleaved sums, so a part reads bit for bit as it would interleaved.
+struct PlaneSums {
+    l: [f32; 4],
+    r: [f32; 4],
+    cl: f32,
+    cr: f32,
+}
+
+impl Acc for PlaneSums {
+    fn new(cl: f32, cr: f32) -> Self {
+        Self {
+            l: [0.0; 4],
+            r: [0.0; 4],
+            cl,
+            cr,
+        }
+    }
 
     fn total(&self) -> (f32, f32) {
-        let a = &self.acc;
-        ((a[0] + a[2]) + (a[4] + a[6]), (a[1] + a[3]) + (a[5] + a[7]))
+        let (l, r) = (&self.l, &self.r);
+        ((l[0] + l[1]) + (l[2] + l[3]), (r[0] + r[1]) + (r[2] + r[3]))
+    }
+}
+
+impl PlaneSums {
+    #[inline(always)]
+    fn four(&mut self, l: &[f32; 4], r: &[f32; 4], w: [f32; 4]) {
+        for j in 0..4 {
+            self.l[j] += (l[j] - self.cl) * w[j];
+            self.r[j] += (r[j] - self.cr) * w[j];
+        }
+    }
+
+    #[inline(always)]
+    fn one(&mut self, l: f32, r: f32, w: f32) {
+        self.l[0] += (l - self.cl) * w;
+        self.r[0] += (r - self.cr) * w;
+    }
+
+    #[inline(always)]
+    fn add(&mut self, l: &[f32], r: &[f32], x0: &[f32], x1: &[f32], a0: f32, a1: f32) {
+        let (l4, l1) = l.as_chunks::<4>();
+        let (r4, r1) = r.as_chunks::<4>();
+        let (x04, x01) = x0.as_chunks::<4>();
+        let (x14, x11) = x1.as_chunks::<4>();
+        for (((l, r), x0), x1) in l4.iter().zip(r4).zip(x04).zip(x14) {
+            self.four(l, r, std::array::from_fn(|j| a0 * x0[j] + a1 * x1[j]));
+        }
+        for (((&l, &r), &x0), &x1) in l1.iter().zip(r1).zip(x01).zip(x11) {
+            self.one(l, r, a0 * x0 + a1 * x1);
+        }
+    }
+
+    #[inline(always)]
+    fn add2(
+        &mut self,
+        l: &[f32],
+        r: &[f32],
+        x: (&[f32], &[f32]),
+        y: (&[f32], &[f32]),
+        a: (f32, f32),
+        b: (f32, f32),
+    ) {
+        let (l4, l1) = l.as_chunks::<4>();
+        let (r4, r1) = r.as_chunks::<4>();
+        let (x04, x01) = x.0.as_chunks::<4>();
+        let (x14, x11) = x.1.as_chunks::<4>();
+        let (y04, y01) = y.0.as_chunks::<4>();
+        let (y14, y11) = y.1.as_chunks::<4>();
+        for (((((l, r), x0), x1), y0), y1) in l4.iter().zip(r4).zip(x04).zip(x14).zip(y04).zip(y14)
+        {
+            let w = std::array::from_fn(|j| a.0 * x0[j] + a.1 * x1[j] + b.0 * y0[j] + b.1 * y1[j]);
+            self.four(l, r, w);
+        }
+        let tail = l1.iter().zip(r1).zip(x01).zip(x11).zip(y01).zip(y11);
+        for (((((&l, &r), &x0), &x1), &y0), &y1) in tail {
+            self.one(l, r, a.0 * x0 + a.1 * x1 + b.0 * y0 + b.1 * y1);
+        }
     }
 }
 
 /// One level's weighted sum of the differences from (cl, cr).
 #[inline]
-fn mac(
-    samples: &[f32],
+fn mac<L: Layout>(
+    src: &L,
     last: usize,
     i: usize,
     lv: &Level,
@@ -393,23 +715,17 @@ fn mac(
     let taps = 2 * lv.reach;
     let first = i as isize + 1 - lv.reach as isize;
     if first >= 0 && first as usize + taps <= last + 1 {
-        let mut sums = Sums::new(cl, cr);
-        sums.add(
-            &samples[first as usize * 2..(first as usize + taps) * 2],
-            row0,
-            row1,
-            1.0 - f,
-            f,
-        );
+        let mut sums = L::Acc::new(cl, cr);
+        src.add(&mut sums, first as usize, row0, row1, 1.0 - f, f);
         sums.total()
     } else {
         // Within the kernel's reach of either end of the track: clamp the positions.
         let (mut l, mut r) = (0.0f32, 0.0f32);
         for (k, (&w0, &w1)) in row0.iter().zip(row1).enumerate() {
             let w = w0 + f * (w1 - w0);
-            let at = (first + k as isize).clamp(0, last as isize) as usize * 2;
-            l += (samples[at] - cl) * w;
-            r += (samples[at + 1] - cr) * w;
+            let (sl, sr) = src.frame((first + k as isize).clamp(0, last as isize) as usize);
+            l += (sl - cl) * w;
+            r += (sr - cr) * w;
         }
         (l, r)
     }
@@ -419,8 +735,8 @@ fn mac(
 /// a scratch row: the wider level alone at both ends, both rows across the narrower one's taps.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-fn blend(
-    samples: &[f32],
+fn blend<L: Layout>(
+    src: &L,
     last: usize,
     i: usize,
     a: &Level,
@@ -440,27 +756,28 @@ fn blend(
     let first = i as isize + 1 - wide.reach as isize;
     if first < 0 || first as usize + taps > last + 1 {
         // Within a kernel's reach of either end of the track: the two sums, weighted.
-        let (wl, wr) = mac(samples, last, i, wide, fr, cl, cr);
-        let (nl, nr) = mac(samples, last, i, narrow, fr, cl, cr);
+        let (wl, wr) = mac(src, last, i, wide, fr, cl, cr);
+        let (nl, nr) = mac(src, last, i, narrow, fr, cl, cr);
         return (h * wl + g * nl, h * wr + g * nr);
     }
-    let s = &samples[first as usize * 2..(first as usize + taps) * 2];
+    let first = first as usize;
     let (w0, w1, f) = wide.rows(fr);
     let (n0, n1, nf) = narrow.rows(fr);
     let (m0, m1) = (wide.reach - narrow.reach, wide.reach + narrow.reach);
     // The wide row's phase interpolation and share folded into two factors, the narrow one's
     // into two more.
     let (a0, a1) = (h * (1.0 - f), h * f);
-    let mut sums = Sums::new(cl, cr);
-    sums.add(&s[..m0 * 2], &w0[..m0], &w1[..m0], a0, a1);
-    sums.add2(
-        &s[m0 * 2..m1 * 2],
+    let mut sums = L::Acc::new(cl, cr);
+    src.add(&mut sums, first, &w0[..m0], &w1[..m0], a0, a1);
+    src.add2(
+        &mut sums,
+        first + m0,
         (&w0[m0..m1], &w1[m0..m1]),
         (n0, n1),
         (a0, a1),
         (g * (1.0 - nf), g * nf),
     );
-    sums.add(&s[m1 * 2..], &w0[m1..], &w1[m1..], a0, a1);
+    src.add(&mut sums, first + m1, &w0[m1..], &w1[m1..], a0, a1);
     sums.total()
 }
 
@@ -871,6 +1188,57 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn planes_spans_and_single_frames_read_bit_for_bit_as_interleaved() {
+        // #123: the separated parts are planar, and a progressive separation's slabs are read
+        // in spans or frame by frame. Every layout must give the original's exact numbers.
+        warm();
+        let n = 3000;
+        let l: Vec<f32> = (0..n)
+            .map(|i| (i as f32 * 0.37).sin() * 0.6 + (i as f32 * 2.1).cos() * 0.2)
+            .collect();
+        let r: Vec<f32> = (0..n)
+            .map(|i| (i as f32 * 0.11).cos() * 0.5 - (i as f32 * 1.7).sin() * 0.3)
+            .collect();
+        let inter: Vec<f32> = l.iter().zip(&r).flat_map(|(a, b)| [*a, *b]).collect();
+        let mut spans = 0;
+        for (rate, out) in [
+            (1.0, 44_100),
+            (0.946, 48_000),
+            (0.459, 96_000),
+            (0.48, 96_000),
+            (1.03, 44_100),
+            (2.2, 48_000),
+            (6.0, 44_100),
+            (0.3, 48_000),
+        ] {
+            for p in [
+                0.0, 0.5, 3.25, 17.0, 31.7, 100.125, 1499.5, 1500.0, 2970.3, 2998.9, 2999.0, 4000.0,
+            ] {
+                let want = read(&inter, n, p, rate, out);
+                let one = Read::new(n, p, rate, out);
+                assert_eq!(one.planes(&l, &r), want, "planes at {p}, rate {rate}");
+                assert_eq!(
+                    one.frames(|k| (l[k], r[k])),
+                    want,
+                    "frames at {p}, rate {rate}"
+                );
+                let (first, last) = one.span();
+                assert!(first <= last && last < n);
+                assert_eq!(
+                    one.planes_from(first, &l[first..=last], &r[first..=last]),
+                    want,
+                    "span at {p}, rate {rate}"
+                );
+                spans += last - first + 1;
+            }
+        }
+        assert!(
+            spans > 96 * 12,
+            "kernel reads cover their reach ({spans} frames)"
+        );
     }
 
     #[test]

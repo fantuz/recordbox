@@ -284,52 +284,401 @@ impl Limiter {
         Limiter { gain: 1.0, hold: 0, rate: 0, attack: 1.0, release: 1.0, hold_len: 0 }
     }
 
-    pub fn process(&mut self, out: &mut [f32], channels: usize, rate: u32, enabled: bool) {
+    fn prepare(&mut self, rate: u32) {
         if rate != self.rate {
             self.rate = rate;
             self.attack = (-1000.0 / (rate as f32 * 3.0)).exp();
             self.release = (1000.0 / (rate as f32 * 600.0)).exp();
             self.hold_len = (0.05 * rate as f32).round() as u32;
         }
+    }
+
+    pub fn process(&mut self, out: &mut [f32], channels: usize, rate: u32, enabled: bool) {
+        self.prepare(rate);
         if !enabled && self.gain >= 1.0 {
             return;
         }
         for f in out.chunks_mut(channels.max(1)) {
-            // A non-finite sample is silence here: it must not decide the frame's gain and
-            // so silence the other channel.
-            let mut raw = 0.0f32;
-            for v in f.iter_mut() {
-                if !v.is_finite() {
-                    *v = 0.0;
-                }
-                raw = raw.max(v.abs());
+            self.frame(f, enabled);
+        }
+    }
+
+    /// One frame, in place.
+    #[inline]
+    fn frame(&mut self, f: &mut [f32], enabled: bool) {
+        // A non-finite sample is silence here: it must not decide the frame's gain and
+        // so silence the other channel.
+        let mut raw = 0.0f32;
+        for v in f.iter_mut() {
+            if !v.is_finite() {
+                *v = 0.0;
             }
-            let mut p = 0.0f32;
-            for v in f.iter_mut() {
-                *v *= self.gain;
-                p = p.max(v.abs());
+            raw = raw.max(v.abs());
+        }
+        let mut p = 0.0f32;
+        for v in f.iter_mut() {
+            *v *= self.gain;
+            p = p.max(v.abs());
+        }
+        if enabled && p > 1.0 {
+            // Correct the current frame as well as updating the next frame's envelope.
+            // A post-mix stereo ratio stays intact even if only one side peaks. This is
+            // sample-peak protection, not a true-peak limiter or a delayed audio path.
+            for v in f {
+                *v /= p;
             }
-            if enabled && p > 1.0 {
-                // Correct the current frame as well as updating the next frame's envelope.
-                // A post-mix stereo ratio stays intact even if only one side peaks. This is
-                // sample-peak protection, not a true-peak limiter or a delayed audio path.
-                for v in f {
-                    *v /= p;
-                }
-                self.gain *= self.attack;
-                self.hold = self.hold_len;
-            } else if enabled && raw > 1.0 {
-                // Still over at unity gain: keep the reduction for the hold time.
-                self.hold = self.hold_len;
-            } else if self.hold > 0 && enabled {
-                self.hold -= 1;
-            } else {
-                // Under full scale at unity: return to unity, where the audio is untouched.
-                // (The hold used to restart on every frame between -3 and 0 dBFS, which kept
-                // a loud passage after an over turned down indefinitely.)
-                self.gain = (self.gain * self.release).min(1.0);
+            self.gain *= self.attack;
+            self.hold = self.hold_len;
+        } else if enabled && raw > 1.0 {
+            // Still over at unity gain: keep the reduction for the hold time.
+            self.hold = self.hold_len;
+        } else if self.hold > 0 && enabled {
+            self.hold -= 1;
+        } else {
+            // Under full scale at unity: return to unity, where the audio is untouched.
+            // (The hold used to restart on every frame between -3 and 0 dBFS, which kept
+            // a loud passage after an over turned down indefinitely.)
+            self.gain = (self.gain * self.release).min(1.0);
+        }
+    }
+}
+
+/// The most frames the master's look-ahead delays by: 1 ms at 192 kHz, with room.
+pub const LOOK_AHEAD_FRAMES: usize = 256;
+
+/// The master limiter's look-ahead at `rate`, in frames: 1 ms (at least two frames, and
+/// shorter only above 255 kHz).
+pub fn look_ahead_frames(rate: u32) -> usize {
+    (rate as usize)
+        .div_ceil(1000)
+        .clamp(2, LOOK_AHEAD_FRAMES - 1)
+}
+
+/// A stereo delay line in fixed storage: the master's look-ahead, and the identical delay of
+/// the headphone bus's cued decks so they stay sample-aligned with the master they are mixed
+/// with. A rate change only shortens or lengthens it in place; nothing is allocated.
+pub struct Delay {
+    line: [[f32; 2]; LOOK_AHEAD_FRAMES],
+    at: usize,
+    len: usize,
+}
+
+impl Delay {
+    pub const fn new() -> Delay {
+        Delay {
+            line: [[0.0; 2]; LOOK_AHEAD_FRAMES],
+            at: 0,
+            len: 1,
+        }
+    }
+
+    /// Empty the line and set its delay (frames).
+    pub fn reset(&mut self, len: usize) {
+        self.line = [[0.0; 2]; LOOK_AHEAD_FRAMES];
+        self.at = 0;
+        self.len = len.clamp(1, LOOK_AHEAD_FRAMES);
+    }
+
+    /// The frame `len` frames ago; `x` takes its place.
+    #[inline]
+    pub fn push(&mut self, x: [f32; 2]) -> [f32; 2] {
+        let y = std::mem::replace(&mut self.line[self.at], x);
+        self.at += 1;
+        if self.at == self.len {
+            self.at = 0;
+        }
+        y
+    }
+}
+
+impl Default for Delay {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A moving average of the gain envelope over a fixed window (at most half the look-ahead
+/// storage), counting entries below unity so a run of unity reads exactly 1.0 again.
+struct Average {
+    ring: [f32; LOOK_AHEAD_FRAMES / 2 + 1],
+    at: usize,
+    len: usize,
+    sum: f64,
+    below: usize,
+}
+
+impl Average {
+    const fn new() -> Average {
+        Average {
+            ring: [1.0; LOOK_AHEAD_FRAMES / 2 + 1],
+            at: 0,
+            len: 1,
+            sum: 1.0,
+            below: 0,
+        }
+    }
+
+    fn reset(&mut self, len: usize) {
+        self.ring = [1.0; LOOK_AHEAD_FRAMES / 2 + 1];
+        self.at = 0;
+        self.len = len.clamp(1, self.ring.len());
+        self.sum = self.len as f64;
+        self.below = 0;
+    }
+
+    #[inline]
+    fn next(&mut self, g: f32) -> f32 {
+        let old = std::mem::replace(&mut self.ring[self.at], g);
+        self.at += 1;
+        if self.at == self.len {
+            self.at = 0;
+        }
+        self.below = self.below + usize::from(g < 1.0) - usize::from(old < 1.0);
+        if self.below == 0 {
+            // Unity throughout: exactly, whatever rounding the running sum gathered.
+            self.sum = self.len as f64;
+            return 1.0;
+        }
+        self.sum += f64::from(g) - f64::from(old);
+        (self.sum / self.len as f64) as f32
+    }
+}
+
+/// The master's look-ahead law (#120): the output is the input 1 ms late, and the gain for
+/// each output frame is already down where an over arrives instead of catching up on it.
+///
+/// Each input frame asks for the gain that brings it to full scale. The envelope takes that
+/// at once and holds it for 50 ms after the input was last over, then recovers towards unity
+/// with a 600 ms time constant, as the rekordbox law does. Two moving averages spanning the
+/// look-ahead smooth the envelope into an S-shaped ramp, applied to the delayed frame. Every
+/// envelope value in the averages' window is at or below what the delayed frame needs, so no
+/// sample leaves above full scale, and the over is never squared off. Below full scale the
+/// output is the input, delayed, bit for bit.
+pub struct LookAhead {
+    delay: Delay,
+    first: Average,
+    second: Average,
+    env: f32,
+    hold: u32,
+    hold_len: u32,
+    release: f32,
+    rate: u32,
+    frames: usize,
+}
+
+impl LookAhead {
+    pub const fn new() -> LookAhead {
+        LookAhead {
+            delay: Delay::new(),
+            first: Average::new(),
+            second: Average::new(),
+            env: 1.0,
+            hold: 0,
+            hold_len: 0,
+            release: 1.0,
+            rate: 0,
+            frames: 2,
+        }
+    }
+
+    /// The delay at the current rate, in frames.
+    pub fn latency(&self) -> usize {
+        self.frames
+    }
+
+    fn prepare(&mut self, rate: u32) {
+        if rate == self.rate {
+            return;
+        }
+        self.rate = rate;
+        self.frames = look_ahead_frames(rate);
+        // The two averages together span the look-ahead and the frame itself.
+        let a = (self.frames + 2) / 2;
+        self.first.reset(a);
+        self.second.reset(self.frames + 2 - a);
+        self.delay.reset(self.frames);
+        self.env = 1.0;
+        self.hold = 0;
+        // The hold must outlast the averages' window: 50 ms is far longer than 1 ms.
+        self.hold_len = ((0.05 * rate as f32).round() as u32).max(self.frames as u32 + 2);
+        self.release = (1000.0 / (rate as f32 * 600.0)).exp();
+    }
+
+    /// One stereo frame: in, and out `latency` frames later.
+    #[inline]
+    fn frame(&mut self, x: [f32; 2]) -> [f32; 2] {
+        let x = x.map(|v| if v.is_finite() { v } else { 0.0 });
+        let peak = x[0].abs().max(x[1].abs());
+        if peak > 1.0 {
+            self.env = self.env.min(1.0 / peak);
+            self.hold = self.hold_len;
+        } else if self.hold > 0 {
+            self.hold -= 1;
+        } else if self.env < 1.0 {
+            self.env = (self.env * self.release).min(1.0);
+        }
+        let g = self.second.next(self.first.next(self.env));
+        let y = self.delay.push(x);
+        if g >= 1.0 {
+            return y;
+        }
+        let mut y = y.map(|v| v * g);
+        // The averages are exact to a few parts in 10^7; never let that rounding over.
+        let p = y[0].abs().max(y[1].abs());
+        if p > 1.0 {
+            y = y.map(|v| v / p);
+        }
+        y
+    }
+}
+
+impl Default for LookAhead {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The master limiter: the look-ahead law, or rekordbox's law with no delay when rekordbox
+/// parity is on (or the bus is not stereo). A change between them crossfades over 10 ms, and
+/// `delay_cue` gives the headphone bus's cued decks exactly the same delay, so the master and
+/// the cued decks it is mixed with in the headphones stay sample-aligned throughout.
+pub struct MasterLimiter {
+    law: Limiter,
+    ahead: LookAhead,
+    cue: Delay,
+    cue_fresh: bool,
+    /// The look-ahead path's share of the output: now, at the start of the last block, and
+    /// where it is heading.
+    mix: f32,
+    block_mix: f32,
+    target: f32,
+    step: f32,
+    rate: u32,
+}
+
+impl MasterLimiter {
+    pub const fn new() -> MasterLimiter {
+        MasterLimiter {
+            law: Limiter::new(),
+            ahead: LookAhead::new(),
+            cue: Delay::new(),
+            cue_fresh: false,
+            mix: 0.0,
+            block_mix: 0.0,
+            target: 0.0,
+            step: 0.0,
+            rate: 0,
+        }
+    }
+
+    /// The delay the master has now, in frames (0 with rekordbox's law).
+    #[cfg(test)]
+    pub fn latency(&self) -> usize {
+        if self.mix >= 1.0 {
+            self.ahead.latency()
+        } else {
+            0
+        }
+    }
+
+    #[inline]
+    fn approach(mix: f32, target: f32, step: f32) -> f32 {
+        if mix < target {
+            (mix + step).min(target)
+        } else {
+            (mix - step).max(target)
+        }
+    }
+
+    /// Limit the master block `out` in place. `look_ahead`: the look-ahead law is wanted.
+    pub fn process(&mut self, out: &mut [f32], channels: usize, rate: u32, look_ahead: bool) {
+        let target = if look_ahead && channels == 2 {
+            1.0
+        } else {
+            0.0
+        };
+        if rate != self.rate {
+            // A new stream: no fade from the old one's state.
+            self.rate = rate;
+            self.law = Limiter::new();
+            self.ahead = LookAhead::new();
+            self.cue.reset(look_ahead_frames(rate));
+            self.cue_fresh = false;
+            self.mix = target;
+        }
+        self.law.prepare(rate);
+        self.ahead.prepare(rate);
+        if target != self.target {
+            self.target = target;
+            self.step = 1.0 / (0.01 * rate as f32).max(1.0);
+            if target < 1.0 && self.mix >= 1.0 {
+                // rekordbox's law starts fresh rather than from a stale envelope.
+                self.law = Limiter::new();
+                self.law.prepare(rate);
             }
         }
+        self.block_mix = self.mix;
+        if channels != 2 {
+            self.mix = 0.0;
+            self.law.process(out, channels, rate, true);
+            return;
+        }
+        let mut mix = self.mix;
+        for f in out.chunks_exact_mut(2) {
+            // The look-ahead runs in both modes, so its delay is full when it takes over.
+            let ahead = self.ahead.frame([f[0], f[1]]);
+            mix = Self::approach(mix, self.target, self.step);
+            if mix >= 1.0 {
+                f.copy_from_slice(&ahead);
+            } else {
+                self.law.frame(f, true);
+                if mix > 0.0 {
+                    for (v, a) in f.iter_mut().zip(ahead) {
+                        *v = mix * a + (1.0 - mix) * *v;
+                    }
+                }
+            }
+        }
+        self.mix = mix;
+    }
+
+    /// Delay the headphone bus's cued decks as the last master block was: call it once after
+    /// each `process`, with a block of the same length, before the master joins them.
+    pub fn delay_cue(&mut self, cue: &mut [f32]) {
+        if cue.is_empty() {
+            // No headphones this block: the line restarts empty when they return.
+            self.cue_fresh = false;
+            return;
+        }
+        if !self.cue_fresh {
+            self.cue.reset(self.ahead.latency());
+            self.cue_fresh = true;
+        }
+        let mut mix = self.block_mix;
+        if mix <= 0.0 && self.target <= 0.0 {
+            // rekordbox's law: no delay. Keep the line current for a later switch.
+            for f in cue.chunks_exact(2) {
+                self.cue.push([f[0], f[1]]);
+            }
+            return;
+        }
+        for f in cue.chunks_exact_mut(2) {
+            let late = self.cue.push([f[0], f[1]]);
+            mix = Self::approach(mix, self.target, self.step);
+            if mix >= 1.0 {
+                f.copy_from_slice(&late);
+            } else {
+                for (v, l) in f.iter_mut().zip(late) {
+                    *v = mix * l + (1.0 - mix) * *v;
+                }
+            }
+        }
+    }
+}
+
+impl Default for MasterLimiter {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -509,6 +858,249 @@ mod tests {
             let mut export = [2.0, -0.5];
             limiter.process(&mut export, 2, rate, false);
             assert_eq!(export, [2.0, -0.5]); // Export uses the independent device soft knee.
+        }
+    }
+
+    /// A 1 kHz texture at -6 dBFS with two kinds of over, each 3 dB above full scale: a 1 kHz
+    /// sine burst (60 ms) and a kick (a 55 Hz sine falling in pitch and level, 120 ms).
+    /// Interleaved stereo (right = -0.8 x left), with the bursts' onsets.
+    pub(super) fn bursts(rate: u32) -> (Vec<f32>, [usize; 2]) {
+        use std::f64::consts::TAU;
+        let r = f64::from(rate);
+        let n = (r * 0.6) as usize;
+        let (sine_at, kick_at) = ((r * 0.1) as usize, (r * 0.35) as usize);
+        let over = 10f64.powf(3.0 / 20.0);
+        let mut phase = 0.0f64;
+        let x: Vec<f32> = (0..n)
+            .flat_map(|i| {
+                let t = i as f64 / r;
+                let sine = if (sine_at..sine_at + (r * 0.06) as usize).contains(&i) {
+                    over
+                } else {
+                    0.5
+                };
+                let mut v = sine * (TAU * 1000.0 * t).sin();
+                if i >= kick_at {
+                    let k = (i - kick_at) as f64 / r;
+                    if k < 0.12 {
+                        phase += TAU * (55.0 + 120.0 * (-k / 0.02).exp()) / r;
+                        // The texture ducks under the kick, as in a mix; the kick alone is over.
+                        v = 0.1 * v + over * (-k / 0.05).exp() * phase.sin();
+                    }
+                }
+                [v as f32, (-0.8 * v) as f32]
+            })
+            .collect();
+        (x, [sine_at, kick_at])
+    }
+
+    /// What a limiter makes of `bursts`: its highest sample, the strongest of the sine burst's
+    /// 2nd to 5th harmonics in its first 10 ms (dB re its fundamental), the longest run of
+    /// samples within 0.01 % of the burst's own top in either burst, the same run in the input
+    /// (a sine's own top is that flat for a few samples at high rates; a squared top is far
+    /// longer), and the crest factor of the sine burst's first 2 ms against the texture's (dB).
+    /// `latency`: the limiter's delay in frames.
+    pub(super) fn burst_report(
+        rate: u32,
+        latency: usize,
+        mut limit: impl FnMut(&mut [f32]),
+    ) -> (f32, f64, usize, usize, f64) {
+        use crate::sinc::measure::{db, tone_level};
+        let (x, [sine_at, kick_at]) = bursts(rate);
+        let mut y = x.clone();
+        for block in y.chunks_mut(2 * 256) {
+            limit(block);
+        }
+        let left: Vec<f64> = y.chunks(2).map(|f| f64::from(f[0])).collect();
+        let peak = y.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        let r = rate as usize;
+        let ms = |m: usize| r * m / 1000;
+        let delay = latency;
+        let w = &left[sine_at + delay..sine_at + delay + ms(10)];
+        let f1 = tone_level(w, rate as f64, 1000.0);
+        let harmonics = (2..=5)
+            .map(|h| db(tone_level(w, rate as f64, 1000.0 * h as f64) / f1))
+            .fold(f64::NEG_INFINITY, f64::max);
+        let flat_run = |signal: &[f64], delay: usize| {
+            let mut run = 0;
+            for at in [sine_at, kick_at] {
+                let span = &signal[at + delay..at + delay + ms(60)];
+                let top = span.iter().fold(0.0f64, |a, v| a.max(v.abs()));
+                let mut current = 0;
+                for v in span {
+                    current = if v.abs() >= top * 0.9999 {
+                        current + 1
+                    } else {
+                        0
+                    };
+                    run = run.max(current);
+                }
+            }
+            run
+        };
+        let run = flat_run(&left, delay);
+        let natural = flat_run(&x.chunks(2).map(|f| f64::from(f[0])).collect::<Vec<_>>(), 0);
+        let crest = |s: &[f64]| {
+            let p = s.iter().fold(0.0f64, |a, v| a.max(v.abs()));
+            let rms = (s.iter().map(|v| v * v).sum::<f64>() / s.len() as f64).sqrt();
+            db(p / rms)
+        };
+        let step = crest(&left[sine_at + delay..sine_at + delay + ms(2)]);
+        let texture = crest(&left[ms(20)..ms(22)]);
+        (peak, harmonics, run, natural, step - texture)
+    }
+
+    #[test]
+    fn overs_are_turned_down_smoothly_without_squared_tops() {
+        // #120: the limiter divided each over frame by its own peak with no look-ahead, so the
+        // first millisecond or two of every new over was squared off at full scale (rekordbox's
+        // law, measured here as before: 27 to 117 samples flat, harmonics at -47 dB). The
+        // master's look-ahead brings the gain down before the over arrives.
+        let mut report = Vec::new();
+        let mut ok = true;
+        for rate in [44_100u32, 48_000, 96_000, 192_000] {
+            let mut lim = MasterLimiter::new();
+            let latency = look_ahead_frames(rate);
+            let (peak, harmonics, run, natural, crest) =
+                burst_report(rate, latency, |b| lim.process(b, 2, rate, true));
+            report.push(format!("{rate} Hz: delay {} frames, peak {peak}, harmonics {harmonics:.1} dB, flat run {run} (input {natural}), step crest {crest:+.2} dB", lim.latency()));
+            ok &= lim.latency() == latency
+                && peak <= 1.0
+                && harmonics < -50.0
+                && run <= natural + 1
+                && crest.abs() <= 3.0;
+            // rekordbox's law, as before.
+            let mut law = Limiter::new();
+            let (peak, harmonics, run, natural, crest) =
+                burst_report(rate, 0, |b| law.process(b, 2, rate, true));
+            report.push(format!("  rekordbox law: peak {peak}, harmonics {harmonics:.1} dB, flat run {run} (input {natural}), step crest {crest:+.2} dB"));
+            ok &= peak <= 1.0;
+        }
+        eprintln!("{}", report.join("\n"));
+        assert!(ok, "{}", report.join("; "));
+    }
+
+    #[test]
+    fn the_look_ahead_delays_audio_below_full_scale_bit_for_bit_and_holds_every_over() {
+        for rate in [44_100u32, 48_000, 96_000, 192_000] {
+            let d = look_ahead_frames(rate);
+            assert_eq!(d, (rate as usize).div_ceil(1000));
+            // Quiet audio: the input, d frames late, exactly.
+            let quiet: Vec<f32> = (0..4000)
+                .flat_map(|i| {
+                    let v = (i as f32 * 0.031).sin() * 0.9;
+                    [v, -v * 0.5]
+                })
+                .collect();
+            let mut out = quiet.clone();
+            let mut lim = MasterLimiter::new();
+            for block in out.chunks_mut(2 * 61) {
+                lim.process(block, 2, rate, true);
+            }
+            assert!(out[..2 * d].iter().all(|v| *v == 0.0));
+            assert_eq!(&out[2 * d..], &quiet[..quiet.len() - 2 * d], "{rate} Hz");
+            // Full-scale noise 12 dB over, with silences: never above full scale, and unity
+            // again (bit for bit) after the hold and release.
+            let mut seed = 0x2545_f491_u32;
+            let mut noise = |i: usize| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let loud = (i / 2000) % 3 == 0 && i < rate as usize;
+                (seed as f32 / u32::MAX as f32 * 2.0 - 1.0) * if loud { 4.0 } else { 0.4 }
+            };
+            let n = 3 * rate as usize;
+            let input: Vec<f32> = (0..n).flat_map(|i| [noise(i), noise(i)]).collect();
+            let mut out = input.clone();
+            let mut lim = MasterLimiter::new();
+            for block in out.chunks_mut(2 * 256) {
+                lim.process(block, 2, rate, true);
+            }
+            let peak = out.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+            assert!(peak <= 1.0, "{rate} Hz: {peak}");
+            let settled = 2 * (2 * rate as usize);
+            assert_eq!(
+                &out[settled..],
+                &input[settled - 2 * d..input.len() - 2 * d],
+                "{rate} Hz: unity after release"
+            );
+        }
+    }
+
+    #[test]
+    fn parity_keeps_rekordbox_law_with_no_delay_and_a_switch_crossfades() {
+        let rate = 48_000;
+        let (x, _) = bursts(rate);
+        // Parity: exactly the rekordbox law, block for block.
+        let (mut master, mut law) = (MasterLimiter::new(), Limiter::new());
+        let (mut a, mut b) = (x.clone(), x.clone());
+        for (pa, pb) in a.chunks_mut(2 * 256).zip(b.chunks_mut(2 * 256)) {
+            master.process(pa, 2, rate, false);
+            law.process(pb, 2, rate, true);
+        }
+        assert_eq!(a, b);
+        assert_eq!(master.latency(), 0);
+        // A mono bus always keeps the law.
+        let mut mono = MasterLimiter::new();
+        let mut m = vec![2.0f32, 0.5, 0.25];
+        let mut want = m.clone();
+        mono.process(&mut m, 1, rate, true);
+        Limiter::new().process(&mut want, 1, rate, true);
+        assert_eq!(m, want);
+        // Switching law mid-stream fades over 10 ms: no jump bigger than the signal's own steps.
+        let tone: Vec<f32> = (0..rate as usize)
+            .flat_map(|i| {
+                let v = (i as f32 * std::f32::consts::TAU * 220.0 / rate as f32).sin() * 0.8;
+                [v, v]
+            })
+            .collect();
+        let mut out = tone.clone();
+        let mut lim = MasterLimiter::new();
+        for (i, block) in out.chunks_mut(2 * 128).enumerate() {
+            lim.process(block, 2, rate, (i / 40) % 2 == 0);
+        }
+        let step = |s: &[f32]| {
+            s.chunks(2)
+                .collect::<Vec<_>>()
+                .windows(2)
+                .map(|w| (w[1][0] - w[0][0]).abs())
+                .fold(0.0f32, f32::max)
+        };
+        assert!(
+            step(&out) < 1.5 * step(&tone),
+            "{} vs {}",
+            step(&out),
+            step(&tone)
+        );
+        assert!(out.iter().all(|v| v.abs() <= 1.0));
+    }
+
+    #[test]
+    fn the_headphone_delay_follows_the_master_through_a_switch_and_allocates_nothing() {
+        // The cued decks get exactly the master's delay and crossfade, frame for frame.
+        for rate in [44_100u32, 96_000, 192_000] {
+            let signal: Vec<f32> = (0..rate as usize / 2)
+                .flat_map(|i| {
+                    let v = ((i * 7919) % 1000) as f32 / 1000.0 - 0.5;
+                    [v, -v]
+                })
+                .collect();
+            let mut master = signal.clone();
+            let mut cue = signal.clone();
+            let mut lim = MasterLimiter::new();
+            let ((), heap) = crate::rt_guard::forbid_alloc(|| {
+                for (i, (m, c)) in master
+                    .chunks_mut(2 * 100)
+                    .zip(cue.chunks_mut(2 * 100))
+                    .enumerate()
+                {
+                    lim.process(m, 2, rate, (i / 30) % 2 == 0);
+                    lim.delay_cue(c);
+                }
+            });
+            assert_eq!(heap, 0);
+            // Below full scale the master is the delayed input too: both buses are identical.
+            assert_eq!(master, cue, "{rate} Hz");
         }
     }
 
