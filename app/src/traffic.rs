@@ -187,6 +187,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{key_alnum, key_name, parse_key};
 
     fn names(keys: &[i32]) -> Vec<String> {
         keys.iter().map(|k| key_alnum(*k)).collect()
