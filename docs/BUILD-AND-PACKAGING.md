@@ -118,7 +118,7 @@ it before signing the enclosing app, then verify the nested code with
 `codesign --verify --deep --strict`. Gatekeeper can still block browser downloads.
 [Developer ID](https://developer.apple.com/developer-id/) · [Customizing the notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
-### Developer ID signing and notarization (prepared, off until the secrets exist)
+### Developer ID signing and notarization (prepared, off until the owner turns it on)
 
 The package workflow can sign the Mac apps with a Developer ID and have Apple
 notarize them (#80), the way `fantuz/entropy-service` has signed its releases
@@ -149,11 +149,18 @@ everyone who can push branches here is trusted with the signing identity. A
 stricter alternative is a separate signing job in an environment that only `main`
 and `v*` tags may use.
 
-With the secrets in place, pushes to `main` and version tags sign and notarize,
-because a tag reuses the `main` build's packages. Pull requests stay ad-hoc
-signed, so they do not submit to Apple. To try the signed path before the next
-merge, run **Build and package** manually on a branch with
-**macos_developer_id** checked. To turn it off, delete any one secret.
+The secrets alone change nothing for pushes. Enable it in two steps:
+
+1. Add the secrets, then run **Build and package** manually on a branch with
+   **macos_developer_id** checked. That run signs, notarizes and staples the
+   packages without touching `main`.
+2. Once that run is green, add the repository **variable**
+   `RECORDBOX_MACOS_DEVELOPER_ID` with the value `true` (Settings → Secrets and
+   variables → Actions → Variables). From then on, pushes to `main` and version
+   tags sign and notarize, because a tag reuses the `main` build's packages.
+
+Pull requests stay ad-hoc signed, so they do not submit to Apple. To turn
+signing off, delete the variable (or any one secret).
 
 What the macOS package job then does:
 

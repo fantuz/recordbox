@@ -174,7 +174,10 @@ class DeveloperIdWorkflowTests(unittest.TestCase):
             return output.read_text(), result.stdout
 
     def test_only_pushes_or_an_explicit_request_with_every_secret_sign(self):
-        self.assertIn("WANTED: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.macos_developer_id) }}",
+        # Pushes sign only after the owner has also set the opt-in variable, so adding the secrets
+        # alone cannot switch every main build to a signing path that has not been tried yet.
+        self.assertIn("WANTED: ${{ (github.event_name == 'push' && vars.RECORDBOX_MACOS_DEVELOPER_ID == 'true') || "
+                      "(github.event_name == 'workflow_dispatch' && inputs.macos_developer_id) }}",
                       self.choose)
         for name in self.SECRETS:
             self.assertIn(f"HAS_{name}: ${{{{ secrets.{name} != '' }}}}", self.choose)

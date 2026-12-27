@@ -20,7 +20,7 @@ on:
         type: boolean
         default: false
       macos_developer_id:
-        description: Developer ID sign and notarize the Mac packages (needs the Apple secrets; pushes do it by themselves)
+        description: Developer ID sign and notarize the Mac packages (needs the Apple secrets)
         type: boolean
         default: false
 
@@ -765,14 +765,16 @@ jobs:
         run: bash packaging/build_prolink_companion.sh "$RUNNER_TEMP/prolink-companion"
       - name: Choose the macOS signature
         # Developer ID signing and notarization (#80) run only when all seven Apple secrets exist
-        # (docs/BUILD-AND-PACKAGING.md), on pushes to main and tags, whose packages a release can
-        # use, or on request. Pull requests, forks and a repository without the secrets keep the
-        # ad-hoc seal, so nothing changes until the owner adds them.
+        # (docs/BUILD-AND-PACKAGING.md), and then on request (workflow_dispatch) or on pushes to main
+        # and tags, whose packages a release can use, once the owner has also set the repository
+        # variable RECORDBOX_MACOS_DEVELOPER_ID to true after a successful manual run. Adding the
+        # secrets alone therefore cannot move every main build onto an untried signing path. Pull
+        # requests, forks and a repository without the secrets keep the ad-hoc seal.
         id: macos-signature
         if: runner.os == 'macOS'
         shell: bash
         env:
-          WANTED: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.macos_developer_id) }}
+          WANTED: ${{ (github.event_name == 'push' && vars.RECORDBOX_MACOS_DEVELOPER_ID == 'true') || (github.event_name == 'workflow_dispatch' && inputs.macos_developer_id) }}
           # Presence only ('true' or 'false'); the values go to the keychain step alone.
           HAS_APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 != '' }}
           HAS_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
