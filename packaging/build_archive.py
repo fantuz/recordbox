@@ -546,6 +546,10 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
             raise PackageError("The macOS prolink companion requires both binaries to be signed")
     if macos_ad_hoc_sign and platform != "macos":
         raise PackageError("Ad-hoc bundle signing is only supported on macOS")
+    if db_helper is not None and cuda12:
+        # The helper has no GPU code: CUDA 12 users take the standalone helper ZIP for their
+        # platform, which release verification pairs with the standard archive (#238).
+        raise PackageError("Only standard archives embed rekordbox-db-helper; CUDA 12 archives use the standalone ZIP")
     if macos_minimum is not None and (platform != "macos" or not re.fullmatch(r"\d+(?:\.\d+){0,2}", macos_minimum)):
         raise PackageError("A required macOS minimum needs a macOS package and a version such as 11.0")
     # ASIO builds link Steinberg's ASIO SDK under its GPLv3 option, so their archives carry the

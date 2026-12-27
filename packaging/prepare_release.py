@@ -200,6 +200,10 @@ def verify_package(archive, destination, source, version, commit, platform, arch
         require(path.name.lower() not in {"opengl32.dll", "libgallium_wgl.dll"}, "CI Mesa driver must not enter a product archive")
     actual = {p.relative_to(bundle).as_posix().casefold() for p in bundle.rglob("*") if p.is_file()}
     require(actual == listed | signature_paths | {manifest_path.relative_to(bundle).as_posix().casefold()}, "Unmanifested archive files or missing signature files")
+    if variant:
+        # Only standard archives embed the helper; the CUDA 12 builds share the standalone ZIP (#238).
+        kit = f"{resource_prefix}extras/{db_helper_kit.KIT_DIR}/".casefold()
+        require(not any(name.startswith(kit) for name in listed), "Only standard archives embed rekordbox-db-helper")
     executable = {"macos": build_archive.MACOS_ENTRYPOINT, "windows": "recordbox.exe", "linux": "bin/recordbox"}[platform]
     require(manifest.get("entrypoint") == ("recordbox" if platform == "linux" else executable), "Wrong product entrypoint")
     require(archive_modes.get(f"{root}/{executable}".casefold()) == 0o755

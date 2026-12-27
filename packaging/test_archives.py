@@ -201,6 +201,15 @@ class Archives(unittest.TestCase):
         with self.assertRaisesRegex(package.PackageError, "Missing helper kit source"):
             self.build(platform="linux", architecture="x86_64", db_helper=helper)
 
+    def test_cuda12_archives_leave_the_helper_to_the_standalone_zip(self):
+        # #238: the helper has no GPU code, so CUDA 12 users take the standalone ZIP.
+        helper = self.add_db_helper_sources()
+        for platform in ("linux", "windows"):
+            with self.subTest(platform=platform), \
+                 self.assertRaisesRegex(package.PackageError, "Only standard archives embed rekordbox-db-helper"):
+                self.build(platform=platform, architecture="x86_64", cuda12=True, db_helper=helper)
+        self.assertFalse(self.output.exists())
+
     def test_db_helper_standalone_zip_keeps_one_folder_and_modes(self):
         import db_helper_kit
         helper = self.add_db_helper_sources()

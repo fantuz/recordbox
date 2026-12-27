@@ -301,7 +301,10 @@ queries, licence and scheduling script match the tagged source, and the executab
 format and architecture. The verifier compares every standalone file's name, SHA-256 and
 permissions with the copy in the corresponding standard archive under
 `extras/rekordbox-db-helper` (inside `Recordbox.app/Contents/Resources` on macOS).
-CUDA 12 variants omit this folder. For development builds still numbered 0.11.6,
+CUDA 12 variants omit this folder by design (#238): the helper has no GPU code, so CUDA
+users take the standalone ZIP for their platform. `build_archive.py` refuses `--db-helper`
+with `--cuda12`, and the verifier refuses a variant archive that embeds the folder.
+For development builds still numbered 0.11.6,
 CI tests the embedded Windows Arm64 helper and uploads its standalone ZIP as a preview.
 The published 0.11.6 release keeps its original four helper ZIPs.
 
