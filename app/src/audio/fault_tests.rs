@@ -364,6 +364,52 @@ fn a_panicking_sampler_leaves_the_decks_playing() {
     assert_eq!(SOURCE_FAULTS.load(SeqCst), 1 << SOURCE_SAMPLER);
 }
 
+/// The stages after the sources (EDIT and the recorder's tap) are contained like a source: a
+/// panic there keeps the decks on the master and leaves the effects on, and a stage that panics
+/// on every buffer is taken out of the mix after the same bounded number of tries (#128).
+fn late_stage_panic_keeps_the_master(source: u8) {
+    let _serial = SERIAL.lock();
+    let _reset = Reset;
+    let decks = vec![deck(0, sine(440.0, 0.25), 0.0)];
+    let mut streams = StreamDecks::new();
+    let mut gain = MasterGain::default();
+    let mut out = vec![0.0f32; FRAMES * 2];
+    let mut render = |out: &mut Vec<f32>, streams: &mut StreamDecks, gain: &mut MasterGain| {
+        render_cue(&decks, out, &mut [], 2, RATE, streams, None, gain, None);
+    };
+    for _ in 0..4 {
+        render(&mut out, &mut streams, &mut gain);
+    }
+    let bypassed = FX_BYPASSED.load(SeqCst);
+    TEST_PANIC_SOURCES.store(1 << source, SeqCst);
+    for buffer in 0..SOURCE_PANIC_LIMIT as usize {
+        let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            render(&mut out, &mut streams, &mut gain);
+        }));
+        assert!(rendered.is_ok(), "source {source}, buffer {buffer}: a panic escaped the mix");
+        assert!(out.iter().any(|v| v.abs() > 0.1), "source {source}, buffer {buffer}: the master went silent");
+        assert!(out.iter().all(|v| v.is_finite()));
+    }
+    assert_eq!(SOURCE_FAULTS.load(SeqCst), 1 << source, "source {source} was not taken out");
+    assert_eq!(FX_BYPASSED.load(SeqCst), bypassed, "a late-stage fault bypassed the effects");
+    // Taken out: the stage is skipped, so the injected panic no longer runs and the decks play on.
+    assert!(SOURCE_PANICS.load(SeqCst) > 0);
+    let before = SOURCE_PANICS.load(SeqCst);
+    render(&mut out, &mut streams, &mut gain);
+    assert_eq!(SOURCE_PANICS.load(SeqCst), before, "a taken-out stage still ran");
+    assert!(out.iter().any(|v| v.abs() > 0.1));
+}
+
+#[test]
+fn a_panicking_edit_audition_leaves_the_decks_on_the_master() {
+    late_stage_panic_keeps_the_master(SOURCE_EDIT);
+}
+
+#[test]
+fn a_panicking_recorder_tap_leaves_the_master_playing() {
+    late_stage_panic_keeps_the_master(SOURCE_REC);
+}
+
 /// Crest factor (peak / RMS) of the left channel: about 1.41 for a sine, 1.0 for a square.
 fn crest(samples: &[f32]) -> f32 {
     let left: Vec<f32> = samples.chunks_exact(2).map(|f| f[0]).collect();

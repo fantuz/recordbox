@@ -251,6 +251,11 @@ pub fn redraw_after(frames: RecFrames, transport_running: bool, minimized: bool)
 }
 
 impl RecUi {
+    /// A recording session is open (recording or finishing its file).
+    pub fn has_session(&self) -> bool {
+        self.session.is_some()
+    }
+
     fn preferences_visible(&self, now: f64) -> bool {
         self.prefs_seen.is_some_and(|seen| (0.0..0.5).contains(&(now - seen)))
     }

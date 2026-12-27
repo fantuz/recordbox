@@ -3006,15 +3006,20 @@ pub static AUDIO_PANICS: AtomicU64 = AtomicU64::new(0);
 /// explicit fresh-rack rebuild acknowledges that exact fault generation.
 pub(crate) static FX_BYPASSED: crate::fx_health::FxPanicLatch = crate::fx_health::FxPanicLatch::new();
 
-/// Panics contained inside one source of the mix (a deck, the sampler or MIX POINT LINK):
-/// only that source lost its buffer; the rest of the mix and the effects kept playing (#128).
+/// Panics contained inside one source of the mix (a deck, the sampler, MIX POINT LINK, the EDIT
+/// audition or the recorder's tap): only that source lost its buffer; the rest of the mix and
+/// the effects kept playing (#128).
 pub static SOURCE_PANICS: AtomicU64 = AtomicU64::new(0);
 /// Sources the callback stopped rendering after `SOURCE_PANIC_LIMIT` panics in a row
-/// (bits 0..=3: decks, `SOURCE_SAMPLER`, `SOURCE_MPL`). The interface stops the source,
-/// tells the DJ, and clears the bit so the next start tries again.
+/// (bits 0..=3: decks, `SOURCE_SAMPLER`, `SOURCE_MPL`, `SOURCE_EDIT`, `SOURCE_REC`). The interface
+/// stops the source, tells the DJ, and clears the bit so the next start tries again.
 pub(crate) static SOURCE_FAULTS: AtomicU8 = AtomicU8::new(0);
 pub(crate) const SOURCE_SAMPLER: u8 = 4;
 pub(crate) const SOURCE_MPL: u8 = 5;
+/// The EDIT audition, mixed after the master effects.
+pub(crate) const SOURCE_EDIT: u8 = 6;
+/// The recorder's tap. A panic there must not silence the master: the recording stops instead.
+pub(crate) const SOURCE_REC: u8 = 7;
 /// A source that panics in this many consecutive callbacks is taken out of the mix. A panic
 /// that repeats on every buffer must not keep costing the other sources (or the CPU) forever.
 const SOURCE_PANIC_LIMIT: u16 = 8;
@@ -3064,7 +3069,8 @@ fn note_source(panics: &mut u16, source: u8, ok: bool) {
     }
 }
 
-/// Inject a panic into one source's render (tests only): bits 0..=3 decks, 4 the sampler.
+/// Inject a panic into one source's render (tests only): bits 0..=3 decks, 4 the sampler,
+/// 5 MIX POINT LINK, 6 EDIT, 7 the recorder's tap.
 #[cfg(test)]
 pub(crate) static TEST_PANIC_SOURCES: AtomicU8 = AtomicU8::new(0);
 
@@ -3165,6 +3171,8 @@ struct StreamDecks {
     cue: Vec<f32>,
     sampler_panics: u16,
     mpl_panics: u16,
+    edit_panics: u16,
+    rec_panics: u16,
     /// MIX POINT LINK's last good SILENT mask, kept while it panics or is out of the mix so
     /// a linked deck's gate stays closed until the interface has cancelled the link.
     mpl_silent: u8,
@@ -3179,6 +3187,8 @@ impl StreamDecks {
             cue: vec![0.0; crate::fx::SCRATCH_SAMPLES],
             sampler_panics: 0,
             mpl_panics: 0,
+            edit_panics: 0,
+            rec_panics: 0,
             mpl_silent: 0,
         }
     }
@@ -3319,6 +3329,8 @@ fn render(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], channels: usize, ra
         cue: Vec::new(),
         sampler_panics: 0,
         mpl_panics: 0,
+        edit_panics: 0,
+        rec_panics: 0,
         mpl_silent: 0,
     };
     render_cue(states, out, &mut [], channels, rate, &mut stream, None, &mut MasterGain::default(), None)
@@ -3607,7 +3619,7 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
 
 /// Render one stereo scratch-sized period (or the unsplit non-stereo path).
 fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, stream: &mut StreamDecks, activity: Option<&DeckActivity>, master_gain: &mut MasterGain, master_delay: Option<&mut crate::live_delay::MasterDelay>) {
-    let StreamDecks { recovery, out: iso_out, cue: iso_cue, sampler_panics, mpl_panics, mpl_silent } = stream;
+    let StreamDecks { recovery, out: iso_out, cue: iso_cue, sampler_panics, mpl_panics, edit_panics, rec_panics, mpl_silent } = stream;
     for v in cue.iter_mut() {
         *v = 0.0;
     }
@@ -3804,8 +3816,24 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     if let Some((effect, route)) = master_delay.zip(delay_route) {
         effect.apply(route, rate, out);
     }
-    // EDIT can spend only what the earlier sources left in the shared budget.
-    crate::edit_audio::mix(out, channels, rate, &mut wait);
+    // EDIT can spend only what the earlier sources left in the shared budget. It renders into
+    // the isolation buffer first, so a panic halfway through leaves nothing of it in the mix.
+    if !source_faulted(SOURCE_EDIT) {
+        let mut edit_out = isolated(iso_out, out.len());
+        let ok = {
+            let dst: &mut [f32] = match edit_out.as_deref_mut() { Some(o) => o, None => &mut *out };
+            contained(|| {
+                test_panic_point(SOURCE_EDIT);
+                crate::edit_audio::mix(dst, channels, rate, &mut wait);
+            })
+        };
+        if ok {
+            if let Some(o) = edit_out { add_into(out, o); }
+        } else if edit_out.is_none() {
+            out.fill(0.0);
+        }
+        note_source(edit_panics, SOURCE_EDIT, ok);
+    }
     // Keep invalid FX or auxiliary results out of the recorder and limiter.
     let master_faults = master_fx_faults + crate::fx_health::sanitize(out);
     if master_faults != 0 {
@@ -3818,7 +3846,7 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     rec_lift.gain = 1.0;
     tap_before_master(out, channels, rate, master_target, master_gain, |mix| {
         if !rec_lift.post_master() {
-            crate::recorder::tap(mix, channels, rate, rec_lift);
+            rec_tap_contained(mix, channels, rate, rec_lift, rec_panics);
         }
     });
     for (c, m) in MASTER_PEAK.iter().enumerate().take(channels.min(2)) {
@@ -3832,12 +3860,26 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     // square it off.
     master_gain.master_limiter.process(out, channels, rate, true);
     if rec_lift.post_master() {
-        crate::recorder::tap(out, channels, rate, rec_lift);
+        rec_tap_contained(out, channels, rate, rec_lift, rec_panics);
     }
     // Headphones: the master mix joins the cued decks, and the sum has its own limiter.
     let hp_master = f32::from_bits(HP_MASTER_GAIN.load(Relaxed));
     master_gain.add_headphone_master(out, cue, channels, rate, hp_master);
     master_gain.limit_headphones(cue, channels, rate);
+}
+
+/// The recorder's tap, contained like a source: a panic there loses that block of the
+/// recording, never the master. After repeated panics the tap is taken out and the interface
+/// stops the recording, keeping what was written so far (#128).
+fn rec_tap_contained(mix: &mut [f32], channels: usize, rate: u32, lift: crate::recorder::MasterLift, panics: &mut u16) {
+    if source_faulted(SOURCE_REC) {
+        return;
+    }
+    let ok = contained(|| {
+        test_panic_point(SOURCE_REC);
+        crate::recorder::tap(mix, channels, rate, lift);
+    });
+    note_source(panics, SOURCE_REC, ok);
 }
 
 /// Number of non-finite master-bus samples replaced before the recorder and limiter.

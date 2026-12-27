@@ -3698,12 +3698,12 @@ impl App {
         let contained = crate::audio::SOURCE_PANICS.load(Relaxed);
         if contained != self.source_panics_seen {
             crate::applog::try_info(format!(
-                "Audio: {} panic(s) contained in a deck, the sampler or Mix Point Link; the rest of the mix kept playing.",
+                "Audio: {} panic(s) contained in a deck, the sampler, Mix Point Link, EDIT or the recorder; the rest of the mix kept playing.",
                 contained.wrapping_sub(self.source_panics_seen),
             ));
             self.source_panics_seen = contained;
         }
-        use crate::audio::{SOURCE_MPL, SOURCE_SAMPLER};
+        use crate::audio::{SOURCE_EDIT, SOURCE_MPL, SOURCE_REC, SOURCE_SAMPLER};
         let faults = crate::audio::SOURCE_FAULTS.load(Acquire);
         // What the DJ has done since each faulted source was stopped: a deck restarted or
         // given another track, a sampler pad pressed, a new link made.
@@ -3720,6 +3720,9 @@ impl App {
             fresh |= 1 << SOURCE_SAMPLER;
         }
         if faults & (1 << SOURCE_MPL) != 0 && self.mixx.mpl.any_linked() { fresh |= 1 << SOURCE_MPL; }
+        if faults & (1 << SOURCE_EDIT) != 0 && crate::edit_audio::wants_to_play() { fresh |= 1 << SOURCE_EDIT; }
+        // A new recording after the stop: the tap is tried again.
+        if faults & (1 << SOURCE_REC) != 0 && self.rec.has_session() { fresh |= 1 << SOURCE_REC; }
         let step = self.source_faults.step(faults, |source| fresh & (1 << source) != 0);
         for deck in 0..4u8 {
             if step.stop & (1 << deck) != 0 {
@@ -3744,11 +3747,23 @@ impl App {
                 self.toast_err(NOTE);
             }
         }
+        if step.stop & (1 << SOURCE_EDIT) != 0 {
+            crate::edit_audio::stop_after_fault();
+            self.toast_err("EDIT playback stopped after repeated internal audio errors. Press play to retry.");
+        }
+        if step.stop & (1 << SOURCE_REC) != 0 {
+            let recording = self.rec.has_session();
+            // Finish the file: everything written before the fault is kept.
+            self.rec_stop();
+            if recording {
+                self.toast_err("Recording stopped after repeated internal audio errors. The part recorded so far was saved; start a new recording to retry.");
+            }
+        }
         if step.stop != 0 {
-            crate::applog::warn(format!("Audio: sources {:#08b} were taken out of the mix after repeated panics and stopped.", step.stop));
+            crate::applog::warn(format!("Audio: sources {:#010b} were taken out of the mix after repeated panics and stopped.", step.stop));
         }
         if step.clear != 0 {
-            crate::applog::try_info(format!("Audio: sources {:#08b} were restarted by the DJ and are back in the mix.", step.clear));
+            crate::applog::try_info(format!("Audio: sources {:#010b} were restarted by the DJ and are back in the mix.", step.clear));
             // The fault bit first: no buffer may see Mix Point Link faulted but uncancelled.
             crate::audio::SOURCE_FAULTS.fetch_and(!step.clear, Release);
             if step.clear & (1 << SOURCE_MPL) != 0 {

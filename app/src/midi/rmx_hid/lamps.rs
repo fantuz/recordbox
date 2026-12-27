@@ -184,9 +184,15 @@ fn write_until_stopped(shared: &Shared, port: &dyn LampPort) -> Option<anyhow::E
     None
 }
 
-/// The lamp writer thread: the only user of its handle.
+/// The lamp writer thread: the only user of its handle. A panic in a write is contained and
+/// the writer restarts, at most a few times, like the other feedback threads (#128).
 fn run_writer(shared: &Shared, device: &Device, port: &dyn LampPort, lease: OutputLease) {
-    if let Some(error) = write_until_stopped(shared, port) {
+    let mut failed = None;
+    device.guard_feedback(
+        || failed = write_until_stopped(shared, port),
+        std::thread::sleep,
+    );
+    if let Some(error) = failed {
         eprintln!("Rmx HID: lamp feedback stopped · {error:#}");
         crate::applog::try_info(format!("Rmx HID: lamp feedback stopped: {error:#}"));
         // The hub stops driving lamps that nothing writes any more. Input keeps running.
@@ -239,13 +245,18 @@ impl Feedback {
                 .spawn(move || {
                     crate::live_env::raise_control_priority();
                     // In-memory updates only, without wire pacing: the writer sends the latest
-                    // frame at its own cadence.
-                    device.run_output_with_pacing(
-                        |packet| {
-                            shared.apply(*packet);
-                            Ok(())
+                    // frame at its own cadence. A panic is contained and the worker restarts (#128).
+                    device.guard_feedback(
+                        || {
+                            device.run_output_with_pacing(
+                                |packet| {
+                                    shared.apply(*packet);
+                                    Ok(())
+                                },
+                                |_| {},
+                            )
                         },
-                        |_| {},
+                        std::thread::sleep,
                     );
                     device.output_closed();
                 })
@@ -343,6 +354,8 @@ pub(super) mod fake {
         pub hub: Option<Weak<Hub>>,
         /// Writes begun, including one still blocked.
         pub started: Arc<std::sync::atomic::AtomicUsize>,
+        /// This many of the next writes panic (a fault inside the HID layer).
+        pub panics: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl FakePort {
@@ -354,6 +367,7 @@ pub(super) mod fake {
                 delay: Duration::ZERO,
                 hub: None,
                 started: Arc::default(),
+                panics: Arc::default(),
             }
         }
 
@@ -387,6 +401,17 @@ pub(super) mod fake {
         fn write(&self, report: &[u8]) -> Result<usize> {
             self.started
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self
+                .panics
+                .fetch_update(
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                    |n| n.checked_sub(1),
+                )
+                .is_ok()
+            {
+                panic!("injected lamp write panic");
+            }
             std::thread::sleep(self.delay);
             let devices = self
                 .hub
@@ -601,6 +626,36 @@ mod tests {
             device.alive.load(Relaxed),
             "stopping lamps keeps the input connected"
         );
+    }
+
+    #[test]
+    fn a_panicking_lamp_write_restarts_the_writer_and_the_lamps_follow_again() {
+        let (hub, _events) = Hub::new(Default::default(), Default::default(), true);
+        let device = super::super::mapped_device().unwrap();
+        let port = FakePort::new();
+        // The first two writes panic, as a fault inside the HID layer would.
+        port.panics.store(2, std::sync::atomic::Ordering::SeqCst);
+        let mut feedback = Feedback::start(&device, Box::new(port.clone())).unwrap();
+        hub.devices.lock().push(device.clone());
+        let written = &port;
+        let last_is = |report: Frame| move || written.reports().last() == Some(&report.to_vec());
+        Hub::send_transport_leds(&[device.clone()], 0, 0, (Led::On, Led::Off));
+        wait_until(
+            "the restarted writer lights deck 1",
+            last_is([1, 0x02, 0, 0, 0]),
+        );
+        assert!(port.started() >= 3, "the panicking writes were attempted");
+        assert!(
+            device.has_output(),
+            "the writer kept its output after the contained panics"
+        );
+        assert!(feedback.stop(DARK_WAIT));
+        assert_eq!(
+            port.reports().last(),
+            Some(&DARK_LAMPS.to_vec()),
+            "closing darkens the lamps"
+        );
+        assert!(device.alive.load(Relaxed), "the input stayed connected");
     }
 
     #[test]

@@ -391,11 +391,16 @@ rules.
   (`soft_limit` in `audio.rs`) then rounds anything above -0.45 dBFS towards full scale as a
   backstop. New output paths go through both.
 - [ ] **A failure is contained.** A panic silences only what failed, is counted, and is
-  reported to the DJ from the interface thread. Each deck, the sampler and MIX POINT LINK
-  render inside their own `catch_unwind` into preallocated isolation buffers (`StreamDecks`),
-  so a panic leaves nothing of that source in the mix. A source that panics in 8 callbacks
-  in a row is taken out of the mix; the interface stops it once, tells the DJ, and keeps it
-  out until the DJ restarts or reloads the deck, presses a sampler pad or starts a new link.
+  reported to the DJ from the interface thread. Each deck, the sampler, MIX POINT LINK and
+  the EDIT audition render inside their own `catch_unwind` into preallocated isolation
+  buffers (`StreamDecks`), so a panic leaves nothing of that source in the mix. The
+  recorder's tap is contained the same way: a panic there loses that block of the
+  recording, never the master. A source that panics in 8 callbacks in a row is taken out of
+  the mix; the interface stops it once, tells the DJ, and keeps it out until the DJ restarts
+  or reloads the deck, presses a sampler pad, starts a new link, plays EDIT again or starts
+  a new recording. A recording stopped this way keeps what was written before the fault.
+  The MIDI, X1 and Rmx HID feedback threads restart after a contained panic, at most 8
+  times (`guard_feedback`).
   A Mix Point Link fault keeps the last SILENT mask until the link is cancelled. A panic in one effect
   bus quarantines only that bus (`fx_health::process_bus`), and the interface rebuilds faulted
   effects on its own, at most three times a minute (`fx_health::AutoRecovery`). The panic hook

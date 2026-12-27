@@ -98,15 +98,31 @@ pub(crate) struct Attempt {
     pub in_renderer: bool,
 }
 
-/// One recovery attempt. eframe's run-and-return mode reuses the main thread's
-/// event loop. The caller owns the live session across both invocations.
+/// Replacement windows in a row before a failing display ends the session (#130).
+const REOPENS: usize = 3;
+/// A window that stayed up this long before failing resets that count: a graphics reset
+/// during a long set must not use up the replacements for the rest of the night.
+const STABLE_WINDOW: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Recovery attempts. eframe's run-and-return mode reuses the main thread's event loop. The
+/// caller owns the live session (audio, MIDI, recorder) across every window.
 pub(crate) fn run_windows(
     data: &Path, first: Start, allow_retry: bool,
+    open: impl FnMut(Start, &mut Attempt) -> eframe::Result<()>,
+) -> eframe::Result<()> {
+    run_windows_timed(data, first, allow_retry, std::time::Instant::now, open)
+}
+
+fn run_windows_timed(
+    data: &Path, first: Start, allow_retry: bool, mut now: impl FnMut() -> std::time::Instant,
     mut open: impl FnMut(Start, &mut Attempt) -> eframe::Result<()>,
 ) -> eframe::Result<()> {
     let mut start = first;
-    for reopened in [false, true] {
-        let mut attempt = Attempt { can_reopen: allow_retry && !reopened, reopened, ..Default::default() };
+    let mut reopens = 0usize;
+    let mut reopened = false;
+    loop {
+        let mut attempt = Attempt { can_reopen: allow_retry && reopens < REOPENS, reopened, ..Default::default() };
+        let opened = now();
         // Windows winit resets its runner before propagating a renderer panic.
         // Never replay App::new, an application callback or an exit after a panic.
         let result = if cfg!(windows) && attempt.can_reopen {
@@ -132,15 +148,20 @@ pub(crate) fn run_windows(
         {
             return result;
         }
-        let renderer = if direct3d12_available() && first.renderer == Renderer::OpenGl {
+        if now().saturating_duration_since(opened) >= STABLE_WINDOW {
+            reopens = 0;
+        }
+        reopens += 1;
+        reopened = true;
+        // Try the other painter where there is one: a driver fault often stays with its API.
+        let renderer = if direct3d12_available() && start.renderer == Renderer::OpenGl {
             Renderer::Direct3D12
         } else {
             Renderer::OpenGl
         };
         start = Start { renderer, preference: Preference::LeaveAlone };
-        crate::applog::warn(format!("renderer: trying a replacement window with {}", renderer.label()));
+        crate::applog::warn(format!("renderer: trying a replacement window with {} ({reopens} of {REOPENS})", renderer.label()));
     }
-    unreachable!("the second attempt cannot request a third window")
 }
 
 /// What the window's graphics device reported.
@@ -294,16 +315,61 @@ mod tests {
                 attempt.restart_requested = true;
             } else {
                 assert_eq!(start.renderer, Renderer::OpenGl);
-                assert!(!attempt.can_reopen);
+                assert!(attempt.can_reopen, "a second failure can still be replaced (#130)");
                 assert!(!attempt.fault.load(Relaxed));
             }
             devices.push(attempt.fault.clone());
-            if attempt.reopened { Err(eframe::Error::WinitEventLoop(winit::error::EventLoopError::ExitFailure(1))) } else { Ok(()) }
+            // The replacement closes normally: no further window.
+            Ok(())
         });
-        assert!(result.is_err());
+        assert!(result.is_ok());
         assert_eq!(devices.len(), 2);
         assert!(!Arc::ptr_eq(&devices[0], &devices[1]));
         assert_eq!(read(data), D3D12_TRIAL);
+    }
+
+    #[test]
+    fn a_set_gets_a_bounded_number_of_replacement_windows_and_a_stable_window_resets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let start = default_windows(data).0;
+        // Every window fails at once: three replacements, then the session ends.
+        let clock = std::cell::Cell::new(std::time::Instant::now());
+        let mut windows = 0;
+        let result = run_windows_timed(data, start, true, || clock.get(), |_, attempt| {
+            windows += 1;
+            assert_eq!(attempt.reopened, windows > 1);
+            assert_eq!(attempt.can_reopen, windows <= REOPENS);
+            attempt.restart_requested = true;
+            Ok(())
+        });
+        assert!(result.is_ok());
+        assert_eq!(windows, REOPENS + 1);
+        // Windows that each stay up longer than STABLE_WINDOW keep the count at one.
+        let mut windows = 0;
+        let result = run_windows_timed(data, start, true, || clock.get(), |_, attempt| {
+            windows += 1;
+            assert!(attempt.can_reopen);
+            clock.set(clock.get() + STABLE_WINDOW);
+            if windows < 6 {
+                attempt.restart_requested = true;
+                Ok(())
+            } else {
+                // The DJ quits: an error on the way out never opens another window.
+                attempt.quitting = true;
+                Err(eframe::Error::WinitEventLoop(winit::error::EventLoopError::ExitFailure(1)))
+            }
+        });
+        assert!(result.is_err());
+        assert_eq!(windows, 6, "a long-running window must not use up the replacements");
+        // Without retries (macOS, screenshots) one window is all there is.
+        let mut windows = 0;
+        let _ = run_windows_timed(data, start, false, || clock.get(), |_, attempt| {
+            windows += 1;
+            attempt.restart_requested = true;
+            Ok(())
+        });
+        assert_eq!(windows, 1);
     }
 
     #[test]
