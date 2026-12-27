@@ -5,14 +5,14 @@ use std::sync::Arc;
 
 use parking_lot::{Mutex, MutexGuard};
 
-use super::Role;
+use super::{ReceiveBuffer, Role, PACKET_FRAMES};
 use crate::{deck::Ramp, recorder::Ring};
 
 pub(crate) const RATE: u32 = 48_000;
-// 15 ms of two-channel audio before starting or resuming playback.
-const PRIME_SAMPLES: usize = RATE as usize * 15 / 1_000 * 2;
 // A bounded 42.7 ms queue. Excess data is dropped instead of growing latency.
 const QUEUE_SAMPLES: usize = 4_096;
+// Leave room for one whole packet, including a frame of clock correction.
+const MAX_CALLBACK_FLOOR: usize = QUEUE_SAMPLES - (PACKET_FRAMES + 1) * 2;
 const FADE_FRAMES: f32 = (RATE / 500) as f32;
 
 static ATTACHMENT: Mutex<Option<Arc<AudioBridge>>> = Mutex::new(None);
@@ -21,6 +21,10 @@ static MEDIA_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub(crate) struct AudioBridge {
     role: Role,
+    prime_samples: usize,
+    target_frames: usize,
+    callback_floor: AtomicU32,
+    underruns: AtomicU32,
     // Host: worker writes, callback reads. Guest: callback writes, worker reads.
     ring: Ring,
     // Separate producer and consumer guards uphold Ring's single-reader/single-writer
@@ -56,8 +60,16 @@ impl Default for Playback {
 
 impl AudioBridge {
     pub(crate) fn new(role: Role) -> Arc<Self> {
+        Self::with_buffer(role, ReceiveBuffer::default())
+    }
+
+    pub(super) fn with_buffer(role: Role, buffer: ReceiveBuffer) -> Arc<Self> {
         Arc::new(Self {
             role,
+            prime_samples: RATE as usize * buffer.prime_ms() / 1_000 * 2,
+            target_frames: RATE as usize * buffer.target_ms() / 1_000,
+            callback_floor: AtomicU32::new(0),
+            underruns: AtomicU32::new(0),
             ring: Ring::new(QUEUE_SAMPLES),
             worker: Mutex::new(()),
             playback: Mutex::new(Playback::default()),
@@ -124,7 +136,10 @@ impl AudioBridge {
             let _guard = self.worker.lock();
             !self.flush_receive.load(Acquire) && self.ring.push(src)
         };
-        if pushed && !MEDIA_ACTIVE.load(Acquire) && self.received_samples() >= PRIME_SAMPLES {
+        if pushed
+            && !MEDIA_ACTIVE.load(Acquire)
+            && self.received_samples() >= self.priming_samples()
+        {
             self.wake_audio();
         }
         pushed
@@ -153,6 +168,21 @@ impl AudioBridge {
         }
     }
 
+    pub(super) fn target_frames(&self) -> usize {
+        let callback = self.callback_floor.load(Relaxed) as usize / 2;
+        self.target_frames
+            .max((callback + PACKET_FRAMES).min(MAX_CALLBACK_FLOOR / 2))
+    }
+
+    pub(super) fn underruns(&self) -> u32 {
+        self.underruns.load(Relaxed)
+    }
+
+    fn priming_samples(&self) -> usize {
+        self.prime_samples
+            .max(self.callback_floor.load(Relaxed) as usize)
+    }
+
     /// A network worker asks the actual consumer to clear its ring. New samples are
     /// accepted again after the callback has acknowledged the request.
     pub(crate) fn flush_received(&self) {
@@ -170,7 +200,7 @@ impl AudioBridge {
             Role::Host => {
                 self.flush_receive.load(Acquire)
                     || self.playing_or_fading.load(Relaxed)
-                    || self.received_samples() >= PRIME_SAMPLES
+                    || self.received_samples() >= self.priming_samples()
             }
             Role::Guest => self.transmitting.load(Acquire),
         }
@@ -209,11 +239,17 @@ impl AudioBridge {
         let Some(mut playback) = self.playback.try_lock() else {
             return;
         };
+        // An active route can deliver a longer period than the nominal driver size.
+        // Hold enough for that period before entering or resuming playback.
+        let callback_samples = (master.len() & !1).min(MAX_CALLBACK_FLOOR) as u32;
+        if callback_samples > self.callback_floor.load(Relaxed) {
+            self.callback_floor.store(callback_samples, Relaxed);
+        }
         if self.flush_receive.load(Acquire) {
             self.ring.clear();
             self.flush_receive.store(false, Release);
             playback.go_dry();
-        } else if !playback.primed && self.received_samples() >= PRIME_SAMPLES {
+        } else if !playback.primed && self.received_samples() >= self.priming_samples() {
             playback.primed = true;
             playback.envelope.set(1.0, FADE_FRAMES);
         }
@@ -238,6 +274,9 @@ impl AudioBridge {
                 } else {
                     0
                 };
+                if read < len && playback.primed {
+                    self.underruns.fetch_add(1, Relaxed);
+                }
                 for (index, frame) in dst.chunks_exact_mut(2).enumerate() {
                     let i = index * 2;
                     if i < read {
@@ -316,6 +355,8 @@ pub(crate) fn try_audio_port() -> Option<AudioPort> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PRIME_SAMPLES: usize = RATE as usize * 15 / 1_000 * 2;
 
     #[test]
     fn lan_mix_callback_gate_stays_closed_until_primed_and_sleeps_after_a_fade() {
@@ -419,6 +460,37 @@ mod tests {
         host.mix_received(&mut mix);
         assert!(mix[0] > 0.25 && mix[0] < 0.26);
         assert_eq!(mix[479], 0.75);
+    }
+
+    #[test]
+    fn long_host_callbacks_raise_priming_and_count_only_one_underrun_per_gap() {
+        let host = AudioBridge::with_buffer(Role::Host, ReceiveBuffer::LowLatency);
+        assert_eq!(host.target_frames(), 720);
+        assert!(host.push_received(&[0.5; 960]));
+        let mut mix = [0.25; 1_056 * 2];
+        let (_, allocations) = crate::rt_guard::forbid_alloc(|| host.mix_received(&mut mix));
+        assert_eq!(allocations, 0);
+        assert_eq!(mix, [0.25; 1_056 * 2]);
+        assert_eq!(host.underruns(), 0);
+        assert_eq!(host.target_frames(), 1_056 + PACKET_FRAMES);
+
+        assert!(host.push_received(&[0.5; 1_056 * 2 - 960]));
+        host.mix_received(&mut mix);
+        assert_eq!(mix[1_056 * 2 - 1], 0.75);
+        for _ in 0..2 {
+            mix.fill(0.25);
+            host.mix_received(&mut mix);
+            assert_eq!(mix[1_056 * 2 - 1], 0.25);
+        }
+        assert_eq!(host.underruns(), 1);
+
+        host.mix_received(&mut [0.0; QUEUE_SAMPLES * 2]);
+        assert_eq!(host.target_frames() * 2, MAX_CALLBACK_FLOOR);
+        assert!(host.push_received(&[0.5; MAX_CALLBACK_FLOOR]));
+        mix.fill(0.25);
+        host.mix_received(&mut mix);
+        assert_eq!(mix[1_056 * 2 - 1], 0.75);
+        assert_eq!(host.underruns(), 1);
     }
 
     #[test]

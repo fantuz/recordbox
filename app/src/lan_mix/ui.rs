@@ -1,7 +1,7 @@
 use super::{
-    bridge::AudioBridge,
+    bridge::{AudioBridge, RATE},
     transport::{Phase, Session},
-    Role,
+    ReceiveBuffer, Role,
 };
 use crate::audio::Player;
 use eframe::egui::{self, Context, Ui};
@@ -14,10 +14,17 @@ use std::{
 const DEFAULT_PORT: u16 = 45_851;
 const OPEN_OUTPUT_TIMEOUT: Duration = Duration::from_secs(8);
 
+enum Endpoint {
+    Host(SocketAddrV4, ReceiveBuffer),
+    Guest {
+        local: Option<Ipv4Addr>,
+        host: SocketAddrV4,
+        code: String,
+    },
+}
+
 struct Request {
-    role: Role,
-    bind: SocketAddrV4,
-    guest: Option<(SocketAddrV4, String)>,
+    endpoint: Endpoint,
     deadline: Instant,
 }
 
@@ -40,9 +47,12 @@ impl Drop for Running {
 pub(crate) struct Panel {
     open: bool,
     role: Role,
-    local_ip: String,
+    host_ip: String,
     host_addr: String,
     guest_code: String,
+    guest_choose_ip: bool,
+    guest_ip: String,
+    host_buffer: ReceiveBuffer,
     port: Option<u16>,
     request: Option<Request>,
     running: Option<Running>,
@@ -95,6 +105,7 @@ impl Panel {
     fn service(&mut self, ready: bool, in_edit: bool) {
         if let Some(running) = &self.running {
             if !ready || (running.attached && !running.bridge.is_attached()) {
+                crate::applog::try_info("LAN Mix: audio output changed; ending session".into());
                 self.stop();
                 self.error = Some(
                     "The audio output changed. Start a new LAN Mix session when it is ready."
@@ -105,13 +116,13 @@ impl Panel {
                 Phase::Stopped | Phase::Failed
             ) {
                 self.stop();
-                self.error =
-                    Some("The LAN session stopped. Check the wired adapter and try again.".into());
+                self.error = Some("LAN Mix stopped. Check the LAN adapter and firewall, then start a new session.".into());
             }
         }
 
         if let Some(request) = self.request.as_ref() {
             if in_edit || Instant::now() >= request.deadline {
+                crate::applog::try_info("LAN Mix: internal 48 kHz audio output unavailable".into());
                 self.stop();
                 self.error = Some("The internal 48 kHz audio output could not be opened.".into());
             } else if ready {
@@ -130,19 +141,24 @@ impl Panel {
     }
 
     fn launch(&mut self, request: Request) {
-        let bridge = AudioBridge::new(request.role);
-        // Keep a new source silent until the host brings it into the mix.
-        if request.role == Role::Host {
-            bridge.set_muted(true);
-        }
-        let session = match request.guest {
-            Some((host, code)) => Session::guest(request.bind, host, &code, Arc::clone(&bridge)),
-            None => Session::host(request.bind, Arc::clone(&bridge)),
+        let (role, bridge, session) = match request.endpoint {
+            Endpoint::Host(bind, buffer) => {
+                let bridge = AudioBridge::with_buffer(Role::Host, buffer);
+                // Keep a new source silent until the host brings it into the mix.
+                bridge.set_muted(true);
+                let session = Session::host(bind, Arc::clone(&bridge));
+                (Role::Host, bridge, session)
+            }
+            Endpoint::Guest { local, host, code } => {
+                let bridge = AudioBridge::new(Role::Guest);
+                let session = Session::guest(local, host, &code, Arc::clone(&bridge));
+                (Role::Guest, bridge, session)
+            }
         };
         match session {
             Ok(session) => {
                 self.running = Some(Running {
-                    role: request.role,
+                    role,
                     session,
                     bridge,
                     attached: false,
@@ -150,7 +166,13 @@ impl Panel {
                     muted: true,
                 })
             }
-            Err(error) => self.error = Some(format!("Could not start LAN Mix. {error}")),
+            Err(error) => {
+                crate::applog::try_info(format!(
+                    "LAN Mix {role:?}: could not start ({:?})",
+                    error.kind()
+                ));
+                self.error = Some(format!("Could not start LAN Mix. {error}"));
+            }
         }
     }
 
@@ -183,21 +205,40 @@ impl Panel {
         egui::Grid::new("lan_mix_addresses")
             .num_columns(2)
             .show(ui, |ui| {
-                let local = ui.label("This computer’s wired IPv4 address");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.local_ip)
-                        .desired_width(150.0)
-                        .char_limit(15),
-                )
-                .labelled_by(local.id);
-                ui.end_row();
                 if self.role == Role::Host {
+                    let local = ui.label("Host LAN IPv4 address");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.host_ip)
+                            .desired_width(150.0)
+                            .char_limit(15),
+                    )
+                    .labelled_by(local.id);
+                    ui.end_row();
                     let port = ui.label("Listen port");
                     ui.add(
                         egui::DragValue::new(self.port.get_or_insert(DEFAULT_PORT))
                             .range(1024..=u16::MAX),
                     )
                     .labelled_by(port.id);
+                    ui.end_row();
+                    let buffer = ui.label("Guest audio buffer");
+                    egui::ComboBox::from_id_salt("lan_mix_buffer")
+                        .selected_text(buffer_label(self.host_buffer))
+                        .show_ui(ui, |ui| {
+                            for choice in [
+                                ReceiveBuffer::LowLatency,
+                                ReceiveBuffer::Balanced,
+                                ReceiveBuffer::ExtraBuffering,
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.host_buffer,
+                                    choice,
+                                    buffer_label(choice),
+                                );
+                            }
+                        })
+                        .response
+                        .labelled_by(buffer.id);
                 } else {
                     let host = ui.label("Host address and port");
                     ui.add(
@@ -215,10 +256,25 @@ impl Panel {
                             .char_limit(32),
                     )
                     .labelled_by(code.id);
+                    ui.end_row();
+                    ui.checkbox(&mut self.guest_choose_ip, "Set guest IPv4 manually");
+                    if self.guest_choose_ip {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.guest_ip)
+                                .desired_width(150.0)
+                                .char_limit(15)
+                                .hint_text("Guest LAN IPv4 address"),
+                        );
+                    } else {
+                        ui.weak("Use the route to the host");
+                    }
                 }
                 ui.end_row();
             });
 
+        if self.role == Role::Host {
+            ui.weak("More buffering tolerates uneven arrival and adds delay to the guest feed.");
+        }
         if !can_start {
             ui.weak("Use an internal 48 kHz audio output in Export or Performance mode.");
         }
@@ -239,36 +295,42 @@ impl Panel {
     }
 
     fn request(&mut self) -> Result<Request, &'static str> {
-        let address = self
-            .local_ip
-            .trim()
-            .parse::<Ipv4Addr>()
-            .map_err(|_| "Enter this computer’s wired IPv4 address.")?;
-        let port = if self.role == Role::Host {
-            self.port.unwrap_or(DEFAULT_PORT)
-        } else {
-            0
-        };
-        let guest = match self.role {
-            Role::Host => None,
+        let endpoint = match self.role {
+            Role::Host => {
+                let address = self
+                    .host_ip
+                    .trim()
+                    .parse::<Ipv4Addr>()
+                    .map_err(|_| "Enter the host computer’s LAN IPv4 address.")?;
+                let port = self.port.unwrap_or(DEFAULT_PORT);
+                Endpoint::Host(SocketAddrV4::new(address, port), self.host_buffer)
+            }
             Role::Guest => {
                 let host = self
                     .host_addr
                     .trim()
                     .parse::<SocketAddrV4>()
                     .map_err(|_| "Enter the host’s IPv4 address followed by its port.")?;
-                if self.guest_code.len() != 32
-                    || !self.guest_code.bytes().all(|b| b.is_ascii_hexdigit())
-                {
+                let code = self.guest_code.trim();
+                if code.len() != 32 || !code.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return Err("Enter the 32-character pairing code from the host.");
                 }
-                Some((host, std::mem::take(&mut self.guest_code)))
+                let local = self
+                    .guest_choose_ip
+                    .then(|| {
+                        self.guest_ip
+                            .trim()
+                            .parse::<Ipv4Addr>()
+                            .map_err(|_| "Enter the guest computer’s LAN IPv4 address.")
+                    })
+                    .transpose()?;
+                let code = code.to_owned();
+                self.guest_code.clear();
+                Endpoint::Guest { local, host, code }
             }
         };
         Ok(Request {
-            role: self.role,
-            bind: SocketAddrV4::new(address, port),
-            guest,
+            endpoint,
             deadline: Instant::now() + OPEN_OUTPUT_TIMEOUT,
         })
     }
@@ -292,14 +354,36 @@ impl Panel {
                     }
                 });
             }
+        } else {
+            ui.weak(format!(
+                "Guest IPv4 · {}",
+                running.session.local_addr().ip()
+            ));
         }
         ui.label(match (running.role, status.phase) {
-            (Role::Host, Phase::Waiting) => "Waiting for the guest",
-            (Role::Guest, Phase::Waiting) => "Waiting for the host",
+            (Role::Host, Phase::Waiting) if status.previously_connected => {
+                "Guest disconnected · waiting for a guest"
+            }
+            (Role::Guest, Phase::Waiting) if status.previously_connected => {
+                "Host connection lost · retrying"
+            }
+            (Role::Host, Phase::Waiting) => "Listening for a guest",
+            (Role::Guest, Phase::Waiting) => "Waiting for an authenticated host reply",
+            (Role::Host, Phase::Pairing) => "Guest authenticated · waiting for confirmation",
+            (Role::Guest, Phase::Pairing) => "Host authenticated · confirming the connection",
             (Role::Host, Phase::Connected) => "Guest connected",
             (Role::Guest, Phase::Connected) => "Sending master audio",
             (_, Phase::Stopped | Phase::Failed) => "Session stopped",
         });
+        if status.phase == Phase::Waiting {
+            let hint = match running.role {
+                Role::Host if status.unverified_hello => "A join request could not be authenticated. Copy the current pairing code to the guest again.",
+                Role::Host => "Use this address and code on the guest. If it cannot connect, allow recordbox on the host’s private network and check the UDP port.",
+                Role::Guest if status.route_unavailable => "This adapter cannot reach the host. Check its LAN connection or restart the guest session with a different IPv4 address.",
+                Role::Guest => "Check the host address, port and current code. Both computers must be on the same LAN. Check the host’s firewall if the address is correct.",
+            };
+            ui.weak(hint);
+        }
         if running.role == Role::Host {
             if ui
                 .add(egui::Slider::new(&mut running.gain, 0.0..=1.0).text("Guest level"))
@@ -311,13 +395,27 @@ impl Panel {
                 running.bridge.set_muted(running.muted);
             }
             ui.weak(format!(
-                "Audio buffered · {} ms · {} missing packets",
-                status.buffered_ms, status.lost_packets
+                "Guest audio queued · {} ms (target {} ms)",
+                status.buffered_ms,
+                running.bridge.target_frames() * 1_000 / RATE as usize
+            ));
+            ui.weak(format!(
+                "{} missing network packets · {} guest audio underruns",
+                status.lost_packets,
+                running.bridge.underruns()
             ));
         }
         if let Some(round_trip) = status.round_trip_ms {
             ui.weak(format!("Network round trip · {round_trip} ms"));
         }
+    }
+}
+
+fn buffer_label(buffer: ReceiveBuffer) -> &'static str {
+    match buffer {
+        ReceiveBuffer::LowLatency => "Low latency (15 ms)",
+        ReceiveBuffer::Balanced => "Balanced (20 ms)",
+        ReceiveBuffer::ExtraBuffering => "Extra buffering (30 ms)",
     }
 }
 
