@@ -324,8 +324,10 @@ jobs:
           - {os: macos-15-intel, platform: macos, arch: x86_64, binary: recordbox}
           - {os: windows-2022, platform: windows, arch: x86_64, binary: recordbox.exe}
           - {os: ubuntu-22.04, platform: linux, arch: x86_64, binary: recordbox}
-    # Both macOS images are free native Apple Silicon runners. A targeted rerun can try the other queue.
-    runs-on: ${{ github.run_attempt == '2' && matrix.retry_os || matrix.os }}
+    # Both macOS images are free native Apple Silicon runners. Every rerun (attempt 2, 3, ...) uses the
+    # other queue: when the macos-26 queue ran short, attempts 1, 3, 4 and 5 of one run got no runner.
+    # run_attempt is a string, so compare it with '1' rather than as a number.
+    runs-on: ${{ github.run_attempt != '1' && matrix.retry_os || matrix.os }}
     timeout-minutes: ${{ matrix.platform == 'macos' && 60 || 100 }}
     env:
       VCPKG_COMMIT: 9eec002df1cd109f8f104cd966a763daf9751489
@@ -460,7 +462,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: app -> target
-          shared-key: package-${{ github.run_attempt == '2' && matrix.retry_os || matrix.os }}-${{ matrix.arch }}-1.100.0
+          shared-key: package-${{ github.run_attempt != '1' && matrix.retry_os || matrix.os }}-${{ matrix.arch }}-1.100.0
           env-vars: ${{ runner.os == 'Windows' && 'VCPKG_COMMIT OPENSSL_ CPAL_' || '' }}
           cache-on-failure: true
       - name: Check the current ASIO SDK without reusing old C++ objects or bindings
