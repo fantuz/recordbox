@@ -149,5 +149,78 @@ class RerunConcurrencyTests(unittest.TestCase):
         self.assertIn("::warning::", result.stdout)
 
 
+class DeveloperIdWorkflowTests(unittest.TestCase):
+    """#80: Developer ID signing only with all seven Apple secrets, otherwise today's ad-hoc seal."""
+
+    SECRETS = ("APPLE_CERTIFICATE_P12", "APPLE_CERTIFICATE_PASSWORD", "APPLE_SIGN_ID", "APPLE_TEAM_ID",
+               "APPLE_API_ISSUER", "APPLE_API_KEY_ID", "APPLE_API_KEY_P8")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.build = (WORKFLOWS / "build.yml").read_text(encoding="utf-8")
+        cls.packages = job(cls.build, "packages")
+        cls.choose = step(cls.packages, "Choose the macOS signature")
+
+    def run_choice(self, wanted: str, secrets: str):
+        """`secrets` marks each of SECRETS present (1) or missing (0), in order."""
+        script = textwrap.dedent(self.choose.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as work:
+            output = Path(work) / "output"
+            output.touch()
+            presence = {f"HAS_{name}": "true" if flag == "1" else "false" for name, flag in zip(self.SECRETS, secrets)}
+            environment = {**os.environ, "WANTED": wanted, "GITHUB_OUTPUT": str(output), **presence}
+            result = subprocess.run(["bash", "-e", "-c", script], env=environment, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return output.read_text(), result.stdout
+
+    def test_only_pushes_or_an_explicit_request_with_every_secret_sign(self):
+        self.assertIn("WANTED: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.macos_developer_id) }}",
+                      self.choose)
+        for name in self.SECRETS:
+            self.assertIn(f"HAS_{name}: ${{{{ secrets.{name} != '' }}}}", self.choose)
+        self.assertEqual(self.run_choice("true", "1111111")[0], "signature=developer-id\n")
+        for wanted, secrets in (("false", "1111111"), ("true", "0000000"), ("false", "0000000")):
+            with self.subTest(wanted=wanted, secrets=secrets):
+                self.assertEqual(self.run_choice(wanted, secrets)[0], "signature=ad-hoc\n")
+        output, log = self.run_choice("true", "1111101")
+        self.assertEqual(output, "signature=ad-hoc\n")
+        self.assertIn("::warning::Apple signing secrets missing: APPLE_API_KEY_ID.", log)
+
+    def test_secrets_reach_only_the_keychain_step(self):
+        keychain = step(self.packages, "Import the Developer ID identity into a temporary keychain")
+        self.assertIn("if: steps.macos-signature.outputs.signature == 'developer-id'", keychain)
+        self.assertIn("run: bash packaging/macos_keychain.sh setup", keychain)
+        for name in self.SECRETS:
+            self.assertIn(f"{name}: ${{{{ secrets.{name} }}}}", keychain)
+            # Elsewhere a secret is only tested for presence, never handed to a command.
+            self.assertEqual(self.build.count(f"${{{{ secrets.{name} }}}}"), 1, name)
+
+    def test_signed_steps_are_gated_and_ad_hoc_stays_the_default(self):
+        notarize = step(self.packages, "Notarize the macOS app and staple its ticket")
+        self.assertIn("if: steps.macos-signature.outputs.signature == 'developer-id'", notarize)
+        self.assertIn("python packaging/macos_signing.py notarize dist", notarize)
+        cleanup = step(self.packages, "Delete the temporary Developer ID keychain")
+        self.assertIn("if: always() && steps.macos-signature.outputs.signature == 'developer-id'", cleanup)
+        seal = step(self.packages, "Create and seal the macOS app bundle")
+        self.assertIn("seal=(--macos-ad-hoc-sign)", seal)
+        self.assertIn('if [ "$MACOS_SIGNATURE" = developer-id ]; then', seal)
+        helper = step(self.packages, "Build rekordbox-db-helper and its standalone ZIP")
+        self.assertIn('python packaging/macos_signing.py sign "$bin"', helper)
+        self.assertIn("args+=(--macos-ad-hoc-sign)", helper)
+        names = [line.strip()[len("- name: "):] for line in self.packages.splitlines() if line.startswith("      - name: ")]
+        order = [names.index(n) for n in ("Choose the macOS signature", "Import the Developer ID identity into a temporary keychain",
+                                           "Build rekordbox-db-helper and its standalone ZIP", "Create and seal the macOS app bundle",
+                                           "Notarize the macOS app and staple its ticket", "Smoke-test the extracted macOS archive",
+                                           "Preserve smoke evidence", "Delete the temporary Developer ID keychain")]
+        self.assertEqual(order, sorted(order))
+        release = job(self.build, "release_assets")
+        self.assertIn("--require-macos-signature", release)
+        self.assertNotIn("--require-macos-ad-hoc-signature", self.build)
+
+    def test_pull_requests_cannot_request_signing(self):
+        self.assertIn("      macos_developer_id:\n        description:", self.build.split("\npermissions:", 1)[0])
+        self.assertNotIn("pull_request", self.choose.split("WANTED:", 1)[1].split("\n", 1)[0])
+
+
 if __name__ == "__main__":
     unittest.main()
