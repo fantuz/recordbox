@@ -14,6 +14,7 @@ fn base() -> Route {
         pad_quantize: [false; 4],
         merge: None,
         cancel: [0; 2],
+        absorbed: Default::default(),
     }
 }
 
@@ -207,7 +208,7 @@ fn full_queue_resynchronizes_without_replaying_a_held_button_or_stale_knob() {
     released.settings[0].one.kind = Kind::PitchEcho;
     submit(&mail, released, 48_000);
     released.settings[0].one.level = 0.625;
-    mail.knobs(Knobs::read(&released.settings));
+    mail.knobs(Knobs::read(&released.settings), Default::default());
     receive(&mail, &mut live);
     let r = live.as_ref().unwrap();
     assert!(r.units[0].params == released.settings[0]);
