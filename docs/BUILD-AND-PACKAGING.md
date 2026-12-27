@@ -157,7 +157,9 @@ package jobs also supply CUDA 12 archives. The verifier checks their native
 executables, CUDA imports, Pascal FP32 kernels, setup guide and checksums.
 The one-song comparison runs on a physical GPU. [CUDA setup and test](CUDA12.md)
 
-Apple Silicon packaging requests the free native macOS 26 image. On the first retry the workflow requests macOS 15 and uses the matching build cache. Both images build the ARM64 archive and launch the extracted app.
+Apple Silicon packaging requests the free native macOS 26 image. Every retry (attempt 2 or later) requests macOS 15 and uses the matching build cache; the Homebrew install check does the same except when it promotes a tap revision. Both images build the ARM64 archive and launch the extracted app.
+
+A new push cancels the older run of the same branch or pull request. A rerun never cancels another run: it waits for a running one to finish. A rerun of a pull request run whose head is no longer the pull request's head stops in its first step once it starts, so rerunning an obsolete run no longer cancels the current head's run. Use **Re-run** on the current head's run instead.
 
 **Packages from 0.10.0.** Each platform has one main archive with every feature
 it can use, plus CUDA 12 archives for NVIDIA GPUs:

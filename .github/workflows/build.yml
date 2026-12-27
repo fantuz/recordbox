@@ -23,9 +23,15 @@ on:
 permissions:
   contents: read
 
+# A new push to a branch or pull request cancels its older run, which saves the scarce macOS runners.
+# A rerun (attempt 2 or later) never cancels: GitHub cancels at queue time, before any job could check
+# anything, so rerunning an obsolete run of an older pull request head used to cancel the run for the
+# current head. A rerun now waits for a running one, and the version job then stops a rerun whose
+# pull request head has moved on. A group per head SHA would also prevent that, but then pushes would
+# no longer cancel superseded runs. Tag runs never cancel, as before.
 concurrency:
   group: build-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.run_attempt == '1' }}
 
 env:
   CARGO_TERM_COLOR: never
@@ -40,6 +46,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       reuse_run_id: ${{ steps.reuse.outputs.reuse_run_id }}
       package_ids: ${{ steps.reuse.outputs.package_ids }}
@@ -47,6 +54,25 @@ jobs:
       version_changed: ${{ steps.candidate.outputs.version_changed }}
       stems_changed: ${{ steps.stems.outputs.changed }}
     steps:
+      - name: Stop a rerun of a pull request head that has moved on
+        # Every other job needs this one, so failing here skips the whole matrix within seconds and
+        # leaves the obsolete commit's run red. Push and tag runs are not affected. If the API does not
+        # answer, the rerun goes ahead: it can no longer cancel the current head's run (see concurrency).
+        if: github.event_name == 'pull_request' && github.run_attempt != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ! current=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha); then
+            echo "::warning::Could not read the current head of pull request #$PR_NUMBER; running this attempt anyway."
+            exit 0
+          fi
+          if [ "$current" != "$RUN_HEAD" ]; then
+            echo "::error::Attempt $GITHUB_RUN_ATTEMPT reruns $RUN_HEAD, but pull request #$PR_NUMBER is now at $current. Rerun the current head's run instead."
+            exit 1
+          fi
+          echo "Rerunning the current head $RUN_HEAD of pull request #$PR_NUMBER."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
