@@ -114,6 +114,23 @@ The sample counts are measured before output limiting. The listening checks
 for gain changes on a second deck and for effects downstream of the echo are
 separate from this report.
 
+## Rows that stand out without a click at the change
+
+The 2026-12-20 reference had a few parameter-step rows above the 3 dB that
+`fx_transition_tests` allows. These were fixed for
+[#173](https://github.com/fantuz/recordbox/issues/173) with rekordbox parity off and
+have tests there: REVERB's ROOM SIZE knob (+12.7 dB), REVERB UP's and REVERB DOWN's LEVEL
+(+8.4, +3.5), and the end of a bypass for PHASER and FILTER (+7.2, +3.3). Two others are no
+click at the change:
+
+- LPF ECHO's knob with parity off (+6.3 dB) predates the per-sample ECHO MIX ramp; it now
+  reads +0.1 dB. With parity on it keeps rekordbox's step.
+- REV ROLL's beat value and DUTY (+5.1 and +4.0 dB, both parity modes). The new beat
+  value makes a two-beat roll whose sound has a seam (9.2 dB) once a second, at +0.5, +1.5
+  and +2.5 s after the change; both 500 ms texture windows miss it, and the DUTY step
+  falls 38 frames before the next one. The change itself reads 0.3 dB above the texture
+  before it. The seam comes with REV ROLL's roll at that length and is left as it is.
+
 ## Where it runs and what fails
 
 The **FX sound report** step in the Linux CI job runs both ignored tests, writes

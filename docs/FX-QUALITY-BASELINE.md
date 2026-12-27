@@ -6,7 +6,7 @@ The broader [FX and playback sound report](FX-SOUND-REPORT.md) adds impulse, swe
 
 ## What is measured
 
-Each of the 36 kinds is driven through `Rack::process` on deck 0 at 48 kHz with a 440 Hz sine at −12 dBFS, as the interface routes it: on the live path with the default depth limit. It runs in the audio callback's floating-point mode, with denormals flushed. All metrics come from the left channel.
+Each of the 36 kinds is driven through `Rack::process` on deck 0 at 48 kHz with a 440 Hz sine at −12 dBFS, as the interface routes it: on the live path with the depth limit at 100% (new settings start at 25%, #107). It runs in the audio callback's floating-point mode, with denormals flushed. All metrics come from the left channel.
 
 | Metric | How | Guard |
 |---|---|---|
