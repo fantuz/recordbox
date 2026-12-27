@@ -627,7 +627,7 @@ pub struct Prefs {
     /// computer allows up to a quarter of its memory (memory_budget.rs, `deck_ceiling`).
     pub deck_limit_gib: u8,
     /// Audio > Memory: "Keep loaded tracks in memory" (memory_pin.rs). None follows the
-    /// default: on with 16 GB of RAM or more.
+    /// default, which is off in 0.11.11.
     pub keep_tracks_in_memory: Option<bool>,
     /// The settings of rekordbox's Preferences that came with the full window (prefs_rb.rs).
     #[serde(default = "crate::prefs_rb::legacy_library_preferences")]

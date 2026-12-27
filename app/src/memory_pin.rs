@@ -18,10 +18,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 const GIB: u64 = 1 << 30;
 
-/// On by default from this much installed memory: "16 GB" computers, less what integrated
-/// graphics reserve, report 13–16 GiB; "12 GB" ones less than 13.
-const DEFAULT_ON_FROM: u64 = 13 * GIB;
-
 static ENABLED: AtomicBool = AtomicBool::new(false);
 /// Bytes locked now, in `REGIONS`.
 static PINNED: AtomicU64 = AtomicU64::new(0);
@@ -34,9 +30,13 @@ struct Region {
     bytes: usize,
 }
 
-/// "Keep loaded tracks in memory" when the user has not chosen: on with 16 GB of RAM or more.
+/// "Keep loaded tracks in memory" when the user has not chosen: off for now. The Windows calls
+/// have not run on a Windows machine, and a large lock holds `REGIONS` while a deck unload may
+/// wait for it. Once measured, "16 GB" computers (13 GiB reported, allowing for integrated
+/// graphics) are the intended default. A saved choice is kept either way.
 pub(crate) fn on_by_default(installed: Option<u64>) -> bool {
-    installed.is_some_and(|ram| ram >= DEFAULT_ON_FROM)
+    let _ = installed;
+    false
 }
 
 /// The preference, applied to loads from now on. Switching it off unlocks the decks it locked.
@@ -267,15 +267,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn on_by_default_from_16_gb() {
-        assert!(!on_by_default(None));
-        assert!(!on_by_default(Some(8 * GIB)));
-        assert!(!on_by_default(Some(12 * GIB)));
-        assert!(
-            on_by_default(Some(13 * GIB + GIB / 2)),
-            "a 16 GB laptop with 2 GB for graphics"
-        );
-        assert!(on_by_default(Some(32 * GIB)));
+    fn off_by_default_until_it_has_run_on_windows() {
+        // 0.11.11 ships it opt-in: the Windows calls are compiled by CI but have not run on a
+        // Windows machine, and a large lock holds `REGIONS` while a deck unload may wait for it.
+        for installed in [None, Some(8 * GIB), Some(13 * GIB + GIB / 2), Some(32 * GIB), Some(128 * GIB)] {
+            assert!(!on_by_default(installed), "{installed:?}");
+        }
     }
 
     #[test]

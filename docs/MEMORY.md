@@ -133,8 +133,10 @@ limit to its hard limit, which is often only 8 MiB for a desktop user, so full t
 unlocked unless the limit is raised (`memlock` in `/etc/security/limits.conf`, or
 `LimitMEMLOCK=` for a systemd unit). macOS does nothing more: the decoder has written every
 page. A refusal is logged once and the load goes on. The audio is unlocked before it is freed,
-and switching the setting off unlocks what it locked. It is on by default from 16 GB of RAM
-(13 GiB reported, to allow for integrated graphics). `audio::prefault_tests` checks on Linux
+and switching the setting off unlocks what it locked. It is off unless the user turns it on:
+the Windows calls have not run on a Windows machine yet, and a large lock holds the list of
+locked regions while a deck being unloaded may wait for it. The intended default, once
+measured, is on from 16 GB of RAM (13 GiB reported, to allow for integrated graphics). `audio::prefault_tests` checks on Linux
 that the kernel refuses to reclaim a locked deck (`MADV_PAGEOUT`) and that playing it faults
 on no page; `memory_pin::tests` that the lock ends with the last reference. The Windows calls
 are compiled only by CI's Windows jobs and have not been run on a Windows machine yet.
