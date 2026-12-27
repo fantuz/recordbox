@@ -144,6 +144,9 @@ pub fn sweep_mix(c: i32) -> (f32, f32) {
 /// CFX SWEEP as `ColorFxSweep::processEffectConcrete` 0x102a491c4: COLOR glides as an 8-bit
 /// value (a step every 0.66667 ms; truncated), PARAM is taken while COLOR rests; the side is
 /// decided when COLOR passes 127 (both filters cleared then); dry / wet over 3.3333 ms.
+/// On the live routes (decks, master, sampler) the filters' coefficients move to each new
+/// step's values over that step's 0.66667 ms instead of jumping (#173), as FILTER's do;
+/// PAD FX and the reference renders keep rekordbox's steps.
 #[derive(Clone, Copy)]
 pub struct Sweep {
     c: crate::fx_core::ShiftInt,
@@ -154,22 +157,56 @@ pub struct Sweep {
     hp: crate::fx_core::Filter2,
     g: [crate::fx_core::SmoothF; 2],
     rate: u32,
+    /// The live ramp: the coefficients' targets (high-pass, low-pass), the step a frame and
+    /// the frames left.
+    target: [[f64; 5]; 2],
+    delta: [[f64; 5]; 2],
+    ramp_left: u32,
 }
 
 impl Sweep {
     pub fn new() -> Sweep {
-        Sweep { c: crate::fx_core::ShiftInt::new(127, 0.66667, 48000.0), p: 0, cur: 127, left: false, lp: Default::default(), hp: Default::default(), g: [crate::fx_core::SmoothF::new(1.0, 3.3333, 48000.0), crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0)], rate: 48000 }
+        Sweep { c: crate::fx_core::ShiftInt::new(127, 0.66667, 48000.0), p: 0, cur: 127, left: false, lp: Default::default(), hp: Default::default(), g: [crate::fx_core::SmoothF::new(1.0, 3.3333, 48000.0), crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0)], rate: 48000, target: [[0.0; 5]; 2], delta: [[0.0; 5]; 2], ramp_left: 0 }
     }
 
-    fn coef(&mut self) {
+    /// The coefficients for COLOR's current step: at once (`live` false, or the filters just
+    /// cleared), or reached in a straight line over one 8-bit step. The second-order
+    /// denominator's stability region is convex, so every point on the way is stable.
+    fn coef(&mut self, live: bool) {
         self.cur = self.c.cur;
         let (dry, wet) = sweep_mix(self.cur);
         self.g[0].set(dry);
         self.g[1].set(wet);
         let (h, l, d) = sweep_coef(self.cur, self.p);
         let r = self.rate as f64;
-        self.hp.c = crate::fx_core::make_hpf2(h, d, 1.0, r);
-        self.lp.c = crate::fx_core::make_lpf2(l, d, 1.0, r);
+        self.target = [crate::fx_core::make_hpf2(h, d, 1.0, r), crate::fx_core::make_lpf2(l, d, 1.0, r)];
+        if !live {
+            [self.hp.c, self.lp.c] = self.target;
+            self.ramp_left = 0;
+            return;
+        }
+        self.ramp_left = (r * 0.00066667).max(1.0) as u32;
+        let n = f64::from(self.ramp_left);
+        for (d, (from, to)) in self.delta.iter_mut().zip([self.hp.c, self.lp.c].into_iter().zip(self.target)) {
+            for (d, (a, b)) in d.iter_mut().zip(from.into_iter().zip(to)) {
+                *d = (b - a) / n;
+            }
+        }
+    }
+
+    #[inline]
+    fn advance_coefficients(&mut self) {
+        if self.ramp_left == 0 {
+            return;
+        }
+        self.ramp_left -= 1;
+        if self.ramp_left == 0 {
+            [self.hp.c, self.lp.c] = self.target;
+        } else {
+            for (coef, delta) in self.hp.c.iter_mut().chain(&mut self.lp.c).zip(self.delta.iter().flatten()) {
+                *coef += delta;
+            }
+        }
     }
 
     /// The effect was selected (`onCalledMakeSelected`).
@@ -182,21 +219,25 @@ impl Sweep {
         self.c.reset(c);
         self.left = c < 127;
         self.p = p;
-        self.coef();
+        self.coef(false);
         let (d, w) = sweep_mix(c);
         self.g[0].reset(d);
         self.g[1].reset(w);
     }
 
-    pub fn process(&mut self, buf: &mut [f32], c: i32, p: i32, rate: u32) {
+    pub fn process(&mut self, buf: &mut [f32], c: i32, p: i32, rate: u32, live: bool) {
         if rate != self.rate {
             self.reset(self.c.cur, self.p, rate);
+        }
+        if !live && self.ramp_left > 0 {
+            [self.hp.c, self.lp.c] = self.target;
+            self.ramp_left = 0;
         }
         self.c.set(c);
         if p != self.p {
             self.p = p;
             if !self.c.moving() {
-                self.coef();
+                self.coef(live);
             }
         }
         let frames = buf.len() / 2;
@@ -206,6 +247,7 @@ impl Sweep {
             let len = if moving { (self.c.count.max(1) as usize).min(frames - n) } else { frames - n };
             self.c.advance(len as i32);
             for f in buf[n * 2..(n + len) * 2].chunks_exact_mut(2) {
+                self.advance_coefficients();
                 let (gd, gw) = (self.g[0].next(), self.g[1].next());
                 for (ch, v) in f.iter_mut().enumerate() {
                     let x = *v as f64;
@@ -214,12 +256,15 @@ impl Sweep {
                 }
             }
             if moving {
-                if self.cur == 127 && (self.c.cur == 126 || self.c.cur == 128) {
+                // (Changing sides clears both filters: the new side starts from its own
+                // coefficients rather than ramping from the other side's.)
+                let side = self.cur == 127 && (self.c.cur == 126 || self.c.cur == 128);
+                if side {
                     self.left = self.c.cur == 126;
                     self.lp.clear();
                     self.hp.clear();
                 }
-                self.coef();
+                self.coef(live && !side);
             }
             n += len;
         }
@@ -1135,6 +1180,12 @@ pub struct Cfx {
 }
 
 
+/// Master and sampler Color FX keep rekordbox's knob ranges and take the live routes'
+/// coefficient ramps only where they have them: FILTER and SWEEP.
+fn live_coefficients(kind: u8) -> bool {
+    kind == 0 || kind == 7
+}
+
 fn live_filter_color(color: f32) -> f32 {
     let offset = if color.is_finite() { color.clamp(0.0, 1.0) - 0.5 } else { 0.0 };
     0.5 + 0.5 * offset.signum() * crate::fx::live_strength(2.0 * offset.abs())
@@ -1371,7 +1422,13 @@ impl Cfx {
         }
         // Retain the master knob's original range, with the same short
         // coefficient ramps used by the live decks during filter movement.
-        self.process_inner(kind, color, param, buf, rate, kind == 0);
+        self.process_inner(kind, color, param, buf, rate, live_coefficients(kind));
+    }
+
+    /// The sampler's Color FX: the knob's original range, with the decks' and the master's
+    /// short coefficient ramps for FILTER and SWEEP (#173; before, its FILTER stepped).
+    pub(crate) fn process_sampler(&mut self, kind: u8, color: f32, param: f32, buf: &mut [f32], rate: u32) {
+        self.process_inner(kind, color, param, buf, rate, live_coefficients(kind));
     }
 
     /// Process `buf` (stereo interleaved) in place. `color` and `param`: the knobs, 0..1.
@@ -1442,7 +1499,7 @@ impl Cfx {
             }
         }
         if kind == 7 {
-            self.sweep.process(buf, (color.clamp(0.0, 1.0) * 255.0) as i32, (param.clamp(0.0, 1.0) * 255.0) as i32, rate);
+            self.sweep.process(buf, (color.clamp(0.0, 1.0) * 255.0) as i32, (param.clamp(0.0, 1.0) * 255.0) as i32, rate, live);
             self.color = color;
             return;
         }

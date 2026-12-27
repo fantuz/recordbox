@@ -269,3 +269,166 @@ fn echo_noise_off_preserves_envelope_and_feedback_on_all_routes() {
         }
     }
 }
+
+/// The largest curvature crest (dB) over frames `from..to`: each |y[n] - 2 y[n-1] + y[n-2]|
+/// against the RMS of those within 2.5 ms on either side, both channels. A steady or slowly
+/// changing sine reads about 3 dB; a filter coefficient that jumps puts a kink in the output
+/// that stands out above its neighbours.
+fn curvature_crest_db(x: &[f32], from: usize, to: usize) -> f64 {
+    const HALF: usize = 120;
+    let frames = x.len() / 2;
+    let mut worst = f64::MIN;
+    for c in 0..2 {
+        let d2: Vec<f64> = (0..frames)
+            .map(|i| if i < 2 { 0.0 } else { f64::from(x[i * 2 + c]) - 2.0 * f64::from(x[(i - 1) * 2 + c]) + f64::from(x[(i - 2) * 2 + c]) })
+            .collect();
+        let mut energy = vec![0.0];
+        for v in &d2 {
+            energy.push(energy.last().unwrap() + v * v);
+        }
+        for i in from.max(2)..to.min(frames) {
+            let (a, b) = (i.saturating_sub(HALF).max(2), (i + HALF + 1).min(frames));
+            let rms = ((energy[b] - energy[a]) / (b - a) as f64).sqrt();
+            if rms > 1e-12 {
+                worst = worst.max(20.0 * (d2[i].abs() / rms).log10());
+            }
+        }
+    }
+    worst
+}
+
+/// A 440 Hz sine through one Color FX route while COLOR turns from `from` to 0.95 in 7-bit
+/// controller steps, one every 256-frame block, PARAM at `param`, then 500 ms held. Returns
+/// how far the turn's curvature crest stands out above the held sound's (dB).
+fn color_turn(from: f32, param: f32, mut route: impl FnMut(f32, f32, &mut [f32])) -> f64 {
+    let rate = 48_000.0f64;
+    let block = 256;
+    let first = (from * 127.0).round() as usize;
+    let steps = (0.95f64 * 127.0).round() as usize - first;
+    let hold = 24_000;
+    let total = (steps + 2) * block + hold;
+    let mut out = Vec::with_capacity(total * 2);
+    for b in 0..total.div_ceil(block) {
+        let step = (b.saturating_sub(1)).min(steps);
+        let color = if b == 0 { from } else { (first + step) as f32 / 127.0 };
+        let mut buf: Vec<f32> = (b * block..(b + 1) * block)
+            .flat_map(|i| {
+                let v = 0.25 * (std::f64::consts::TAU * 440.0 * i as f64 / rate).sin() as f32;
+                [v, v]
+            })
+            .collect();
+        route(color, param, &mut buf);
+        out.extend_from_slice(&buf);
+    }
+    let turn_end = (steps + 2) * block;
+    let turn = curvature_crest_db(&out, block, turn_end + 4800);
+    let held = curvature_crest_db(&out, total - 12_000, total);
+    turn - held
+}
+
+/// One COLOR turn of `kind` through the reference render (rekordbox's steps), a deck, the
+/// master and the sampler: each figure from `color_turn`.
+fn color_turn_routes(kind: u8, from: f32, param: f32) -> Vec<(&'static str, f64)> {
+    let rate = 48_000u32;
+    let mut reference = crate::cfx::Cfx::new();
+    let mut figures = vec![("reference", color_turn(from, param, |color, param, b| reference.process(kind, color, param, b, rate)))];
+    let mut deck = crate::cfx::Cfx::new();
+    figures.push(("deck", color_turn(from, param, |color, param, b| deck.process_live(kind, color, param, b, rate))));
+    for (bus, label) in [(MASTER, "master"), (SAMPLER, "sampler")] {
+        let mut rack = Rack::new_at(rate as usize);
+        rack.performance = true;
+        rack.enabled = true;
+        let figure = color_turn(from, param, |color, param, b| {
+            if bus == MASTER { rack.master_cfx_set = (kind, color, param) } else { rack.sampler_cfx_set = (kind, color, param) }
+            let ((), heap) = crate::rt_guard::forbid_alloc(|| rack.process(bus, b, rate));
+            assert_eq!(heap, 0, "kind {kind} on bus {bus} allocated");
+        });
+        figures.push((label, figure));
+    }
+    figures
+}
+
+#[test]
+fn sampler_filter_and_every_sweep_ramp_their_coefficients() {
+    // #173: SWEEP on every route, and the sampler's FILTER, took each 8-bit step's
+    // coefficients at once, as the reference render (`Cfx::process`, PAD FX) still does; the
+    // decks' and the master's FILTER already moved them over the step. A ramped route's turn
+    // stands out at least 3 dB less than the reference's. (The deck FILTER's gentler knob
+    // takes another path through the cutoffs, so it is only shown. SWEEP's steps show at the
+    // top of PARAM, FILTER's at any.)
+    let mut loud = Vec::new();
+    for (kind, name, param, routes) in [(0u8, "FILTER", 0.5, &["master", "sampler"][..]), (7u8, "SWEEP", 1.0, &["deck", "master", "sampler"][..])] {
+        let figures = color_turn_routes(kind, 0.5, param);
+        let stepped = figures[0].1;
+        println!("{name}: {}", figures.iter().map(|(l, v)| format!("{l} {v:+.2} dB")).collect::<Vec<_>>().join(", "));
+        for &(label, v) in &figures[1..] {
+            if routes.contains(&label) && v > stepped - 3.0 {
+                loud.push(format!("{name} on the {label}: the turn stands out {v:+.1} dB, the stepped reference {stepped:+.1} dB"));
+            }
+        }
+    }
+    assert!(loud.is_empty(), "{}", loud.join("\n"));
+}
+
+/// The largest step crest (dB) over frames `from..to`, as the FX sound report measures clicks:
+/// each step between adjacent samples against the RMS of the steps within 2.5 ms on either
+/// side, both channels. A clean sine reads about 3 dB, a gain that steps on one sample more.
+fn step_crest_db(x: &[f32], from: usize, to: usize) -> f64 {
+    const HALF: usize = 120;
+    let frames = x.len() / 2;
+    let mut worst = f64::MIN;
+    for c in 0..2 {
+        let d: Vec<f64> = (0..frames).map(|i| if i == 0 { 0.0 } else { f64::from(x[i * 2 + c]) - f64::from(x[(i - 1) * 2 + c]) }).collect();
+        let mut energy = vec![0.0];
+        for v in &d {
+            energy.push(energy.last().unwrap() + v * v);
+        }
+        for i in from.max(1)..to.min(frames) {
+            let (a, b) = (i.saturating_sub(HALF).max(1), (i + HALF + 1).min(frames));
+            let rms = ((energy[b] - energy[a]) / (b - a) as f64).sqrt();
+            if rms > 1e-9 {
+                worst = worst.max(20.0 * (d[i].abs() / rms).log10());
+            }
+        }
+    }
+    worst
+}
+
+/// Notes of a 2 kHz tone through GATE COMP on a deck, one every 200 ms: each opens over a 2 ms
+/// raised cosine (the input itself has no step) to 0.5, then decays over `decay_ms`. Returns
+/// the output's step crest from the second second on (dB), and the input's.
+fn gate_comp_notes(color: f32, param: f32, parity: bool, decay_ms: f64) -> (f64, f64) {
+    let rate = 48_000usize;
+    let period = rate / 5;
+    let edge = rate / 500;
+    let total = 3 * rate;
+    let input: Vec<f32> = (0..total)
+        .flat_map(|i| {
+            let k = i % period;
+            let env = if k < edge { 0.25 - 0.25 * (std::f64::consts::PI * k as f64 / edge as f64).cos() } else { 0.5 * (-((k - edge) as f64) / (decay_ms * 0.001 * rate as f64)).exp() };
+            let v = env * (std::f64::consts::TAU * 2000.0 * i as f64 / rate as f64).sin();
+            [v as f32, (0.9 * v) as f32]
+        })
+        .collect();
+    let mut deck = crate::cfx::Cfx::new();
+    deck.set_gate_parity(parity);
+    let mut out = input.clone();
+    for block in out.chunks_mut(512) {
+        deck.process_live(8, color, param, block, rate as u32);
+    }
+    assert!(out.iter().all(|v| v.is_finite()));
+    (step_crest_db(&out, rate, total), step_crest_db(&input, rate, total))
+}
+
+#[test]
+fn gate_comp_gate_opens_without_a_step_on_the_live_routes() {
+    // #173: GATE COMP's gate opened on one sample (the high band's open rate is 1), so each
+    // note that reopened it stepped. Without rekordbox parity the opening eases over about
+    // 0.67 ms. 2 kHz notes decaying over 40 ms, COLOR fully left (the most gate), PARAM at
+    // the centre.
+    let (off, dry) = gate_comp_notes(0.0, 0.5, false, 40.0);
+    let (on, _) = gate_comp_notes(0.0, 0.5, true, 40.0);
+    println!("GATE COMP gate: step crest {off:.2} dB with parity off, {on:.2} dB with parity on (the notes {dry:.2} dB)");
+    assert!(on >= off + 3.0, "the measure no longer sees rekordbox's step: parity {on:.1} dB, off {off:.1} dB");
+    assert!(off <= dry + 3.0, "the gate still steps without parity: {off:.1} dB (the notes {dry:.1} dB)");
+}

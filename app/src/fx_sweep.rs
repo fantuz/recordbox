@@ -272,10 +272,27 @@ impl BeatFilter {
         [o[0] * g, o[1] * g]
     }
 
+    /// recordbox's live turn-on of a FILTER just made (rekordbox parity off): the restart
+    /// the turn-on asks for is taken at once, with the gate left open. Nothing has sounded
+    /// yet and the slot's mix fades the effect in. rekordbox shuts the gate first: the sound
+    /// dipped, the LFOs jumped with the sections still holding the sweep's start, and that
+    /// came back as a step while the gate opened (+3.3 dB at the end of a bypass, which makes
+    /// the effect again, #173).
+    pub fn take_restart_open(&mut self) {
+        if self.restart && !self.closing {
+            self.restart = false;
+            self.take_waiting();
+        }
+    }
+
     /// The gate is shut: open it again, then the waiting period, PHASE, jump and TONE.
     fn shut(&mut self) {
         self.closing = false;
         self.gate.set_target(1.0);
+        self.take_waiting();
+    }
+
+    fn take_waiting(&mut self) {
         if self.pend {
             self.pend = false;
             let ms = self.pend_ms;
@@ -578,11 +595,41 @@ impl BeatPhaser {
         [o[0] * g, o[1] * g]
     }
 
+    /// recordbox's live turn-on of a PHASER just made (rekordbox parity off), right after
+    /// `make_selected`: the stage count and PHASE are taken at once and the sweep's range
+    /// starts where it stays. rekordbox's core starts the range at 100 Hz and glides it over
+    /// 50 ms, and since each call reads that glide's next values for the left side and the
+    /// values after them for the right, the all-pass coefficients jumped at every call
+    /// (+7.2 dB at the end of a bypass, which makes the effect again, #173).
+    pub fn open_start(&mut self, p: &PhaserPar) {
+        self.st_par = [p.stages[0].clamp(2, 60), p.stages[1].clamp(2, 60)];
+        if p.rev != self.lfo[0].reversed() {
+            self.lfo.iter_mut().for_each(|l| l.reverse_amplitude(p.rev, false));
+        }
+        self.pk_par = self.peak;
+        self.bt_par = self.bottom;
+        self.pk.reset(warp(self.peak, self.rate));
+        self.bt.reset(warp(self.bottom, self.rate));
+    }
+
+    /// The restart a live turn-on asks for, taken at once with the gate left open (see
+    /// `open_start`; `BeatFilter::take_restart_open`).
+    pub fn take_restart_open(&mut self) {
+        if self.restart && !self.closing {
+            self.restart = false;
+            self.take_waiting();
+        }
+    }
+
     /// The gate is shut: open it, then jump, the waiting period, PHASE and stages, each
     /// clearing the core.
     fn shut(&mut self) {
         self.closing = false;
         self.gate.set_target(1.0);
+        self.take_waiting();
+    }
+
+    fn take_waiting(&mut self) {
         if self.jump {
             self.jump = false;
             self.lfo.iter_mut().for_each(|l| l.jump_to_head(false));
@@ -698,6 +745,50 @@ mod tests {
         assert!((PHASER_PEAK - 8058.92).abs() < 0.01 && (PHASER_BOTTOM - 299.96).abs() < 0.01);
         // The range glides from 100 Hz over 50 ms (the smoother read twice a call).
         assert!(ph.pk.cur > warp(100.0, 48000.0));
+    }
+
+    #[test]
+    fn a_live_turn_on_takes_the_restart_with_the_gate_open() {
+        // recordbox's live turn-on (rekordbox parity off, #173): a FILTER or PHASER just made
+        // takes its turn-on's restart at once and its gate never shuts; the PHASER starts with
+        // its stage count and its range where they stay. (rekordbox's path, above, shuts the
+        // gate first and glides the range from 100 Hz.)
+        let tab = [[0.5f32; 129]; 2];
+        let p = FilterPar::multi(0.0);
+        let mut f = BeatFilter::new(48000.0);
+        f.make_selected(&p);
+        f.calls(0.0, 500.0, true);
+        f.update(&p);
+        f.take_restart_open();
+        f.begin();
+        assert!(!f.closing);
+        assert_eq!((f.lfo[0].pos, f.lfo[0].period_ms), (0, 500.0));
+        for _ in 0..200 {
+            f.frame([0.0; 2], &tab, 48000);
+        }
+        assert_eq!(f.gate.cur, 1.0);
+
+        let mut ph = BeatPhaser::new(48000.0);
+        let p = PhaserPar::new(0.5, (6, 6), false);
+        ph.make_selected(&p);
+        ph.open_start(&p);
+        assert_eq!(ph.st_par, [6, 6]);
+        assert_eq!((ph.pk.cur, ph.bt.cur), (warp(PHASER_PEAK, 48000.0), warp(PHASER_BOTTOM, 48000.0)));
+        ph.calls(0.0, 500.0, true);
+        ph.update(&p);
+        ph.take_restart_open();
+        ph.begin(4800);
+        assert!(!ph.closing);
+        let mut v = [0.0f32; 1];
+        let mut l = ph.lfo[0];
+        l.get_values(&mut v);
+        assert!((v[0] - 1.0).abs() < 1e-3, "{}", v[0]);
+        assert_eq!(l.period_ms, 500.0);
+        let range = (ph.pk.cur, ph.bt.cur);
+        for _ in 0..512 {
+            ph.frame([0.1; 2]);
+        }
+        assert_eq!(((ph.pk.cur, ph.bt.cur), ph.gate.cur, ph.st), (range, 1.0, [6, 6]));
     }
 
     #[test]

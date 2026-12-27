@@ -23,6 +23,8 @@
 //!   give nothing, the all-passes read nothing), the percent jumps to its value.
 //! - The line reads interpolate (lerp) except at 44.1 / 48 kHz (`getStaticParameter`). On the
 //!   live path recordbox interpolates at every rate unless rekordbox parity is on (#180).
+//!   There it also reads a gliding delay where it is on each frame, so the read point never
+//!   lags and jumps back at the end of a glide, and eases the input gain over about 3.3 ms.
 
 use crate::fx::{reverb_in_gain, reverb_rt60_ms, reverb_size, REVERB_AP_MS, REVERB_COMB_MS};
 
@@ -198,8 +200,13 @@ impl Comb {
         self.piece_left = 0;
     }
 
+    /// `exact`: recordbox's glide (rekordbox parity off). Each frame reads where its own delay
+    /// puts the tap, so a moving delay neither falls a frame behind at every call's (or
+    /// piece's) end nor jumps forward by all of that once it settles. rekordbox's interval
+    /// reads (`exact` false) do both: a REVERB ROOM SIZE turn or an FX+ reverb LEVEL move
+    /// clicked when the glide ended (#173).
     #[inline]
-    fn frame(&mut self, x: [f32; 2], loop_c: &[f32; 3], lerp: bool, sb_frames: i32) -> [f32; 2] {
+    fn frame(&mut self, x: [f32; 2], loop_c: &[f32; 3], lerp: bool, exact: bool, sb_frames: i32) -> [f32; 2] {
         let len = self.line.len() / 2;
         if self.piece < 1 || len == 0 {
             return [0.0; 2];
@@ -226,6 +233,9 @@ impl Comb {
         for c in 0..2 {
             let d = self.arr[c].take();
             if !self.piece_sb {
+                if exact {
+                    self.rp[c] = wrap(self.w as f64 - d as f64, len);
+                }
                 fb[c] = read(&self.line[c * len..(c + 1) * len], self.rp[c], lerp);
                 let step = if !self.smooth { 1.0 } else if last { 0.0 } else { 1.0 + d as f64 - self.arr[c].at(0) as f64 };
                 self.rp[c] = wrap(self.rp[c] + step, len);
@@ -415,10 +425,15 @@ pub struct VerbCore {
     c_loop: [f32; 3],
     lerp: bool,
     /// recordbox's improved reads (#180): interpolate at every rate, also at 44.1 and
-    /// 48 kHz where rekordbox reads whole frames while the delays glide.
+    /// 48 kHz where rekordbox reads whole frames while the delays glide; read each frame at
+    /// its own delay while they glide; ease the input gain.
     always_lerp: bool,
     fxplus: bool,
     gin: f32,
+    /// The input gain in use: with recordbox's glide it eases toward `gin` over about 3.3 ms
+    /// instead of stepping with each percent step or FX+ knob step.
+    gin_now: f32,
+    gin_k: f32,
     out: f32,
     /// The percent value in use and its target, the smoothing time (ms), its frames, frames
     /// left of the step, done (`ReverbCore` 312 .. 332).
@@ -456,7 +471,7 @@ impl VerbCore {
     }
 
     fn make(rate: f32, alloc: bool) -> Option<VerbCore> {
-        let mut v = VerbCore { rate, combs: (0..5).map(|_| Comb::try_new(rate, alloc)).collect::<Option<_>>()?, aps: [AllPass::try_new(rate, alloc)?, AllPass::try_new(rate, alloc)?], in_lp: [[0.0; 2]; 2], in_hp: [[0.0; 2]; 2], c_lp: [0.0; 3], c_hp: [0.0; 3], c_loop: [0.0; 3], lerp: false, always_lerp: false, fxplus: false, gin: 0.0, out: 0.70794576, cur: 50, target: 50, t_ms: 40.0, left: 0, done: true, law: VerbLaw::Multi, sb_frames: 0, ap_sb_frames: 0, pct: 50, piece: i32::MAX, buf_left: 0, call_left: 0, sub_left: 0, boundary: false, selected: true, armed: false, made: alloc };
+        let mut v = VerbCore { rate, combs: (0..5).map(|_| Comb::try_new(rate, alloc)).collect::<Option<_>>()?, aps: [AllPass::try_new(rate, alloc)?, AllPass::try_new(rate, alloc)?], in_lp: [[0.0; 2]; 2], in_hp: [[0.0; 2]; 2], c_lp: [0.0; 3], c_hp: [0.0; 3], c_loop: [0.0; 3], lerp: false, always_lerp: false, fxplus: false, gin: 0.0, gin_now: 0.0, gin_k: 1.0, out: 0.70794576, cur: 50, target: 50, t_ms: 40.0, left: 0, done: true, law: VerbLaw::Multi, sb_frames: 0, ap_sb_frames: 0, pct: 50, piece: i32::MAX, buf_left: 0, call_left: 0, sub_left: 0, boundary: false, selected: true, armed: false, made: alloc };
         v.set_static(rate, false);
         Some(v)
     }
@@ -466,8 +481,10 @@ impl VerbCore {
         self.selected = true;
     }
 
-    /// Interpolate every line read (improved) or follow rekordbox, which reads whole
-    /// frames at 44.1 and 48 kHz (rekordbox parity, #180).
+    /// Interpolate every line read, follow each gliding delay frame by frame and ease the
+    /// input gain (improved), or follow rekordbox, which reads whole frames at 44.1 and
+    /// 48 kHz, reads gliding delays by intervals and steps the input gain (rekordbox
+    /// parity, #180).
     pub(crate) fn set_interpolated(&mut self, on: bool) {
         if self.always_lerp != on {
             self.always_lerp = on;
@@ -489,6 +506,7 @@ impl VerbCore {
             }
         }
         self.out = 0.70794576;
+        self.gin_k = 1.0 - (-1.0 / (0.0033333 * rate).max(1.0)).exp();
         self.sb_frames = (STANDBY_MS * 0.001 * rate) as i32;
         self.ap_sb_frames = (STANDBY_MS * 0.001 * rate.trunc()) as i32;
     }
@@ -523,6 +541,7 @@ impl VerbCore {
     /// `ReverbCore::reset` 0x102a1ca18.
     fn reset(&mut self, p: i32) {
         self.set_dyn();
+        self.gin_now = self.gin;
         self.in_lp = [[0.0; 2]; 2];
         self.in_hp = [[0.0; 2]; 2];
         for cb in self.combs.iter_mut() {
@@ -637,15 +656,22 @@ impl VerbCore {
                 ap.piece_left = 0;
             }
         }
-        let mut x = [l, r].map(|sample| crate::fx::finite_feedback(sample * self.gin));
+        let gin = if self.always_lerp {
+            self.gin_now += (self.gin - self.gin_now) * self.gin_k;
+            self.gin_now
+        } else {
+            self.gin_now = self.gin;
+            self.gin
+        };
+        let mut x = [l, r].map(|sample| crate::fx::finite_feedback(sample * gin));
         for c in 0..2 {
             x[c] = first(&self.c_lp, &mut self.in_lp[c], x[c]);
             x[c] = first(&self.c_hp, &mut self.in_hp[c], x[c]);
         }
         let mut acc = [0.0f32; 2];
-        let (lc, lerp, sb) = (self.c_loop, self.lerp, self.sb_frames);
+        let (lc, lerp, exact, sb) = (self.c_loop, self.lerp, self.always_lerp, self.sb_frames);
         for cb in self.combs.iter_mut() {
-            let o = cb.frame(x, &lc, lerp, sb);
+            let o = cb.frame(x, &lc, lerp, exact, sb);
             acc[0] += o[0];
             acc[1] += o[1];
         }

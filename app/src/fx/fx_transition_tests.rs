@@ -488,6 +488,54 @@ fn pitch_echo_vinyl_brake_reverb_and_helix_switch_within_their_texture() {
     assert!(c.excess(Event::BypassOut) >= 5.0, "parity no longer reproduces rekordbox's swell: {c:?}");
 }
 
+// ---- Knob and LEVEL moves, and the end of a bypass, with rekordbox parity off ----
+//
+// The FX sound report's committed reference (2026-12-20) had these events standing out above
+// the effect's own texture with rekordbox parity off: REVERB's ROOM SIZE knob +12.7 dB,
+// REVERB UP's LEVEL +8.4, REVERB DOWN's LEVEL +3.5, PHASER's bypass end +7.2 and FILTER's
+// +3.3 (#173). LPF ECHO's ECHO MIX (+6.3 there) was fixed since by the per-sample MIX ramp;
+// its test keeps it so. rekordbox parity keeps rekordbox's interval reads, stepped input
+// gain, restart gate and range glide.
+
+#[test]
+fn reverb_room_size_moves_within_its_texture() {
+    assert_texture(Kind::Reverb, &[Event::Knob], &[false]);
+}
+
+#[test]
+fn reverb_up_level_moves_within_its_texture() {
+    assert_texture(Kind::ReverbUp, &[Event::Level], &[false]);
+}
+
+#[test]
+fn reverb_down_level_moves_within_its_texture() {
+    assert_texture(Kind::ReverbDown, &[Event::Level], &[false]);
+}
+
+#[test]
+fn lpf_echo_mix_moves_within_its_texture() {
+    assert_texture(Kind::LpfEcho, &[Event::Knob], &[false]);
+}
+
+// (The end of a bypass makes FILTER and PHASER again, since their sound was over, as a new ON
+// does.)
+
+#[test]
+fn filter_returns_quietly_after_a_bypass() {
+    assert_texture(Kind::Filter, &[Event::BypassOut, Event::On], &[false]);
+}
+
+#[test]
+fn phaser_returns_quietly_after_a_bypass() {
+    assert_texture(Kind::Phaser, &[Event::BypassOut, Event::On], &[false]);
+    // rekordbox parity keeps the restart gate and the range glide from 100 Hz, whose steps
+    // stand out at a high FEEDBACK.
+    let rows = crest_events(Kind::Phaser, true);
+    let c = rows.iter().find(|(e, _)| *e == Event::BypassOut).and_then(|(_, c)| *c).unwrap();
+    println!("PHASER parity true BypassOut: over its texture {:+.2} dB", c.excess(Event::BypassOut));
+    assert!(c.excess(Event::BypassOut) >= 5.0, "parity no longer reproduces rekordbox's PHASER start: {c:?}");
+}
+
 /// A tone through `kind` (switched on for `on_ms`), then `change` applied after a block of
 /// `odd` frames, so the switch falls inside a block and no event spacing lines up with the
 /// delay. Returns the switch's crest over the texture before it and the render.
