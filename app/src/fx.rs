@@ -2953,9 +2953,16 @@ impl Slot {
             let fp = flt_par(&self.bf);
             self.bf.make_selected(&fp);
         }
+        // A FILTER or PHASER made for a turn-on (a new ON, another effect chosen, the end of
+        // a bypass): on the live path without rekordbox parity it starts at its sweep's place
+        // and range at once, with its gate open, and the mix fades it in (#173).
+        let open_start = made && starting && retime_live && matches!(kind, Filter | Phaser);
         if made && kind == Phaser {
             self.bp = crate::fx_sweep::BeatPhaser::new(r);
             self.bp.make_selected(&ph_par);
+            if open_start {
+                self.bp.open_start(&ph_par);
+            }
         }
         // The FX+ echoes: the main knob in 8-bit steps, ECHO MIX and MOD.
         let (fxp_echo, fxp_mod) = if multi { (0.5, 0.0) } else { (k1, k2) };
@@ -3477,6 +3484,9 @@ impl Slot {
                         self.bf.calls(sync.until_ms[si], sync.beat_ms[si], sync.play[si] || sync.on[si]);
                         let fp = flt_par(&self.bf);
                         self.bf.update(&fp);
+                        if open_start && n == 0 {
+                            self.bf.take_restart_open();
+                        }
                         self.bf.begin();
                         si += 1;
                     }
@@ -3547,6 +3557,9 @@ impl Slot {
                     while si < sync.n && sync.at[si] as usize == n {
                         self.bp.calls(sync.until_ms[si], sync.beat_ms[si], sync.play[si] || sync.on[si]);
                         self.bp.update(&ph_par);
+                        if open_start && n == 0 {
+                            self.bp.take_restart_open();
+                        }
                         self.bp.begin(sync.len[si] as usize);
                         si += 1;
                     }
