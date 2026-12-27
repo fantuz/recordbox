@@ -658,7 +658,7 @@ impl Gui {
         let app = &mut self.app;
         app.poll_library_edits();
         app.poll_preferences();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if applog::take_growth_warning() {
             app.toast_err(gl_debug::growth_toast_now());
         }

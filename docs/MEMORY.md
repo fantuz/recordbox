@@ -104,9 +104,17 @@ resident pages (NUMA balancing, huge-page collapsing). A control deck whose page
 discarded must fault, which shows the count works. The
 allocation tests in `audio::realtime_tests` still require zero heap calls on the same path.
 
-Not done yet: pinning loaded audio in RAM (`mlock`, or a raised working-set minimum on
-Windows) so the operating system cannot page it out under pressure, a cap that is a setting,
-and a memory figure in the interface.
+The growth warning runs on Windows, Linux and macOS (macOS since 0.11.11, from the physical
+footprint). Not done yet: pinning loaded audio in RAM (`mlock`, or a raised working-set
+minimum on Windows) so the operating system cannot page it out under pressure, a cap that
+is a setting, and a memory figure in the interface.
+
+On LENOVO-MAX (Radeon Vega 8, 26 Dec, 0.11.10) private memory stayed flat while a deck
+played, on both renderers: within ±0.03 MiB/s over 50–70 s of forced redraws and 50 s of
+capped playback. Direct3D 12 held about 520–580 MiB against about 200–230 MiB for OpenGL,
+and took 950–4,900 page faults a second where OpenGL took almost none. The startup line
+read `expected set 6626 MiB … available now 4590 MiB`: on that machine the expected set does
+not fit, so the admission checks, not the target, decide what loads.
 
 ## What each consumer holds
 

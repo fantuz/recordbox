@@ -8,7 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use crossbeam_channel::{bounded, RecvTimeoutError, Sender};
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -117,7 +117,7 @@ impl PendingLog {
 
 #[cfg(windows)]
 static COMMIT_WARNING: AtomicBool = AtomicBool::new(false);
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 static GROWTH_WARNING: AtomicBool = AtomicBool::new(false);
 
 struct Log {
@@ -421,7 +421,7 @@ pub fn init(data: &Path) {
         let mut next_sync = next_sample;
         #[cfg(windows)]
         let mut commit = CommitPressure::default();
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         let mut growth = AllocationGrowth::default();
         loop {
             let now = Instant::now();
@@ -437,6 +437,8 @@ pub fn init(data: &Path) {
                 check_system_commit(&mut commit, &mut growth, now);
                 #[cfg(target_os = "linux")]
                 check_anonymous_growth(&mut growth, now);
+                #[cfg(target_os = "macos")]
+                check_footprint_growth(&mut growth, now);
                 if let Some(mut log) = LOG.get().and_then(|log| log.try_lock_for(SYNC_INTERVAL)) {
                     let oversized = crate::audio::OVERSIZED_OUTPUT_BUFFERS.swap(0, Ordering::Relaxed);
                     if oversized != 0 {
@@ -505,7 +507,7 @@ impl CommitPressure {
 /// Warn before global pressure if this process alone has been accumulating private memory
 /// fast enough to consume the remaining system commit soon. A single track or model load
 /// must not trip this: require three consecutive rising samples and use the slowest rate.
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 #[derive(Default)]
 struct AllocationGrowth {
     last: Option<(Instant, usize)>,
@@ -514,7 +516,7 @@ struct AllocationGrowth {
     warned: bool,
 }
 
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 impl AllocationGrowth {
     fn observe(&mut self, now: Instant, private: usize, headroom: usize) -> bool {
         const MIB: usize = 1 << 20;
@@ -588,7 +590,7 @@ pub fn take_commit_warning() -> bool {
     COMMIT_WARNING.swap(false, Ordering::Relaxed)
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub fn take_growth_warning() -> bool {
     GROWTH_WARNING.swap(false, Ordering::Relaxed)
 }
@@ -611,6 +613,32 @@ fn check_anonymous_growth(growth: &mut AllocationGrowth, now: Instant) {
     if growth.observe(now, bytes, usize::try_from(available).unwrap_or(usize::MAX)) {
         GROWTH_WARNING.store(true, Ordering::Relaxed);
         warn(format!("Recordbox anonymous memory is growing quickly · {} MiB resident · {} MiB available", bytes >> 20, available >> 20));
+    }
+}
+
+/// macOS: the process's physical footprint, the figure Activity Monitor's Memory column shows:
+/// dirty and compressed memory this process is charged for, not file cache it can lose.
+#[cfg(target_os = "macos")]
+fn phys_footprint() -> Option<usize> {
+    // SAFETY: rusage_info_v2 is plain data, and proc_pid_rusage fills the RUSAGE_INFO_V2 layout
+    // it is given for this process (the binding types the buffer as `*mut rusage_info_t`).
+    let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+    let read = unsafe {
+        libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, (&mut info as *mut libc::rusage_info_v2).cast::<libc::rusage_info_t>())
+    };
+    if read != 0 { return None; }
+    usize::try_from(info.ri_phys_footprint).ok()
+}
+
+/// The same rising-growth warning as Windows and Linux, against what an interactive load may
+/// count on (#110).
+#[cfg(target_os = "macos")]
+fn check_footprint_growth(growth: &mut AllocationGrowth, now: Instant) {
+    let Some(bytes) = phys_footprint() else { return };
+    let Some(available) = crate::jobs::interactive_available_bytes() else { return };
+    if growth.observe(now, bytes, usize::try_from(available).unwrap_or(usize::MAX)) {
+        GROWTH_WARNING.store(true, Ordering::Relaxed);
+        warn(format!("Recordbox memory is growing quickly · {} MiB footprint · {} MiB available", bytes >> 20, available >> 20));
     }
 }
 
@@ -816,7 +844,21 @@ fn memory() -> String {
     format!("memory: resident {} · anonymous {}", field("VmRSS:"), field("RssAnon:"))
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn memory() -> String {
+    // SAFETY: getrusage only fills the struct it is given.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    let peak = if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } == 0 { Some(usage.ru_maxrss >> 20) } else { None };
+    match (phys_footprint(), peak) {
+        // macOS counts ru_maxrss in bytes.
+        (Some(footprint), Some(peak)) => format!("memory: footprint {} MB · peak resident {peak} MB", footprint >> 20),
+        (Some(footprint), None) => format!("memory: footprint {} MB", footprint >> 20),
+        (None, Some(peak)) => format!("memory: peak resident {peak} MB"),
+        (None, None) => "memory: unavailable".into(),
+    }
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn memory() -> String {
     // SAFETY: getrusage only fills the struct it is given.
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
