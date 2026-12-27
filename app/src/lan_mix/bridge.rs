@@ -194,8 +194,7 @@ impl AudioBridge {
     /// What the strip needs queued to start or resume: the worker's threshold, and at least
     /// one whole callback of the longest period the route has delivered.
     pub(super) fn priming_samples(&self) -> usize {
-        (self.prime_samples.load(Relaxed) as usize)
-            .max(self.callback_floor.load(Relaxed) as usize)
+        (self.prime_samples.load(Relaxed) as usize).max(self.callback_floor.load(Relaxed) as usize)
     }
 
     /// The fewest samples left after a playing host callback since the last call (worker).
@@ -502,7 +501,10 @@ mod tests {
     #[test]
     fn long_host_callbacks_raise_priming_and_count_only_one_underrun_per_gap() {
         let host = AudioBridge::with_buffer(Role::Host, ReceiveBuffer::LowLatency);
-        assert_eq!(host.priming_samples(), ReceiveBuffer::LowLatency.start_frames() * 2);
+        assert_eq!(
+            host.priming_samples(),
+            ReceiveBuffer::LowLatency.start_frames() * 2
+        );
         assert!(host.push_received(&[0.5; 960]));
         let mut mix = [0.25; 1_056 * 2];
         let (_, allocations) = crate::rt_guard::forbid_alloc(|| host.mix_received(&mut mix));

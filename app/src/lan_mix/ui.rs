@@ -395,8 +395,9 @@ impl Panel {
                 running.bridge.set_muted(running.muted);
             }
             ui.weak(format!(
-                "Guest audio queued · {} ms (target {} ms, adapts to the link)",
-                status.buffered_ms, status.target_ms
+                "Guest audio queued · {} ms (target {} ms, adapts to the link) · clock \
+                 correction {:+} ppm",
+                status.buffered_ms, status.target_ms, status.correction_ppm
             ));
             ui.weak(format!(
                 "{} missing network packets · {} guest audio underruns",

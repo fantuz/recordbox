@@ -29,7 +29,7 @@ The two computers' sound cards never run at exactly the same rate. The host read
 
 During a session the host shows the guest audio queued, the current target, missing network packets and guest audio underruns. Missing packets are faded out and back in. On Windows, both computers ask the system for a 1 ms timer while a session runs, so packets leave and are handled on time.
 
-The transport tests measure the drift correction on a 15 kHz tone and the delay of a click over loopback with 256-frame (5.3 ms) audio callbacks on both sides. The guest's and host's audio devices add their own output latency.
+On loopback, with 256-frame (5.3 ms) audio callbacks on both sides, a click reaches the host's mix about 8 ms after it leaves the guest's master with **Low latency (wired)**, and about 10 ms with **Balanced**, without dropouts, measured by the transport tests. The guest's and host's audio devices add their own output latency.
 
 ## Test two instances on one Windows PC
 

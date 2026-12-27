@@ -14,7 +14,7 @@ use rand::RngCore;
 use sha2::Sha256;
 use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -85,6 +85,8 @@ pub(crate) struct Status {
     pub(crate) buffered_ms: u32,
     /// What the host aims to keep queued: the adaptive target (host only, else zero).
     pub(crate) target_ms: u32,
+    /// How much faster than its own clock the host reads the guest's audio (host only).
+    pub(crate) correction_ppm: i32,
     pub(crate) lost_packets: u64,
     pub(crate) round_trip_ms: Option<u32>,
 }
@@ -97,6 +99,7 @@ struct Shared {
     route_unavailable: AtomicBool,
     buffered_ms: AtomicU32,
     target_ms: AtomicU32,
+    correction_ppm: AtomicI32,
     lost_packets: AtomicU64,
     // Measured locally with a monotonic clock. Zero means no measurement.
     rtt_us: AtomicU32,
@@ -112,6 +115,7 @@ impl Shared {
             route_unavailable: AtomicBool::new(false),
             buffered_ms: AtomicU32::new(0),
             target_ms: AtomicU32::new(0),
+            correction_ppm: AtomicI32::new(0),
             lost_packets: AtomicU64::new(0),
             rtt_us: AtomicU32::new(0),
         }
@@ -137,6 +141,7 @@ impl Shared {
             route_unavailable: self.route_unavailable.load(Ordering::Relaxed),
             buffered_ms: self.buffered_ms.load(Ordering::Relaxed),
             target_ms: self.target_ms.load(Ordering::Relaxed),
+            correction_ppm: self.correction_ppm.load(Ordering::Relaxed),
             lost_packets: self.lost_packets.load(Ordering::Relaxed),
             round_trip_ms: (rtt_us != 0).then_some(rtt_us.div_ceil(1000)),
         }
@@ -200,10 +205,8 @@ impl Session {
             };
             io::Error::new(error.kind(), message)
         })?;
-        // The worker waits for the next datagram (`Network::run`).
-        #[cfg(not(windows))]
-        socket.set_read_timeout(Some(Duration::from_millis(10)))?;
-        #[cfg(windows)]
+        // The worker reads without blocking and waits for the next datagram itself
+        // (`Network::run`).
         socket.set_nonblocking(true)?;
         let SocketAddr::V4(address) = socket.local_addr()? else {
             return Err(io::Error::other("LAN mix needs an IPv4 adapter"));
@@ -242,6 +245,7 @@ impl Session {
                 };
                 state.buffered_ms.store(0, Ordering::Relaxed);
                 state.target_ms.store(0, Ordering::Relaxed);
+                state.correction_ppm.store(0, Ordering::Relaxed);
                 state.rtt_us.store(0, Ordering::Relaxed);
                 match result {
                     Ok(()) => {
@@ -298,10 +302,32 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
         self.worker.thread().unpark();
-        // The worker owns the socket and closes it after its receive wait (at most 10 ms).
-        // Unparking ends a Windows poll early.
+        // The worker owns the socket and closes it after its wait (at most 10 ms). Unparking
+        // ends a Windows wait early.
         // Dropping the join handle never holds up the UI or an audio device change.
     }
+}
+
+/// Wait until the socket has a datagram or `wait` has passed. `poll` keeps millisecond
+/// timeouts and wakes as a datagram lands; a socket receive timeout (`SO_RCVTIMEO`) is
+/// rounded to the kernel's timer tick on Linux (8 ms measured), and Windows can add 500 ms.
+#[cfg(unix)]
+fn wait_readable(socket: &UdpSocket, wait: Duration) {
+    use std::os::fd::AsRawFd;
+    let mut fd = libc::pollfd {
+        fd: socket.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ms = wait.as_millis().clamp(1, 1_000) as libc::c_int;
+    // SAFETY: one valid pollfd for a socket this worker owns, for the length of the call.
+    unsafe { libc::poll(&mut fd, 1, ms) };
+}
+
+/// Windows: the worker holds a 1 ms system timer for the session (`TimerPeriod`).
+#[cfg(not(unix))]
+fn wait_readable(_: &UdpSocket, wait: Duration) {
+    thread::park_timeout(wait);
 }
 
 /// A 1 ms system timer for the life of a session (Windows; released on drop).
@@ -329,7 +355,9 @@ impl Drop for TimerPeriod {
 
 fn encode_sample(sample: f32) -> [u8; SAMPLE_BYTES] {
     let value = if sample.is_finite() {
-        (f64::from(sample) * FULL_SCALE).round().clamp(-FULL_SCALE, FULL_SCALE - 1.0) as i32
+        (f64::from(sample) * FULL_SCALE)
+            .round()
+            .clamp(-FULL_SCALE, FULL_SCALE - 1.0) as i32
     } else {
         0
     };
@@ -431,7 +459,12 @@ impl<'a> Packet<'a> {
             return None;
         }
         let kind = Kind::decode(input[4])?;
-        let end = HEADER + if kind == Kind::Audio { SAMPLES * SAMPLE_BYTES } else { 0 };
+        let end = HEADER
+            + if kind == Kind::Audio {
+                SAMPLES * SAMPLE_BYTES
+            } else {
+                0
+            };
         if input.len() != end + TAG {
             return None;
         }
@@ -515,49 +548,39 @@ impl Network<'_> {
 
     fn run(&self, mut peer: impl Worker) -> io::Result<()> {
         let mut input = [0; MAX_PACKET + 1];
-        let mut wait = Duration::from_millis(10);
         while !self.shared.stop.load(Ordering::Acquire) {
-            // Wait for the next datagram, so each one is handled (and the host queues its
-            // audio) as it lands rather than at the next poll. The short wait also paces the
-            // guest's sending, its heartbeat and the host's timeouts. macOS and Linux wait in
-            // the kernel. Windows can add 500 ms to a socket timeout, so there the worker
-            // polls a non-blocking socket on the session's 1 ms system timer.
-            let connected = self.shared.phase.load(Ordering::Relaxed) == Phase::Connected as u8;
-            let next = Duration::from_millis(if connected { 1 } else { 10 });
-            if next != wait {
-                #[cfg(not(windows))]
-                self.socket.set_read_timeout(Some(next))?;
-                wait = next;
-            }
-            match self.socket.recv_from(&mut input) {
-                Ok((len, SocketAddr::V4(from))) if validate_ip(*from.ip()).is_ok() => {
-                    if let Some(packet) = Packet::read(&input[..len], &self.key) {
-                        peer.receive(self, from, packet, Instant::now())?;
-                    } else if self.role == Role::Host
-                        && len == HEADER + TAG
-                        && &input[..4] == MAGIC
-                        && input[4] == Kind::Hello as u8
-                    {
-                        // A local hint only. Never send a reply or expose details
-                        // about a packet that failed the normal authentication.
-                        self.shared.unverified_hello.store(true, Ordering::Relaxed);
+            // Handle every datagram that has landed, then let the peer queue audio, send
+            // and keep time. A busy interface is bounded per wake.
+            for _ in 0..64 {
+                match self.socket.recv_from(&mut input) {
+                    Ok((len, SocketAddr::V4(from))) if validate_ip(*from.ip()).is_ok() => {
+                        if let Some(packet) = Packet::read(&input[..len], &self.key) {
+                            peer.receive(self, from, packet, Instant::now())?;
+                        } else if self.role == Role::Host
+                            && len == HEADER + TAG
+                            && &input[..4] == MAGIC
+                            && input[4] == Kind::Hello as u8
+                        {
+                            // A local hint only. Never send a reply or expose details
+                            // about a packet that failed the normal authentication.
+                            self.shared.unverified_hello.store(true, Ordering::Relaxed);
+                        }
                     }
+                    Ok(_) => {}
+                    // Windows reports an oversized UDP datagram as WSAEMSGSIZE.
+                    Err(error) if cfg!(windows) && error.raw_os_error() == Some(10040) => {}
+                    Err(error) if transient(&error) => break,
+                    Err(error) => return Err(error),
                 }
-                Ok(_) => {}
-                // Windows reports an oversized UDP datagram as WSAEMSGSIZE.
-                Err(error) if cfg!(windows) && error.raw_os_error() == Some(10040) => {}
-                Err(error) if transient(&error) => {
-                    // A kernel wait that ran out has already waited; anything else returned
-                    // at once (a Windows poll, an ICMP report), so wait here instead of spinning.
-                    let waited = !cfg!(windows)
-                        && matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut);
-                    if !waited {
-                        thread::park_timeout(wait);
-                    }
-                }
-                Err(error) => return Err(error),
             }
             peer.tick(self, Instant::now())?;
+            // Sleep until the next datagram lands, or 1 ms while connected (10 ms otherwise)
+            // to pace the guest's sending, heartbeats and timeouts.
+            let connected = self.shared.phase.load(Ordering::Relaxed) == Phase::Connected as u8;
+            wait_readable(
+                &self.socket,
+                Duration::from_millis(if connected { 1 } else { 10 }),
+            );
         }
         peer.shutdown(self);
         Ok(())
@@ -779,8 +802,12 @@ impl Worker for Host {
             self.jitter.drain(net, now);
             if self.jitter.playout.adapt(net.bridge, now) {
                 let target_ms = (self.jitter.playout.target * 1000.0 / RATE as f64).round();
-                net.shared.target_ms.store(target_ms as u32, Ordering::Relaxed);
+                net.shared
+                    .target_ms
+                    .store(target_ms as u32, Ordering::Relaxed);
             }
+            let ppm = ((self.jitter.playout.step - 1.0) * 1e6).round() as i32;
+            net.shared.correction_ppm.store(ppm, Ordering::Relaxed);
             let buffered = self.jitter.playout.level(net.bridge);
             let buffered_ms = (buffered * 1000.0 / RATE as f64).round() as u32;
             net.shared.buffered_ms.store(buffered_ms, Ordering::Relaxed);
@@ -1331,7 +1358,10 @@ mod tests {
         assert_eq!(FRAMES * 1000 / RATE, 2);
         assert!(MAX_PACKET < 1200, "{MAX_PACKET} bytes");
         let key = [5; 16];
-        let ids = Ids { guest: [1; 16], host: [2; 16] };
+        let ids = Ids {
+            guest: [1; 16],
+            host: [2; 16],
+        };
         let mut block = [0.0; SAMPLES];
         for (i, sample) in block.iter_mut().enumerate() {
             *sample = ((i as f32 * 0.731).sin() * 0.999_9) * if i % 2 == 0 { 1.0 } else { -1.0 };
@@ -1343,7 +1373,11 @@ mod tests {
         let size = Packet::write(&mut bytes, &key, Kind::Audio, ids, 7, &block);
         assert_eq!(size, MAX_PACKET);
         let read = Packet::read(&bytes[..size], &key).unwrap();
-        let decoded: Vec<f32> = read.audio.chunks_exact(SAMPLE_BYTES).map(decode_sample).collect();
+        let decoded: Vec<f32> = read
+            .audio
+            .chunks_exact(SAMPLE_BYTES)
+            .map(decode_sample)
+            .collect();
         // Full scale stays within range, silence replaces a non-finite sample.
         assert!(decoded[0] < 1.0 && decoded[0] > 0.999_999);
         assert_eq!(decoded[1], -1.0);
@@ -1363,14 +1397,25 @@ mod tests {
         for _ in 0..10_000 {
             playout.steer(playout.target + 10_000.0, FRAMES);
         }
-        assert!((playout.step - (1.0 + MAX_CORRECTION)).abs() < 1e-12, "{}", playout.step);
+        assert!(
+            (playout.step - (1.0 + MAX_CORRECTION)).abs() < 1e-12,
+            "{}",
+            playout.step
+        );
         for _ in 0..20_000 {
             playout.steer(0.0, FRAMES);
         }
-        assert!((playout.step - (1.0 - MAX_CORRECTION)).abs() < 1e-12, "{}", playout.step);
+        assert!(
+            (playout.step - (1.0 - MAX_CORRECTION)).abs() < 1e-12,
+            "{}",
+            playout.step
+        );
         let mut playout = Playout::new(ReceiveBuffer::Balanced);
         playout.steer(playout.target, FRAMES);
-        assert_eq!(playout.step, 1.0, "on target, the samples are read as they are");
+        assert_eq!(
+            playout.step, 1.0,
+            "on target, the samples are read as they are"
+        );
     }
 
     #[test]
@@ -1406,11 +1451,22 @@ mod tests {
         bridge.mix_received(&mut long);
         now += ADAPT_EVERY;
         playout.adapt(&bridge, now);
-        assert!(playout.target >= before + MIN_RISE - 1e-9, "{before} -> {}", playout.target);
+        assert!(
+            playout.target >= before + MIN_RISE - 1e-9,
+            "{before} -> {}",
+            playout.target
+        );
         // That long callback also raised the floor and the strip's start threshold.
         assert!(playout.target >= Playout::floor(&bridge) + MIN_RISE);
-        assert!(bridge.priming_samples() >= 3_900, "{}", bridge.priming_samples());
-        assert_eq!(playout.prime_samples(), ((playout.target - REACH as f64) as usize) * 2);
+        assert!(
+            bridge.priming_samples() >= 3_900,
+            "{}",
+            bridge.priming_samples()
+        );
+        assert_eq!(
+            playout.prime_samples(),
+            ((playout.target - REACH as f64) as usize) * 2
+        );
     }
 
     #[test]
@@ -1618,11 +1674,101 @@ mod tests {
             captured.extend(out.chunks_exact(2).map(|frame| frame[0]));
         }
         let last = &captured[captured.len() - 65_536..];
-        let silent = last.windows(64).filter(|w| w.iter().all(|v| *v == 0.0)).count();
+        let silent = last
+            .windows(64)
+            .filter(|w| w.iter().all(|v| *v == 0.0))
+            .count();
         assert_eq!(silent, 0, "the drifting stream underran");
         let spur = strongest_spur_db(last, TONE);
         eprintln!("15 kHz tone under 500 ppm drift: strongest spur {spur:.1} dB");
-        assert!(spur < -70.0, "drift correction added a component at {spur:.1} dB");
+        assert!(
+            spur < -70.0,
+            "drift correction added a component at {spur:.1} dB"
+        );
+    }
+
+    /// The adaptive buffer on a steady link, without threads: each 5.3 ms the host callback
+    /// takes 256 frames, then the guest's 256 frames arrive as 2 ms packets.
+    #[test]
+    fn a_steady_link_settles_without_underruns_and_steers_toward_the_target() {
+        const PERIOD: usize = 256;
+        crate::sinc::warm();
+        for buffer in [ReceiveBuffer::LowLatency, ReceiveBuffer::Balanced] {
+            let bridge = AudioBridge::with_buffer(Role::Host, buffer);
+            let shared = Shared::new();
+            let net = Network {
+                socket: UdpSocket::bind(local()).unwrap(),
+                key: [5; 16],
+                bridge: &bridge,
+                shared: &shared,
+                role: Role::Host,
+            };
+            let ids = Ids {
+                guest: [1; 16],
+                host: [2; 16],
+            };
+            let mut jitter = Jitter::new(buffer);
+            let mut bytes = [0; MAX_PACKET];
+            let (mut owed, mut number) = (0, 0u64);
+            let start = Instant::now();
+            let steps = RATE * 6 / PERIOD;
+            let mut late_underruns = 0;
+            for step in 0..steps {
+                let now = start + Duration::from_micros((step * PERIOD * 1_000_000 / RATE) as u64);
+                let queued = bridge.received_samples() / 2;
+                let before = bridge.underruns();
+                bridge.mix_received(&mut [0.0; PERIOD * 2]);
+                let dry = bridge.underruns() != before;
+                owed += PERIOD;
+                while owed >= FRAMES {
+                    owed -= FRAMES;
+                    let len = Packet::write(
+                        &mut bytes,
+                        &net.key,
+                        Kind::Audio,
+                        ids,
+                        number,
+                        &[0.1; SAMPLES],
+                    );
+                    let packet = Packet::read(&bytes[..len], &net.key).unwrap();
+                    assert!(jitter.insert(&packet, now, &net));
+                    number += 1;
+                    jitter.drain(&net, now);
+                }
+                jitter.playout.adapt(&bridge, now);
+                let playout = &jitter.playout;
+                if dry || step < 12 || step % (RATE / 2 / PERIOD) == 0 {
+                    eprintln!(
+                        "  {buffer:?} step {step}: {}queued {queued}, level {:.0}, pending {:.0}, \
+                         target {:.0}, error {:.1}, step {:+.0} ppm, playing {}",
+                        if dry { "DRY: " } else { "" },
+                        playout.level(&bridge),
+                        playout.pending(),
+                        playout.target,
+                        playout.error,
+                        (playout.step - 1.0) * 1e6,
+                        bridge.is_playing()
+                    );
+                }
+                if dry && step > RATE / PERIOD {
+                    late_underruns += 1;
+                }
+            }
+            let playout = &jitter.playout;
+            let level = playout.level(&bridge);
+            assert_eq!(
+                late_underruns, 0,
+                "{buffer:?} ran dry after the first second"
+            );
+            assert!(
+                (level - playout.target).abs() < 2.0 * PERIOD as f64,
+                "{buffer:?} level {level:.0} against target {:.0}",
+                playout.target
+            );
+            assert!(
+                playout.target <= Playout::floor(&bridge) + 4.0 * buffer.margin_frames() as f64
+            );
+        }
     }
 
     /// The steady-state delay of a click from the guest's master to the host's mix over UDP
@@ -1658,14 +1804,20 @@ mod tests {
             }
             guest_port.tap_guest(&block);
             let mut out = [0.0; PERIOD * 2];
+            let queued = host_port.received_samples() / 2;
+            let underruns = host_port.underruns();
             host_port.mix_received(&mut out);
-            if step % (RATE / 2 / PERIOD) == 0 {
+            let dry = host_port.underruns() != underruns;
+            if dry || step % (RATE / 2 / PERIOD) == 0 {
                 let status = host.status();
                 eprintln!(
-                    "  {buffer:?} at {:.1} s: buffered {} ms, target {} ms, {} underruns",
+                    "  {buffer:?} at {:.3} s: {}queued {queued} frames before the callback, \
+                     buffered {} ms, target {} ms, correction {} ppm, {} underruns",
                     first as f64 / RATE as f64,
+                    if dry { "DRY: " } else { "" },
                     status.buffered_ms,
                     status.target_ms,
+                    status.correction_ppm,
                     host_port.underruns()
                 );
             }
@@ -1684,11 +1836,9 @@ mod tests {
 
     #[test]
     fn steady_state_delay_of_a_click_over_udp_loopback() {
-        // Both sessions at once, so the test takes one run's time.
-        let runs = [ReceiveBuffer::LowLatency, ReceiveBuffer::Balanced]
-            .map(|buffer| (buffer, thread::spawn(move || click_delay(buffer))));
-        for (buffer, run) in runs {
-            let (ms, status) = run.join().unwrap();
+        // One session at a time: two would share the machine's cores with each other.
+        for buffer in [ReceiveBuffer::LowLatency, ReceiveBuffer::Balanced] {
+            let (ms, status) = click_delay(buffer);
             eprintln!(
                 "LAN steady-state click delay ({buffer:?}): {ms:.2} ms (buffered {} ms, \
                  target {} ms, {} missing packets)",
@@ -1761,7 +1911,10 @@ mod tests {
         bridge.mix_received(&mut out);
         for frame in 0..FRAMES {
             let got = out[2 * frame];
-            assert!((got - expected(2 * FRAMES + frame)).abs() < 1e-6, "frame {frame}: {got}");
+            assert!(
+                (got - expected(2 * FRAMES + frame)).abs() < 1e-6,
+                "frame {frame}: {got}"
+            );
         }
         assert!(!insert(&mut jitter, 2, 0.75));
         assert!(insert(&mut jitter, (WINDOW + 100) as u64, 0.20));
