@@ -972,6 +972,7 @@ impl App {
         let dual = self.dual_player();
         let keys = self.key_controls();
         let gate_parity = self.prefs.fx.effect.live_sound.rekordbox_parity;
+        crate::audio::LIMITER_PARITY.store(gate_parity, std::sync::atomic::Ordering::Relaxed);
         let hp_cue = crate::midi::headphones::publish(self);
         let (isolator, curve) = (self.prefs.eq_isolator, self.prefs.ch_fader_curve);
         // The sampler deck as the sync master: every deck is a follower of its tempo.

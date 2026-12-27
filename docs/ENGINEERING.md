@@ -408,11 +408,25 @@ rules.
 
 **Failures**
 - [ ] **The device never receives an over.** In every mode the master and the headphone
-  bus each have a peak limiter (`mixer::Limiter`), so an over is turned down instead of
-  squared off. Below full scale it leaves the signal untouched, and after an over it holds
-  for 50 ms, then returns to unity, where the audio is bit-identical again. The final stage
-  (`soft_limit` in `audio.rs`) then rounds anything above -0.45 dBFS towards full scale as a
-  backstop. New output paths go through both.
+  bus each have a peak limiter, so an over is turned down instead of squared off. Below full
+  scale it leaves the signal untouched, and after an over it holds for 50 ms, then returns to
+  unity, where the audio is bit-identical again. The final stage (`soft_limit` in `audio.rs`)
+  then rounds anything above -0.45 dBFS towards full scale as a backstop. New output paths go
+  through both.
+  - On a live output the master looks 1 ms ahead (`mixer::LookAhead`, [#120](https://github.com/fantuz/recordbox/issues/120)):
+    it delays the master by 1 ms (at most 255 frames, in fixed storage sized for 192 kHz) and
+    brings the gain down in an S-shaped ramp before an over arrives. rekordbox's law
+    (`mixer::Limiter`) corrected each over frame on its own, squaring off the first 0.6 ms of
+    every new over (27 to 117 samples flat, harmonics at -47 dB in the test bursts). With
+    rekordbox parity on (Preferences → Controller → Effect) the master keeps that law with no
+    delay. A change between the two crossfades over 10 ms.
+  - The headphone bus mixes the master with the cued decks, so the cued decks take exactly the
+    master's delay and crossfade first (`MasterLimiter::delay_cue`); a deck heard both ways
+    does not comb-filter, and the headphones stay aligned with the master. The headphone
+    limiter keeps rekordbox's law and adds no delay. The post-master recorder tap records the
+    master as it leaves, delay included; REC OUT is taken before it.
+  - Offline renders and the tests' default master section keep rekordbox's law with no delay.
+    `MasterGain::for_stream` is the live one; the real-time and page-fault tests use it.
 - [ ] **A failure is contained.** A panic silences only what failed, is counted, and is
   reported to the DJ from the interface thread. Each deck, the sampler, MIX POINT LINK and
   the EDIT audition render inside their own `catch_unwind` into preallocated isolation

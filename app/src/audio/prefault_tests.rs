@@ -68,7 +68,8 @@ fn steady_playback_faults_on_no_new_page() {
     let mut out = vec![0.0f32; FRAMES * 2];
     let mut cue = vec![0.0f32; FRAMES * 2];
     let mut recovery = stream_state();
-    let mut gain = MasterGain::default();
+    // A live stream's master section, with the limiter's look-ahead (#120).
+    let mut gain = MasterGain::for_stream();
     // The first callbacks size the scratch and keylock buffers, as after a stream opens.
     for _ in 0..64 {
         render_cue(

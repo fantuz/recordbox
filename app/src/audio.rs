@@ -2021,7 +2021,7 @@ impl Player {
         let mut pair = vec![0.0; if channels == 2 { 0 } else { stereo_samples }];
         let mut cue = vec![0.0; if second.is_some() { stereo_samples } else { 0 }];
         let mut deck_recovery = StreamDecks::new();
-        let mut master_gain = MasterGain::default();
+        let mut master_gain = MasterGain::for_stream();
         let mut master_delay = (!external).then(|| crate::live_delay::MasterDelay::for_stream(rate));
         let stream_lost = Arc::clone(&lost);
         let fill = move |out: &mut [f32]| {
@@ -3404,12 +3404,21 @@ struct MasterGain {
     phones: Option<crate::deck::Ramp>,
     /// The master peak limiter, in the signal path in every mode (#120). It belongs to the
     /// stream, so a reopened output starts with a fresh envelope.
-    master_limiter: crate::mixer::Limiter,
+    master_limiter: crate::mixer::MasterLimiter,
+    /// The output stream's master looks ahead 1 ms unless rekordbox parity is on
+    /// (`LIMITER_PARITY`). Offline renders and the tests' default keep rekordbox's law, with
+    /// no delay.
+    look_ahead: bool,
     /// The headphone bus sums cued decks and the master: it can exceed full scale on its own.
     phones_limiter: crate::mixer::Limiter,
 }
 
 impl MasterGain {
+    /// The master section of a live output stream: the limiter looks ahead (#120).
+    fn for_stream() -> MasterGain {
+        MasterGain { look_ahead: true, ..MasterGain::default() }
+    }
+
     fn apply(&mut self, out: &mut [f32], channels: usize, rate: u32, gain: Option<f32>) {
         let gain = gain.filter(|v| v.is_finite()).map(f64::from);
         if let Some(target) = gain.or(self.current.map(|_| self.target)) {
@@ -3444,8 +3453,33 @@ impl MasterGain {
         self.current = Some(current);
     }
 
-    /// The headphone bus's limiter, the same law as the master's (#120): a sum of loud cued
-    /// decks is turned down rather than squared off at the device.
+    /// The end of every period: the master limiter, the recorder's post-master tap and the
+    /// headphones.
+    ///
+    /// Every mode limits the master (#120). Below full scale the limiter leaves the mix
+    /// untouched; an over is turned down instead of reaching the device knee, which would
+    /// square it off. On a live stream it looks 1 ms ahead, so the gain is already down when
+    /// an over arrives, unless rekordbox parity asks for rekordbox's law. The post-master tap
+    /// records what leaves, delay included. In the headphones the master joins the cued
+    /// decks, which take the master limiter's delay first, so a deck heard both ways stays
+    /// sample-aligned (no comb filtering) and the headphones stay aligned with the master;
+    /// the sum then has its own limiter.
+    fn finish(&mut self, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, hp_master: f32, post_master: impl FnOnce(&mut [f32])) {
+        let look_ahead = self.look_ahead && !LIMITER_PARITY.load(std::sync::atomic::Ordering::Relaxed);
+        self.master_limiter.process(out, channels, rate, look_ahead);
+        post_master(out);
+        if channels == 2 && cue.len() >= out.len() {
+            self.master_limiter.delay_cue(&mut cue[..out.len()]);
+        } else {
+            self.master_limiter.delay_cue(&mut []);
+        }
+        self.add_headphone_master(out, cue, channels, rate, hp_master);
+        self.limit_headphones(cue, channels, rate);
+    }
+
+    /// The headphone bus's limiter, rekordbox's law (#120): a sum of loud cued decks is
+    /// turned down rather than squared off at the device. It adds no delay, so the
+    /// headphones stay aligned with the master.
     fn limit_headphones(&mut self, cue: &mut [f32], channels: usize, rate: u32) {
         if channels == 2 && !cue.is_empty() {
             self.phones_limiter.process(cue, 2, rate, true);
@@ -3540,6 +3574,34 @@ mod master_gain_tests {
             once.apply(&mut unmuted, 1, rate, Some(0.4));
             assert!(unmuted[0] > 0.0 && unmuted[0] < 0.01);
             assert_eq!(unmuted[n - 1], 0.4);
+        }
+    }
+
+    #[test]
+    fn the_look_ahead_keeps_master_headphones_and_the_post_master_tap_sample_aligned() {
+        // #120: the master is delayed 1 ms by its limiter. The cued decks must take the same
+        // delay before the master joins them in the headphones, or a deck heard both ways
+        // would comb-filter. Clicks every 1000 frames on the master and on the cue bus.
+        for rate in [44_100_u32, 48_000, 96_000, 192_000] {
+            let n = 6000;
+            let click = |i: usize| if i % 1000 == 500 { 0.4 } else { 0.0 };
+            let mut out: Vec<f32> = (0..n).flat_map(|i| [click(i), click(i)]).collect();
+            let mut cue = out.clone();
+            let mut recorded = Vec::new();
+            let mut gain = MasterGain::for_stream();
+            for (o, c) in out.chunks_mut(2 * 300).zip(cue.chunks_mut(2 * 300)) {
+                gain.finish(o, c, 2, rate, 1.0, |tap| recorded.extend_from_slice(tap));
+            }
+            let d = gain.master_limiter.latency();
+            if !LIMITER_PARITY.load(std::sync::atomic::Ordering::Relaxed) {
+                assert_eq!(d, crate::mixer::look_ahead_frames(rate));
+            }
+            let at = |s: &[f32]| s.chunks(2).enumerate().filter(|(_, f)| f[0] != 0.0).map(|(i, f)| (i, f[0])).collect::<Vec<_>>();
+            let master = at(&out);
+            assert_eq!(master, (0..6).map(|k| (k * 1000 + 500 + d, 0.4)).collect::<Vec<_>>(), "{rate} Hz master");
+            // Each click once, at the master's frame, cue and master summed.
+            assert_eq!(at(&cue), master.iter().map(|&(i, _)| (i, 0.8)).collect::<Vec<_>>(), "{rate} Hz headphones");
+            assert_eq!(recorded, out, "{rate} Hz: the post-master tap records the master as it leaves");
         }
     }
 
@@ -3872,17 +3934,12 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
             m.store(p.to_bits(), Relaxed);
         }
     }
-    // Every mode limits the master (#120). Below full scale the limiter leaves the mix
-    // untouched; an over is turned down instead of reaching the device knee, which would
-    // square it off.
-    master_gain.master_limiter.process(out, channels, rate, true);
-    if rec_lift.post_master() {
-        rec_tap_contained(out, channels, rate, rec_lift, rec_panics);
-    }
-    // Headphones: the master mix joins the cued decks, and the sum has its own limiter.
     let hp_master = f32::from_bits(HP_MASTER_GAIN.load(Relaxed));
-    master_gain.add_headphone_master(out, cue, channels, rate, hp_master);
-    master_gain.limit_headphones(cue, channels, rate);
+    master_gain.finish(out, cue, channels, rate, hp_master, |out| {
+        if rec_lift.post_master() {
+            rec_tap_contained(out, channels, rate, rec_lift, rec_panics);
+        }
+    });
 }
 
 /// The recorder's tap, contained like a source: a panic there loses that block of the
@@ -3898,6 +3955,10 @@ fn rec_tap_contained(mix: &mut [f32], channels: usize, rate: u32, lift: crate::r
     });
     note_source(panics, SOURCE_REC, ok);
 }
+
+/// rekordbox parity (Preferences → Controller → Effect) for the master limiter: on, it keeps
+/// rekordbox's law with no delay; off, a live output's master looks 1 ms ahead (#120).
+pub static LIMITER_PARITY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Number of non-finite master-bus samples replaced before the recorder and limiter.
 pub(crate) static MASTER_NONFINITE_SAMPLES: AtomicU64 = AtomicU64::new(0);
