@@ -813,6 +813,10 @@ impl ToolPanel {
     ) {
         use eframe::egui;
         ui.separator();
+        ui.hyperlink_to(
+            "ProLink 0.8.4 standalone downloads",
+            "https://github.com/fantuz/prolink/releases/tag/v0.8.4",
+        );
         ui.strong("1. Select a LINK adapter");
 
         let tool = packaged_tool();

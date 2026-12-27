@@ -93,7 +93,7 @@ transplanting another application's broad compatibility claims.
 | Download | Companion capability |
 | --- | --- |
 | Linux x86_64 (standard and CUDA) | `extras/prolink/prolink` supports passive discovery, player sharing, experimental RX3 USB Link Export and offline capture inspection. |
-| macOS (Intel and Apple Silicon) | Same modes, in `Recordbox.app/Contents/Resources/extras/prolink/`; the executable and outer bundle receive ad-hoc seals. |
+| macOS (Intel and Apple Silicon) | Same modes, in `Recordbox.app/Contents/Resources/extras/prolink/`. The helper follows the signing of the recordbox bundle. |
 | Windows (x64 and Arm64) | `extras/prolink/prolink.exe` for wired discovery and sharing, plus `prolink-offline.exe` for local captures and USB export checks. |
 | Homebrew source formula | Does not build the separate companion. A cask that installs the same public macOS app archive includes the same companion. |
 
@@ -129,10 +129,13 @@ JSON…** keeps the helper's versioned fields and adds deck compatibility and
 file evidence. The report goes to a new file you choose and never replaces an
 existing file. Review it before sharing; helper findings may include
 export-relative track paths.
-They are built from a pinned revision of the [project fork](https://github.com/fantuz/prolink),
-with the original upstream credited. Their directories include GPLv3 text, exact buildable source, vendored dependencies,
-including both Windows executables. Native release CI is required
-on all bundled targets; physical CDJ interoperability is not certified.
+Recordbox builds the companion from the pinned ProLink 0.8.4 release source.
+Its directories include GPLv3 text, buildable source and vendored dependencies
+for the bundled executables, including both Windows variants. Use the standalone
+ProLink downloads to run the CLI directly or use its desktop interface. The Mac
+downloads include a notarized CLI and a desktop app with a stapled ticket. Keep
+the Mac online for the first standalone CLI check.
+[ProLink 0.8.4 downloads](https://github.com/fantuz/prolink/releases/tag/v0.8.4)
 
 Start with `prolink serve --help` (Windows: `prolink.exe serve --help`) in the companion directory. For a hardware trial, prepare a
 disposable classic Device Library export containing only the tracks you intend to
