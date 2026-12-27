@@ -9,7 +9,10 @@
 //!
 //! Restore validates the archive, keeps a copy of the present library, then copies the
 //! snapshot over the open database through SQLite's online backup, so the app keeps running.
-//! Music files are only ever added: a file that exists is never written over.
+//! Both run on workers with their own connections (#65): while the snapshot is copied in, the
+//! interface connection refuses writes, so nothing it writes can land in the restored library
+//! before the interface reloads it. Music files are only ever added: a file that exists is
+//! never written over.
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -343,13 +346,60 @@ pub fn stage_restore(archive: &Path, work_dir: &Path, artwork_dir: &Path, with_m
 /// written to `safety_dir`, then the snapshot replaces the database's contents in one step.
 /// Returns the path of the safety copy.
 pub fn apply_restore(conn: &mut rusqlite::Connection, staged: &Staged, safety_dir: &Path) -> Result<PathBuf> {
+    apply_restore_with(conn, staged, safety_dir, &|_, _, _| {}, &AtomicBool::new(false))
+}
+
+/// How long the restore waits for another connection's write to finish before giving up with
+/// the library unchanged.
+const BUSY_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// `apply_restore` on a worker's own connection to the library at `library` (#65). It never
+/// creates or migrates the file, and commits the replacement with `synchronous=FULL`.
+pub fn apply_restore_at(library: &Path, staged: &Staged, safety_dir: &Path, progress: Progress, cancel: &AtomicBool) -> Result<PathBuf> {
+    let mut conn = rusqlite::Connection::open_with_flags(library, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .context("open the present library")?;
+    // Each backup step waits up to a second for another writer; `BUSY_LIMIT` bounds the total.
+    conn.busy_timeout(std::time::Duration::from_secs(1))?;
+    conn.execute_batch("PRAGMA synchronous=FULL;")?;
+    apply_restore_with(&mut conn, staged, safety_dir, progress, cancel)
+}
+
+/// The copy of the present library comes first; then the snapshot is copied in as one write
+/// transaction, which SQLite rolls back if the copy fails, is cancelled or stays busy, so the
+/// library is either the backup or as it was.
+fn apply_restore_with(conn: &mut rusqlite::Connection, staged: &Staged, safety_dir: &Path, progress: Progress, cancel: &AtomicBool) -> Result<PathBuf> {
+    use rusqlite::backup::StepResult;
+    cancelled(cancel)?;
+    progress(0, 1, "Keeping a copy of the present library");
     std::fs::create_dir_all(safety_dir)?;
     let safety = safety_dir.join(format!("library-before-restore-{}.db", chrono::Local::now().format("%Y%m%d-%H%M%S%3f")));
     conn.execute("VACUUM INTO ?1", [safety.to_string_lossy().to_string()]).context("copy of the present library")?;
+    cancelled(cancel)?;
     let src = rusqlite::Connection::open(&staged.db)?;
     {
-        let b = rusqlite::backup::Backup::new(&src, conn)?;
-        b.run_to_completion(1024, std::time::Duration::from_millis(0), None)?;
+        let backup = rusqlite::backup::Backup::new(&src, conn)?;
+        let mut busy_since: Option<std::time::Instant> = None;
+        loop {
+            match backup.step(1024)? {
+                StepResult::Done => break,
+                StepResult::More => {
+                    busy_since = None;
+                    let p = backup.progress();
+                    let total = p.pagecount.max(1) as u64;
+                    progress(total.saturating_sub(p.remaining.max(0) as u64), total, "Replacing the library");
+                }
+                StepResult::Busy | StepResult::Locked => {
+                    let since = *busy_since.get_or_insert_with(std::time::Instant::now);
+                    if since.elapsed() >= BUSY_LIMIT {
+                        bail!("The library stayed busy, so it was not replaced.");
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                _ => {}
+            }
+            // Dropping an unfinished backup rolls the destination back.
+            cancelled(cancel)?;
+        }
     }
     let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
     drop(src);
@@ -357,15 +407,27 @@ pub fn apply_restore(conn: &mut rusqlite::Connection, staged: &Staged, safety_di
     Ok(safety)
 }
 
+/// What the restored message needs once the worker has put a backup in place.
+pub struct Restored {
+    pub created: String,
+    pub music_restored: usize,
+    pub music_failed: usize,
+}
+
 // ------------------------------------------------------------------ background job
 
 pub enum Outcome {
     Backup(Result<Summary>, PathBuf),
     Restore(Result<Staged>),
+    /// The worker put the staged backup in place (the safety copy's path), or failed and left
+    /// the library as it was.
+    Applied(Result<PathBuf>, Restored),
 }
 
 pub struct Job {
     pub restore: bool,
+    /// The staged backup is being put in place; the interface connection refuses writes.
+    pub applying: bool,
     pub cancel: Arc<AtomicBool>,
     /// (done, total, what), updated by the worker.
     pub progress: Arc<parking_lot::Mutex<(u64, u64, String)>>,
@@ -373,6 +435,10 @@ pub struct Job {
 }
 
 fn spawn(restore: bool, ctx: eframe::egui::Context, work: impl FnOnce(Progress, &AtomicBool) -> Outcome + Send + 'static) -> Job {
+    spawn_phase(restore, false, ctx, work)
+}
+
+fn spawn_phase(restore: bool, applying: bool, ctx: eframe::egui::Context, work: impl FnOnce(Progress, &AtomicBool) -> Outcome + Send + 'static) -> Job {
     let cancel = Arc::new(AtomicBool::new(false));
     let progress = Arc::new(parking_lot::Mutex::new((0u64, 0u64, String::new())));
     let (tx, rx) = crossbeam_channel::bounded(1);
@@ -387,7 +453,31 @@ fn spawn(restore: bool, ctx: eframe::egui::Context, work: impl FnOnce(Progress, 
         let _ = tx.send(out);
         ctx.request_repaint();
     });
-    Job { restore, cancel, progress, rx }
+    Job { restore, applying, cancel, progress, rx }
+}
+
+/// Hand a staged backup to a worker with its own connection (#65). The interface connection
+/// becomes query-only first, so no write of the interface's (a toggle, a rating, a playlist
+/// edit) can reach the library between the restore's commit and the reload; `poll` lifts it.
+fn start_apply(app: &mut crate::app::App, staged: Staged) -> Result<Job> {
+    let library = PathBuf::from(app.db.conn.path().filter(|path| !path.is_empty()).context("The open library has no file to restore into.")?);
+    app.db.conn.execute_batch("PRAGMA query_only=ON;").context("Could not hold library edits for the restore")?;
+    let safety_dir = crate::db::data_dir().join("backups");
+    let restored = Restored {
+        created: staged.manifest.created.clone(),
+        music_restored: staged.music_restored,
+        music_failed: staged.music_failed.len(),
+    };
+    Ok(spawn_phase(true, true, app.ctx.clone(), move |p, c| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply_restore_at(&library, &staged, &safety_dir, p, c)))
+            .unwrap_or_else(|_| Err(anyhow!("The restore stopped unexpectedly.")));
+        Outcome::Applied(result, restored)
+    }))
+}
+
+/// Edits are accepted again once the restore has ended, whatever its outcome.
+fn end_apply(app: &mut crate::app::App) -> Result<()> {
+    app.db.conn.execute_batch("PRAGMA query_only=OFF;").context("Could not accept library edits again; reopen recordbox")
 }
 
 pub fn start_backup(ctx: eframe::egui::Context, dest: PathBuf, with_music: bool) -> Job {
@@ -408,7 +498,21 @@ pub fn poll(app: &mut crate::app::App) {
     // Finish any transaction already admitted before restore began. New
     // analysis submissions stay paused until the staged catalog is installed.
     if job.restore && app.analysis_saving() { return; }
-    let Ok(out) = job.rx.try_recv() else { return };
+    let applying = job.applying;
+    let out = match job.rx.try_recv() {
+        Ok(out) => out,
+        Err(crossbeam_channel::TryRecvError::Empty) => return,
+        Err(crossbeam_channel::TryRecvError::Disconnected) => {
+            let failure = anyhow!("The worker stopped unexpectedly.");
+            if applying {
+                Outcome::Applied(Err(failure), Restored { created: String::new(), music_restored: 0, music_failed: 0 })
+            } else if job.restore {
+                Outcome::Restore(Err(failure))
+            } else {
+                Outcome::Backup(Err(failure), PathBuf::new())
+            }
+        }
+    };
     app.dialogs.ext.backup_job = None;
     let done = match out {
         Outcome::Backup(Ok(s), dest) => {
@@ -426,24 +530,45 @@ pub fn poll(app: &mut crate::app::App) {
         Outcome::Restore(Err(e)) if is_cancel(&e) => ("Library Restoration".into(), "Restore is canceled.".into()),
         Outcome::Restore(Err(e)) => ("Library Restoration".into(), format!("Failed to restore the collection.\n{e:#}\nThe present library was not changed.")),
         Outcome::Restore(Ok(staged)) => {
-            let safety_dir = crate::db::data_dir().join("backups");
             app.reset_match_enrichment();
             app.dialogs.match_lookup = None;
-            match apply_restore(&mut app.db.conn, &staged, &safety_dir) {
-                Ok(safety) => {
-                    reload_after_restore(app);
-                    let made = staged.manifest.created.get(..16).unwrap_or(&staged.manifest.created).replace('T', " ");
-                    let mut t = format!("Collection was restored.\n{} track(s), from the backup made {made}.", app.tracks.len());
-                    if staged.music_restored > 0 {
-                        t.push_str(&format!(" {} music file(s) put back.", staged.music_restored));
-                    }
-                    if !staged.music_failed.is_empty() {
-                        t.push_str(&format!("\nOne or more tracks were not restored: {} music file(s) could not be written to their original location.", staged.music_failed.len()));
-                    }
-                    t.push_str(&format!("\nThe library as it was before is kept at {}", safety.display()));
-                    ("Library Restoration".into(), t)
+            match start_apply(app, staged) {
+                Ok(job) => {
+                    // Keeps restore's write pause; the next result is `Applied`.
+                    app.dialogs.ext.backup_job = Some(job);
+                    app.refresh_library_writer();
+                    return;
                 }
                 Err(e) => ("Library Restoration".into(), format!("Failed to restore the collection.\n{e:#}\nThe present library was not changed.")),
+            }
+        }
+        Outcome::Applied(result, restored) => {
+            let reopened = end_apply(app);
+            match result {
+                Ok(safety) => {
+                    reload_after_restore(app);
+                    let made = restored.created.get(..16).unwrap_or(&restored.created).replace('T', " ");
+                    let mut t = format!("Collection was restored.\n{} track(s), from the backup made {made}.", app.tracks.len());
+                    if restored.music_restored > 0 {
+                        t.push_str(&format!(" {} music file(s) put back.", restored.music_restored));
+                    }
+                    if restored.music_failed > 0 {
+                        t.push_str(&format!("\nOne or more tracks were not restored: {} music file(s) could not be written to their original location.", restored.music_failed));
+                    }
+                    t.push_str(&format!("\nThe library as it was before is kept at {}", safety.display()));
+                    if let Err(e) = reopened {
+                        t.push_str(&format!("\n{e:#}"));
+                    }
+                    ("Library Restoration".into(), t)
+                }
+                Err(e) if is_cancel(&e) => ("Library Restoration".into(), "Restore is canceled.\nThe present library was not changed.".into()),
+                Err(e) => {
+                    let mut t = format!("Failed to restore the collection.\n{e:#}\nThe present library was not changed.");
+                    if let Err(e) = reopened {
+                        t.push_str(&format!("\n{e:#}"));
+                    }
+                    ("Library Restoration".into(), t)
+                }
             }
         }
     };
@@ -579,6 +704,78 @@ mod tests {
         db.set_setting("after", "1");
         assert_eq!(db.setting("after").as_deref(), Some("1"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A backup holding one track called `title`, with enough data that copying it takes
+    /// several backup steps (more than 1024 pages).
+    fn large_backup(root: &Path, title: &str) -> Result<PathBuf> {
+        let source = root.join(format!("{title}.db"));
+        let db = crate::db::Db::open(&source)?;
+        db.insert_track(&crate::model::Track { path: root.join(format!("{title}.wav")).to_string_lossy().into_owned(), title: title.into(), ..Default::default() })?;
+        db.conn.execute("INSERT INTO settings(key, value) VALUES('ballast', ?1)", [("x".repeat(6 << 20))])?;
+        drop(db);
+        let archive = root.join(format!("{title}.zip"));
+        write_backup(&source, &root.join("artwork"), &archive, false, &|_, _, _| {}, &AtomicBool::new(false))?;
+        Ok(archive)
+    }
+
+    #[test]
+    fn a_worker_restore_that_fails_or_is_cancelled_leaves_the_library_as_it_was() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let art = root.join("artwork");
+        std::fs::create_dir_all(&art)?;
+        let archive = large_backup(root, "Backup")?;
+        let present = root.join("library.db");
+        // The interface's connection stays open throughout, as in the app.
+        let ui = crate::db::Db::open(&present)?;
+        ui.insert_track(&crate::model::Track { path: root.join("present.wav").to_string_lossy().into_owned(), title: "Present".into(), ..Default::default() })?;
+        let never = AtomicBool::new(false);
+        let unchanged = |ui: &crate::db::Db| -> Result<()> {
+            assert_eq!(titles(&ui.conn), vec!["Present"]);
+            let fresh = rusqlite::Connection::open(&present)?;
+            assert_eq!(titles(&fresh), vec!["Present"]);
+            assert_eq!(fresh.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?, "ok");
+            Ok(())
+        };
+
+        // Cancelled while the snapshot is being copied in: rolled back.
+        let staged = stage_restore(&archive, &root.join("work"), &art, false, &|_, _, _| {}, &never)?;
+        let cancel = AtomicBool::new(false);
+        let steps = std::cell::Cell::new(0);
+        let error = apply_restore_at(&present, &staged, &root.join("safety"), &|_, _, what| {
+            if what == "Replacing the library" {
+                steps.set(steps.get() + 1);
+                cancel.store(true, Ordering::Relaxed);
+            }
+        }, &cancel).unwrap_err();
+        assert!(is_cancel(&error), "{error:#}");
+        assert_eq!(steps.get(), 1, "cancelled after the first of several steps");
+        unchanged(&ui)?;
+        assert!(staged.work_dir.exists(), "the staged copy is kept until a restore succeeds");
+
+        // A damaged snapshot: nothing replaced.
+        std::fs::write(&staged.db, vec![0x55u8; 8192])?;
+        assert!(apply_restore_at(&present, &staged, &root.join("safety"), &|_, _, _| {}, &never).is_err());
+        unchanged(&ui)?;
+
+        // Another connection's write in progress is waited for, then the restore goes ahead.
+        let staged = stage_restore(&archive, &root.join("work"), &art, false, &|_, _, _| {}, &never)?;
+        let writer = rusqlite::Connection::open(&present)?;
+        writer.execute_batch("BEGIN IMMEDIATE; INSERT INTO settings(key, value) VALUES('writer', '1');")?;
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            writer.execute_batch("COMMIT;").unwrap();
+        });
+        let safety = apply_restore_at(&present, &staged, &root.join("safety"), &|_, _, _| {}, &never)?;
+        release.join().unwrap();
+        assert_eq!(titles(&ui.conn), vec!["Backup"], "the interface connection reads the restored library");
+        let before = rusqlite::Connection::open(&safety)?;
+        assert_eq!(titles(&before), vec!["Present"], "the copy of the present library came first");
+        assert!(!staged.work_dir.exists());
+        ui.set_setting_checked("after", "1")?;
+        assert_eq!(ui.setting("after").as_deref(), Some("1"));
+        Ok(())
     }
 
     #[test]

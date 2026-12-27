@@ -25,6 +25,7 @@ pub(crate) mod text {
     pub const NO_GRID: &str = "rekordbox has no beat grid for this track, so new or moved cue positions are held. Analyse the track in AlphaTheta Rekordbox, import again, then write back";
     pub const GRID_DIFFERS: &str = "Recordbox and rekordbox hold different beat grids for this track. New or moved cues would land on different beats. Write the beat grid first (or fix it in AlphaTheta Rekordbox), import again, then write the cues";
     pub const ACTIVE_LOOP: &str = "An active loop needs a loop end";
+    pub const BEYOND_LENGTH: &str = "A cue or loop lies past the end of the track as rekordbox records it (its Length). Check the position, or set this cue in AlphaTheta Rekordbox";
     pub const SYNCED_NEW_ROWS: &str = "This library uses Cloud Library Sync. Recordbox does not create new cue rows in a synced library yet: how rekordbox numbers the cue rows it creates for other computers has not been checked (the two-PC check listed in PR #256). Moving a hot cue on its pad, names, colours and removals can still be written. Set new cues in AlphaTheta Rekordbox, or use the collection XML route";
 }
 
@@ -46,6 +47,13 @@ struct Label {
 pub(crate) struct CueView(Vec<(Position, Label)>);
 
 impl CueView {
+    /// Every cue starts before, and every loop ends at or before, `length_s` seconds: the
+    /// rule the collection XML route applies to rekordbox's whole-second Length (#210).
+    pub(crate) fn within_length(&self, length_s: i64) -> bool {
+        let limit = length_s.saturating_mul(1000);
+        self.0.iter().all(|(p, _)| p.start < limit && p.end.is_none_or(|end| end <= limit))
+    }
+
     pub(crate) fn summary(&self) -> String {
         if self.0.is_empty() {
             return "No cues".into();

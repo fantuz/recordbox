@@ -384,7 +384,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn(f"<!-- recordbox-release-source: {self.commit} -->", body)
 
     def test_signed_mac_release_requires_native_signature_evidence_for_each_zip(self):
-        with self.assertRaisesRegex(package.PackageError, "required ad-hoc macOS bundle signature"):
+        with self.assertRaisesRegex(package.PackageError, r"required macOS bundle signature \(ad-hoc or Developer ID\)"):
             self.stage(require_macos_ad_hoc_signature=True)
 
         def signed_manifest(manifest):
@@ -734,6 +734,16 @@ class DbHelperReleaseTests(ReleaseTests):
                 archive.write_bytes(original)
                 self.refresh_checksum(*target)
         self.stage()
+
+    def test_variant_archives_cannot_embed_the_helper(self):
+        # The same bundle, kit included, presented as the Windows CUDA 12 archive (#238).
+        bundle = self.bundles["windows", "x86_64"]
+        variant = shutil.copytree(bundle, self.root / "variant" / (bundle.name + "-cuda12"))
+        archive = self.root / (variant.name + ".zip")
+        package.archive_bundle(variant, archive, "windows")
+        with self.assertRaisesRegex(package.PackageError, "Only standard archives embed rekordbox-db-helper"):
+            release.verify_package(archive, self.root / "unpacked", self.source, "0.5.0", self.commit,
+                                   "windows", "x86_64", "cuda12")
 
     def test_rehashed_helper_binary_cannot_differ_from_the_standalone_zip(self):
         self.replace_product_file("/extras/rekordbox-db-helper/rekordbox-db-helper",

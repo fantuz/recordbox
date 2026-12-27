@@ -194,6 +194,8 @@ const SETTINGS: &[(u8, &str, &str)] = &[
     (0, "Color", "PAD FX color"),
     (0, "Color", "SAMPLER color"),
     (5, "Configuration", "Control Device Information"),
+    (5, "Configuration", memory_panel::LIMIT_LABEL),
+    (5, "Configuration", memory_panel::KEEP_LABEL),
     #[cfg(target_os = "linux")]
     (5, "Configuration", "Use the performance power profile in Performance mode"),
     (5, "Input/Output", "Mixer Mode"),
@@ -973,6 +975,7 @@ fn audio_info(app: &App, ui: &Ui) -> AudioInfo {
 }
 
 mod deck_pcm;
+mod memory_panel;
 #[cfg(target_os = "linux")]
 mod linux_exclusive;
 #[cfg(target_os = "linux")]
@@ -1181,6 +1184,7 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
     }
     #[cfg(target_os = "linux")]
     power_profile::card_ui(app, ui);
+    memory_panel::card_ui(app, ui);
     card(ui, "Loaded deck PCM", |ui| deck_pcm::panel(ui, &app.player));
 }
 

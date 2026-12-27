@@ -78,6 +78,7 @@ mod mfx_att;
 mod gl_debug;
 mod exit_request;
 mod memory_budget;
+mod memory_pin;
 mod session_log;
 mod icons;
 mod icons_player;
@@ -658,7 +659,7 @@ impl Gui {
         let app = &mut self.app;
         app.poll_library_edits();
         app.poll_preferences();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if applog::take_growth_warning() {
             app.toast_err(gl_debug::growth_toast_now());
         }
@@ -1707,7 +1708,9 @@ fn main() -> eframe::Result<()> {
     // macOS Quit and screenshot runs can terminate inside eframe. They still
     // need the original on_exit path. Desktop Windows and Linux return to main.
     let defer_exit = !shot_mode && cfg!(any(windows, target_os = "linux"));
+    let data_for_windows = data.clone();
     let result = renderer::run_windows(&data, first, defer_exit, |renderer_start, attempt| {
+        let data = data_for_windows.as_path();
         let graphics = renderer_start.renderer;
         let mut options = graphics.options(viewport.clone());
         applog::info(format!("graphics: {} selected for this start", graphics.label()));
@@ -1733,9 +1736,14 @@ fn main() -> eframe::Result<()> {
                 eprintln!("{line}");
                 applog::info(line);
             }
+            // NVIDIA's OpenGL driver keeps memory for every frame (#97). With no renderer ever
+            // chosen, the next start tries Direct3D 12; benchmarks and screenshots never decide.
+            let switching = !shot_mode && gl_debug::nvidia_opengl()
+                && renderer_start.arm_direct3d12_after_nvidia_opengl(data);
             log_wgpu_adapter(cc, attempt);
             // Each start and renderer swap has a new context. Join meshes where it saves
-            // buffer uploads: OpenGL by default, or as RECORDBOX_MESH_BATCHING says (#297).
+            // buffer uploads: OpenGL by default except on AMD's driver, or as
+            // RECORDBOX_MESH_BATCHING says (#297).
             let painter = frame_uploads::Painter::of(cc);
             let joined = frame_uploads::install(&cc.egui_ctx, painter);
             applog::info(format!("graphics: mesh joining {} ({painter:?})", if joined { "on" } else { "off" }));
@@ -1747,6 +1755,9 @@ fn main() -> eframe::Result<()> {
                 gui.replace_display(&cc.egui_ctx, renderer_start);
             } else if attempt.reopened {
                 gui.app.toast(format!("Display started with {} after a graphics error.", graphics.label()));
+            }
+            if switching {
+                gui.app.toast("NVIDIA's OpenGL driver keeps memory for every frame drawn on some PCs, so Recordbox will draw with Direct3D 12 from the next start. You can change this in Preferences → View → Graphics.");
             }
             if bench_on() {
                 eprintln!("bench: ready to draw {:.0} ms after launch", t0.elapsed().as_secs_f32() * 1000.0);

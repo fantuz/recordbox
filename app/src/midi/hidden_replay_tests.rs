@@ -20,7 +20,7 @@ fn tone(secs: f64) -> Arc<crate::audio::Decoded> {
 /// A two-deck test controller. Only TEMPO carries the Fast option, as in factory maps.
 pub(super) fn replay_controller() -> Arc<Device> {
     let mut map = MidiMap::new("Replay");
-    let rows: [(&str, Kind, [Option<u16>; 5], bool); 12] = [
+    let rows: [(&str, Kind, [Option<u16>; 5], bool); 16] = [
         (
             "LoopIn",
             Kind::Button,
@@ -93,6 +93,30 @@ pub(super) fn replay_controller() -> Arc<Device> {
             [Some(0xB618), None, None, None, None],
             false,
         ),
+        (
+            "FX1-1",
+            Kind::KnobSlider,
+            [Some(0xB402), None, None, None, None],
+            false,
+        ),
+        (
+            "HeadphonesMix",
+            Kind::KnobSlider,
+            [Some(0xB60C), None, None, None, None],
+            false,
+        ),
+        (
+            "HeadphonesVolume",
+            Kind::KnobSlider,
+            [Some(0xB60D), None, None, None, None],
+            false,
+        ),
+        (
+            "HeadphoneCue",
+            Kind::Button,
+            [None, Some(0x9054), Some(0x9154), None, None],
+            false,
+        ),
     ];
     for (name, kind, input, fast) in rows {
         let row = Row::new(
@@ -142,8 +166,30 @@ fn minimised_replay_applies_loops_sync_and_colour_without_a_frame_and_replays_no
     let Some((mut app, hub)) = super::tests::isolated_performance(TEST) else {
         return;
     };
+    // An output with a headphone pair: the monitor controls reach the engine.
+    crate::audio::HP_ACTIVE.store(true, Relaxed);
     let sr = two_playing_decks(&mut app, &hub);
     let dev = replay_controller();
+    // The interface's last Beat FX publication before the window went away, as a frame with
+    // the effects in use makes it.
+    use crate::audio::live_fx_controls::{Knobs, CONTROLS};
+    CONTROLS.publish(
+        Knobs::read(&app.px.fx.each_ref().map(|unit| unit.params)),
+        handled_message(&app),
+    );
+    // The live rack as the audio periods update it, and the first knob's slot in its mode.
+    let mut rack = crate::fx::Rack::new();
+    CONTROLS.apply(&mut rack);
+    let single = app.px.fx[0].params.single;
+    let fx1_level = move |rack: &crate::fx::Rack| {
+        let unit = &rack.units[0].params;
+        if single {
+            unit.one.level
+        } else {
+            unit.slots[0].level
+        }
+    };
+    let fx_before = fx1_level(&rack);
     // The last frame drains the queue; from here on no frame runs until the replay ends.
     apply_pending(&mut app, &hub);
     let start = Instant::now();
@@ -169,6 +215,7 @@ fn minimised_replay_applies_loops_sync_and_colour_without_a_frame_and_replays_no
             s.tempo,
             s.sync_follow,
             s.cfx_color,
+            s.cue_gain,
         )
     };
     let close = |a: f64, b: f64, what: &str| assert!((a - b).abs() < 1e-9, "{what}: {a} != {b}");
@@ -202,7 +249,7 @@ fn minimised_replay_applies_loops_sync_and_colour_without_a_frame_and_replays_no
 
     // BEAT SYNC on deck 2: the master's tempo and its beat, at once.
     press(&mut send, 700, 0x91, 0x58);
-    let (_, pos2, tempo2, follow2, _) = deck(1);
+    let (_, pos2, tempo2, follow2, _, _) = deck(1);
     close(tempo2, 120.0 / 126.0, "follower tempo");
     assert_eq!(follow2, app.prefs.deck.beat_sync, "beat follow");
     let grid = |bpm: f64| {
@@ -235,6 +282,30 @@ fn minimised_replay_applies_loops_sync_and_colour_without_a_frame_and_replays_no
     send(900, [0xB6, 0x17, 100]);
     let colour = deck(0).4;
     assert!(colour > 0.5, "COLOR applied without a frame ({colour})");
+
+    // FX1's first LEVEL/DEPTH knob: the next audio period plays the new level.
+    send(920, [0xB4, 0x02, 100]);
+    CONTROLS.apply(&mut rack);
+    let fx_level = fx1_level(&rack);
+    assert!(
+        (fx_level - 100.0 / 127.0).abs() < 0.01 && fx_level != fx_before,
+        "FX LEVEL applied without a frame ({fx_before} -> {fx_level})"
+    );
+
+    // Headphones: CUE on deck 2, LEVEL up and MIX at the CUE end.
+    press(&mut send, 940, 0x91, 0x54);
+    send(950, [0xB6, 0x0D, 127]);
+    send(960, [0xB6, 0x0C, 0]);
+    let cue = deck(1).5;
+    assert!(
+        cue > 0.9 && deck(0).5 == 0.0,
+        "headphone CUE, LEVEL and MIX applied without a frame ({cue})"
+    );
+    assert_eq!(
+        f32::from_bits(crate::audio::HP_MASTER_GAIN.load(Relaxed)),
+        0.0,
+        "MIX at CUE leaves no master"
+    );
 
     // A Beat Jump on stopped deck 2 moves its playhead and later its cue point.
     hub.decks[1].lock().playing = false;
@@ -272,6 +343,34 @@ fn minimised_replay_applies_loops_sync_and_colour_without_a_frame_and_replays_no
         "the stopped deck's cue point",
     );
     assert_eq!(app.px.cfx_color[0], colour);
+    let mirrored = if single {
+        app.px.fx[0].params.one.level
+    } else {
+        app.px.fx[0].params.slots[0].level
+    };
+    assert_eq!(
+        mirrored, fx_level,
+        "the interface mirrors the FX level heard"
+    );
+    // The interface has handled the controller's message, so its next edit (a mouse drag)
+    // rules again: the ride is retired.
+    let mut edited = app.px.fx.each_ref().map(|unit| unit.params);
+    if single {
+        edited[0].one.level = 0.25
+    } else {
+        edited[0].slots[0].level = 0.25
+    }
+    CONTROLS.publish(Knobs::read(&edited), handled_message(&app));
+    CONTROLS.apply(&mut rack);
+    assert_eq!(
+        fx1_level(&rack),
+        0.25,
+        "an interface edit after the frame rules again"
+    );
+    assert!(
+        app.px.mix[1].cue && app.px.hp_level == 1.0 && app.px.hp_mix == 0.0,
+        "the interface mirrors the headphones"
+    );
     assert_eq!(
         app.deck.x.key_shift, 0,
         "the stale interface-only press expired"

@@ -56,7 +56,7 @@ frame per output frame, the output's when it reads faster, down to an eighth of 
 The kernel's transition band is the top tenth below the lower Nyquist frequency, so images
 and aliases are at least 90 dB down unless they land there (above 19.8 kHz for a 44.1 kHz
 file, above 21.6 kHz on a 48 kHz output). The time stretcher and the sampler and Groove
-Circuit clips read through it too; stem parts keep 4-point cubic reads.
+Circuit clips read through it too, and since 0.11.11 so do stem parts (below).
 
 - The tables hold 32 cutoffs per octave (about 12 MB, built in 50–80 ms). The player builds
   them when it starts and before each output stream, and every decode (deck loads, sampler
@@ -75,6 +75,17 @@ Circuit clips read through it too; stem parts keep 4-point cubic reads.
   frames. A whole frame at exactly half rate (44.1 kHz on 88.2 kHz) is read directly too. A
   constant reads back exactly anywhere.
 - The kernel adds no latency: the track is in memory, so it is centred on the position.
+- A separated track's parts are read with the same kernel at the parts' own rate (44.1 kHz),
+  each channel from its own plane, with the same partial sums in the same order. Before 0.11.11
+  they were read with the cubic while the original used the kernel. The instruments are the
+  original less the other parts, so the two interpolations' difference stayed in them: with a
+  44.1 kHz track at +3 % on a 48 kHz output, a muted vocal's 15 kHz came back at -15.2 dB. It
+  is now below -60 dB (`audio::stem_mix_tests::a_muted_part_leaves_no_treble_at_fractional_reads`;
+  for 44.1 kHz files the parts and the original read bit for bit alike). Parts are read only
+  while one is muted or off unity, so the extra cost (three parts' kernels besides the
+  original's) applies then. A progressive separation's parts are read from one slab where the
+  kernel's span fits, frame by frame across two slabs, and they fade into the original
+  before the kernel's reach first needs an unfinished frame.
 
 | Measured (#123, the sound report's measures) | 4-point cubic | Band-limited |
 |---|---|---|
@@ -323,6 +334,23 @@ sample for the same track, including the slip switch, search direction and
 stem mutes. Stopped decks, loop pad details and stale samples use a
 nonblocking read. An unavailable deck keeps its previous lights.
 
+Each frame's deck hand-off ([#60](https://github.com/fantuz/recordbox/issues/60))
+compares what it would write (about 30 controls per deck: tempo, bend, faders, EQ, COLOR,
+CUE level, sync state and so on) with what it last handed over for the same loaded audio.
+When nothing changed it takes no deck lock at all, so a frame never waits for the audio
+callback or a controller worker, and the callback never waits for the frame. A change takes
+the lock and writes every control, as before. The positions it reads for MASTER handover come
+from the callback's published record; without a running output a busy deck keeps its last
+reading instead of being waited for. Every 250 ms an unchanged deck is handed over
+again, only if its lock is free, in case another writer replaced a value. Hand-offs after an
+interface action (a button, a menu) still write every deck. Decks the layout hides are put
+away only when their lock is free, on a later frame otherwise. The Performance pads and SEQ.
+CALL read the sampler's state from a snapshot the audio callback publishes after each period,
+without the sampler's lock. Without a running output they take the lock only if it is free.
+`player_ext::frame_publish_tests` holds a deck, a hidden deck and the sampler from another
+thread for 300 ms: before, a frame waited 300 ms for each and 100 unchanged frames took 200
+deck locks; now they take none and the frame does not wait.
+
 In debug builds, the player and MIDI control paths log deck locks held longer
 than 100 microseconds. Timing starts after acquisition. The lock is released
 before logging, and repeated warnings are limited to counts 1, 2, 4, 8 and so
@@ -377,10 +405,11 @@ outgrows its share, it can retry once with the full batch budget. If that
 still falls short, recordbox reports the failure and keeps the track’s prior
 analysis.
 
-On Linux, the log worker checks anonymous resident memory once a second.
-Recordbox warns after three consecutive increases of at least 16 MiB per second
-when the slowest rate would use the remaining host or cgroup headroom within
-90 seconds. A single large load or growth in file-backed pages alone does not
+On Linux, the log worker checks anonymous resident memory once a second; on
+macOS, the process's physical footprint (Activity Monitor's Memory figure)
+against the memory an interactive load may count on (#110). Recordbox warns
+after three consecutive increases of at least 16 MiB per second when the
+slowest rate would use the remaining headroom within 90 seconds. A single large load or growth in file-backed pages alone does not
 trigger the warning. The warning does not unload tracks or stop playback.
 
 **For recordbox 0.9.0**, if a large selection closes the app, reopen it, set
@@ -760,7 +789,19 @@ module. [Windows crash report](https://github.com/fantuz/recordbox/issues/93) ·
 
 egui starts a new mesh whenever the clip rectangle or the texture changes, and Recordbox clips most widgets, list cells and waveforms to their own rectangles. From 0.11.10 Recordbox joins those meshes at the end of each egui pass, before eframe draws them (`app/src/frame_uploads.rs`, #297 item 6). A mesh joins another draw only when every pixel it can cover passes both scissor rectangles, as egui_glow and egui-wgpu round them. It moves back past earlier draws only when it cannot touch their pixels. Meshes that cannot draw a pixel are dropped. The same triangles reach each pixel in the same order. A software coverage check confirms this on random frames at 100, 125, 150 and 200 % scale and on the benchmark frame below. Vertices, indices and textures stay the same; only the number of draws and buffer uploads falls.
 
-Joining is on by default only when OpenGL draws the window: the default on Windows, macOS and Linux. egui_glow uploads a vertex and an index buffer for every mesh, so each joined mesh saves two `glBufferData` calls and a draw. egui-wgpu, which draws Direct3D 12 on Windows, already writes all of a frame's vertices in one staging upload; there a joined mesh saves only a draw call and a scissor change, while the extra tessellation remains. Joining therefore stays off with Direct3D 12 unless `RECORDBOX_MESH_BATCHING=1` (also `on`, `true`). `RECORDBOX_MESH_BATCHING=0` (also `off`, `false`) turns it off with any renderer. Each start, and each renderer change after a graphics error, decides again for its new window; the log says `graphics: mesh joining on (Glow)` or `off (Wgpu)`.
+Joining is on by default only when OpenGL draws the window: the default on Windows, macOS and Linux. egui_glow uploads a vertex and an index buffer for every mesh, so each joined mesh saves two `glBufferData` calls and a draw. egui-wgpu, which draws Direct3D 12 on Windows, already writes all of a frame's vertices in one staging upload; there a joined mesh saves only a draw call and a scissor change, while the extra tessellation remains. Joining therefore stays off with Direct3D 12 unless `RECORDBOX_MESH_BATCHING=1` (also `on`, `true`). From 0.11.11 it also stays off when OpenGL runs on AMD's driver: Recordbox reads `GL_VENDOR` and `GL_RENDERER` when the window opens and treats "ATI Technologies", "AMD", "Radeon" and "radeonsi" as AMD. `RECORDBOX_MESH_BATCHING=0` (also `off`, `false`) turns it off with any renderer, and `=1` turns it on with any. Each start, and each renderer change after a graphics error, decides again for its new window; the log says `graphics: mesh joining on (Glow)`, `off (GlowAmd)` or `off (Wgpu)`.
+
+Measured on bare-metal Windows 11 with the released 0.11.10, in bench mode (Performance view, one deck playing, about 950 frames per run), median frame CPU with joining off and on:
+
+| Renderer and GPU | Off | On |
+|---|---:|---:|
+| OpenGL, Intel UHD 630 | 3.66 ms | 2.96 ms |
+| OpenGL, NVIDIA Quadro P2000 | 2.25 ms | 2.10 ms |
+| OpenGL, AMD Radeon Vega 8 (mean of three alternating pairs) | 3.02 ms | 3.48 ms |
+| Direct3D 12, NVIDIA Quadro P2000 | 1.63 ms | 2.30 ms |
+| Direct3D 12, AMD Radeon Vega 8 | 4.13 ms | 5.90 ms |
+
+Each vendor was measured on one GPU model, so the AMD rule rests on one integrated GPU; [#297](https://github.com/fantuz/recordbox/issues/297) has the captures. The 0.11.11 build was checked on the same Vega 8, alternating with 0.11.10 in one session: it logs `off (GlowAmd)`, and its default frame CPU was 3.21 ms against 3.52 ms for 0.11.10's joined default ([#299](https://github.com/fantuz/recordbox/pull/299)). AMD's OpenGL drivers on Linux and macOS follow the same rule but weren't measured. In Windows Sandbox, where the host GPU is virtualised, joining cost 0.15 to 0.37 ms on both renderers, so measure on the real machine.
 
 Screenshots at 1512 × 921 with Mesa llvmpipe under Xvfb, with and without `RECORDBOX_MESH_BATCHING=0`, from the same synthetic profile: the default layout matched pixel for pixel. The four-deck Performance layout with the browser matched except for the same three anti-aliased glyph-edge pixels in both pairs of captures, each one level of 255 apart. The coverage check rules out a change of coverage or order on the benchmark frame. The likely cause is llvmpipe's arithmetic for a mesh drawn under a different scissor, but that wasn't proven for the screenshot frame. Repeated captures with the same setting matched apart from the header clock and, in one capture, an audio-output status message.
 
@@ -815,3 +856,19 @@ components, not a promised reduction in total process CPU.
 ## Direct3D 12 on Windows (#97)
 
 From 0.10.0, **Preferences → View → Graphics** can draw the window with Direct3D 12 instead of OpenGL, from the next start. The choice is saved in `renderer.txt` in the data folder because it is needed before the library opens. A new choice starts as a trial (`d3d12-trial`, then `d3d12-starting`); three UI updates confirm it as `d3d12`. Closing cleanly before confirmation leaves the trial pending. After an interrupted trial or a reported Direct3D 12 window error, the next normal launch uses OpenGL and explains the fallback. This does not recover a running window or keep audio playing through a window failure. `--renderer opengl` or `--renderer d3d12` (or `RECORDBOX_RENDERER`) applies only to that session and does not change the saved choice, even if the window fails. The app log names the renderer: `renderer: OpenGL …` or `renderer: Direct3D 12 | Dx12 | <adapter> | driver …`, which `packaging/memory_growth.py` reports beside its measurement. To compare, run the playback memory measurement once with each renderer on the same NVIDIA PC.
+
+**First start on NVIDIA's OpenGL driver (0.11.11).** The driver is only known once the OpenGL window exists. When it is NVIDIA's and `renderer.txt` does not exist yet (no renderer was ever chosen), Recordbox writes `d3d12-trial`, logs `renderer: NVIDIA's OpenGL driver draws this window and no renderer was chosen; Direct3D 12 starts as a trial from the next start (#97)` and shows a note once. The next start is an ordinary Direct3D 12 trial, with the fallback above. A saved choice (including `opengl` after a fallback), `--renderer`, `RECORDBOX_RENDERER`, screenshot and benchmark runs and replacement windows never trigger it.
+
+Measured on TIM-N683 (Quadro P2000, driver 582.99, Windows build 26300, released 0.11.10, 27 Dec 2026), with OpenGL put on the Quadro through Windows' per-app GPU preference and memory sampled each second:
+
+| Run | Private memory | Per frame |
+|---|---:|---:|
+| OpenGL, Intel UHD 630, forced redraws (200 s) | −0.01 MB/s, 83 MB | 0 |
+| OpenGL, Quadro, forced redraws (200 s, ×2) | +1.61 MB/s | +27.6 KB |
+| OpenGL, Quadro, a deck playing, capped redraws (60 s, ×2) | +1.47 MB/s | +35.5 KB |
+| OpenGL, Quadro, debug output unfiltered (×2) or muted | +1.63 to +1.66 MB/s | +28 to +30 KB |
+| OpenGL, Quadro, mesh joining off | +8.05 MB/s | +137 KB |
+| Direct3D 12, Quadro, every run above | flat (±0.02 MB/s), about 800 MB | 0 |
+| Either renderer, normal start left idle | flat | (no frames) |
+
+So on this driver the growth follows the buffer uploads per frame, mesh joining divides it by five, and the debug-output workaround does not help. Direct3D 12 commits about 800 MB (about 250 MB resident) but does not grow.

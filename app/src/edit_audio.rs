@@ -388,6 +388,23 @@ pub static EDIT: Mutex<Engine> = Mutex::new(Engine::new());
 
 /// EDIT runs late in the callback. Only retry a busy editor while the common
 /// budget lasts, leaving the already mixed decks intact on a miss.
+/// Stop every EDIT voice after the output callback took the audition out of the mix (#128).
+pub(crate) fn stop_after_fault() {
+    let mut e = EDIT.lock();
+    e.main.playing = false;
+    e.main.gate = 0.0;
+    for v in e.pals.iter_mut() {
+        v.playing = false;
+        v.gate = 0.0;
+    }
+}
+
+/// Whether the DJ has started EDIT playback (the main timeline or a palette clip).
+pub(crate) fn wants_to_play() -> bool {
+    let e = EDIT.lock();
+    e.main.playing || e.pals.iter().any(|v| v.playing)
+}
+
 pub(crate) fn mix(out: &mut [f32], channels: usize, rate: u32, wait: &mut std::time::Duration) {
     let Some(mut g) = crate::audio::lock_for_audio(&EDIT, &crate::audio::EDIT_LOCK_TIMEOUTS, wait) else {
         return;

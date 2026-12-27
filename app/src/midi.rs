@@ -1081,6 +1081,9 @@ pub struct Snapshot {
     /// The newest worker change (`WorkerState`) the interface had taken over when it made
     /// this snapshot. Newer worker changes take precedence over its values.
     pub worker_seq: u64,
+    /// Per Beat FX unit, whether it is in single mode, where the worker may ride its LEVEL
+    /// knobs (#117): Performance with the internal mixer, and no other controller routing it.
+    pub fx_single: [Option<bool>; 2],
 }
 
 impl Default for Snapshot {
@@ -1090,6 +1093,7 @@ impl Default for Snapshot {
             bank: 0, smp_pads: 16, smp_loaded: 0, smp_plain: true, velocity_curve: 3, takeover_eq_iso: false, rpm45: false,
             sync: crate::deck_actions::SyncRules { perf: true, two: true, master: 0, smp_master: false, multi: true, beat: true, limited: false },
             master: 0, sampler_bpm: 120.0, loop_beats: 4.0, auto_loop_beats: 4.0, worker_seq: 0,
+            fx_single: [None; 2],
         }
     }
 }
@@ -1208,7 +1212,7 @@ fn worker_press(act: Act) -> bool {
     matches!(act,
         Act::LoopIn | Act::LoopOut | Act::Reloop | Act::ReTrigger | Act::AutoLoop | Act::Loop4 | Act::CdjFourBeatOrCut
         | Act::LoopResize(_) | Act::LoopSize | Act::BeatLoop(_) | Act::BeatLoopPad(_)
-        | Act::BeatJumpPad(_) | Act::BeatJumpFixed(_) | Act::Sync | Act::Master | Act::CfxColor(_)
+        | Act::BeatJumpPad(_) | Act::BeatJumpFixed(_) | Act::Sync | Act::Master | Act::CfxColor(_) | Act::FxLevel(..)
         | Act::BeatJumpPage(_) | Act::Performance(performance::Action::JumpBank(_)))
 }
 
@@ -1900,6 +1904,8 @@ pub struct Hub {
     headphones: Mutex<headphones::Monitor>,
     seq: AtomicU64,
     ui_transport_ack: AtomicU64,
+    /// This hub among the session's hubs, for the Beat FX LEVEL rides (#117).
+    id: u16,
     tx: crossbeam_channel::Sender<UiEvent>,
     ui_wake: wake::UiWake,
     /// Where the user's mappings are kept: `<data folder>/MidiMappings`.
@@ -2063,6 +2069,10 @@ impl Hub {
             headphones: Default::default(),
             seq: AtomicU64::new(1),
             ui_transport_ack: AtomicU64::new(0),
+            id: {
+                static HUBS: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(1);
+                HUBS.fetch_add(1, Relaxed).max(1)
+            },
             tx,
             ui_wake,
             user_dir,
@@ -3110,6 +3120,23 @@ impl Hub {
 
     /// A deck channel's COLOR knob reaches the engine at once. The interface mirrors it, and
     /// until then publishes this value instead of its own.
+    /// A Beat FX LEVEL/DEPTH knob (#117): the next audio period plays it, as the interface's
+    /// own handling would set it (in single mode only the first knob counts), and the
+    /// interface mirrors it when it next runs.
+    fn fx_level_ride(&self, unit: u8, slot: u8, val: Val, seq: u64) -> bool {
+        let Some(level) = val.unit() else { return false };
+        let unit = usize::from(unit) % 2;
+        let Some(single) = self.snap.lock().fx_single[unit] else { return false };
+        let row = match (single, slot) {
+            (true, 0) => 3,
+            (true, _) => return true,
+            (false, slot) => usize::from(slot) % 3,
+        };
+        let from = crate::audio::live_fx_controls::Handled { hub: self.id, seq };
+        crate::audio::live_fx_controls::CONTROLS.ride(4 * unit + row, level, from);
+        true
+    }
+
     fn colour_press(&self, ch: u8, val: Val, seq: u64) -> bool {
         let ch = usize::from(ch);
         let Some(p) = val.unit() else { return false };
@@ -3451,6 +3478,7 @@ impl Hub {
                 self.master_press(route, n, seq)
             }
             Act::CfxColor(ch) => self.colour_press(ch, val, seq),
+            Act::FxLevel(unit, slot) => self.fx_level_ride(unit, slot, val, seq),
             Act::SamplerPad(pad, velocity) => {
                 if !self.playback_enabled { return true; }
                 let snap = *self.snap.lock();
@@ -4067,6 +4095,10 @@ fn snapshot(app: &App) -> Snapshot {
         sampler_bpm: app.prefs.sampler.bpm.clamp(40.0, 499.0) as f64,
         loop_beats: app.prefs.loop_beats, auto_loop_beats: crate::prefs_bridge::auto_beat_loop_beats(&app.prefs),
         worker_seq: app.midi.worker_seq,
+        fx_single: std::array::from_fn(|unit| {
+            let routed = unit == 0 && app.midi.numark_fx.active().is_some();
+            (app.performance() && !app.prefs.rb.mixer_external && !routed).then_some(app.px.fx[unit].params.single)
+        }),
     }
 }
 
@@ -4268,6 +4300,15 @@ fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
             }
         }
     });
+}
+
+/// The newest controller message the interface has handled, for the Beat FX settings it
+/// publishes: a worker LEVEL ride after it still plays on top of them (#117).
+pub(crate) fn handled_message(app: &App) -> crate::audio::live_fx_controls::Handled {
+    app.midi.hub.as_ref().map_or_else(Default::default, |hub| crate::audio::live_fx_controls::Handled {
+        hub: hub.id,
+        seq: hub.ui_transport_ack.load(std::sync::atomic::Ordering::Acquire),
+    })
 }
 
 /// Publish software tempo targets before changing the engine or replaying fast controls.

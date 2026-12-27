@@ -57,6 +57,16 @@ Regular file imports remain incremental. A failed playlist append leaves
 already committed tracks in the collection. Incomplete imports and worker
 disconnects report an error. Retrying adds only missing playlist members.
 
+Restoring a library backup also runs on workers ([#65](https://github.com/fantuz/recordbox/issues/65)).
+One stages and checks the archive on a private copy. A second opens its own
+connection to the active library, writes the copy of the present library
+first, then copies the snapshot in as one write transaction. Cancellation,
+a failure or another writer busy for 30 seconds rolls it back. Before handing
+over, the UI connection switches to `query_only`, so no edit can reach the
+restored library before the UI reloads it. Queued edits and saves stay paused,
+and the UI lifts `query_only` when the worker reports. The
+`restore_worker_tests` trace the UI connection and cancel a held restore.
+
 The checkpoint worker normally runs a passive checkpoint. If it has copied
 every frame, the data version has stayed unchanged since the previous tick
 and the WAL still exceeds 64 MiB, it attempts a truncating checkpoint with
@@ -160,7 +170,8 @@ the window is minimised, hidden, covered or stalled:
 |---|---|
 | Worker, as before | PLAY/PAUSE, CUE, STOP, hot cues, sampler pads, mixer faders and EQ, TEMPO, master level, jog, drum pads, headphones |
 | Worker, new in 0.11.10 | LOOP IN, LOOP OUT, RELOOP/EXIT, RE-TRIGGER, AUTO and 4-BEAT LOOP, BEAT LOOP buttons and pads, LOOP 1/2, x2 and the loop size rotary, Beat Jump pads, pages and banks and fixed jumps (playing, stopped or with a loop), BEAT SYNC with the follower's tempo and its jump onto the master's beat, MASTER, and the COLOR knob of deck channels 1–4 |
-| Interface | Beat FX on, select, beat, level, TAP and Release FX, COLOR on the master and sampler channels, CFX select, Q, SLIP, REVERSE, key shift and KEY SYNC, tempo range and reset, PAD FX, SLICER, memory cues, LOAD, library and panel controls |
+| Worker, new in 0.11.11 | Beat FX LEVEL/DEPTH, as a ride the next audio period plays ([below](#beat-fx-level-without-a-frame)) |
+| Interface | Beat FX on, select, beat, TAP and Release FX, COLOR on the master and sampler channels, CFX select, Q, SLIP, REVERSE, key shift and KEY SYNC, tempo range and reset, PAD FX, SLICER, memory cues, LOAD, library and panel controls |
 
 One code path serves both threads. [`deck_actions`](../app/src/deck_actions.rs) holds the
 quantize, loop, jump and sync calculations that the interface's own buttons call. The
@@ -212,6 +223,25 @@ and stale Q and SLIP presses with no frame, and that the drain keeps the queue's
 while another thread routes presses.
 `deck_actions::tests` covers the shared calculations. These are device-free tests. Pad to
 sound latency, lamps and real controllers need a physical check.
+
+#### Beat FX LEVEL without a frame
+
+The interface remains the only writer of the live Beat FX settings (`live_fx_controls`), so a
+controller's LEVEL/DEPTH knob rides on top of them instead. The worker works out the knob's
+row as the interface would (in single mode only the first knob counts) and stores the level
+with the message's number (`Controls::ride`). Each audio period applies every ride newer than
+the newest controller message the settings it has include: the interface publishes that
+number inside the same revision as its rows, and a route carries it too (`Route::absorbed`).
+Once the interface has handled the message, its own rows rule again, a later mouse edit
+included. Rides are tied to their controller hub: settings published for no hub or another
+one never take them, and a new hub has the settings published again. Outside Performance,
+with an external mixer or while a Numark controller routes FX1, the interface applies the
+knob as before. Beat FX ON, select and beat are route changes that need the interface's
+preparation and still wait for a frame. `audio::live_fx_controls::tests` covers rides,
+retirement and the hub check; `midi::hidden_replay_tests` turns the knob and the headphone
+CUE, LEVEL and MIX with no frame and checks the level the next audio period applies and the
+cue gains, then that resuming frames changes nothing and that the interface's next edit rules
+again.
 
 ## Measuring waveform copies on removal
 
@@ -275,7 +305,7 @@ upgrade backup, the rest of the catalog and UI frame time.
 - Check idle, play, seek, pause, loop wrap, and stop. Run a stepped knob sweep and reverse direction mid-sweep. Separate intentional chopping or pitch changes from unintended clicks.
 - For a realtime change, measure lock misses and callback overruns with a busy library or UI. A smooth offline render does not prove the driver and real devices keep their deadlines.
 - MIDI tests should replay raw packets, including first messages, reversals and missing messages where relevant. Check paused and playing states, both decks, and the hidden window. A saved mapping round trip and an on-device timing test prove different things.
-- For an app-wide design change, identify which thread owns each state, which channel carries it, and what happens if the producer or consumer stops. Treat engine/window lifetime separation and full UI-independent control as open work ([#130](https://github.com/fantuz/recordbox/issues/130); [#117](https://github.com/fantuz/recordbox/issues/117) covers loop, jump, sync and COLOR but not the Beat FX unit), not as current guarantees.
+- For an app-wide design change, identify which thread owns each state, which channel carries it, and what happens if the producer or consumer stops. Treat engine/window lifetime separation and full UI-independent control as open work ([#130](https://github.com/fantuz/recordbox/issues/130); [#117](https://github.com/fantuz/recordbox/issues/117) covers loop, jump, sync, COLOR, the headphones and Beat FX LEVEL but not Beat FX ON, select or beat), not as current guarantees.
 
 ## Deck identity and work budgets
 
@@ -301,6 +331,9 @@ UI CPU, audio overruns and lock misses independently. In particular, a menu
 redraw should not rehash an unchanged library, and painting sampler controls
 should not copy the samples' settings and saved sequence events. Keep display
 snapshots small and do not hold an audio lock while painting or handling input.
+A per-frame hand-off to the engine compares first and locks only for a change
+(`publish_deck_controls`, [#60](https://github.com/fantuz/recordbox/issues/60)); anything
+it only refreshes, it refreshes with a lock attempt that cannot wait.
 
 ## Reproducing and recording results
 
@@ -385,17 +418,36 @@ rules.
 
 **Failures**
 - [ ] **The device never receives an over.** In every mode the master and the headphone
-  bus each have a peak limiter (`mixer::Limiter`), so an over is turned down instead of
-  squared off. Below full scale it leaves the signal untouched, and after an over it holds
-  for 50 ms, then returns to unity, where the audio is bit-identical again. The final stage
-  (`soft_limit` in `audio.rs`) then rounds anything above -0.45 dBFS towards full scale as a
-  backstop. New output paths go through both.
+  bus each have a peak limiter, so an over is turned down instead of squared off. Below full
+  scale it leaves the signal untouched, and after an over it holds for 50 ms, then returns to
+  unity, where the audio is bit-identical again. The final stage (`soft_limit` in `audio.rs`)
+  then rounds anything above -0.45 dBFS towards full scale as a backstop. New output paths go
+  through both.
+  - On a live output the master looks 1 ms ahead (`mixer::LookAhead`, [#120](https://github.com/fantuz/recordbox/issues/120)):
+    it delays the master by 1 ms (at most 255 frames, in fixed storage sized for 192 kHz) and
+    brings the gain down in an S-shaped ramp before an over arrives. rekordbox's law
+    (`mixer::Limiter`) corrected each over frame on its own, squaring off the first 0.6 ms of
+    every new over (27 to 117 samples flat, harmonics at -47 dB in the test bursts). With
+    rekordbox parity on (Preferences → Controller → Effect) the master keeps that law with no
+    delay. A change between the two crossfades over 10 ms.
+  - The headphone bus mixes the master with the cued decks, so the cued decks take exactly the
+    master's delay and crossfade first (`MasterLimiter::delay_cue`); a deck heard both ways
+    does not comb-filter, and the headphones stay aligned with the master. The headphone
+    limiter keeps rekordbox's law and adds no delay. The post-master recorder tap records the
+    master as it leaves, delay included; REC OUT is taken before it.
+  - Offline renders and the tests' default master section keep rekordbox's law with no delay.
+    `MasterGain::for_stream` is the live one; the real-time and page-fault tests use it.
 - [ ] **A failure is contained.** A panic silences only what failed, is counted, and is
-  reported to the DJ from the interface thread. Each deck, the sampler and MIX POINT LINK
-  render inside their own `catch_unwind` into preallocated isolation buffers (`StreamDecks`),
-  so a panic leaves nothing of that source in the mix. A source that panics in 8 callbacks
-  in a row is taken out of the mix; the interface stops it once, tells the DJ, and keeps it
-  out until the DJ restarts or reloads the deck, presses a sampler pad or starts a new link.
+  reported to the DJ from the interface thread. Each deck, the sampler, MIX POINT LINK and
+  the EDIT audition render inside their own `catch_unwind` into preallocated isolation
+  buffers (`StreamDecks`), so a panic leaves nothing of that source in the mix. The
+  recorder's tap is contained the same way: a panic there loses that block of the
+  recording, never the master. A source that panics in 8 callbacks in a row is taken out of
+  the mix; the interface stops it once, tells the DJ, and keeps it out until the DJ restarts
+  or reloads the deck, presses a sampler pad, starts a new link, plays EDIT again or starts
+  a new recording. A recording stopped this way keeps what was written before the fault.
+  The MIDI, X1 and Rmx HID feedback threads restart after a contained panic, at most 8
+  times (`guard_feedback`).
   A Mix Point Link fault keeps the last SILENT mask until the link is cancelled. A panic in one effect
   bus quarantines only that bus (`fx_health::process_bus`), and the interface rebuilds faulted
   effects on its own, at most three times a minute (`fx_health::AutoRecovery`). The panic hook

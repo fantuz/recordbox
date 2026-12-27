@@ -42,6 +42,14 @@ pub struct Decoded {
     pub truncated: bool,
 }
 
+impl Drop for Decoded {
+    fn drop(&mut self) {
+        // "Keep loaded tracks in memory" unlocks a deck's samples before they are freed
+        // (memory_pin.rs). One atomic load when nothing is locked.
+        crate::memory_pin::release(self.samples.as_ptr() as usize);
+    }
+}
+
 impl Decoded {
     pub fn frames(&self) -> usize {
         self.samples.len() / 2
@@ -168,8 +176,10 @@ pub fn decode_until(path: &str, cancelled: impl Fn() -> bool) -> Result<Decoded>
     decode_with_timeline(path, mp3_timeline(), cancelled)
 }
 
-pub(crate) fn decode_for_deck(path: &str, reserved_bytes: usize, cancelled: impl Fn() -> bool) -> Result<Decoded> {
-    decode_with_budget(path, mp3_timeline(), cancelled, DecodeLimit::Deck(reserved_bytes))
+/// Decode a deck track within `reserved_bytes` (the memory admitted for it) and `ceiling`
+/// (Preferences > Audio > Memory, "Longest track a deck may load"; `memory_budget::deck_ceiling`).
+pub(crate) fn decode_for_deck(path: &str, reserved_bytes: usize, ceiling: usize, cancelled: impl Fn() -> bool) -> Result<Decoded> {
+    decode_with_budget(path, mp3_timeline(), cancelled, DecodeLimit::Deck { room: reserved_bytes, ceiling, declared: None })
 }
 
 fn decode_with_timeline(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() -> bool) -> Result<Decoded> {
@@ -231,7 +241,7 @@ fn oversized_track_packet_is_rejected_before_reserving_pcm() {
 #[test]
 fn a_deck_load_over_the_memory_left_names_the_sizes() {
     let reserved = 300 * 1024 * 1024;
-    let limit = DecodeLimit::Deck(reserved);
+    let limit = DecodeLimit::Deck { room: reserved, ceiling: WHOLE_PCM_BYTES, declared: None };
     let mut samples = Vec::new();
     let error = limit.packet(&mut samples, 48_000, 0, limit.frames(48_000, 0) + 1).unwrap_err().to_string();
     assert!(error.contains("needs more than 300 MiB of decoded audio"), "{error}");
@@ -240,16 +250,58 @@ fn a_deck_load_over_the_memory_left_names_the_sizes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("long.wav");
     crate::demo::write_wav(&path, 48_000, &vec![0.1; 48_000 * 2 * 3]).unwrap();
-    let error = decode_with_budget(path.to_str().unwrap(), Mp3Timeline::Legacy, || false, DecodeLimit::Deck(48_000 * 8))
+    let error = decode_for_deck(path.to_str().unwrap(), 48_000 * 8, WHOLE_PCM_BYTES, || false)
         .err().unwrap().to_string();
     assert!(error.contains("needs 2 MiB of decoded audio"), "{error}");
     assert!(error.contains("1 MiB is available"), "{error}");
 }
 
+#[test]
+fn a_track_over_the_deck_limit_names_its_size_and_the_setting() {
+    const MIB: usize = 1024 * 1024;
+    // A WAV header gives the exact size: 3 s at 48 kHz is 1.1 MiB, over a 1 MiB limit with
+    // plenty of memory free.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("long.wav");
+    crate::demo::write_wav(&path, 48_000, &vec![0.1; 48_000 * 2 * 3]).unwrap();
+    let path = path.to_str().unwrap();
+    let error = decode_for_deck(path, 64 * MIB, MIB, || false).err().unwrap().to_string();
+    assert!(error.contains("This track needs 2 MiB of decoded audio"), "{error}");
+    assert!(error.contains("more than the 1 MiB a deck may load"), "{error}");
+    assert!(error.contains("Longest track a deck may load"), "names the setting: {error}");
+    assert!(!error.contains("available"), "not a memory refusal: {error}");
+    // Raised, the same track loads: the limit is read for each load.
+    let loaded = decode_for_deck(path, 64 * MIB, 2 * MIB, || false).unwrap();
+    assert_eq!(loaded.frames(), 3 * 48_000);
+    // Formats without an exact header stop at the limit while decoding; the declared length
+    // gives an estimate, else only a lower bound.
+    let mut samples = Vec::new();
+    let limit = DecodeLimit::Deck { room: 64 * MIB, ceiling: MIB, declared: Some(5 * MIB as u64 / 2) };
+    let error = limit.packet(&mut samples, 48_000, 0, limit.frames(48_000, 0) + 1).unwrap_err().to_string();
+    assert!(error.contains("needs about 3 MiB"), "{error}");
+    assert!(error.contains("Longest track a deck may load"), "{error}");
+    let limit = DecodeLimit::Deck { room: 64 * MIB, ceiling: MIB, declared: None };
+    let error = limit.packet(&mut samples, 48_000, 0, limit.frames(48_000, 0) + 1).unwrap_err().to_string();
+    assert!(error.contains("needs more than 1 MiB"), "{error}");
+    assert_eq!(samples.capacity(), 0, "refused before reserving");
+    // The default limit keeps 0.11.10's figure in the message.
+    let limit = DecodeLimit::Deck { room: usize::MAX, ceiling: WHOLE_PCM_BYTES, declared: None };
+    let error = limit.packet(&mut samples, 192_000, 0, limit.frames(192_000, 0) + 1).unwrap_err().to_string();
+    assert!(error.contains("more than the 1024 MiB a deck may load"), "{error}");
+    // The declared length only words the message: 10 minutes at 48 kHz, and a damaged header
+    // declaring u64::MAX frames saturates instead of overflowing on the load worker.
+    let tb = Some(symphonia::core::units::TimeBase::new(1, 48_000));
+    assert_eq!(declared_deck_bytes(600 * 48_000, tb, 48_000), 600 * 48_000 * 8);
+    assert_eq!(declared_deck_bytes(600 * 48_000, None, 48_000), 600 * 48_000 * 8);
+    assert_eq!(declared_deck_bytes(u64::MAX, tb, 48_000), u64::MAX);
+}
+
 #[derive(Clone, Copy)]
 enum DecodeLimit {
     Whole,
-    Deck(usize),
+    /// A deck load: `room` is the memory admitted for it, `ceiling` the longest track a deck may
+    /// load, `declared` the decoded size the container's declared length implies, if any.
+    Deck { room: usize, ceiling: usize, declared: Option<u64> },
     Prefix(usize),
     Optional(usize),
     Analysis(u64),
@@ -268,11 +320,34 @@ fn deck_limit_error(reserved: usize, needed: Option<u64>) -> anyhow::Error {
     anyhow!("This track needs {needs} of decoded audio, and {have} is available for loading a deck now. Free memory or finish another deck load, then try again.")
 }
 
+/// The decoded size a container's declared length implies, for a refusal's message only. A
+/// damaged header can declare any length: the size saturates rather than overflow.
+fn declared_deck_bytes(frames: u64, time_base: Option<symphonia::core::units::TimeBase>, sr: u32) -> u64 {
+    let seconds = time_base.map_or(frames as f64 / f64::from(sr.max(1)), |tb| {
+        let t = tb.calc_time(frames);
+        t.seconds as f64 + t.frac
+    });
+    ((seconds * f64::from(sr)) as u64).saturating_mul(2 * std::mem::size_of::<f32>() as u64)
+}
+
+/// A deck load longer than "Longest track a deck may load" allows, with the track's size:
+/// exact from a fixed-width header, else estimated from the declared length, else a lower bound.
+fn deck_ceiling_error(ceiling: usize, exact: Option<u64>, declared: Option<u64>) -> anyhow::Error {
+    use crate::memory_budget::size;
+    let limit = size(ceiling as u64);
+    let needs = match (exact, declared) {
+        (Some(bytes), _) => size(bytes),
+        (None, Some(bytes)) if bytes > ceiling as u64 => format!("about {}", size(bytes)),
+        _ => format!("more than {limit}"),
+    };
+    anyhow!("This track needs {needs} of decoded audio, more than the {limit} a deck may load. Choose a longer \"Longest track a deck may load\" in Preferences > Audio > Memory, or split the track into shorter files.")
+}
+
 impl DecodeLimit {
     fn frames(self, sr: u32, trim: usize) -> usize {
         match self {
             Self::Whole => WHOLE_PCM_FRAMES,
-            Self::Deck(bytes) => (bytes / (2 * std::mem::size_of::<f32>())).min(WHOLE_PCM_FRAMES),
+            Self::Deck { room, ceiling, .. } => room.min(ceiling) / (2 * std::mem::size_of::<f32>()),
             Self::Prefix(seconds) | Self::Optional(seconds) => {
                 // 256 MiB stereo PCM, even for unusually high source sample rates.
                 seconds.saturating_mul(sr as usize).min(32 * 1024 * 1024) + trim
@@ -293,8 +368,8 @@ impl DecodeLimit {
                 Self::Analysis(_) => return Err(crate::analysis::AnalysisMemoryLimit.into()),
                 Self::Prefix(_) => {}
                 Self::Whole => anyhow::bail!(WHOLE_PCM_LIMIT_ERROR),
-                Self::Deck(bytes) if bytes >= WHOLE_PCM_BYTES => anyhow::bail!(WHOLE_PCM_LIMIT_ERROR),
-                Self::Deck(bytes) => return Err(deck_limit_error(bytes, None)),
+                Self::Deck { room, ceiling, declared } if room >= ceiling => return Err(deck_ceiling_error(ceiling, None, declared)),
+                Self::Deck { room, .. } => return Err(deck_limit_error(room, None)),
                 Self::Optional(_) => anyhow::bail!("audio exceeds the optional decode limit"),
             }
         }
@@ -306,7 +381,7 @@ impl DecodeLimit {
             let capacity = (used + frames).max(used.saturating_add(additional)).min(limit);
             out.try_reserve_exact(capacity * 2 - out.len())?;
         }
-        if matches!(self, Self::Deck(_)) {
+        if matches!(self, Self::Deck { .. }) {
             // The deck's admission promised its estimate; what is reserved and written now
             // counts in the OS figure instead (memory_budget.rs).
             let sample = std::mem::size_of::<f32>();
@@ -326,17 +401,17 @@ fn decode_with_budget(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() ->
     // Save the background worker from decoding up to the cap for fixed-width
     // files whose payload is already known to exceed it. Tags and container
     // duration estimates are deliberately not used to reject a deck load.
-    if matches!(limit, DecodeLimit::Whole | DecodeLimit::Deck(_)) {
+    if matches!(limit, DecodeLimit::Whole | DecodeLimit::Deck { .. }) {
         let exact_frames = match aiff {
             Some(bounds) => Some(bounds.frames as u64),
             None => wav_bounds::frame_count(&mut file)?,
         };
         let allowed = limit.frames(0, 0);
         if let Some(frames) = exact_frames.filter(|&frames| frames > allowed as u64) {
+            let bytes = frames.saturating_mul(2 * std::mem::size_of::<f32>() as u64);
             match limit {
-                DecodeLimit::Deck(bytes) if allowed != WHOLE_PCM_FRAMES => {
-                    return Err(deck_limit_error(bytes, Some(frames.saturating_mul(2 * std::mem::size_of::<f32>() as u64))));
-                }
+                DecodeLimit::Deck { room, ceiling, .. } if room >= ceiling => return Err(deck_ceiling_error(ceiling, Some(bytes), None)),
+                DecodeLimit::Deck { room, .. } => return Err(deck_limit_error(room, Some(bytes))),
                 _ => anyhow::bail!(WHOLE_PCM_LIMIT_ERROR),
             }
         }
@@ -365,14 +440,23 @@ fn decode_with_budget(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() ->
         .clone();
     let track_id = track.id;
     let mut sr = track.codec_params.sample_rate.unwrap_or(44100);
-    if let DecodeLimit::Deck(bytes) = limit {
+    if let DecodeLimit::Deck { room, ceiling, .. } = limit {
         if lead > limit.frames(sr, 0) {
-            return Err(deck_limit_error(bytes, None));
+            return Err(if room >= ceiling { deck_ceiling_error(ceiling, None, None) } else { deck_limit_error(room, None) });
         }
     }
     let mut out = vec![0.0; lead * 2];
     let declared_frames = aiff.map(|b| b.frames as u64).or(track.codec_params.n_frames);
     let time_base = track.codec_params.time_base;
+    // A deck refusal at the limit names the size the declared length implies.
+    let limit = match limit {
+        DecodeLimit::Deck { room, ceiling, .. } => DecodeLimit::Deck {
+            room,
+            ceiling,
+            declared: declared_frames.map(|n| declared_deck_bytes(n, time_base, sr)),
+        },
+        other => other,
+    };
     let trim = if trim_untagged { MP3_UNTAGGED_SKIP } else { 0 };
     if let DecodeLimit::Optional(seconds) | DecodeLimit::Prefix(seconds) = limit {
         anyhow::ensure!(seconds > 0, "zero audio decode limit");
@@ -458,7 +542,7 @@ fn decode_with_budget(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() ->
     }
     // A deck keeps its audio for the whole set. The decode grows in steps of up to half the
     // audio so far; give that slack back rather than keep it committed (#110).
-    if matches!(limit, DecodeLimit::Whole | DecodeLimit::Deck(_)) {
+    if matches!(limit, DecodeLimit::Whole | DecodeLimit::Deck { .. }) {
         out.shrink_to_fit();
     }
     Ok(Decoded { sr, samples: out, raw_frames, damaged, truncated })
@@ -1120,7 +1204,7 @@ impl FeedbackCell {
 /// Each deck's controller feedback as the output callback last rendered it (#60).
 pub static DECK_FEEDBACK: [FeedbackCell; 4] = [FeedbackCell::EMPTY; 4];
 
-fn activity_clock_us() -> u64 {
+pub(crate) fn activity_clock_us() -> u64 {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64 + 1
 }
@@ -2021,7 +2105,7 @@ impl Player {
         let mut pair = vec![0.0; if channels == 2 { 0 } else { stereo_samples }];
         let mut cue = vec![0.0; if second.is_some() { stereo_samples } else { 0 }];
         let mut deck_recovery = StreamDecks::new();
-        let mut master_gain = MasterGain::default();
+        let mut master_gain = MasterGain::for_stream();
         let mut master_delay = (!external).then(|| crate::live_delay::MasterDelay::for_stream(rate));
         let stream_lost = Arc::clone(&lost);
         let fill = move |out: &mut [f32]| {
@@ -2368,8 +2452,9 @@ fn convert_output<T: cpal::SizedSample + cpal::FromSample<f32>>(out: &mut [T], i
     }
 }
 
-/// Catmull-Rom interpolation between y1 (t = 0) and y2 (t = 1).
-#[inline]
+/// Catmull-Rom interpolation between y1 (t = 0) and y2 (t = 1): what the decks and their
+/// separated parts read with before the band-limited kernel (#123), kept as a reference.
+#[cfg(test)]
 fn cubic(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
     let a = -0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3;
     let b = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
@@ -2622,29 +2707,40 @@ impl Src<'_> {
         };
         if len < 2 { return unavailable; }
         let sp = sp.min((len - 1) as f64);
-        let si = sp as usize;
-        let sf = (sp - si as f64) as f32;
-        let taps = [si.saturating_sub(1), si, (si+1).min(len-1), (si+2).min(len-1)];
-        if taps[3] >= ready {
+        // The parts are read exactly as the original is, with the same band-limited kernel at
+        // the parts' own rate (#123). A cubic here disagreed with the original's kernel at every
+        // fractional read, and the instruments (the mix less the other parts) kept the
+        // difference: treble of a muted part leaked back at another output rate or a tempo.
+        let kernel = crate::sinc::Read::new(len, sp, rate * self.stem_ratio, self.out_rate);
+        let (first, last) = kernel.span();
+        if last >= ready {
             // A seek, loop or jog can immediately reach an unfinished portion of the track.
             return unavailable;
         }
-        let plane = |index: usize| -> Option<f32> {
+        let pair = |src: usize| -> Option<(f32, f32)> {
+            let (l, r) = (2 * src, 2 * src + 1);
             if let Some(st) = self.stems {
-                let row = &st.data[index*len..(index+1)*len];
-                return Some(cubic(row[taps[0]], row[si], row[taps[2]], row[taps[3]], sf));
+                return Some(kernel.planes(&st.data[l * len..(l + 1) * len], &st.data[r * len..(r + 1) * len]));
             }
             let live = self.preview?.0;
-            let first = taps[0];
-            if let Some(span) = live.plane_span(index, first, taps[3]+1) {
-                return Some(cubic(span[0], span[si-first], span[taps[2]-first], span[taps[3]-first], sf));
+            if let (Some(sl), Some(sr)) = (live.plane_span(l, first, last + 1), live.plane_span(r, first, last + 1)) {
+                return Some(kernel.planes_from(first, sl, sr));
             }
-            // Interpolating across the boundary between two finished slabs.
-            Some(cubic(live.sample(index, first)?, live.sample(index, si)?, live.sample(index, taps[2])?, live.sample(index, taps[3])?, sf))
+            // Reading across the boundary between two finished slabs, frame by frame. Every
+            // frame below `ready` is published.
+            let whole = std::cell::Cell::new(true);
+            let at = kernel.frames(|k| match (live.sample(l, k), live.sample(r, k)) {
+                (Some(a), Some(b)) => (a, b),
+                _ => {
+                    whole.set(false);
+                    (0.0, 0.0)
+                }
+            });
+            whole.get().then_some(at)
         };
         // Isolate a bad separation sample before deriving the instruments
         // residual. Even a muted part would otherwise contribute 0 * NaN.
-        let part = |src: usize| Some((finite_or_silence(plane(2*src)?), finite_or_silence(plane(2*src+1)?)));
+        let part = |src: usize| pair(src).map(|(l, r)| (finite_or_silence(l), finite_or_silence(r)));
         let (Some(d), Some(b), Some(v)) = (part(0), part(1), part(3)) else { return unavailable };
         // Instruments: the mix less drums, bass and vocals.
         let o = (ol - d.0 - b.0 - v.0, or - d.1 - b.1 - v.1);
@@ -2657,8 +2753,11 @@ impl Src<'_> {
             [gd*d.0 + gb*b.0 + go*o.0 + gv*v.0, gd*d.1 + gb*b.1 + go*o.1 + gv*v.1]
         } else { [0.0; 2] };
         if ready < len {
-            // Blend into the original over the last 3.3 ms of a growing prefix.
-            let wet = (((ready - 1) as f64 - sp) / (STEM_RAMP_SECS as f64 * crate::stems::htdemucs::SAMPLE_RATE as f64)).clamp(0.0, 1.0) as f32;
+            // Blend into the original over the 3.3 ms before reads reach the end of a growing
+            // prefix, so the parts have faded out where the kernel's reach first needs an
+            // unfinished frame.
+            let edge = (ready - 1 - (last - sp as usize)) as f64;
+            let wet = ((edge - sp) / (STEM_RAMP_SECS as f64 * crate::stems::htdemucs::SAMPLE_RATE as f64)).clamp(0.0, 1.0) as f32;
             ((ol + wet * (mixed.0 - ol), or + wet * (mixed.1 - or)),
              [ol + wet * (dry[0] - ol), or + wet * (dry[1] - or)])
         } else {
@@ -2742,6 +2841,8 @@ fn mix_sampler(out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, rac
             let fx = rack.filter(|r| r.sampler_in_use());
             e.direct = fx.is_none();
             e.process(out, cue, rate);
+            // What the pads show, for the interface to read without this lock (#60).
+            crate::sampler::DISPLAY.publish(e);
             if let Some(rack) = fx {
                 let buf = e.mix_mut(out.len() / 2);
                 crate::fx_health::RACK_HEALTH.process_bus(crate::fx::SAMPLER, buf, |samples| {
@@ -3006,15 +3107,20 @@ pub static AUDIO_PANICS: AtomicU64 = AtomicU64::new(0);
 /// explicit fresh-rack rebuild acknowledges that exact fault generation.
 pub(crate) static FX_BYPASSED: crate::fx_health::FxPanicLatch = crate::fx_health::FxPanicLatch::new();
 
-/// Panics contained inside one source of the mix (a deck, the sampler or MIX POINT LINK):
-/// only that source lost its buffer; the rest of the mix and the effects kept playing (#128).
+/// Panics contained inside one source of the mix (a deck, the sampler, MIX POINT LINK, the EDIT
+/// audition or the recorder's tap): only that source lost its buffer; the rest of the mix and
+/// the effects kept playing (#128).
 pub static SOURCE_PANICS: AtomicU64 = AtomicU64::new(0);
 /// Sources the callback stopped rendering after `SOURCE_PANIC_LIMIT` panics in a row
-/// (bits 0..=3: decks, `SOURCE_SAMPLER`, `SOURCE_MPL`). The interface stops the source,
-/// tells the DJ, and clears the bit so the next start tries again.
+/// (bits 0..=3: decks, `SOURCE_SAMPLER`, `SOURCE_MPL`, `SOURCE_EDIT`, `SOURCE_REC`). The interface
+/// stops the source, tells the DJ, and clears the bit so the next start tries again.
 pub(crate) static SOURCE_FAULTS: AtomicU8 = AtomicU8::new(0);
 pub(crate) const SOURCE_SAMPLER: u8 = 4;
 pub(crate) const SOURCE_MPL: u8 = 5;
+/// The EDIT audition, mixed after the master effects.
+pub(crate) const SOURCE_EDIT: u8 = 6;
+/// The recorder's tap. A panic there must not silence the master: the recording stops instead.
+pub(crate) const SOURCE_REC: u8 = 7;
 /// A source that panics in this many consecutive callbacks is taken out of the mix. A panic
 /// that repeats on every buffer must not keep costing the other sources (or the CPU) forever.
 const SOURCE_PANIC_LIMIT: u16 = 8;
@@ -3064,7 +3170,8 @@ fn note_source(panics: &mut u16, source: u8, ok: bool) {
     }
 }
 
-/// Inject a panic into one source's render (tests only): bits 0..=3 decks, 4 the sampler.
+/// Inject a panic into one source's render (tests only): bits 0..=3 decks, 4 the sampler,
+/// 5 MIX POINT LINK, 6 EDIT, 7 the recorder's tap.
 #[cfg(test)]
 pub(crate) static TEST_PANIC_SOURCES: AtomicU8 = AtomicU8::new(0);
 
@@ -3165,6 +3272,8 @@ struct StreamDecks {
     cue: Vec<f32>,
     sampler_panics: u16,
     mpl_panics: u16,
+    edit_panics: u16,
+    rec_panics: u16,
     /// MIX POINT LINK's last good SILENT mask, kept while it panics or is out of the mix so
     /// a linked deck's gate stays closed until the interface has cancelled the link.
     mpl_silent: u8,
@@ -3179,6 +3288,8 @@ impl StreamDecks {
             cue: vec![0.0; crate::fx::SCRATCH_SAMPLES],
             sampler_panics: 0,
             mpl_panics: 0,
+            edit_panics: 0,
+            rec_panics: 0,
             mpl_silent: 0,
         }
     }
@@ -3319,6 +3430,8 @@ fn render(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], channels: usize, ra
         cue: Vec::new(),
         sampler_panics: 0,
         mpl_panics: 0,
+        edit_panics: 0,
+        rec_panics: 0,
         mpl_silent: 0,
     };
     render_cue(states, out, &mut [], channels, rate, &mut stream, None, &mut MasterGain::default(), None)
@@ -3375,12 +3488,21 @@ struct MasterGain {
     phones: Option<crate::deck::Ramp>,
     /// The master peak limiter, in the signal path in every mode (#120). It belongs to the
     /// stream, so a reopened output starts with a fresh envelope.
-    master_limiter: crate::mixer::Limiter,
+    master_limiter: crate::mixer::MasterLimiter,
+    /// The output stream's master looks ahead 1 ms unless rekordbox parity is on
+    /// (`LIMITER_PARITY`). Offline renders and the tests' default keep rekordbox's law, with
+    /// no delay.
+    look_ahead: bool,
     /// The headphone bus sums cued decks and the master: it can exceed full scale on its own.
     phones_limiter: crate::mixer::Limiter,
 }
 
 impl MasterGain {
+    /// The master section of a live output stream: the limiter looks ahead (#120).
+    fn for_stream() -> MasterGain {
+        MasterGain { look_ahead: true, ..MasterGain::default() }
+    }
+
     fn apply(&mut self, out: &mut [f32], channels: usize, rate: u32, gain: Option<f32>) {
         let gain = gain.filter(|v| v.is_finite()).map(f64::from);
         if let Some(target) = gain.or(self.current.map(|_| self.target)) {
@@ -3415,8 +3537,33 @@ impl MasterGain {
         self.current = Some(current);
     }
 
-    /// The headphone bus's limiter, the same law as the master's (#120): a sum of loud cued
-    /// decks is turned down rather than squared off at the device.
+    /// The end of every period: the master limiter, the recorder's post-master tap and the
+    /// headphones.
+    ///
+    /// Every mode limits the master (#120). Below full scale the limiter leaves the mix
+    /// untouched; an over is turned down instead of reaching the device knee, which would
+    /// square it off. On a live stream it looks 1 ms ahead, so the gain is already down when
+    /// an over arrives, unless rekordbox parity asks for rekordbox's law. The post-master tap
+    /// records what leaves, delay included. In the headphones the master joins the cued
+    /// decks, which take the master limiter's delay first, so a deck heard both ways stays
+    /// sample-aligned (no comb filtering) and the headphones stay aligned with the master;
+    /// the sum then has its own limiter.
+    fn finish(&mut self, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, hp_master: f32, post_master: impl FnOnce(&mut [f32])) {
+        let look_ahead = self.look_ahead && !LIMITER_PARITY.load(std::sync::atomic::Ordering::Relaxed);
+        self.master_limiter.process(out, channels, rate, look_ahead);
+        post_master(out);
+        if channels == 2 && cue.len() >= out.len() {
+            self.master_limiter.delay_cue(&mut cue[..out.len()]);
+        } else {
+            self.master_limiter.delay_cue(&mut []);
+        }
+        self.add_headphone_master(out, cue, channels, rate, hp_master);
+        self.limit_headphones(cue, channels, rate);
+    }
+
+    /// The headphone bus's limiter, rekordbox's law (#120): a sum of loud cued decks is
+    /// turned down rather than squared off at the device. It adds no delay, so the
+    /// headphones stay aligned with the master.
     fn limit_headphones(&mut self, cue: &mut [f32], channels: usize, rate: u32) {
         if channels == 2 && !cue.is_empty() {
             self.phones_limiter.process(cue, 2, rate, true);
@@ -3515,6 +3662,34 @@ mod master_gain_tests {
     }
 
     #[test]
+    fn the_look_ahead_keeps_master_headphones_and_the_post_master_tap_sample_aligned() {
+        // #120: the master is delayed 1 ms by its limiter. The cued decks must take the same
+        // delay before the master joins them in the headphones, or a deck heard both ways
+        // would comb-filter. Clicks every 1000 frames on the master and on the cue bus.
+        for rate in [44_100_u32, 48_000, 96_000, 192_000] {
+            let n = 6000;
+            let click = |i: usize| if i % 1000 == 500 { 0.4 } else { 0.0 };
+            let mut out: Vec<f32> = (0..n).flat_map(|i| [click(i), click(i)]).collect();
+            let mut cue = out.clone();
+            let mut recorded = Vec::new();
+            let mut gain = MasterGain::for_stream();
+            for (o, c) in out.chunks_mut(2 * 300).zip(cue.chunks_mut(2 * 300)) {
+                gain.finish(o, c, 2, rate, 1.0, |tap| recorded.extend_from_slice(tap));
+            }
+            let d = gain.master_limiter.latency();
+            if !LIMITER_PARITY.load(std::sync::atomic::Ordering::Relaxed) {
+                assert_eq!(d, crate::mixer::look_ahead_frames(rate));
+            }
+            let at = |s: &[f32]| s.chunks(2).enumerate().filter(|(_, f)| f[0] != 0.0).map(|(i, f)| (i, f[0])).collect::<Vec<_>>();
+            let master = at(&out);
+            assert_eq!(master, (0..6).map(|k| (k * 1000 + 500 + d, 0.4)).collect::<Vec<_>>(), "{rate} Hz master");
+            // Each click once, at the master's frame, cue and master summed.
+            assert_eq!(at(&cue), master.iter().map(|&(i, _)| (i, 0.8)).collect::<Vec<_>>(), "{rate} Hz headphones");
+            assert_eq!(recorded, out, "{rate} Hz: the post-master tap records the master as it leaves");
+        }
+    }
+
+    #[test]
     fn master_fade_retargets_from_the_last_audible_level() {
         let mut gain = MasterGain::default();
         gain.apply(&mut [1.0], 1, 48_000, Some(1.0));
@@ -3607,7 +3782,7 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
 
 /// Render one stereo scratch-sized period (or the unsplit non-stereo path).
 fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, stream: &mut StreamDecks, activity: Option<&DeckActivity>, master_gain: &mut MasterGain, master_delay: Option<&mut crate::live_delay::MasterDelay>) {
-    let StreamDecks { recovery, out: iso_out, cue: iso_cue, sampler_panics, mpl_panics, mpl_silent } = stream;
+    let StreamDecks { recovery, out: iso_out, cue: iso_cue, sampler_panics, mpl_panics, edit_panics, rec_panics, mpl_silent } = stream;
     for v in cue.iter_mut() {
         *v = 0.0;
     }
@@ -3804,8 +3979,24 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     if let Some((effect, route)) = master_delay.zip(delay_route) {
         effect.apply(route, rate, out);
     }
-    // EDIT can spend only what the earlier sources left in the shared budget.
-    crate::edit_audio::mix(out, channels, rate, &mut wait);
+    // EDIT can spend only what the earlier sources left in the shared budget. It renders into
+    // the isolation buffer first, so a panic halfway through leaves nothing of it in the mix.
+    if !source_faulted(SOURCE_EDIT) {
+        let mut edit_out = isolated(iso_out, out.len());
+        let ok = {
+            let dst: &mut [f32] = match edit_out.as_deref_mut() { Some(o) => o, None => &mut *out };
+            contained(|| {
+                test_panic_point(SOURCE_EDIT);
+                crate::edit_audio::mix(dst, channels, rate, &mut wait);
+            })
+        };
+        if ok {
+            if let Some(o) = edit_out { add_into(out, o); }
+        } else if edit_out.is_none() {
+            out.fill(0.0);
+        }
+        note_source(edit_panics, SOURCE_EDIT, ok);
+    }
     // Keep invalid FX or auxiliary results out of the recorder and limiter.
     let master_faults = master_fx_faults + crate::fx_health::sanitize(out);
     if master_faults != 0 {
@@ -3818,7 +4009,7 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     rec_lift.gain = 1.0;
     tap_before_master(out, channels, rate, master_target, master_gain, |mix| {
         if !rec_lift.post_master() {
-            crate::recorder::tap(mix, channels, rate, rec_lift);
+            rec_tap_contained(mix, channels, rate, rec_lift, rec_panics);
         }
     });
     for (c, m) in MASTER_PEAK.iter().enumerate().take(channels.min(2)) {
@@ -3827,18 +4018,31 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
             m.store(p.to_bits(), Relaxed);
         }
     }
-    // Every mode limits the master (#120). Below full scale the limiter leaves the mix
-    // untouched; an over is turned down instead of reaching the device knee, which would
-    // square it off.
-    master_gain.master_limiter.process(out, channels, rate, true);
-    if rec_lift.post_master() {
-        crate::recorder::tap(out, channels, rate, rec_lift);
-    }
-    // Headphones: the master mix joins the cued decks, and the sum has its own limiter.
     let hp_master = f32::from_bits(HP_MASTER_GAIN.load(Relaxed));
-    master_gain.add_headphone_master(out, cue, channels, rate, hp_master);
-    master_gain.limit_headphones(cue, channels, rate);
+    master_gain.finish(out, cue, channels, rate, hp_master, |out| {
+        if rec_lift.post_master() {
+            rec_tap_contained(out, channels, rate, rec_lift, rec_panics);
+        }
+    });
 }
+
+/// The recorder's tap, contained like a source: a panic there loses that block of the
+/// recording, never the master. After repeated panics the tap is taken out and the interface
+/// stops the recording, keeping what was written so far (#128).
+fn rec_tap_contained(mix: &mut [f32], channels: usize, rate: u32, lift: crate::recorder::MasterLift, panics: &mut u16) {
+    if source_faulted(SOURCE_REC) {
+        return;
+    }
+    let ok = contained(|| {
+        test_panic_point(SOURCE_REC);
+        crate::recorder::tap(mix, channels, rate, lift);
+    });
+    note_source(panics, SOURCE_REC, ok);
+}
+
+/// rekordbox parity (Preferences → Controller → Effect) for the master limiter: on, it keeps
+/// rekordbox's law with no delay; off, a live output's master looks 1 ms ahead (#120).
+pub static LIMITER_PARITY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Number of non-finite master-bus samples replaced before the recorder and limiter.
 pub(crate) static MASTER_NONFINITE_SAMPLES: AtomicU64 = AtomicU64::new(0);
@@ -5483,7 +5687,7 @@ mod stem_mix_tests {
         for frame in [1000, 8191, 8192, 12000] {
             assert_eq!(src.at(frame as f64, 1.0), (parts[0][frame], parts[0][frame]));
         }
-        // Forward seek past the completed prefix and a cubic read straddling its end.
+        // Forward seek past the completed prefix and a read whose kernel reaches its end.
         for frame in [16383, 20000] {
             assert_eq!(src.at(frame as f64, 1.0), (original[frame], original[frame]));
         }
@@ -5575,6 +5779,55 @@ mod stem_mix_tests {
         s.stem_on[3] = true;
         let out = run(&mut s, 1000);
         assert!(out[200..].iter().zip(&mix[2200..]).all(|(a, b)| a == b));
+    }
+
+    /// A track at `file_rate` whose only treble (15 kHz) is in the vocal part, and a 1 kHz
+    /// tone in the instruments, played at +3 % on a 48 kHz output with the vocals muted.
+    /// Returns the output's left channel after the mute's fade.
+    fn muted_vocal_at_tempo(file_rate: u32) -> Vec<f64> {
+        use std::f64::consts::TAU;
+        crate::sinc::warm();
+        let secs = 2.0;
+        let tone = |hz: f64, amp: f64, rate: u32| -> Vec<f32> {
+            (0..(secs * f64::from(rate)) as usize).map(|i| (amp * (TAU * hz * i as f64 / f64::from(rate)).sin()) as f32).collect()
+        };
+        // The file: instruments (1 kHz) plus vocals (15 kHz).
+        let (inst, vocal) = (tone(1000.0, 0.3, file_rate), tone(15_000.0, 0.25, file_rate));
+        let mix: Vec<f32> = inst.iter().zip(&vocal).flat_map(|(a, b)| [a + b, a + b]).collect();
+        // The parts at the separation's own rate; drums and bass silent, and the stored
+        // instruments unused (they are the residual).
+        let sr = crate::stems::htdemucs::SAMPLE_RATE;
+        let len = (secs * f64::from(sr)) as usize;
+        let v44 = tone(15_000.0, 0.25, sr);
+        let mut data = vec![0.0f32; 8 * len];
+        data[6 * len..7 * len].copy_from_slice(&v44);
+        data[7 * len..8 * len].copy_from_slice(&v44);
+        let frames = mix.len() / 2;
+        let audio = Decoded { sr: file_rate, samples: mix, raw_frames: frames, damaged: 0, truncated: false };
+        let mut s = PlayState { audio: Some(Arc::new(audio)), stems: Some(Arc::new(crate::stems::Stems { len, data })), playing: true, volume: 1.0, gain: 1.0, tempo: 1.03, ..Default::default() };
+        s.stem_on[3] = false;
+        let mut out = vec![0.0f32; 9600 * 2];
+        render_deck(&mut s, &mut out, 2, 48_000);
+        let mut out = vec![0.0f32; 48_000 * 2];
+        render_deck(&mut s, &mut out, 2, 48_000);
+        out.chunks(2).map(|c| f64::from(c[0])).collect()
+    }
+
+    #[test]
+    fn a_muted_part_leaves_no_treble_at_fractional_reads() {
+        // #123: the parts were read with a 4-point cubic while the original used the
+        // band-limited kernel, so the instruments (original less the parts) kept whatever
+        // the two interpolations disagreed on: treble of a muted part leaked back.
+        use crate::sinc::measure::{db, fit, tone_level};
+        let mut report = Vec::new();
+        for file_rate in [44_100, 48_000] {
+            let x = muted_vocal_at_tempo(file_rate);
+            let leak = db(tone_level(&x, 48_000.0, 15_000.0 * 1.03) / 0.25);
+            let kept = db(fit(&x, 48_000.0, 1000.0 * 1.03).0 / 0.3);
+            report.push(format!("{file_rate} Hz deck: muted vocal's 15 kHz at {leak:.1} dB, instruments at {kept:.3} dB"));
+            assert!(leak < -60.0 && kept.abs() < 0.05, "{}", report.join("; "));
+        }
+        eprintln!("{}", report.join("; "));
     }
 
     #[test]

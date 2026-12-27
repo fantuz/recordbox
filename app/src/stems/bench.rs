@@ -21,8 +21,8 @@ fn inputs() -> Vec<(String, Vec<f32>, u32)> {
     let mut out = vec![];
     if let Ok(p) = std::env::var("PREPDECK_STEM_TEST_AUDIO") {
         if !p.is_empty() {
-            let d = crate::audio::decode_file(&p).expect("decoding the whole-track test file");
-            out.push(("whole".to_string(), d.samples, d.sr));
+            let mut d = crate::audio::decode_file(&p).expect("decoding the whole-track test file");
+            out.push(("whole".to_string(), std::mem::take(&mut d.samples), d.sr));
         }
     }
     if let Ok(list) = std::env::var("PREPDECK_STEM_EXCERPTS") {

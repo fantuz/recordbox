@@ -32,6 +32,9 @@ pub(crate) struct Route {
     pub pad_quantize: [bool; 4],
     pub merge: Option<[Cmd; 2]>,
     pub cancel: [u32; 2],
+    /// The newest controller message the interface had handled for these settings: a
+    /// controller LEVEL ride after it still plays on top of them (#117).
+    pub absorbed: crate::audio::live_fx_controls::Handled,
 }
 
 impl Route {
@@ -608,17 +611,19 @@ impl Mailbox {
         self.publish(stage);
     }
 
-    pub(crate) fn knobs(&self, knobs: Knobs) {
+    /// `absorbed`: the newest controller message the interface had handled (#117).
+    pub(crate) fn knobs(&self, knobs: Knobs, absorbed: crate::audio::live_fx_controls::Handled) {
         if self.pending.load(Acquire) {
             let mut slot = self.stage.lock();
             if let Some(Change::Route(last)) = slot.as_mut().and_then(|s| s.edges.back_mut()) {
                 for (i, unit) in last.settings.iter_mut().enumerate() {
                     knobs.update(unit, i);
                 }
+                last.absorbed = absorbed;
                 return;
             }
         }
-        CONTROLS.publish(knobs);
+        CONTROLS.publish(knobs, absorbed);
     }
 
     /// Audio only. One nonblocking attempt, then keep rendering wet. The
@@ -635,9 +640,12 @@ impl Mailbox {
             stage.install(live);
             self.retired.store(true, Release);
         }
-        if let (Some(route), Some(r)) = (stage.edges.pop_front(), live.as_deref_mut()) {
+        if let (Some(change), Some(r)) = (stage.edges.pop_front(), live.as_deref_mut()) {
             CONTROLS.discard();
-            route.apply(r);
+            if let Change::Route(route) = &change {
+                CONTROLS.route_applied(route.absorbed);
+            }
+            change.apply(r);
         }
         self.pending.store(!stage.edges.is_empty(), Release);
     }

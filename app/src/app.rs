@@ -27,6 +27,8 @@ mod hot_cue_persistence_tests;
 mod phrase_grid_tests;
 #[cfg(test)]
 mod library_write_tests;
+#[cfg(test)]
+mod restore_worker_tests;
 mod analysis_save;
 mod analysis_writer;
 mod collection_import;
@@ -426,7 +428,9 @@ pub struct Prefs {
     /// Automix, MIX POINT LINK and the sampler lists (automix.rs, mpl.rs, sampler_lib.rs).
     pub mixx: crate::automix::MixPrefs,
     /// The FX panel's choices (rekordbox's FxUnitSettings): modes, effects, beat values,
-    /// single-mode snapshots, RELEASE FX and the CFX row.
+    /// single-mode snapshots, RELEASE FX and the CFX row. Saved preferences without them keep
+    /// the Beat FX intensity limit at 100% (#107).
+    #[serde(default = "crate::ui_fx::FxSaved::saved_default")]
     pub fx: crate::ui_fx::FxSaved,
     /// 0 = EXPORT, 1 = PERFORMANCE (the header's mode list).
     pub app_mode: u8,
@@ -621,6 +625,12 @@ pub struct Prefs {
     /// STEMS > STEM Waveform Display: the waveform shows only the parts that sound.
     pub stem_waveform: bool,
     pub stemx: crate::stem_export::StemExportPrefs,
+    /// Audio > Memory: "Longest track a deck may load", in GiB of decoded audio (1–4). This
+    /// computer allows up to a quarter of its memory (memory_budget.rs, `deck_ceiling`).
+    pub deck_limit_gib: u8,
+    /// Audio > Memory: "Keep loaded tracks in memory" (memory_pin.rs). None follows the
+    /// default, which is off in 0.11.11.
+    pub keep_tracks_in_memory: Option<bool>,
     /// The settings of rekordbox's Preferences that came with the full window (prefs_rb.rs).
     #[serde(default = "crate::prefs_rb::legacy_library_preferences")]
     pub rb: crate::prefs_rb::RbPrefs,
@@ -1341,6 +1351,8 @@ impl Default for Prefs {
             stem_reset_on_load: true,
             stem_waveform: true,
             stemx: Default::default(),
+            deck_limit_gib: 1,
+            keep_tracks_in_memory: None,
             delete_device_tracks: false,
             // rekordbox's standard: gain = -10 - integrated loudness.
             target_lufs: -10.0,
@@ -2389,6 +2401,7 @@ impl App {
             }
         }
         crate::prefs_ext::set_stream_opts(&prefs);
+        crate::memory_budget::apply_preferences(&prefs);
         let audio_device = prefs.audio_device.clone();
         let pool = AnalysisPool::new(ctx.clone(), prefs.analysis_threads);
         let stem = StemState::new();
@@ -2955,6 +2968,7 @@ impl App {
 
     pub fn save_prefs(&self) {
         self.stem.update_cache_limit(&self.prefs);
+        crate::memory_budget::apply_preferences(&self.prefs);
         // While the sub-browser's own columns and sort are swapped in, nothing is written
         // (ui_browser_ext.rs saves afterwards).
         if self.ext.in_sub {
@@ -3698,12 +3712,12 @@ impl App {
         let contained = crate::audio::SOURCE_PANICS.load(Relaxed);
         if contained != self.source_panics_seen {
             crate::applog::try_info(format!(
-                "Audio: {} panic(s) contained in a deck, the sampler or Mix Point Link; the rest of the mix kept playing.",
+                "Audio: {} panic(s) contained in a deck, the sampler, Mix Point Link, EDIT or the recorder; the rest of the mix kept playing.",
                 contained.wrapping_sub(self.source_panics_seen),
             ));
             self.source_panics_seen = contained;
         }
-        use crate::audio::{SOURCE_MPL, SOURCE_SAMPLER};
+        use crate::audio::{SOURCE_EDIT, SOURCE_MPL, SOURCE_REC, SOURCE_SAMPLER};
         let faults = crate::audio::SOURCE_FAULTS.load(Acquire);
         // What the DJ has done since each faulted source was stopped: a deck restarted or
         // given another track, a sampler pad pressed, a new link made.
@@ -3720,6 +3734,9 @@ impl App {
             fresh |= 1 << SOURCE_SAMPLER;
         }
         if faults & (1 << SOURCE_MPL) != 0 && self.mixx.mpl.any_linked() { fresh |= 1 << SOURCE_MPL; }
+        if faults & (1 << SOURCE_EDIT) != 0 && crate::edit_audio::wants_to_play() { fresh |= 1 << SOURCE_EDIT; }
+        // A new recording after the stop: the tap is tried again.
+        if faults & (1 << SOURCE_REC) != 0 && self.rec.has_session() { fresh |= 1 << SOURCE_REC; }
         let step = self.source_faults.step(faults, |source| fresh & (1 << source) != 0);
         for deck in 0..4u8 {
             if step.stop & (1 << deck) != 0 {
@@ -3744,11 +3761,23 @@ impl App {
                 self.toast_err(NOTE);
             }
         }
+        if step.stop & (1 << SOURCE_EDIT) != 0 {
+            crate::edit_audio::stop_after_fault();
+            self.toast_err("EDIT playback stopped after repeated internal audio errors. Press play to retry.");
+        }
+        if step.stop & (1 << SOURCE_REC) != 0 {
+            let recording = self.rec.has_session();
+            // Finish the file: everything written before the fault is kept.
+            self.rec_stop();
+            if recording {
+                self.toast_err("Recording stopped after repeated internal audio errors. The part recorded so far was saved; start a new recording to retry.");
+            }
+        }
         if step.stop != 0 {
-            crate::applog::warn(format!("Audio: sources {:#08b} were taken out of the mix after repeated panics and stopped.", step.stop));
+            crate::applog::warn(format!("Audio: sources {:#010b} were taken out of the mix after repeated panics and stopped.", step.stop));
         }
         if step.clear != 0 {
-            crate::applog::try_info(format!("Audio: sources {:#08b} were restarted by the DJ and are back in the mix.", step.clear));
+            crate::applog::try_info(format!("Audio: sources {:#010b} were restarted by the DJ and are back in the mix.", step.clear));
             // The fault bit first: no buffer may see Mix Point Link faulted but uncancelled.
             crate::audio::SOURCE_FAULTS.fetch_and(!step.clear, Release);
             if step.clear & (1 << SOURCE_MPL) != 0 {

@@ -31,6 +31,14 @@ sampler PITCH fade between the dry sound and the shifter over 6 ms as COLOR ente
 leaves the centre, instead of switching. The shifter keeps running at the centre so the
 fade never brings back old audio. Settled at the centre, the output is exactly dry.
 
+On the decks, master and sampler, SWEEP's two filters move to each 8-bit COLOR step's
+coefficients over that step (0.67 ms) instead of jumping, as the deck and master FILTER
+already did, and the sampler's FILTER now does the same
+([#173](https://github.com/fantuz/recordbox/issues/173)). A change of side (COLOR passing
+the centre) still clears the filters and starts the new side at its own values. PAD FX and
+the reference renders keep rekordbox's steps. Color FX NOISE stays one noise signal on both
+channels.
+
 On the live path the echoes and reverbs ring out after OFF: Delay, Echo, Low Cut Echo,
 Ping Pong, Pitch Echo, Multi Tap, SPIRAL, REVERB, UP ECHO, DOWN ECHO, the FX+ echoes (BPF,
 HPF, LPF and CRUSH ECHO), REVERB UP, REVERB DOWN and HELIX. The send into the effect eases
@@ -88,7 +96,12 @@ immediately, so a reload keeps the same edges and quantization.
 The live Beat FX units use a gentler LEVEL/DEPTH knob, whether it is moved in
 the app or by a mapped controller. At halfway, the difference from the dry
 signal is blended at 25% of the original amplitude for that knob position;
-fully up still gives the original full effect. Spiral feedback, modulation
+fully up gives the original full effect times the **Beat FX intensity limit**
+(Preferences → Controller → Effect: 25, 50, 75 or 100%). New settings start at
+25%, which meets [#107](https://github.com/fantuz/recordbox/issues/107)'s "about
+20–25% of today's scale at most"; 25% is the only choice in that range. Saved
+settings keep their limit, and settings saved before the limit existed keep 100%,
+the response they had. Spiral feedback, modulation
 feedback (Flanger and Phaser), and Beat FX Filter resonance also scale with
 depth. Echo-family LEVEL is the dry/wet amount only, as in rekordbox, so the repeats
 keep their decay at any LEVEL; **LEVEL also shortens echo repeats** in Preferences →
@@ -142,7 +155,9 @@ Beat FX units (FX1 and FX2), both off by default:
   dry/wet amount only. On restores the earlier recordbox law (feedback × LEVEL²).
 - **rekordbox parity** (`LiveSound::rekordbox_parity`): off keeps recordbox's improved
   transitions; on reproduces rekordbox's own numbers where recordbox has improved on
-  them. Clicks, cut tails, clipping and crashes stay fixed either way.
+  them. Cut tails, clipping and crashes stay fixed either way, and so do clicks, except
+  the ones listed below that are rekordbox's own behaviour (such as the reverbs' glides,
+  FILTER's and PHASER's start and GATE COMP's gate opening).
 
 What rekordbox parity switches today:
 
@@ -162,8 +177,21 @@ What rekordbox parity switches today:
   [speed and tone checks](FX-QUALITY-BASELINE.md#helix-at-higher-speeds).
 
 - REVERB, REVERB UP and REVERB DOWN on the live path. Off: the line reads interpolate at
-  every rate. On: whole-frame reads at 44.1 and 48 kHz while the delays glide, as rekordbox
-  does (other rates interpolate either way).
+  every rate, each frame reads a gliding delay where that frame's delay puts it, and the
+  input gain eases over about 3.3 ms, so a ROOM SIZE turn or an FX+ reverb LEVEL move no
+  longer clicks when its glide ends ([#173](https://github.com/fantuz/recordbox/issues/173)).
+  On: as rekordbox does, whole-frame reads at 44.1 and 48 kHz while the delays glide (other
+  rates interpolate either way), gliding delays read by intervals, which fall a frame
+  behind at each call's end and jump back when the glide ends, and an input gain that steps
+  with each ROOM SIZE or LEVEL step.
+
+- FILTER and PHASER when they start on the live path: a new ON, another effect chosen, or
+  the end of a bypass, which makes them again once their sound is over. Off: the effect
+  starts at its sweep's place, period and range at once, its output gate stays open and
+  the mix fades it in (#173). On: rekordbox's start, where the gate shuts for the turn-on's
+  restart and opens again, and PHASER's range glides up from 100 Hz over 50 ms in a step at
+  each audio buffer. At a high FEEDBACK that start stands out about 7 dB above PHASER's own
+  sound at the end of a bypass, and FILTER's gate dip about 3 dB.
 
 - SPIRAL, SPIRAL UP and SPIRAL DOWN on the live path. Off: the loop limit is a soft knee,
   the identity up to 80 % of the limit and then a smooth bend towards it, which spares the
@@ -177,8 +205,12 @@ What rekordbox parity switches today:
 
 - GATE COMP on decks, master and sampler. The default dry path follows the
   phase of the 284 Hz band split to reduce cancellation when mixed with the
-  processed bands. Parity selects the original direct dry signal. Switching
-  glides between the two paths, and the resting centre stays dry.
+  processed bands, and a band's gate opens over about 0.67 ms (the
+  compressor's own threshold smoothing time), where rekordbox opens it on one
+  sample (#173). The compressor keeps rekordbox's instant attack: easing it let
+  the start of each new peak through at the make-up gain. Parity selects the
+  original direct dry signal and rekordbox's one-sample gate opening.
+  Switching glides between the two paths, and the resting centre stays dry.
 
 The deck's PITCH Sound Color FX keeps its click-free engage and now covers the
 rekordbox range: PARAM's left half sets 2 to 12 semitones, its right half 12 to 24, and

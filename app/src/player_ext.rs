@@ -177,6 +177,11 @@ fn render_stem_wave_buffered_reference(
 pub struct PlayerExt {
     // One slot per physical deck survives track/model/layout switches until its worker exits.
     stem_wave_jobs: [Option<StemWaveJob>; 4],
+    /// What each deck's controls were last handed to the audio thread as (#60).
+    published: [Option<PublishedDeck>; 4],
+    /// Each deck's position (seconds) and whether it could take over as MASTER, as the
+    /// hand-off last read them: kept while a deck is busy (#60).
+    last_reading: [(f64, bool); 4],
     /// The decks that are not active, by deck number (0 = deck 1): `parked[n]` holds deck n
     /// while another deck is `App::deck`; the active deck's own slot holds an empty deck.
     pub parked: [Deck; 4],
@@ -257,7 +262,7 @@ impl MixStrip {
 
 impl Default for PlayerExt {
     fn default() -> Self {
-        PlayerExt { stem_wave_jobs: Default::default(), parked: std::array::from_fn(|_| Deck::default()), parked_backup: [None, None, None, None], active: 0, muted: false, master: 0, crossfader: 0.5, hardware_crossfader: None, dual_control: false, wave_link: false, mix: [MixStrip::new(1), MixStrip::new(2), MixStrip::new(1), MixStrip::new(2)], hp_mix: 0.5, hp_master_cue: true, hp_preview_cue: true, hp_level: 0.5, master_db: [-120.0; 2], pad_mode: [0; 4], loop_manual: [false; 4], stem_fx: [true; 4], fx: [crate::ui_fx::FxUi::new(), crate::ui_fx::FxUi::new()], cfx_kind: 0, cfx_user: false, cfx_param: 0.5, cfx_color: [0.5; 5], fxx: Default::default(), parked_quantize: [true; 4], parked_loop: [None; 4], sampler: crate::ui_sampler::SamplerUi::new() }
+        PlayerExt { stem_wave_jobs: Default::default(), published: [None; 4], last_reading: [(0.0, false); 4], parked: std::array::from_fn(|_| Deck::default()), parked_backup: [None, None, None, None], active: 0, muted: false, master: 0, crossfader: 0.5, hardware_crossfader: None, dual_control: false, wave_link: false, mix: [MixStrip::new(1), MixStrip::new(2), MixStrip::new(1), MixStrip::new(2)], hp_mix: 0.5, hp_master_cue: true, hp_preview_cue: true, hp_level: 0.5, master_db: [-120.0; 2], pad_mode: [0; 4], loop_manual: [false; 4], stem_fx: [true; 4], fx: [crate::ui_fx::FxUi::new(), crate::ui_fx::FxUi::new()], cfx_kind: 0, cfx_user: false, cfx_param: 0.5, cfx_color: [0.5; 5], fxx: Default::default(), parked_quantize: [true; 4], parked_loop: [None; 4], sampler: crate::ui_sampler::SamplerUi::new() }
     }
 }
 
@@ -270,6 +275,99 @@ pub const TEMPO_RANGES: [f64; 4] = [6.0, 10.0, 16.0, 100.0];
 pub const TEMPO_STEP: f64 = 0.001;
 /// Speed change while a pitch bend button is held (4 %).
 pub const BEND_AMOUNT: f64 = 0.04;
+
+/// Every deck's controls are handed over in full at least this often, even unchanged, in case
+/// another writer replaced one (a frame never waits for a busy deck to do it).
+const DECK_REFRESH: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The values the interface writes into a deck's engine state each frame (#60).
+#[derive(Clone, Copy, PartialEq)]
+struct DeckControls {
+    tempo: f64,
+    ui_bend: f64,
+    master_tempo: bool,
+    key_shift: f32,
+    cfx_kind: u8,
+    cfx_color: f32,
+    cfx_param: f32,
+    gate_parity: bool,
+    cue_gain: f32,
+    deck_no: u8,
+    slip: bool,
+    fader: f32,
+    strip: u8,
+    trim: f32,
+    trim_headroom: f32,
+    ch_fader: f32,
+    eq_pos: [f32; 3],
+    stem_iso: [f32; 4],
+    stem_fx: [bool; 4],
+    eq_on: bool,
+    eq_gain: [f32; 3],
+    sync_follow: bool,
+    start_ms: f32,
+    stop_ms: f32,
+    route: u8,
+    xf: Option<[f32; 2]>,
+    sync_rate: Option<f64>,
+}
+
+impl DeckControls {
+    fn write(&self, s: &mut crate::audio::PlayState) {
+        s.tempo = self.tempo;
+        s.ui_bend = self.ui_bend;
+        // The controller's jog nudge stays on top of the interface's bend.
+        s.bend = self.ui_bend + s.midi_jog_bend;
+        s.master_tempo = self.master_tempo;
+        s.key_shift = self.key_shift;
+        s.smooth = true;
+        s.cfx_kind = self.cfx_kind;
+        s.cfx_color = self.cfx_color;
+        s.cfx_param = self.cfx_param;
+        s.set_gate_parity(self.gate_parity);
+        s.cue_gain = self.cue_gain;
+        s.deck_no = self.deck_no;
+        s.slip = self.slip;
+        s.fader = self.fader;
+        s.strip = self.strip;
+        s.trim = self.trim;
+        s.trim_headroom = self.trim_headroom;
+        s.ch_fader = self.ch_fader;
+        s.eq_pos = self.eq_pos;
+        s.stem_iso = self.stem_iso;
+        s.stem_fx = self.stem_fx;
+        s.eq_on = self.eq_on;
+        s.eq_gain = self.eq_gain;
+        s.sync_follow = self.sync_follow;
+        s.dk.start_ms = self.start_ms;
+        s.dk.stop_ms = self.stop_ms;
+        s.dk.route = self.route;
+        if let Some(xf) = self.xf {
+            s.dk.xf = xf;
+        }
+        if let Some(rate) = self.sync_rate {
+            s.dk.sync_rate = rate;
+        }
+    }
+}
+
+/// A deck's controls as last handed over, for which loaded audio, and when in full.
+#[derive(Clone, Copy)]
+struct PublishedDeck {
+    controls: DeckControls,
+    audio: usize,
+    at: std::time::Instant,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Deck locks the deck-control hand-off took on this thread (#60).
+    pub(crate) static FRAME_DECK_LOCKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[path = "player_ext/frame_publish_tests.rs"]
+mod frame_publish_tests;
 /// Range of the A-GAIN knob in dB (its travel is ±135° around 0 dB).
 pub const GAIN_RANGE_DB: f32 = 20.0;
 
@@ -746,11 +844,7 @@ impl App {
         if self.px.master >= count {
             self.px.master = 0;
         }
-        for n in count..4 {
-            let mut o = lock_for_control(&self.player.decks[n as usize]);
-            o.playing = false;
-            o.search = 0.0;
-        }
+        self.put_away_hidden_decks();
         // A power notice from the Performance mode worker, such as macOS Low Power Mode (#297).
         if let Some(notice) = crate::live_env::take_power_notice() {
             self.toast_err(notice);
@@ -768,8 +862,26 @@ impl App {
                 });
             }
         }
-        self.publish_deck_controls(true, |_, _| {});
+        self.publish_frame_controls();
         crate::ui_fx::sync(self);
+    }
+
+    /// Decks the layout does not show are stopped (not unloaded). This never waits: a deck
+    /// that is busy (the audio callback is rendering it) is put away on a later frame (#60).
+    pub(crate) fn put_away_hidden_decks(&mut self) {
+        for n in self.deck_count()..4 {
+            if let Some(mut o) = self.player.decks[n as usize].try_lock() {
+                if o.playing || o.search != 0.0 {
+                    o.playing = false;
+                    o.search = 0.0;
+                }
+            }
+        }
+    }
+
+    /// Each frame's hand-off of the deck controls (#60).
+    pub(crate) fn publish_frame_controls(&mut self) {
+        self.publish_deck_controls(true, |_, _| {});
     }
 
     /// Hand each deck's tempo, Master Tempo, key shift, crossfader gain, isolator switches,
@@ -784,7 +896,11 @@ impl App {
         self.publish_deck_controls(false, after_deck);
     }
 
-    fn publish_deck_controls(&mut self, automatic_master: bool, mut after_deck: impl FnMut(&Self, u8)) {
+    /// `frame`: the per-frame hand-off, which also hands MASTER over automatically and leaves
+    /// alone a deck whose controls have not changed. Otherwise (after an interface action)
+    /// every deck's controls are handed over in full.
+    fn publish_deck_controls(&mut self, frame: bool, mut after_deck: impl FnMut(&Self, u8)) {
+        let automatic_master = frame;
         // Presses the controller worker applied come first, MASTER included (#117).
         crate::midi::take_worker_changes(self);
         let count = self.deck_count();
@@ -798,15 +914,20 @@ impl App {
         let mut keys_at_deck = [-1; 4];
         for n in 0..count {
             let index = usize::from(n);
-            let deck = self.deck_of(n);
             // While the output renders, its last record answers without the deck lock (#60).
             let reading = self.player.deck_reading(index);
             link_playing[index] = reading.is_some_and(|(_, playing)| playing);
-            let (position, can_take_over) = reading.unwrap_or_else(|| {
-                let state = lock_for_control(&self.player.decks[index]);
-                let can = state.playing && state.search == 0.0 && state.dk.jog == crate::deck::Jog::None && !state.dk.reverse;
-                (state.audio.as_ref().map_or(0.0, |audio| state.pos / f64::from(audio.sr)), can)
-            });
+            // Otherwise read the deck if it is free. A frame never waits for whoever holds it
+            // (a controller worker, a stalled callback): it keeps the last reading (#60).
+            let (position, can_take_over) = reading
+                .or_else(|| {
+                    let state = self.player.decks[index].try_lock()?;
+                    let can = state.playing && state.search == 0.0 && state.dk.jog == crate::deck::Jog::None && !state.dk.reverse;
+                    Some((state.audio.as_ref().map_or(0.0, |audio| state.pos / f64::from(audio.sr)), can))
+                })
+                .unwrap_or(self.px.last_reading[index]);
+            self.px.last_reading[index] = (position, can_take_over);
+            let deck = self.deck_of(n);
             eligible[index] = may_handover && can_take_over && deck.beats.len() >= 2;
             let track = deck.track.and_then(|id| self.track(id));
             bpms[index] = if deck.beats.is_empty() { track.map_or(0.0, |track| track.bpm) } else { bpm_at(&deck.beats, position) };
@@ -851,6 +972,7 @@ impl App {
         let dual = self.dual_player();
         let keys = self.key_controls();
         let gate_parity = self.prefs.fx.effect.live_sound.rekordbox_parity;
+        crate::audio::LIMITER_PARITY.store(gate_parity, std::sync::atomic::Ordering::Relaxed);
         let hp_cue = crate::midi::headphones::publish(self);
         let (isolator, curve) = (self.prefs.eq_isolator, self.prefs.ch_fader_curve);
         // The sampler deck as the sync master: every deck is a follower of its tempo.
@@ -902,6 +1024,9 @@ impl App {
             // Headphones CUE: the deck's share, by the MIX and LEVEL knobs (rekordbox's law).
             let cue_gain = if m.cue { hp_cue } else { 0.0 };
             let eq_gain = if dual { x.eq_kill.map(|kill| f32::from(u8::from(!kill))) } else { [1.0; 3] };
+            let audio_id = self.deck_of(n).audio.as_ref().map_or(0, |a| std::sync::Arc::as_ptr(a) as usize);
+            let published = &mut self.px.published[index];
+            let decks = &self.player.decks;
             self.midi.with_pending_deck_controls(n, perf, m.stem_iso_on, |pending| {
                 let (faders, routed_faders) = if let Some(position) = pending.crossfader {
                     (
@@ -940,40 +1065,56 @@ impl App {
                     ([0.5; 3], [1.0; 4])
                 };
 
-                let mut s = lock_for_control(&self.player.decks[index]);
-                s.tempo = pending.tempo.map_or(tempo, |value| 1.0 + f64::from(value));
-                s.ui_bend = ui_bend;
-                s.bend = ui_bend + s.midi_jog_bend;
-                s.master_tempo = two && x.master_tempo;
-                s.key_shift = if keys { x.key_shift as f32 } else { 0.0 };
-                s.smooth = true;
-                s.cfx_kind = ck;
-                s.cfx_color = pending.cfx_color.map_or(cc, |p| if colour_passes { p } else { 0.5 });
-                s.cfx_param = cp;
-                s.set_gate_parity(gate_parity);
-                s.cue_gain = pending.cue_gain.unwrap_or(cue_gain);
-                s.deck_no = n;
-                s.slip = perf && x.slip;
-                s.fader = fader;
-                s.strip = strip;
-                s.trim = trim;
-                s.trim_headroom = engine.headroom;
-                s.ch_fader = ch_fader;
-                s.eq_pos = eq_pos;
-                s.stem_iso = stem_iso;
-                s.stem_fx = stem_fx;
-                s.eq_on = dual;
-                s.eq_gain = eq_gain;
-                s.sync_follow = synced;
-                s.dk.start_ms = engine.start_ms;
-                s.dk.stop_ms = engine.stop_ms;
-                s.dk.route = engine.route;
-                if perf {
-                    s.dk.xf = [routed_faders.0, routed_faders.1];
+                let controls = DeckControls {
+                    tempo: pending.tempo.map_or(tempo, |value| 1.0 + f64::from(value)),
+                    ui_bend,
+                    master_tempo: two && x.master_tempo,
+                    key_shift: if keys { x.key_shift as f32 } else { 0.0 },
+                    cfx_kind: ck,
+                    cfx_color: pending.cfx_color.map_or(cc, |p| if colour_passes { p } else { 0.5 }),
+                    cfx_param: cp,
+                    gate_parity,
+                    cue_gain: pending.cue_gain.unwrap_or(cue_gain),
+                    deck_no: n,
+                    slip: perf && x.slip,
+                    fader,
+                    strip,
+                    trim,
+                    trim_headroom: engine.headroom,
+                    ch_fader,
+                    eq_pos,
+                    stem_iso,
+                    stem_fx,
+                    eq_on: dual,
+                    eq_gain,
+                    sync_follow: synced,
+                    start_ms: engine.start_ms,
+                    stop_ms: engine.stop_ms,
+                    route: engine.route,
+                    xf: perf.then_some([routed_faders.0, routed_faders.1]),
+                    sync_rate: engine.sync.map(|(_, _, rate)| rate),
+                };
+                let now = std::time::Instant::now();
+                let unchanged = published.filter(|p| p.controls == controls && p.audio == audio_id);
+                if let (true, Some(last)) = (frame, unchanged) {
+                    // Nothing the frame would write has changed: no deck lock at all, so a
+                    // frame never waits for the audio callback or a controller (#60). Now and
+                    // then it hands the same values over again, only if the deck is free.
+                    if now.duration_since(last.at) < DECK_REFRESH {
+                        return;
+                    }
+                    let Some(mut s) = decks[index].try_lock() else { return };
+                    #[cfg(test)]
+                    FRAME_DECK_LOCKS.with(|n| n.set(n.get() + 1));
+                    controls.write(&mut s);
+                    *published = Some(PublishedDeck { controls, audio: audio_id, at: now });
+                    return;
                 }
-                if let Some((_, _, rate)) = engine.sync {
-                    s.dk.sync_rate = rate;
-                }
+                #[cfg(test)]
+                FRAME_DECK_LOCKS.with(|n| n.set(n.get() + 1));
+                let mut s = lock_for_control(&decks[index]);
+                controls.write(&mut s);
+                *published = Some(PublishedDeck { controls, audio: audio_id, at: now });
             });
             after_deck(self, n);
         }

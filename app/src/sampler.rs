@@ -13,6 +13,7 @@
 use crate::audio::{ClipReader, Decoded};
 use crate::sequencer::Sequencer;
 use parking_lot::Mutex;
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 pub const PADS: usize = 16;
@@ -206,6 +207,117 @@ pub fn replace_live_clip(pad: usize, bank: usize, clip: Option<Clip>) -> Option<
     match engine.as_mut() {
         Some(e) => e.replace_clip(pad, bank, clip),
         None => clip,
+    }
+}
+
+/// What the Performance pads and SEQ. CALL show of the live engine, published by the audio
+/// callback after each period (#60), so the interface reads it without the engine's lock.
+pub struct Display {
+    /// Four bits per pad: sounding (bit 3) and the bank it sounds from (bits 0-1).
+    pads: AtomicU64,
+    /// The current pattern (bits 0-2), the reserved one plus one (bits 3-6, 0 for none) and
+    /// whether the sequencer plays (bit 7).
+    seq: AtomicU64,
+    /// Each pattern's length in bars, a byte each.
+    bars: AtomicU64,
+    /// When it was published (`audio::activity_clock_us`), 0 before the first time.
+    at_us: AtomicU64,
+}
+
+pub static DISPLAY: Display = Display {
+    pads: AtomicU64::new(0),
+    seq: AtomicU64::new(0),
+    bars: AtomicU64::new(0x0101_0101_0101_0101),
+    at_us: AtomicU64::new(0),
+};
+
+impl Display {
+    /// Audio callback, after the live engine's period: no heap, no locks. Offline copies of
+    /// the engine (Sequence Load) never publish.
+    pub(crate) fn publish(&self, e: &Engine) {
+        use std::sync::atomic::Ordering::{Relaxed, Release};
+        let pads = e.voices.iter().enumerate().fold(0u64, |bits, (i, v)| {
+            if v.playing {
+                bits | ((8 | (v.bank as u64 & 3)) << (4 * i))
+            } else {
+                bits
+            }
+        });
+        let seq = (e.seq.current() as u64 & 7)
+            | (e.seq.reserved().map_or(0, |r| (r as u64 & 7) + 1) << 3)
+            | (u64::from(e.seq.playing) << 7);
+        let bars = (0..8).fold(0u64, |bits, k| {
+            bits | (u64::from(e.seq.pattern(k).bars) << (8 * k))
+        });
+        self.pads.store(pads, Relaxed);
+        self.seq.store(seq, Relaxed);
+        self.bars.store(bars, Relaxed);
+        self.at_us.store(crate::audio::activity_clock_us(), Release);
+    }
+
+    /// Whether a callback published within the last 100 ms.
+    fn fresh(&self) -> bool {
+        let at = self.at_us.load(std::sync::atomic::Ordering::Acquire);
+        at != 0 && crate::audio::activity_clock_us().saturating_sub(at) < 100_000
+    }
+
+    /// Which of the eight slots from `first` in `bank` were sounding, among those `ready`.
+    fn pads(&self, bank: usize, first: usize, ready: [bool; 8]) -> [bool; 8] {
+        let pads = self.pads.load(std::sync::atomic::Ordering::Relaxed);
+        std::array::from_fn(|i| {
+            let nibble = (pads >> (4 * ((first + i) % PADS))) & 15;
+            ready[i] && nibble & 8 != 0 && (nibble & 3) as usize == bank % BANKS
+        })
+    }
+
+    /// The current and reserved patterns, whether the sequencer played, the patterns' bars.
+    fn seq(&self) -> (usize, Option<usize>, bool, [u8; 8]) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (seq, bars) = (self.seq.load(Relaxed), self.bars.load(Relaxed));
+        let reserved = (seq >> 3) & 15;
+        (
+            (seq & 7) as usize,
+            (reserved != 0).then(|| reserved as usize - 1),
+            seq & 128 != 0,
+            std::array::from_fn(|k| (bars >> (8 * k)) as u8),
+        )
+    }
+}
+
+/// For the Performance pads: which of the eight slots from `first` in `bank` are sounding,
+/// among those `ready`. Display only: it never waits for the engine (#60). Without a running
+/// output it takes the engine's lock only if it is free.
+pub fn pads_playing(bank: usize, first: usize, ready: [bool; 8]) -> [bool; 8] {
+    if !ready.iter().any(|&r| r) {
+        return [false; 8];
+    }
+    if DISPLAY.fresh() {
+        return DISPLAY.pads(bank, first, ready);
+    }
+    SAMPLER
+        .try_lock()
+        .and_then(|engine| {
+            engine.as_ref().map(|engine| {
+                std::array::from_fn(|i| ready[i] && engine.slot_state(first + i, bank).0)
+            })
+        })
+        .unwrap_or([false; 8])
+}
+
+/// For SEQ. CALL: the current and reserved patterns, whether the sequencer plays, and each
+/// pattern's length in bars. Display only, like `pads_playing`.
+pub fn seq_display() -> (usize, Option<usize>, bool, [u8; 8]) {
+    if DISPLAY.fresh() {
+        return DISPLAY.seq();
+    }
+    match SAMPLER.try_lock().as_deref().and_then(Option::as_ref) {
+        Some(e) => (
+            e.seq.current(),
+            e.seq.reserved(),
+            e.seq.playing,
+            std::array::from_fn(|k| e.seq.pattern(k).bars),
+        ),
+        None => (0, None, false, [1; 8]),
     }
 }
 
@@ -715,6 +827,44 @@ mod tests {
         assert_eq!(weak.strong_count(), 1);
         drop(retired);
         assert_eq!(weak.strong_count(), 0);
+    }
+
+    #[test]
+    fn the_published_pad_display_matches_the_engine() {
+        // #60: the Performance pads and SEQ. CALL read this instead of the engine's lock.
+        let display = Display {
+            pads: AtomicU64::new(0),
+            seq: AtomicU64::new(0),
+            bars: AtomicU64::new(0),
+            at_us: AtomicU64::new(0),
+        };
+        let mut e = Engine::new();
+        for (pad, bank) in [(1, 0), (5, 2), (9, 3), (15, 1)] {
+            e.set_clip(pad, bank, Some(clip(100_000, MODE_LOOP)));
+            e.launch(pad, bank, 1.0);
+        }
+        run(&mut e, 512);
+        display.publish(&e);
+        let ready = [true, true, false, true, true, true, true, true];
+        for bank in 0..BANKS {
+            for first in [0, 8] {
+                let want: [bool; 8] =
+                    std::array::from_fn(|i| ready[i] && e.slot_state(first + i, bank).0);
+                assert_eq!(
+                    display.pads(bank, first, ready),
+                    want,
+                    "bank {bank}, slots from {first}"
+                );
+            }
+        }
+        assert!(display.pads(2, 0, [true; 8])[5] && !display.pads(0, 0, [true; 8])[5]);
+        let want = (
+            e.seq.current(),
+            e.seq.reserved(),
+            e.seq.playing,
+            std::array::from_fn(|k| e.seq.pattern(k).bars),
+        );
+        assert_eq!(display.seq(), want);
     }
 
     #[test]

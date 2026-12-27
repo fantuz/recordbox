@@ -428,6 +428,13 @@ struct Dyn {
     thr: Smoother,
     f656: f32,
     f660: f32,
+    /// The gain applied to the band: `f660` itself (rekordbox), or on the live routes
+    /// without rekordbox parity a rising `f660` followed by a one-pole of about 0.67 ms, so
+    /// a gate that opens on one sample no longer steps the sound (#173). A falling gain
+    /// follows at once: the gate closes gradually anyway, and easing the compressor's
+    /// instant attack let the start of each new peak through at the make-up gain, a bigger
+    /// transient than rekordbox's own.
+    applied: f32,
 }
 
 /// The five settings of a core: threshold share, attack, release, open rate (gate) or
@@ -436,10 +443,18 @@ pub type Core = [f32; 5];
 
 impl Dyn {
     fn new(rate: f32, ms: f32) -> Dyn {
-        Dyn { level: Level::new(rate), thr: Smoother::new(ms, 0.05, rate), f656: 0.0, f660: 0.0 }
+        Dyn { level: Level::new(rate), thr: Smoother::new(ms, 0.05, rate), f656: 0.0, f660: 0.0, applied: 0.0 }
     }
 
-    fn gate(&mut self, buf: &mut [f32], env: &[f32], p: &Core) {
+    /// The gain for this frame: `f660` at once (`glide` 1, rekordbox, or a falling gain), or
+    /// eased up toward it.
+    #[inline]
+    fn apply(&mut self, glide: f32) -> f32 {
+        self.applied = if glide >= 1.0 || self.f660 <= self.applied { self.f660 } else { self.applied + (self.f660 - self.applied) * glide };
+        self.applied
+    }
+
+    fn gate(&mut self, buf: &mut [f32], env: &[f32], p: &Core, glide: f32) {
         self.level.feed(env);
         self.thr.set_target(self.level.level);
         for (f, &e) in buf.chunks_exact_mut(2).zip(env) {
@@ -447,8 +462,9 @@ impl Dyn {
             self.thr.advance(1);
             self.f656 = if self.f656 >= e { self.f656 * p[2] } else { self.f656 + (e - self.f656) * p[1] };
             self.f660 = if self.f656 <= t { self.f660 * p[4] } else { p[3] - self.f660 * p[3] + self.f660 };
-            f[0] *= self.f660;
-            f[1] *= self.f660;
+            let g = self.apply(glide);
+            f[0] *= g;
+            f[1] *= g;
         }
         if self.f656 < 1e-10 {
             self.f656 = 0.0;
@@ -456,9 +472,12 @@ impl Dyn {
         if self.f660 < 1e-10 {
             self.f660 = 0.0;
         }
+        if self.applied < 1e-10 {
+            self.applied = 0.0;
+        }
     }
 
-    fn comp(&mut self, buf: &mut [f32], env: &[f32], p: &Core) {
+    fn comp(&mut self, buf: &mut [f32], env: &[f32], p: &Core, glide: f32) {
         self.level.feed(env);
         self.thr.set_target(self.level.sm.cur);
         for (f, &e) in buf.chunks_exact_mut(2).zip(env) {
@@ -466,8 +485,9 @@ impl Dyn {
             self.thr.advance(1);
             self.f656 = if self.f656 >= e { self.f656 * p[2] } else { self.f656 + (e - self.f656) * p[1] };
             self.f660 = if self.f656 > t { p[3] / ((1.0 - p[4]) + self.f656 * p[4] / t).max(1.1921e-7) } else { p[3] };
-            f[0] *= self.f660;
-            f[1] *= self.f660;
+            let g = self.apply(glide);
+            f[0] *= g;
+            f[1] *= g;
         }
         if self.f656 < 1.1921e-7 {
             self.f656 = 0.0;
@@ -540,6 +560,8 @@ pub struct GateComp {
     // before mixing in the dynamics. Keep the original dry signal at bypass.
     aligned: [f32; GC_BLOCK * 2],
     alignment: f32,
+    /// The live routes' gain glide a frame (`Dyn::applied`), for the current rate.
+    glide: f32,
 }
 
 const GC_BLOCK: usize = 512;
@@ -547,7 +569,7 @@ const GC_BLOCK: usize = 512;
 impl GateComp {
     pub fn new() -> GateComp {
         let r = 48000.0;
-        GateComp { color: Shift { v: 127, acc: 0.0 }, rate: 0, hp: [[0.0; 5]; 2], lp: [[0.0; 5]; 2], zh: Default::default(), zl: Default::default(), zx: Default::default(), gate: [Dyn::new(r, 3.3); 2], comp: [Dyn::new(r, 0.66667); 2], hi: vec![0.0; GC_BLOCK * 2], lo: vec![0.0; GC_BLOCK * 2], env: vec![0.0; GC_BLOCK], mix: (1.0, 0.0), knobs: (-1, -1), state: (0, [0.0; 5], [0.0; 5]), target_mix: (1.0, 0.0), aligned: [0.0; GC_BLOCK * 2], alignment: 0.0 }
+        GateComp { color: Shift { v: 127, acc: 0.0 }, rate: 0, hp: [[0.0; 5]; 2], lp: [[0.0; 5]; 2], zh: Default::default(), zl: Default::default(), zx: Default::default(), gate: [Dyn::new(r, 3.3); 2], comp: [Dyn::new(r, 0.66667); 2], hi: vec![0.0; GC_BLOCK * 2], lo: vec![0.0; GC_BLOCK * 2], env: vec![0.0; GC_BLOCK], mix: (1.0, 0.0), knobs: (-1, -1), state: (0, [0.0; 5], [0.0; 5]), target_mix: (1.0, 0.0), aligned: [0.0; GC_BLOCK * 2], alignment: 0.0, glide: 1.0 }
     }
 
     /// `onCalledMakeSelected`: filters and followers cleared, COLOR at the knob.
@@ -589,7 +611,10 @@ impl GateComp {
             self.hp = [h, h];
             self.gate = [Dyn::new(r, 3.3); 2];
             self.comp = [Dyn::new(r, 0.66667); 2];
+            self.glide = 1.0 - (-1.0 / (0.00066667 * r).max(1.0)).exp();
         }
+        // (rekordbox's gate opens on one sample; the live routes without rekordbox parity ease it.)
+        let glide = if live { self.glide } else { 1.0 };
         let frames = buf.len() / 2;
         let mstep = 1.0 / (0.0033333 * r);
         let mut n = 0;
@@ -625,15 +650,15 @@ impl GateComp {
             match state {
                 1 => {
                     envelope(hi, env);
-                    self.gate[0].gate(hi, env, &high);
+                    self.gate[0].gate(hi, env, &high, glide);
                     envelope(lo, env);
-                    self.gate[1].gate(lo, env, &low);
+                    self.gate[1].gate(lo, env, &low, glide);
                 }
                 2 => {
                     envelope(hi, env);
-                    self.comp[0].comp(hi, env, &high);
+                    self.comp[0].comp(hi, env, &high, glide);
                     envelope(lo, env);
-                    self.comp[1].comp(lo, env, &low);
+                    self.comp[1].comp(lo, env, &low, glide);
                     for f in lo.chunks_exact_mut(2) {
                         for ch in 0..2 {
                             f[ch] = bq(&self.lp[0], &mut self.zx[ch], f[ch]);

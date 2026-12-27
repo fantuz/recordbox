@@ -5,6 +5,11 @@
 //! Direct3D 12 does not share. The choice lives in a small file in the data folder because it
 //! must be known before the window, and with it the library, opens.
 //!
+//! The driver is only known once the OpenGL window exists, so a first start that finds
+//! NVIDIA's OpenGL driver, with no renderer ever chosen, arms a Direct3D 12 trial for the
+//! next start (#97; measured on a Quadro P2000, where OpenGL kept 28 KB a frame, Direct3D 12
+//! nothing, and debug output did not help).
+//!
 //! A saved Direct3D 12 choice starts as a trial. An interrupted trial or a reported
 //! window failure schedules a fallback to OpenGL on the next normal start.
 
@@ -56,6 +61,9 @@ const D3D12_FAILED: &str = "d3d12-failed";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Preference {
     LeaveAlone,
+    /// No renderer was ever chosen or forced: OpenGL by default, which a first start on
+    /// NVIDIA's OpenGL driver may replace with a Direct3D 12 trial for the next start.
+    Unchosen,
     SavedDirect3D,
     ArmedTrial,
 }
@@ -74,8 +82,20 @@ impl Start {
         }
     }
 
+    /// NVIDIA's OpenGL driver drew this window. If no renderer was ever chosen and this start
+    /// was not forced to one, arm a Direct3D 12 trial for the next start (#97).
+    pub fn arm_direct3d12_after_nvidia_opengl(self, data: &Path) -> bool {
+        // Read again: Preferences may have saved a choice while this window was open.
+        if self.preference != Preference::Unchosen || self.renderer != Renderer::OpenGl || !read(data).is_empty() {
+            return false;
+        }
+        write(data, D3D12_TRIAL);
+        crate::applog::info("renderer: NVIDIA's OpenGL driver draws this window and no renderer was chosen; Direct3D 12 starts as a trial from the next start (#97)");
+        true
+    }
+
     pub fn finish(self, data: &Path, window_error: bool) {
-        if self.preference == Preference::LeaveAlone { return; }
+        if matches!(self.preference, Preference::LeaveAlone | Preference::Unchosen) { return; }
         match (self.preference, window_error, read(data).as_str()) {
             (_, true, D3D12) | (Preference::ArmedTrial, true, D3D12_STARTING) => write(data, D3D12_FAILED),
             // A clean early close did not prove this renderer failed or worked.
@@ -98,15 +118,31 @@ pub(crate) struct Attempt {
     pub in_renderer: bool,
 }
 
-/// One recovery attempt. eframe's run-and-return mode reuses the main thread's
-/// event loop. The caller owns the live session across both invocations.
+/// Replacement windows in a row before a failing display ends the session (#130).
+const REOPENS: usize = 3;
+/// A window that stayed up this long before failing resets that count: a graphics reset
+/// during a long set must not use up the replacements for the rest of the night.
+const STABLE_WINDOW: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Recovery attempts. eframe's run-and-return mode reuses the main thread's event loop. The
+/// caller owns the live session (audio, MIDI, recorder) across every window.
 pub(crate) fn run_windows(
     data: &Path, first: Start, allow_retry: bool,
+    open: impl FnMut(Start, &mut Attempt) -> eframe::Result<()>,
+) -> eframe::Result<()> {
+    run_windows_timed(data, first, allow_retry, std::time::Instant::now, open)
+}
+
+fn run_windows_timed(
+    data: &Path, first: Start, allow_retry: bool, mut now: impl FnMut() -> std::time::Instant,
     mut open: impl FnMut(Start, &mut Attempt) -> eframe::Result<()>,
 ) -> eframe::Result<()> {
     let mut start = first;
-    for reopened in [false, true] {
-        let mut attempt = Attempt { can_reopen: allow_retry && !reopened, reopened, ..Default::default() };
+    let mut reopens = 0usize;
+    let mut reopened = false;
+    loop {
+        let mut attempt = Attempt { can_reopen: allow_retry && reopens < REOPENS, reopened, ..Default::default() };
+        let opened = now();
         // Windows winit resets its runner before propagating a renderer panic.
         // Never replay App::new, an application callback or an exit after a panic.
         let result = if cfg!(windows) && attempt.can_reopen {
@@ -132,15 +168,20 @@ pub(crate) fn run_windows(
         {
             return result;
         }
-        let renderer = if direct3d12_available() && first.renderer == Renderer::OpenGl {
+        if now().saturating_duration_since(opened) >= STABLE_WINDOW {
+            reopens = 0;
+        }
+        reopens += 1;
+        reopened = true;
+        // Try the other painter where there is one: a driver fault often stays with its API.
+        let renderer = if direct3d12_available() && start.renderer == Renderer::OpenGl {
             Renderer::Direct3D12
         } else {
             Renderer::OpenGl
         };
         start = Start { renderer, preference: Preference::LeaveAlone };
-        crate::applog::warn(format!("renderer: trying a replacement window with {}", renderer.label()));
+        crate::applog::warn(format!("renderer: trying a replacement window with {} ({reopens} of {REOPENS})", renderer.label()));
     }
-    unreachable!("the second attempt cannot request a third window")
 }
 
 /// What the window's graphics device reported.
@@ -242,6 +283,7 @@ fn for_platform_start(
             crate::applog::warn(format!("renderer: {reason}; falling back to OpenGL"));
             (opengl, Some(format!("{reason}, so Recordbox is drawing with OpenGL. You can try Direct3D 12 again in Preferences → View → Graphics.")))
         }
+        "" => (Start { renderer: Renderer::OpenGl, preference: Preference::Unchosen }, None),
         _ => (opengl, None),
     }
 }
@@ -294,16 +336,61 @@ mod tests {
                 attempt.restart_requested = true;
             } else {
                 assert_eq!(start.renderer, Renderer::OpenGl);
-                assert!(!attempt.can_reopen);
+                assert!(attempt.can_reopen, "a second failure can still be replaced (#130)");
                 assert!(!attempt.fault.load(Relaxed));
             }
             devices.push(attempt.fault.clone());
-            if attempt.reopened { Err(eframe::Error::WinitEventLoop(winit::error::EventLoopError::ExitFailure(1))) } else { Ok(()) }
+            // The replacement closes normally: no further window.
+            Ok(())
         });
-        assert!(result.is_err());
+        assert!(result.is_ok());
         assert_eq!(devices.len(), 2);
         assert!(!Arc::ptr_eq(&devices[0], &devices[1]));
         assert_eq!(read(data), D3D12_TRIAL);
+    }
+
+    #[test]
+    fn a_set_gets_a_bounded_number_of_replacement_windows_and_a_stable_window_resets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let start = default_windows(data).0;
+        // Every window fails at once: three replacements, then the session ends.
+        let clock = std::cell::Cell::new(std::time::Instant::now());
+        let mut windows = 0;
+        let result = run_windows_timed(data, start, true, || clock.get(), |_, attempt| {
+            windows += 1;
+            assert_eq!(attempt.reopened, windows > 1);
+            assert_eq!(attempt.can_reopen, windows <= REOPENS);
+            attempt.restart_requested = true;
+            Ok(())
+        });
+        assert!(result.is_ok());
+        assert_eq!(windows, REOPENS + 1);
+        // Windows that each stay up longer than STABLE_WINDOW keep the count at one.
+        let mut windows = 0;
+        let result = run_windows_timed(data, start, true, || clock.get(), |_, attempt| {
+            windows += 1;
+            assert!(attempt.can_reopen);
+            clock.set(clock.get() + STABLE_WINDOW);
+            if windows < 6 {
+                attempt.restart_requested = true;
+                Ok(())
+            } else {
+                // The DJ quits: an error on the way out never opens another window.
+                attempt.quitting = true;
+                Err(eframe::Error::WinitEventLoop(winit::error::EventLoopError::ExitFailure(1)))
+            }
+        });
+        assert!(result.is_err());
+        assert_eq!(windows, 6, "a long-running window must not use up the replacements");
+        // Without retries (macOS, screenshots) one window is all there is.
+        let mut windows = 0;
+        let _ = run_windows_timed(data, start, false, || clock.get(), |_, attempt| {
+            windows += 1;
+            attempt.restart_requested = true;
+            Ok(())
+        });
+        assert_eq!(windows, 1);
     }
 
     #[test]
@@ -357,6 +444,51 @@ mod tests {
             });
         });
         assert!(panic.is_err(), "application startup panic must propagate");
+    }
+
+    #[test]
+    fn a_first_start_on_nvidias_opengl_driver_arms_a_direct3d12_trial_for_the_next_start() {
+        // TIM-N683, Quadro P2000, driver 582.99: OpenGL grew 1.6 MB/s (28 KB a frame) while
+        // drawing, Direct3D 12 stayed flat, and the debug-output workaround changed nothing.
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let first = default_windows(data).0;
+        assert_eq!(first.renderer, Renderer::OpenGl);
+        assert!(first.arm_direct3d12_after_nvidia_opengl(data), "nothing chosen yet: arm the trial");
+        assert_eq!(read(data), D3D12_TRIAL);
+        let next = default_windows(data).0;
+        assert_eq!(next.renderer, Renderer::Direct3D12);
+        // The trial keeps its fallback: an interrupted one starts with OpenGL and says why.
+        let (fallback, note) = default_windows(data);
+        assert_eq!(fallback.renderer, Renderer::OpenGl);
+        assert!(note.unwrap().contains("trial was interrupted"));
+        // ...and after that fallback the OpenGL choice stands: no second automatic trial.
+        assert!(!default_windows(data).0.arm_direct3d12_after_nvidia_opengl(data));
+        assert_eq!(read(data), OPENGL);
+    }
+
+    #[test]
+    fn a_chosen_or_forced_renderer_is_never_replaced_after_nvidia_opengl() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        // Chosen in Preferences.
+        save(data, Renderer::OpenGl);
+        assert!(!default_windows(data).0.arm_direct3d12_after_nvidia_opengl(data));
+        assert_eq!(read(data), OPENGL);
+        // Forced for one session (benchmarks, --renderer opengl, RECORDBOX_RENDERER).
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let args = ["--renderer".to_owned(), "opengl".to_owned()];
+        assert!(!for_platform_start(data, &args, None, true).0.arm_direct3d12_after_nvidia_opengl(data));
+        assert!(!for_platform_start(data, &[], Some("opengl".into()), true).0.arm_direct3d12_after_nvidia_opengl(data));
+        assert_eq!(read(data), "");
+        // A build without Direct3D 12 has nothing to switch to.
+        assert!(!for_platform_start(data, &[], None, false).0.arm_direct3d12_after_nvidia_opengl(data));
+        assert_eq!(read(data), "");
+        // A replacement window after a graphics error is not a choice either.
+        let replacement = Start { renderer: Renderer::OpenGl, preference: Preference::LeaveAlone };
+        assert!(!replacement.arm_direct3d12_after_nvidia_opengl(data));
+        assert_eq!(read(data), "");
     }
 
     #[test]

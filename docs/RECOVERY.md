@@ -16,9 +16,11 @@ made after the backup remain in the upgraded library only.
 
 ## Display failure (#130)
 
-On Windows, a failed window can reopen once with the other graphics API.
-On Linux, an error returned by the window also gets one retry with a fresh
-OpenGL context. The replacement borrows the same running session. The player,
+On Windows, a failed window reopens with the other graphics API. On Linux, an
+error returned by the window gets a fresh OpenGL context. A session gets up to
+three replacement windows in a row; a window that stayed up for 10 minutes
+before failing resets that count, so a graphics reset late in a long set still
+gets its replacements. The replacement borrows the same running session. The player,
 loaded decks, recorder, MIDI hub, library connection and background jobs stay
 alive between windows. A notice identifies the replacement renderer.
 
@@ -29,10 +31,10 @@ to this session only. The existing Direct3D 12 trial and next-start fallback
 rules still apply, including protection for a newly saved preference.
 
 An ordinary quit, an application creation error or a shutdown in progress
-does not trigger recovery. Windows also allows a single retry after an unwind
-outside the application callbacks once startup has succeeded. macOS Quit and
+does not trigger recovery. On Windows, an unwind outside the application
+callbacks after startup is treated as a window failure too. macOS Quit and
 screenshot mode keep their existing exit handlers. A driver hang, process
-termination, system crash or second window failure can still end a set.
+termination, system crash or a fourth quick window failure can still end a set.
 Save any work when the display returns.
 
 The replacement creates a fresh UI context and discards old graphics handles.

@@ -36,6 +36,11 @@ impl Fixture {
     /// and hot cue B at 8 s carrying FLAC seek info, mirrored in contentCue.
     /// Track 11, never imported, has a cue of its own that must stay untouched.
     fn new(grid: bool, cues: bool, mirror: bool) -> Result<Self> {
+        Self::with_beats(grid.then_some(constant_beats as fn() -> Vec<Beat>), cues, mirror)
+    }
+
+    /// As `new`, with the given native beat grid instead of the constant one.
+    fn with_beats(beats: Option<fn() -> Vec<Beat>>, cues: bool, mirror: bool) -> Result<Self> {
         let f = Libraries::new()?;
         let master = f.source.join("master.db");
         let db = native(&master)?;
@@ -56,23 +61,15 @@ impl Fixture {
              INSERT INTO contentCue(ID,UUID,ContentID,Cues,rb_cue_count,rb_local_deleted,updated_at,rb_local_synced,rb_local_usn)
                 VALUES ('other-cache','other-mirror','11','[{\"ID\":\"other\"}]',1,0,'first',1,1);",
         )?;
-        if grid {
+        if let Some(beats) = beats {
             let dat = f
                 .source
                 .join("share")
                 .join(ANALYSIS.trim_start_matches('/'));
             std::fs::create_dir_all(dat.parent().unwrap())?;
-            let beats: Vec<_> = (0..64)
-                .map(|index| Beat {
-                    index,
-                    beat: (index % 4) as u8 + 1,
-                    time: 0.25 + 0.5 * index as f64,
-                    bpm: 120.0,
-                })
-                .collect();
             std::fs::write(
                 &dat,
-                anlz::build(&f.audio, &beats, &Default::default(), &[], 0, 44100).dat,
+                anlz::build(&f.audio, &beats(), &Default::default(), &[], 0, 44100).dat,
             )?;
             db.execute(
                 "UPDATE djmdContent SET AnalysisDataPath=? WHERE ID='10'",
@@ -110,9 +107,10 @@ impl Fixture {
                 params![serde_json::to_string(&entries)?, entries.len() as i64],
             )?;
         }
-        // Comparable timestamps, older than the sync times some tests record.
+        // Comparable timestamps, older than the sync times some tests record. The track's
+        // recorded length (whole seconds) covers its 32 s beat grid.
         db.execute(
-            "UPDATE djmdContent SET updated_at='2026-12-12 09:00:00.000 +00:00' WHERE ID='10'",
+            "UPDATE djmdContent SET updated_at='2026-12-12 09:00:00.000 +00:00', Length=40 WHERE ID='10'",
             [],
         )?;
         drop(db);
@@ -163,6 +161,40 @@ impl Fixture {
         )?);
         Ok(all)
     }
+}
+
+/// 64 beats at 120 BPM, the first at 250 ms.
+fn constant_beats() -> Vec<Beat> {
+    (0..64)
+        .map(|index| Beat {
+            index,
+            beat: (index % 4) as u8 + 1,
+            time: 0.25 + 0.5 * index as f64,
+            bpm: 120.0,
+        })
+        .collect()
+}
+
+/// A Dynamic grid as rekordbox's analysis writes most of them (80 % of the grids in one real
+/// library): 16 beats at 120 BPM, a step to 128 BPM, then a tempo that drifts beat by beat
+/// between 127.90 and 128.10, and a bar that restarts on beat 42. Times are whole
+/// milliseconds, as the DAT stores them.
+fn dynamic_beats() -> Vec<Beat> {
+    let mut time = 0.25;
+    (0..48usize)
+        .map(|index| {
+            let bpm = match index {
+                0..=15 => 120.0,
+                16..=31 => 128.0,
+                _ => 128.0 + 0.1 * (index as f64 * 1.3).sin(),
+            };
+            let bpm = (bpm * 100.0).round() / 100.0;
+            let beat = if index >= 42 { (index - 42) % 4 + 1 } else { index % 4 + 1 } as u8;
+            let at = (time * 1000.0_f64).round() / 1000.0;
+            time += 60.0 / bpm;
+            Beat { index, beat, time: at, bpm }
+        })
+        .collect()
 }
 
 fn new_cue(
@@ -240,6 +272,103 @@ fn cue_xml_preserves_current_native_fields_and_rechecks_before_save() -> Result<
     let late = path.with_file_name("late.xml");
     assert!(cue_xml::save(&f.local, &f.source, stale, &late).is_err());
     assert!(!late.exists());
+    Ok(())
+}
+
+#[test]
+fn cues_on_a_dynamic_grid_are_written_without_a_grid_hold() -> Result<()> {
+    let x = Fixture::with_beats(Some(dynamic_beats), true, true)?;
+    x.edit_cues(|cues, id| {
+        // A pad moved into the 128 BPM section, and a new one in the drifting part.
+        retime(cues, 0, 9.3757);
+        cues.push(new_cue(id, 2, 17.5, None, 41, ""));
+    })?;
+    let (plan, row) = x.cue_row()?;
+    assert_eq!(plan.rows[row].reason, None, "a Dynamic grid must not read as a different grid: {:#?}", plan.rows);
+    assert!(plan.rows[row].timing);
+    apply(&x.f.local, &x.f.source, &plan, &[row])?;
+    let db = native(&x.master)?;
+    let timing = |sql: &str| -> Result<(i64, i64)> {
+        Ok(db.query_row(&format!("SELECT InMsec,InFrame FROM djmdCue WHERE rb_local_deleted=0 AND {sql}"), [], |r| Ok((r.get(0)?, r.get(1)?)))?)
+    };
+    assert_eq!(timing("ID='deckcue'")?, (9376, 9376 * 3 / 20));
+    assert_eq!(timing("ContentID='10' AND Kind=3")?, (17500, 17500 * 3 / 20));
+    Ok(())
+}
+
+#[test]
+fn a_nudged_dynamic_grid_still_holds_new_cues() -> Result<()> {
+    let x = Fixture::with_beats(Some(dynamic_beats), true, true)?;
+    let (db, id) = x.local()?;
+    let mut grid = db.grid_checked(id)?.context("imported grid")?;
+    assert!(grid.anchors.len() > 2, "the import kept the tempo changes: {:?}", grid.anchors.len());
+    // The drifting section only: a grid that matches at the start but not later.
+    let last = grid.anchors.len() - 1;
+    grid.anchors[last].time += 0.010;
+    db.save_grid(id, &grid)?;
+    drop(db);
+    let before = x.native_state()?;
+    x.edit_cues(|cues, id| cues.push(new_cue(id, 3, 4.25, None, 12, "")))?;
+    let (plan, row) = x.cue_row()?;
+    let reason = plan.rows[row].reason.clone().unwrap_or_default();
+    assert!(reason.contains(cues::text::GRID_DIFFERS), "expected the grid hold, got {reason:?}");
+    let mut forced = plan.clone();
+    forced.rows[row].reason = None;
+    assert!(apply(&x.f.local, &x.f.source, &forced, &[row]).is_err());
+    assert_eq!(x.native_state()?, before);
+    Ok(())
+}
+
+#[test]
+fn a_cue_past_the_native_track_length_is_held_as_the_xml_route_refuses_it() -> Result<()> {
+    // With a native Length of 12 s, a new cue at 12.5 s, or a loop ending past 12 s, would
+    // point past the end of the track as rekordbox records it.
+    let short = || -> Result<Fixture> {
+        let x = Fixture::new(true, true, true)?;
+        native(&x.master)?.execute("UPDATE djmdContent SET Length=12 WHERE ID='10'", [])?;
+        Ok(x)
+    };
+    for (start, end) in [(12.5, None), (11.0, Some(12.5))] {
+        let x = short()?;
+        let before = x.native_state()?;
+        x.edit_cues(|cues, id| cues.push(new_cue(id, if end.is_some() { -1 } else { 3 }, start, end, 3, "")))?;
+        let (plan, row) = x.cue_row()?;
+        let reason = plan.rows[row].reason.clone().unwrap_or_default();
+        assert!(reason.contains(cues::text::BEYOND_LENGTH), "{start} s / {end:?}: expected the length hold, got {reason:?}");
+        let mut forced = plan.clone();
+        forced.rows[row].reason = None;
+        assert!(apply(&x.f.local, &x.f.source, &forced, &[row]).is_err());
+        assert_eq!(x.native_state()?, before);
+    }
+    // At the limit: a loop may end exactly at the recorded length.
+    let x = short()?;
+    x.edit_cues(|cues, id| cues.push(new_cue(id, -1, 11.0, Some(12.0), 3, "")))?;
+    let (plan, row) = x.cue_row()?;
+    assert_eq!(plan.rows[row].reason, None, "{:#?}", plan.rows);
+    Ok(())
+}
+
+#[test]
+fn cue_xml_carries_every_tempo_of_a_dynamic_grid() -> Result<()> {
+    let fx = Fixture::with_beats(Some(dynamic_beats), true, true)?;
+    let f = &fx.f;
+    fx.edit_cues(|cues, _| retime(cues, 1, 6.0))?;
+    let (plan, _) = fx.cue_row()?;
+    let approved = cue_xml::review(&f.local, &f.source, plan)?;
+    assert!(approved.output.skipped.is_empty(), "{:?}", approved.output.skipped);
+    let path = f.local.with_file_name("dynamic.xml");
+    cue_xml::save(&f.local, &f.source, approved, &path)?;
+    let xml = std::fs::read_to_string(&path)?;
+    assert_eq!(xml.matches("<TEMPO ").count(), 48, "one TEMPO per beat: {xml}");
+    for expected in ["Inizio=\"0.250\" Bpm=\"120.00\"", "Bpm=\"128.00\""] {
+        assert!(xml.contains(expected), "Missing {expected} in {xml}");
+    }
+    let drift: std::collections::BTreeSet<&str> = xml
+        .split("<TEMPO ")
+        .skip(33)
+        .filter_map(|t| t.split("Bpm=\"").nth(1)?.split('"').next())
+        .collect();
+    assert!(drift.len() >= 3, "the drifting tempos survive the export: {drift:?}");
     Ok(())
 }
 
@@ -378,7 +507,8 @@ fn cue_xml_names_the_oldest_cloud_or_local_match_and_never_exports_twins() -> Re
 #[test]
 fn cue_xml_holds_unrepresentable_sets_instead_of_silently_dropping_marks() -> Result<()> {
     let fx = Fixture::new(true, true, true)?;
-    for (slot, start) in [(8, 7.0), (2, 12.001)] {
+    // Slot 8 does not exist in XML; 40.001 s is past the track's recorded 40 s.
+    for (slot, start) in [(8, 7.0), (2, 40.001)] {
         fx.edit_cues(|cues, id| *cues = vec![new_cue(id, slot, start, None, 4, "")])?;
         let report = cue_xml::review(&fx.f.local, &fx.f.source, fx.cue_row()?.0)?.output;
         assert!(report.included.is_empty());
