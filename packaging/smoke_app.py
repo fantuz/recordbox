@@ -23,7 +23,7 @@ if __name__ == "__main__" and sys.flags.safe_path:
 
 from linux_desktop import desktop_arg
 from build_archive import (MACOS_ENTRYPOINT, PackageError, distribution_signature_files, library_candidates, runtime_closure, sha256,
-                           verify_macos_ad_hoc_signature)
+                           verify_macos_signature)
 
 
 def relative_path(name: str) -> PurePosixPath:
@@ -417,7 +417,10 @@ def smoke(archive: Path, output: Path, timeout: int, windows_opengl_dir: Path | 
             if signature_files:
                 if manifest["entrypoint"] != MACOS_ENTRYPOINT:
                     raise PackageError("Unexpected signed macOS executable path")
-                cdhash = verify_macos_ad_hoc_signature(bundle)
+                # Ad-hoc, or Developer ID with a stapled ticket: as the manifest says it was packaged.
+                signature, cdhash = verify_macos_signature(bundle)
+                if signature != manifest["distribution"].get("signature"):
+                    raise PackageError(f"The macOS bundle has a {signature} signature; its manifest records another")
                 executable_sha256 = sha256(executable)
             screenshot = root / "synthetic-window.png"
             # In screenshot mode the existing app skips library sync and model
@@ -456,9 +459,9 @@ def smoke(archive: Path, output: Path, timeout: int, windows_opengl_dir: Path | 
             if result.returncode: raise PackageError(f"Native screenshot smoke exited {result.returncode}; inspect application.log")
             if signature_files:
                 # Launch must leave the sealed app unchanged.
-                if verify_macos_ad_hoc_signature(bundle) != cdhash or sha256(executable) != executable_sha256:
+                if verify_macos_signature(bundle) != (signature, cdhash) or sha256(executable) != executable_sha256:
                     raise PackageError("The signed macOS executable changed during the smoke test")
-                report.update(macos_bundle_signature="ad-hoc", macos_cdhash=cdhash,
+                report.update(macos_bundle_signature=signature, macos_cdhash=cdhash,
                               macos_executable_sha256=executable_sha256)
             width, height = png_dimensions(screenshot)
             shutil.copyfile(screenshot, output / "synthetic-window.png")

@@ -1,0 +1,301 @@
+"""Developer ID signing and notarization (#80), with Apple's tools replaced by stand-ins.
+
+Hosted CI has no Apple identity, so these tests check what the packaging scripts ask codesign,
+notarytool, stapler and spctl to do, and how they react to each answer.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import build_archive as package
+import macos_signing
+import prepare_release as release
+import smoke_app
+import test_archives
+
+FINGERPRINT = "0123456789ABCDEF0123456789ABCDEF01234567"
+TEAM = "ABCDE12345"
+CDHASH = "c0" * 20
+SUBMISSION = "2f8f6a4e-7a7e-4c1b-9a0e-3d6c1f1b2a77"
+
+
+class FakeApple:
+    """codesign, stapler and spctl for one test, recording every call."""
+
+    def __init__(self, *, team=TEAM, runtime=True, gatekeeper="accepted\nsource=Notarized Developer ID\n"):
+        self.calls = []
+        self.team, self.runtime, self.gatekeeper = team, runtime, gatekeeper
+
+    def __call__(self, tool, *args, input=None):
+        self.calls.append((tool, *args))
+        path = Path(args[-1])
+        if tool == "/usr/bin/codesign" and args[0] == "--force":
+            if path.suffix == ".app":
+                seal = path / package.MACOS_SEAL
+                seal.parent.mkdir(exist_ok=True)
+                seal.write_text(package.sha256(path / "Contents/Resources/runtime-manifest.json"))
+                path = path / package.MACOS_ENTRYPOINT
+            with path.open("ab") as binary:
+                binary.write(b" signed by " + args[2].encode())
+            return ""
+        if tool == "/usr/bin/codesign" and args[0] == "--verify":
+            if path.suffix == ".app" and (path / package.MACOS_SEAL).read_text() != package.sha256(path / "Contents/Resources/runtime-manifest.json"):
+                raise package.PackageError("A sealed resource changed")
+            return ""
+        if tool == "/usr/bin/codesign" and args[0] == "--display":
+            flags = "flags=0x10000(runtime)" if self.runtime else "flags=0x0(none)"
+            return (f"Executable={path}/Contents/MacOS/recordbox\nCodeDirectory v=20500 size=1 {flags} hashes=1+7\n"
+                    f"CDHash={CDHASH}\nAuthority=Developer ID Application: Example Maintainer ({self.team})\n"
+                    "Authority=Developer ID Certification Authority\nAuthority=Apple Root CA\n"
+                    f"Timestamp=25 Dec 2026 at 10:00:00\nTeamIdentifier={self.team}\n")
+        if tool == macos_signing.XCRUN and args[:2] == ("stapler", "staple"):
+            (path / package.MACOS_STAPLED_TICKET).write_bytes(b"notarization ticket")
+            return ""
+        if tool == macos_signing.XCRUN and args[:2] == ("stapler", "validate"):
+            return "The validate action worked!\n"
+        if tool == "/usr/sbin/spctl":
+            return f"{path}: {self.gatekeeper}"
+        raise AssertionError(f"Unexpected tool call: {tool} {args}")
+
+    def signed(self, suffix):
+        """Signing calls for a path ending in `suffix` (build_archive signs in a staging folder)."""
+        return [call for call in self.calls if call[:2] == ("/usr/bin/codesign", "--force")
+                and Path(call[-1]).as_posix().endswith(suffix)]
+
+
+def notary(status="Accepted", returncode=0):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        if command[2] == "log":
+            return subprocess.CompletedProcess(command, 0, '{"issues": [{"message": "fixture"}]}')
+        return subprocess.CompletedProcess(command, returncode, json.dumps({"id": SUBMISSION, "status": status}))
+    return run, calls
+
+
+class DeveloperIdPackagingTests(unittest.TestCase):
+    setUp = test_archives.Archives.setUp
+    build = test_archives.Archives.build
+    add_db_helper_sources = test_archives.Archives.add_db_helper_sources
+
+    def identity(self):
+        return package.MacosIdentity(FINGERPRINT, TEAM, self.root / "signing.keychain-db")
+
+    def companion(self):
+        companion = self.root / "prolink-build"
+        companion.mkdir()
+        for name in package.PROLINK_FILES:
+            (companion / name).write_bytes(name.encode())
+        return companion
+
+    def signed_build(self, apple):
+        helper = self.add_db_helper_sources()
+        with patch.object(package, "run_tool", side_effect=apple):
+            result = self.build(macos_identity=self.identity(), db_helper=helper, prolink_companion=self.companion())
+        return result, helper
+
+    def test_identity_needs_a_certificate_sha1_team_and_absolute_keychain(self):
+        for values in (("abc", TEAM, Path("/k")), (FINGERPRINT, "team", Path("/k")), (FINGERPRINT, TEAM, Path("k"))):
+            with self.subTest(values=values), self.assertRaisesRegex(package.PackageError, "Developer ID identity"):
+                package.MacosIdentity(*values)
+        requirement = self.identity().requirement
+        self.assertIn(f'certificate leaf = H"{FINGERPRINT}"', requirement)
+        self.assertIn(f'certificate leaf[subject.OU] = "{TEAM}"', requirement)
+
+    def test_developer_id_seals_every_executable_but_keeps_the_presigned_helper(self):
+        apple = FakeApple()
+        result, helper = self.signed_build(apple)
+        bundle = Path(result["bundle"])
+        identity = self.identity()
+        expected = ("--sign", FINGERPRINT, "--keychain", str(identity.keychain), "--options", "runtime", "--timestamp")
+        for suffix in ("Recordbox.app/Contents/Resources/extras/prolink/prolink", "/Recordbox.app"):
+            with self.subTest(path=suffix):
+                [call] = apple.signed(suffix)
+                self.assertEqual(call[2:-1], expected)
+        # The helper was signed once before packaging; the app and the standalone ZIP share it.
+        packaged_helper = bundle / "Contents/Resources/extras/rekordbox-db-helper/rekordbox-db-helper"
+        self.assertEqual(apple.signed("extras/rekordbox-db-helper/rekordbox-db-helper"), [])
+        self.assertEqual(packaged_helper.read_bytes(), helper.read_bytes())
+        self.assertIn(("/usr/bin/codesign", "--verify", "--strict", f"-R={identity.requirement}", str(helper)), apple.calls)
+        self.assertFalse(any("-" == call[3] for call in apple.calls if call[1:3] == ("--force", "--sign")))
+        manifest = result["manifest"]
+        self.assertEqual(manifest["distribution"], package.MACOS_DEVELOPER_ID_DISTRIBUTION)
+        listed = {row["path"] for row in manifest["files"]}
+        self.assertTrue(package.distribution_signature_files(manifest["distribution"], "macos").isdisjoint(listed))
+        self.assertIn("Developer ID", (bundle / "Contents/Resources/DISTRIBUTION.txt").read_text())
+        self.assertFalse((bundle / package.MACOS_STAPLED_TICKET).exists())
+
+    def test_signature_choices_and_platforms_are_exclusive(self):
+        with self.assertRaisesRegex(package.PackageError, "either an ad-hoc or a Developer ID"):
+            self.build(macos_ad_hoc_sign=True, macos_identity=self.identity())
+        with self.assertRaisesRegex(package.PackageError, "only supported on macOS"):
+            self.build(platform="linux", architecture="x86_64", macos_identity=self.identity())
+
+    def test_an_unsigned_helper_is_refused_before_anything_is_written(self):
+        helper = self.add_db_helper_sources()
+
+        def reject_helper(tool, *args, input=None):
+            if args[-1] == str(helper):
+                raise package.PackageError("code object is not signed at all")
+            return FakeApple()(tool, *args)
+        with patch.object(package, "run_tool", side_effect=reject_helper), \
+             self.assertRaisesRegex(package.PackageError, "not signed"):
+            self.build(macos_identity=self.identity(), db_helper=helper)
+        self.assertFalse(self.output.exists())
+
+    def test_signature_verification_names_the_kind_and_checks_the_identity(self):
+        bundle = self.root / "Recordbox.app"
+        (bundle / package.MACOS_SEAL).parent.mkdir(parents=True)
+        (bundle / package.MACOS_SEAL).touch()
+        (bundle / "Contents/Resources").mkdir()
+        (bundle / "Contents/Resources/runtime-manifest.json").write_text("{}")
+        (bundle / package.MACOS_SEAL).write_text(package.sha256(bundle / "Contents/Resources/runtime-manifest.json"))
+        with patch.object(package, "run_tool", side_effect=FakeApple()):
+            self.assertEqual(package.verify_macos_signature(bundle), ("developer-id", CDHASH))
+            self.assertEqual(package.verify_macos_signature(bundle, self.identity()), ("developer-id", CDHASH))
+            with self.assertRaisesRegex(package.PackageError, "Expected an ad-hoc"):
+                package.verify_macos_ad_hoc_signature(bundle)
+        for apple in (FakeApple(team="ZZZZZ99999"), FakeApple(runtime=False)):
+            with patch.object(package, "run_tool", side_effect=apple), \
+                 self.assertRaisesRegex(package.PackageError, "Developer ID one with the hardened runtime"):
+                package.verify_macos_signature(bundle, self.identity())
+        with patch.object(package, "run_tool", side_effect=FakeApple(runtime=False)), \
+             self.assertRaisesRegex(package.PackageError, "hardened runtime"):
+            package.verify_macos_signature(bundle)
+
+    def notarize(self, apple, status="Accepted"):
+        run, calls = notary(status)
+        with patch.object(package, "run_tool", side_effect=apple), patch.object(macos_signing, "run_tool", side_effect=apple):
+            return macos_signing.notarize_archive(self.output, self.identity(), run=run), calls
+
+    def test_notarization_staples_the_ticket_and_rewrites_only_that_into_the_zip(self):
+        apple = FakeApple()
+        result, _ = self.signed_build(apple)
+        archive = Path(result["archive"])
+        with zipfile.ZipFile(archive) as before:
+            original = {name: before.read(name) for name in before.namelist()}
+        evidence, calls = self.notarize(apple)
+        self.assertEqual(calls[0][:4], [macos_signing.XCRUN, "notarytool", "submit", str(archive)])
+        self.assertIn("--wait", calls[0])
+        self.assertEqual(evidence, {"status": "Accepted", "id": SUBMISSION, "stapled": True, "archive": archive.name,
+                                    "archive_sha256": package.sha256(archive), "cdhash": CDHASH})
+        self.assertEqual(Path(str(archive) + ".sha256").read_text(), f"{package.sha256(archive)}  {archive.name}\n")
+        with zipfile.ZipFile(archive) as after:
+            stapled = {name: after.read(name) for name in after.namelist()}
+        ticket = f"Recordbox.app/{package.MACOS_STAPLED_TICKET}"
+        self.assertEqual(stapled.pop(ticket), b"notarization ticket")
+        self.assertEqual(stapled, original)
+        # The stapled ZIP passes the smoke test's file and signature checks as a Developer ID app.
+        report = self.smoke(archive, apple)
+        self.assertEqual((report["macos_bundle_signature"], report["macos_cdhash"]), ("developer-id", CDHASH))
+
+    def smoke(self, archive, apple):
+        def run(command, **kwargs):
+            profile = Path(kwargs["env"]["PREPDECK_DATA"])
+            profile.mkdir()
+            (profile / "library.db").touch()
+            Path(command[2]).write_bytes(test_archives.png())
+            return subprocess.CompletedProcess(command, 0)
+        with patch.object(package, "run_tool", side_effect=apple), patch.object(smoke_app.sys, "platform", "darwin"), \
+             patch.object(smoke_app.subprocess, "run", side_effect=run):
+            self.smokes = getattr(self, "smokes", 0) + 1
+            return smoke_app.smoke(archive, self.root / f"smoke-{self.smokes}", 20)
+
+    def test_a_rejected_submission_or_gatekeeper_refusal_leaves_the_zip_unchanged(self):
+        apple = FakeApple()
+        result, _ = self.signed_build(apple)
+        archive = Path(result["archive"])
+        original = archive.read_bytes()
+        with self.assertRaisesRegex(package.PackageError, f"did not accept notarization submission {SUBMISSION}"):
+            self.notarize(apple, status="Invalid")
+        self.assertEqual(archive.read_bytes(), original)
+        self.assertFalse((Path(result["bundle"]) / package.MACOS_STAPLED_TICKET).exists())
+        refused = FakeApple(gatekeeper="rejected\nsource=Unnotarized Developer ID\n")
+        with self.assertRaisesRegex(package.PackageError, "Gatekeeper does not accept"):
+            self.notarize(refused)
+        self.assertEqual(archive.read_bytes(), original)
+        self.assertEqual(sorted(p.name for p in self.output.iterdir()), sorted([archive.name, archive.name + ".sha256", "Recordbox.app"]))
+
+    def test_an_unstapled_developer_id_zip_fails_the_smoke_test(self):
+        apple = FakeApple()
+        result, _ = self.signed_build(apple)
+        with self.assertRaisesRegex(package.PackageError, "outside its runtime manifest"):
+            self.smoke(Path(result["archive"]), apple)
+
+    def test_ad_hoc_bundles_cannot_be_notarized(self):
+        helper = self.add_db_helper_sources()
+        with patch.object(package, "run_tool", side_effect=ad_hoc_tool):
+            self.build(macos_ad_hoc_sign=True, db_helper=helper)
+        with self.assertRaisesRegex(package.PackageError, "packaged with --macos-developer-id"):
+            macos_signing.notarize_archive(self.output, self.identity(), run=notary()[0])
+
+
+def ad_hoc_tool(tool, *args, input=None):
+    path = Path(args[-1])
+    if args[0] == "--force" and path.suffix == ".app":
+        (path / package.MACOS_SEAL).parent.mkdir(exist_ok=True)
+        (path / package.MACOS_SEAL).write_text("seal")
+    if args[0] == "--display":
+        return f"CDHash={CDHASH}\nSignature=adhoc\n"
+    return ""
+
+
+class DeveloperIdReleaseTests(unittest.TestCase):
+    def evidence(self, archive, **changes):
+        return {"status": "Accepted", "id": SUBMISSION, "stapled": True, "archive": archive.name,
+                "archive_sha256": package.sha256(archive), "cdhash": CDHASH, **changes}
+
+    def test_release_requires_accepted_stapled_notarization_for_developer_id_smoke(self):
+        root = Path(self.enterContext(test_archives.tempfile.TemporaryDirectory()))
+        archive = root / "Recordbox-0.11.11-macos-arm64.zip"
+        archive.write_bytes(b"zip fixture")
+        executable = root / "recordbox"
+        executable.write_bytes(b"signed executable")
+        target = {"platform": "macos", "architecture": "arm64"}
+        manifest = {"version": "0.11.11", "target": target, "distribution": package.MACOS_DEVELOPER_ID_DISTRIBUTION}
+        smoke = root / "smoke-macos-arm64"
+        smoke.mkdir()
+        (smoke / "synthetic-window.png").write_bytes(test_archives.png())
+        base = {"status": "passed", "synthetic_data_only": True, "process_returncode": 0, "profile_created": True,
+                "database_created": True, "archive": archive.name, "archive_sha256": package.sha256(archive),
+                "source_commit": "a" * 40, "target": target, "screenshot": {"width": 1, "height": 1},
+                "macos_bundle_signature": "developer-id", "macos_cdhash": CDHASH,
+                "macos_executable_sha256": package.sha256(executable)}
+
+        def verify(report):
+            (smoke / "smoke.json").write_text(json.dumps(report))
+            return release.verify_smoke(smoke, archive, manifest, "a" * 40, "macos", macos_executable=executable)
+
+        self.assertEqual(verify(base | {"macos_notarization": self.evidence(archive)}), CDHASH)
+        for broken in ({}, {"macos_notarization": self.evidence(archive, status="Invalid")},
+                       {"macos_notarization": self.evidence(archive, stapled=False)},
+                       {"macos_notarization": self.evidence(archive, id="not-a-uuid")},
+                       {"macos_notarization": self.evidence(archive, archive_sha256="0" * 64)},
+                       {"macos_notarization": self.evidence(archive, cdhash="d" * 40)}):
+            with self.subTest(broken=broken), self.assertRaisesRegex(package.PackageError, "accepted, stapled notarization"):
+                verify(base | broken)
+        with self.assertRaisesRegex(package.PackageError, "did not verify the macOS bundle signature"):
+            verify(base | {"macos_bundle_signature": "ad-hoc", "macos_notarization": self.evidence(archive)})
+        manifest["distribution"] = package.MACOS_AD_HOC_DISTRIBUTION
+        with self.assertRaisesRegex(package.PackageError, "Unexpected notarization evidence"):
+            verify(base | {"macos_bundle_signature": "ad-hoc", "macos_notarization": self.evidence(archive)})
+
+    def test_notarized_release_notes_drop_the_gatekeeper_warning(self):
+        notes = "# Recordbox 0.11.11\n"
+        common = dict(has_macos_guide=True)
+        ad_hoc = release.render_release_downloads(notes, "fantuz/recordbox", "v0.11.11", macos_ad_hoc_signed=True, **common)
+        notarized = release.render_release_downloads(notes, "fantuz/recordbox", "v0.11.11", macos_notarized=True, **common)
+        self.assertIn("ad-hoc signed and lacks Developer ID", ad_hoc)
+        self.assertIn("signed with a Developer ID and notarized by Apple", notarized)
+        self.assertNotIn("lacks Developer ID", notarized)
+        self.assertNotIn("MACOS-FIRST-LAUNCH", notarized)
+
+
+if __name__ == "__main__":
+    unittest.main()

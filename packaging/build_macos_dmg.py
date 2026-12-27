@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Build a drag-to-Applications DMG from an already sealed macOS app.
 
-The input app is never changed. This does not sign the app or the disk image,
-notarize anything, or alter Gatekeeper settings. With --archive the app on the
-mounted image must also equal that release ZIP's app (files, bytes and modes);
---evidence then records the checks for release verification (installers.py).
+The input app is never changed, and Gatekeeper settings are never altered. By default
+nothing is signed or notarized. With --notarize (Developer ID builds, macos_signing.py)
+the verified image is signed, notarized and stapled before it is published. With
+--archive the app on the mounted image must also equal that release ZIP's app (files,
+bytes and modes); --evidence then records the checks for release verification
+(installers.py).
 """
 from __future__ import annotations
 
@@ -65,6 +67,7 @@ def build_dmg(
     platform: str = sys.platform,
     archive: Path | None = None,
     evidence: Path | None = None,
+    finalize: Callable[[Path], None] | None = None,
 ) -> None:
     if evidence is not None and (archive is None or evidence.exists() or evidence.is_symlink()
                                  or not evidence.parent.is_dir()):
@@ -132,6 +135,10 @@ def build_dmg(
                     # Do not traverse or remove a mount that could still be active.
                     raise OSError(f"Could not detach {mount}; staging left in {tmp}.") from error
                 safe_to_remove = True
+        if finalize is not None:
+            # Signing and stapling add to the image, not to its file system.
+            finalize(image)
+            runner((HDIUTIL, "verify", str(image)))
         os.link(image, output)
     finally:
         if safe_to_remove:
@@ -168,9 +175,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, required=True, help="New .dmg output path")
     parser.add_argument("--archive", type=Path, help="Release ZIP the app was extracted from; the mounted app must equal it")
     parser.add_argument("--evidence", type=Path, help="New installer.json recording the verified checks (needs --archive)")
+    parser.add_argument("--notarize", action="store_true",
+                        help="Developer ID sign, notarize and staple the image (identity from RECORDBOX_MACOS_*; see macos_signing.py)")
     args = parser.parse_args(argv)
     try:
-        build_dmg(args.app, args.output, archive=args.archive, evidence=args.evidence)
+        finalize = None
+        if args.notarize:
+            import macos_signing  # Imports build_archive, which plain DMG builds do not need.
+            identity = macos_signing.identity_from(argparse.Namespace(
+                macos_developer_id=os.environ.get("RECORDBOX_MACOS_SIGN_ID"),
+                macos_team_id=os.environ.get("RECORDBOX_MACOS_TEAM_ID"),
+                macos_keychain=os.environ.get("RECORDBOX_MACOS_KEYCHAIN")))
+            finalize = lambda image: macos_signing.notarize_image(image, identity)  # noqa: E731
+        build_dmg(args.app, args.output, archive=args.archive, evidence=args.evidence, finalize=finalize)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"DMG build failed: {error}\n")
     print(args.output)

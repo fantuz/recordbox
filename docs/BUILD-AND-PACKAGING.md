@@ -116,11 +116,81 @@ code directory hash (CDHash) for each architecture. The packager accepts only
 system dylibs on macOS. If a release starts bundling a framework or dylib, sign
 it before signing the enclosing app, then verify the nested code with
 `codesign --verify --deep --strict`. Gatekeeper can still block browser downloads.
-Enabling Developer ID signing and notarization requires Apple Developer
-Program access, a Developer ID signing identity with its private key, and
-notary-service credentials. For that distribution path, update the validator
-to check the expected Developer ID and notarization ticket.
 [Developer ID](https://developer.apple.com/developer-id/) · [Customizing the notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+
+### Developer ID signing and notarization (prepared, off until the owner turns it on)
+
+The package workflow can sign the Mac apps with a Developer ID and have Apple
+notarize them (#80), the way `fantuz/entropy-service` has signed its releases
+since 25 December 2026. It does so only when all seven secrets below exist in
+this repository. Without them, or with only some of them (the job then warns
+and names the missing ones), every build keeps the ad-hoc seal described above.
+
+To enable it, the owner adds these **repository secrets** (Settings → Secrets
+and variables → Actions). They have the same names and contents as in
+entropy-service; secrets are per repository, so they must be added here too:
+
+| Secret | Contents |
+| --- | --- |
+| `APPLE_CERTIFICATE_P12` | Base64 of the **Developer ID Application** certificate and private key, exported as `.p12` |
+| `APPLE_CERTIFICATE_PASSWORD` | The password of that `.p12` |
+| `APPLE_SIGN_ID` | The certificate's SHA-1, 40 hex digits (`security find-identity -v -p codesigning`) |
+| `APPLE_TEAM_ID` | The 10-character Apple team ID |
+| `APPLE_API_ISSUER` | App Store Connect API issuer ID, for `notarytool` |
+| `APPLE_API_KEY_ID` | App Store Connect API key ID |
+| `APPLE_API_KEY_P8` | Base64 of that API key (`.p8`) |
+
+entropy-service keeps them in an `apple-signing` environment with a reviewer and
+a tag allowlist. This workflow reads repository secrets instead, because its macOS
+package jobs run on every `main` push, which a tag then reuses, and a reviewer
+would hold each of those builds. A workflow file on any branch of this repository
+can read repository secrets (pull requests from forks cannot). Add them only if
+everyone who can push branches here is trusted with the signing identity. A
+stricter alternative is a separate signing job in an environment that only `main`
+and `v*` tags may use.
+
+The secrets alone change nothing for pushes. Enable it in two steps:
+
+1. Add the secrets, then run **Build and package** manually on a branch with
+   **macos_developer_id** checked. That run signs, notarizes and staples the
+   packages without touching `main`.
+2. Once that run is green, add the repository **variable**
+   `RECORDBOX_MACOS_DEVELOPER_ID` with the value `true` (Settings → Secrets and
+   variables → Actions → Variables). From then on, pushes to `main` and version
+   tags sign and notarize, because a tag reuses the `main` build's packages.
+
+Pull requests stay ad-hoc signed, so they do not submit to Apple. To turn
+signing off, delete the variable (or any one secret).
+
+What the macOS package job then does:
+
+1. `packaging/macos_keychain.sh setup` imports the identity into a temporary
+   keychain, pins Apple's Developer ID G2 intermediate and stores the
+   `notarytool` credentials. Only this step receives the secret values.
+2. `macos_signing.py sign` signs `rekordbox-db-helper` once, with the hardened
+   runtime and a secure timestamp. The app archive and the standalone helper
+   ZIP must carry identical bytes, and a second timestamped signature would
+   differ.
+3. `build_archive.py --macos-developer-id` signs the prolink companion and the
+   bundle the same way. It accepts only a helper that is already signed by that
+   certificate. The manifest records
+   `"signature": "developer-id", "notarization_performed": true`.
+4. `macos_signing.py notarize` submits the ZIP, waits for Apple's verdict,
+   staples the ticket (`Contents/CodeResources`), requires
+   `spctl --assess` to report *Notarized Developer ID* and rewrites the ZIP
+   and its checksum. Only the ticket may change. A rejection fails the job and
+   prints Apple's log.
+5. The smoke test checks that the seal matches the manifest, and the disk image is
+   signed, notarized and stapled too (`build_macos_dmg.py --notarize`). The
+   accepted submission is added to the smoke report, and release verification
+   requires it for each Developer ID archive. The release notes then say the
+   app is notarized instead of describing the Gatekeeper prompt.
+
+No entitlements are requested: Recordbox opens no microphone input and uses no JIT.
+If a later feature needs one, add an entitlements file to the signing step.
+Still to do once the first notarized release exists: the Homebrew cask caveat
+(`homebrew_pin.py`), `check_macos_launch.py` (which still expects an ad-hoc seal)
+and a fresh browser-download check on a Mac with Gatekeeper enabled.
 
 ## Fork release process
 
@@ -157,7 +227,9 @@ package jobs also supply CUDA 12 archives. The verifier checks their native
 executables, CUDA imports, Pascal FP32 kernels, setup guide and checksums.
 The one-song comparison runs on a physical GPU. [CUDA setup and test](CUDA12.md)
 
-Apple Silicon packaging requests the free native macOS 26 image. On the first retry the workflow requests macOS 15 and uses the matching build cache. Both images build the ARM64 archive and launch the extracted app.
+Apple Silicon packaging requests the free native macOS 26 image. Every retry (attempt 2 or later) requests macOS 15 and uses the matching build cache; the Homebrew install check does the same except when it promotes a tap revision. Both images build the ARM64 archive and launch the extracted app.
+
+A new push cancels the older run of the same branch or pull request. A rerun never cancels another run: it waits for a running one to finish. A rerun of a pull request run whose head is no longer the pull request's head stops in its first step once it starts, so rerunning an obsolete run no longer cancels the current head's run. Use **Re-run** on the current head's run instead.
 
 **Packages from 0.10.0.** Each platform has one main archive with every feature
 it can use, plus CUDA 12 archives for NVIDIA GPUs:
@@ -299,7 +371,10 @@ queries, licence and scheduling script match the tagged source, and the executab
 format and architecture. The verifier compares every standalone file's name, SHA-256 and
 permissions with the copy in the corresponding standard archive under
 `extras/rekordbox-db-helper` (inside `Recordbox.app/Contents/Resources` on macOS).
-CUDA 12 variants omit this folder. For development builds still numbered 0.11.6,
+CUDA 12 variants omit this folder by design (#238): the helper has no GPU code, so CUDA
+users take the standalone ZIP for their platform. `build_archive.py` refuses `--db-helper`
+with `--cuda12`, and the verifier refuses a variant archive that embeds the folder.
+For development builds still numbered 0.11.6,
 CI tests the embedded Windows Arm64 helper and uploads its standalone ZIP as a preview.
 The published 0.11.6 release keeps its original four helper ZIPs.
 
@@ -316,8 +391,8 @@ adopts the workflow, its maintainer enables Actions and pushes a matching versio
 tag there to start that repository's own release.
 
 Download the archive for your operating system and architecture and the release's
-`SHA256SUMS` file. Verify the checksum before extraction. The Mac ZIPs ship without Developer ID signing
-or Apple notarization.
+`SHA256SUMS` file. Verify the checksum before extraction. Until the Apple secrets are added
+(see above), the Mac ZIPs ship without Developer ID signing or Apple notarization.
 
 `python packaging/run_tests.py --output reports` runs the complete serial
 application suite and requires a complete successful result with no failed
@@ -542,5 +617,5 @@ Finder, Apple Music, Audio MIDI Setup, Metal and the `diskutil` eject action use
 macOS integrations. USB auto-discovery scans `/Volumes`. Native menus attach on
 macOS and the menu state can suppress some shortcuts on other platforms.
 Windows reports physical memory through the system API.
-No Developer ID signing, Windows certificate signing, or notarization
-is performed or claimed.
+Windows certificate signing is not performed. Developer ID signing and
+notarization are performed only once the Apple secrets above are added.

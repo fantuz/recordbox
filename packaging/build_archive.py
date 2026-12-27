@@ -41,6 +41,14 @@ UNSIGNED_DISTRIBUTION = {"signing_performed": False, "notarization_performed": F
 MACOS_AD_HOC_DISTRIBUTION = {
     "signing_performed": True, "notarization_performed": False, "signature": "ad-hoc",
 }
+# Developer ID builds are notarized after the manifest is sealed (macos_signing.py notarize),
+# and the job fails unless Apple accepts them, so no archive with this provenance ships
+# without a stapled ticket. stapler writes the ticket to Contents/CodeResources, outside
+# the seal, so it joins the files the manifest cannot hash.
+MACOS_DEVELOPER_ID_DISTRIBUTION = {
+    "signing_performed": True, "notarization_performed": True, "signature": "developer-id",
+}
+MACOS_STAPLED_TICKET = "Contents/CodeResources"
 
 
 def distribution_signature_files(distribution: dict, platform: str) -> frozenset[str]:
@@ -48,7 +56,45 @@ def distribution_signature_files(distribution: dict, platform: str) -> frozenset
         return frozenset()
     if platform == "macos" and distribution == MACOS_AD_HOC_DISTRIBUTION:
         return MACOS_SIGNATURE_FILES
+    if platform == "macos" and distribution == MACOS_DEVELOPER_ID_DISTRIBUTION:
+        return MACOS_SIGNATURE_FILES | {MACOS_STAPLED_TICKET}
     raise PackageError("Unexpected signing/notarization provenance")
+
+
+@dataclass(frozen=True)
+class MacosIdentity:
+    """A Developer ID Application identity in a temporary keychain (packaging/macos_keychain.sh)."""
+
+    fingerprint: str  # SHA-1 of the signing certificate, as `security find-identity` prints it
+    team: str
+    keychain: Path
+
+    def __post_init__(self):
+        if (not re.fullmatch(r"[0-9A-Fa-f]{40}", self.fingerprint) or not re.fullmatch(r"[A-Z0-9]{10}", self.team)
+                or not Path(self.keychain).is_absolute()):
+            raise PackageError("A Developer ID identity needs a 40-digit certificate SHA-1, a 10-character team ID and an absolute keychain path")
+
+    @property
+    def requirement(self) -> str:
+        """Only this exact certificate of this team satisfies the check, as in entropy-service."""
+        return (f'anchor apple generic and certificate leaf = H"{self.fingerprint.upper()}" '
+                f'and certificate leaf[subject.OU] = "{self.team}"')
+
+
+def macos_codesign(path: Path, identity: MacosIdentity | None = None) -> None:
+    """Sign one Mach-O file or the bundle: ad-hoc and reproducible, or Developer ID for notarization."""
+    if identity is None:
+        run_tool("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(path))
+        run_tool("/usr/bin/codesign", "--verify", "--strict", str(path))
+    else:
+        # Notarization requires the hardened runtime and a secure timestamp on every executable.
+        run_tool("/usr/bin/codesign", "--force", "--sign", identity.fingerprint, "--keychain", str(identity.keychain),
+                 "--options", "runtime", "--timestamp", str(path))
+        verify_macos_developer_id(path, identity)
+
+
+def verify_macos_developer_id(path: Path, identity: MacosIdentity) -> None:
+    run_tool("/usr/bin/codesign", "--verify", "--strict", f"-R={identity.requirement}", str(path))
 
 
 def cuda_platforms(version):
@@ -193,17 +239,38 @@ def encode_macos_plist(values: dict) -> bytes:
     return run_tool("/usr/bin/plutil", "-convert", "xml1", "-o", "-", "-", input=json.dumps(values)).encode("utf-8")
 
 
-def verify_macos_ad_hoc_signature(bundle: Path) -> str:
+def verify_macos_signature(bundle: Path, identity: MacosIdentity | None = None) -> tuple[str, str]:
+    """Check the bundle seal; return its kind ("ad-hoc" or "developer-id") and the executable's CDHash.
+
+    With `identity` only that Developer ID certificate is accepted.
+    """
     if not (bundle / MACOS_SEAL).is_file():
         raise PackageError("macOS bundle has no resource seal")
-    run_tool("/usr/bin/codesign", "--verify", "--strict", "--verbose=2", str(bundle))
-    signature = run_tool("/usr/bin/codesign", "--display", "--verbose=4", str(bundle))
-    if "Signature=adhoc" not in signature.splitlines():
-        raise PackageError("Expected an ad-hoc macOS bundle signature")
-    hashes = [line.removeprefix("CDHash=") for line in signature.splitlines() if line.startswith("CDHash=")]
+    requirement = [f"-R={identity.requirement}"] if identity is not None else []
+    run_tool("/usr/bin/codesign", "--verify", "--strict", "--verbose=2", *requirement, str(bundle))
+    lines = run_tool("/usr/bin/codesign", "--display", "--verbose=4", str(bundle)).splitlines()
+    teams = [line.removeprefix("TeamIdentifier=") for line in lines if line.startswith("TeamIdentifier=")]
+    if "Signature=adhoc" in lines and identity is None:
+        kind = "ad-hoc"
+    elif (any(line.startswith("Authority=Developer ID Application: ") for line in lines)
+          and len(teams) == 1 and re.fullmatch(r"[A-Z0-9]{10}", teams[0])
+          and (identity is None or teams[0] == identity.team)
+          and any(line.startswith("Timestamp=") for line in lines)
+          and any(re.match(r"CodeDirectory .*flags=0x[0-9a-f]+\([^)]*\bruntime\b", line) for line in lines)):
+        kind = "developer-id"
+    else:
+        raise PackageError("Expected an ad-hoc macOS bundle signature, or a timestamped Developer ID one with the hardened runtime")
+    hashes = [line.removeprefix("CDHash=") for line in lines if line.startswith("CDHash=")]
     if len(hashes) != 1 or not re.fullmatch(r"[0-9a-fA-F]{40}", hashes[0]):
         raise PackageError("Expected one CDHash for the signed macOS executable")
-    return hashes[0].lower()
+    return kind, hashes[0].lower()
+
+
+def verify_macos_ad_hoc_signature(bundle: Path) -> str:
+    kind, cdhash = verify_macos_signature(bundle)
+    if kind != "ad-hoc":
+        raise PackageError("Expected an ad-hoc macOS bundle signature")
+    return cdhash
 
 
 def parse_macos(architectures: str, libraries: str, commands: str) -> BinaryInfo:
@@ -536,16 +603,24 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
                   runtime_files: list[Path] | None = None, runtime_dirs: list[Path] | None = None,
                   runtime_notices: list[Path] | None = None, cuda12=False, directml=None, vulkan=False,
                   *, macos_ad_hoc_sign=False, macos_minimum: str | None = None, asio=False, winml=None, prolink_companion: Path | None = None,
-                  db_helper: Path | None = None) -> dict:
+                  db_helper: Path | None = None, macos_identity: MacosIdentity | None = None) -> dict:
     if platform not in {"macos", "windows", "linux"} or architecture not in {"arm64", "x86_64"}:
         raise PackageError("Unsupported platform or architecture")
+    if macos_ad_hoc_sign and macos_identity is not None:
+        raise PackageError("Choose either an ad-hoc or a Developer ID macOS signature")
+    # Either signature seals the bundle; only Developer ID builds go on to notarization.
+    macos_sealed = macos_ad_hoc_sign or macos_identity is not None
     if prolink_companion is not None:
         if (platform, architecture) not in {("linux", "x86_64"), ("macos", "x86_64"), ("macos", "arm64"), ("windows", "x86_64"), ("windows", "arm64")}:
             raise PackageError("The prolink companion is unavailable for this platform and architecture")
-        if platform == "macos" and not macos_ad_hoc_sign:
+        if platform == "macos" and not macos_sealed:
             raise PackageError("The macOS prolink companion requires both binaries to be signed")
-    if macos_ad_hoc_sign and platform != "macos":
-        raise PackageError("Ad-hoc bundle signing is only supported on macOS")
+    if macos_sealed and platform != "macos":
+        raise PackageError("Ad-hoc and Developer ID bundle signing are only supported on macOS")
+    if db_helper is not None and cuda12:
+        # The helper has no GPU code: CUDA 12 users take the standalone helper ZIP for their
+        # platform, which release verification pairs with the standard archive (#238).
+        raise PackageError("Only standard archives embed rekordbox-db-helper; CUDA 12 archives use the standalone ZIP")
     if macos_minimum is not None and (platform != "macos" or not re.fullmatch(r"\d+(?:\.\d+){0,2}", macos_minimum)):
         raise PackageError("A required macOS minimum needs a macOS package and a version such as 11.0")
     # ASIO builds link Steinberg's ASIO SDK under its GPLv3 option, so their archives carry the
@@ -609,8 +684,12 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
         helper_info, helper_libraries, _, _ = runtime_closure(db_helper, platform, architecture, candidates)
         if platform == "macos" and not same_version(helper_info.minimum_macos, macos_minimum or info.minimum_macos):
             raise PackageError("The rekordbox-db-helper deployment target does not match Recordbox")
-        if platform == "macos" and not macos_ad_hoc_sign:
+        if platform == "macos" and not macos_sealed:
             raise PackageError("The macOS rekordbox-db-helper requires ad-hoc signing")
+        if macos_identity is not None:
+            # Signed once, before this archive and the standalone ZIP are built, so both carry
+            # identical bytes; a second timestamped signature would differ.
+            verify_macos_developer_id(db_helper, macos_identity)
     if macos_minimum is not None and not same_version(info.minimum_macos, macos_minimum):
         # The deployment target the build pinned. A higher one would make the app refuse to
         # open on macOS versions the release still claims to support.
@@ -665,8 +744,7 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
                 prolink_info = inspect_binary(prolink_exe, platform)
                 if prolink_info.architecture != architecture or not same_version(prolink_info.minimum_macos, macos_minimum or info.minimum_macos):
                     raise PackageError("The macOS prolink architecture or deployment target does not match Recordbox")
-                run_tool("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(prolink_exe))
-                run_tool("/usr/bin/codesign", "--verify", "--strict", str(prolink_exe))
+                macos_codesign(prolink_exe, macos_identity)
             if platform == "windows":
                 for name in ("prolink.exe", "prolink-offline.exe"):
                     if inspect_binary(companion / name, platform).architecture != architecture:
@@ -677,10 +755,9 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
                 db_helper_kit.assemble(helper_dir, db_helper, helper_libraries, source_root, platform)
             except ValueError as error:
                 raise PackageError(str(error)) from error
-            if platform == "macos":
+            if platform == "macos" and macos_identity is None:
                 helper_exe = helper_dir / db_helper_kit.executable_name(platform)
-                run_tool("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(helper_exe))
-                run_tool("/usr/bin/codesign", "--verify", "--strict", str(helper_exe))
+                macos_codesign(helper_exe)
         for name, path in sorted(bundled.items()):
             write_file(bundle / ("lib" if platform == "linux" else "") / name, path.read_bytes(), 0o644)
         write_file(resources / "LICENSE.txt", (source_root / "LICENSE").read_bytes())
@@ -728,10 +805,18 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
             if not notice.is_file() or not re.fullmatch(r"[A-Za-z0-9_.+-]+", notice.name):
                 raise PackageError(f"Invalid runtime notice: {notice}")
             write_file(resources / "runtime-notices" / f"{index}-{notice.name}", notice.read_bytes())
-        distribution = MACOS_AD_HOC_DISTRIBUTION if macos_ad_hoc_sign else UNSIGNED_DISTRIBUTION
-        signature_files = distribution_signature_files(distribution, platform)
-        signing_note = ("The macOS bundle is ad-hoc signed. It has no Apple Developer ID signature or notarization ticket.\n"
-                        if macos_ad_hoc_sign else "No signing or notarization step was performed by this packager.\n")
+        if macos_identity is not None:
+            distribution = MACOS_DEVELOPER_ID_DISTRIBUTION
+            signing_note = ("The macOS bundle is signed with an Apple Developer ID and was released only after Apple "
+                            "notarized it; the ticket is stapled to the app.\n")
+        elif macos_ad_hoc_sign:
+            distribution = MACOS_AD_HOC_DISTRIBUTION
+            signing_note = "The macOS bundle is ad-hoc signed. It has no Apple Developer ID signature or notarization ticket.\n"
+        else:
+            distribution = UNSIGNED_DISTRIBUTION
+            signing_note = "No signing or notarization step was performed by this packager.\n"
+        # The stapled ticket does not exist yet; only the signature files are left out here.
+        signature_files = distribution_signature_files(distribution, platform) - {MACOS_STAPLED_TICKET}
         write_file(resources / "DISTRIBUTION.txt", (
             "Built from the source revision in runtime-manifest.json. " + signing_note +
             "No user library, audio, model checkpoints or cached data are included.\n").encode())
@@ -763,6 +848,10 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
         if macos_ad_hoc_sign:
             run_tool("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(bundle))
             verify_macos_ad_hoc_signature(bundle)
+        elif macos_identity is not None:
+            run_tool("/usr/bin/codesign", "--force", "--sign", macos_identity.fingerprint, "--keychain", str(macos_identity.keychain),
+                     "--options", "runtime", "--timestamp", str(bundle))
+            verify_macos_signature(bundle, macos_identity)
         archive = staging / archive_name; archive_bundle(bundle, archive, platform)
         checksum = sha256(archive)
         shutil.move(str(bundle), output / bundle_name); archive.replace(output / archive_name)
@@ -781,6 +870,9 @@ def main() -> None:
     parser.add_argument("--vulkan", action="store_true", help="Package the Linux Vulkan STEMS build")
     parser.add_argument("--asio", action="store_true", help="Package the Windows x86_64 build with ASIO outputs (GPLv3: pass COPYING-GPL-3.0.txt as a runtime notice)")
     parser.add_argument("--macos-ad-hoc-sign", action="store_true", help="Seal the macOS app bundle with an ad-hoc signature")
+    parser.add_argument("--macos-developer-id", metavar="SHA1", help="Seal it with this Developer ID Application certificate instead (needs --macos-team-id, --macos-keychain and an already Developer ID signed --db-helper); notarize with macos_signing.py afterwards")
+    parser.add_argument("--macos-team-id", help="Apple team ID of the --macos-developer-id certificate")
+    parser.add_argument("--macos-keychain", type=Path, help="Temporary keychain holding the --macos-developer-id identity")
     parser.add_argument("--macos-minimum", help="Require the macOS binary's deployment target (e.g. the pinned MACOSX_DEPLOYMENT_TARGET)")
     parser.add_argument("--check-version", action="store_true", help="Validate VERSION and Cargo versions without packaging")
     parser.add_argument("--tag", help="With --check-version, require the exact v<VERSION> release tag")
@@ -791,8 +883,11 @@ def main() -> None:
     args = parser.parse_args()
     packaging = (args.binary, args.output, args.platform, args.arch, args.source_commit)
     if args.tag is not None and not args.check_version: parser.error("--tag requires --check-version")
-    if args.check_version and (any(value is not None for value in packaging) or args.runtime_library or args.runtime_dir or args.runtime_notice or args.cuda12 or args.directml_runtime or args.winml_runtime or args.vulkan or args.macos_ad_hoc_sign or args.macos_minimum or args.asio or args.prolink_companion or args.db_helper):
+    developer_id = (args.macos_developer_id, args.macos_team_id, args.macos_keychain)
+    if args.check_version and (any(value is not None for value in packaging) or args.runtime_library or args.runtime_dir or args.runtime_notice or args.cuda12 or args.directml_runtime or args.winml_runtime or args.vulkan or args.macos_ad_hoc_sign or args.macos_minimum or args.asio or args.prolink_companion or args.db_helper or any(developer_id)):
         parser.error("--check-version cannot be combined with packaging arguments")
+    if any(developer_id) and not all(developer_id):
+        parser.error("--macos-developer-id, --macos-team-id and --macos-keychain go together")
     if not args.check_version and any(value is None for value in packaging):
         parser.error("packaging requires --binary, --output, --platform, --arch and --source-commit")
     try:
@@ -802,7 +897,8 @@ def main() -> None:
                 raise PackageError(f"Release tag must be v{version}, received {args.tag!r}")
             print(json.dumps({"status": "passed", "version": version, "tag": args.tag}))
             return
-        result = build_archive(args.binary.resolve(), args.source_root.resolve(), args.output.resolve(), args.platform, args.arch, args.source_commit, args.runtime_library, args.runtime_dir, args.runtime_notice, args.cuda12, args.directml_runtime, args.vulkan, macos_ad_hoc_sign=args.macos_ad_hoc_sign, macos_minimum=args.macos_minimum, asio=args.asio, winml=args.winml_runtime, prolink_companion=args.prolink_companion, db_helper=args.db_helper)
+        identity = MacosIdentity(args.macos_developer_id, args.macos_team_id, args.macos_keychain) if all(developer_id) else None
+        result = build_archive(args.binary.resolve(), args.source_root.resolve(), args.output.resolve(), args.platform, args.arch, args.source_commit, args.runtime_library, args.runtime_dir, args.runtime_notice, args.cuda12, args.directml_runtime, args.vulkan, macos_ad_hoc_sign=args.macos_ad_hoc_sign, macos_minimum=args.macos_minimum, asio=args.asio, winml=args.winml_runtime, prolink_companion=args.prolink_companion, db_helper=args.db_helper, macos_identity=identity)
     except (ValueError, OSError, KeyError) as error:
         parser.exit(1, f"Packaging failed: {error}\n")
     print(json.dumps(result, indent=2))
