@@ -16,14 +16,7 @@ use super::uba::BeatInfo;
 
 #[inline]
 fn blank(pos: i32) -> BeatInfo {
-    BeatInfo {
-        pos,
-        zero: 0,
-        interval: 0.0,
-        num: 0,
-        minus1: -1,
-        flag: false,
-    }
+    BeatInfo { pos, zero: 0, interval: 0.0, num: 0, minus1: -1, flag: false }
 }
 
 /// What the class bodies read from the pass: the distances from 1 (`q`, the original's
@@ -96,13 +89,7 @@ fn forward(p: &Pass, x: i32, v481: i32, off: impl Fn(f64) -> bool, flag: &mut bo
 
 /// The end of a stretch moved back over off ratios before it (v1371 / v965). `first` = the
 /// lower window of the off test: an off ratio there makes even the first step go deeper.
-fn back_end(
-    p: &Pass,
-    e0: i32,
-    off: impl Fn(f64) -> bool,
-    first: impl Fn(f64) -> bool,
-    flag: &mut bool,
-) -> i32 {
+fn back_end(p: &Pass, e0: i32, off: impl Fn(f64) -> bool, first: impl Fn(f64) -> bool, flag: &mut bool) -> i32 {
     if e0 < 1 {
         return e0;
     }
@@ -169,41 +156,17 @@ pub enum Kind {
 /// One class body on the range `lo` ..= `hi` (the stretch's `start[k]` / `end[k]` for a whole
 /// stretch, the class's own range for a part; both updated as the original does). `v296` = the
 /// list length the pass counts with. Returns its new value (the original's v728).
-pub fn body(
-    list: &mut Vec<BeatInfo>,
-    p: &Pass,
-    lo: &mut i32,
-    hi: &mut i32,
-    v296: i32,
-    kind: Kind,
-) -> Result<i32, &'static str> {
-    if (p.cancelled)()
-        || !matches!(p.sr, 44_100 | 48_000)
-        || !(1..=900 * p.sr).contains(&p.total)
-        || !p.v223.is_finite()
-        || p.v223 <= 0.0
-        || !(2..=MAX_BEATS).contains(&list.len())
-        || v296 < 2
-        || v296 as usize > list.len()
-        || *lo < 0
-        || *lo > *hi
-        || *hi >= v296
-        || list[0].pos < 0
-        || list.last().unwrap().pos > p.total
-        || list.windows(2).any(|w| w[0].pos >= w[1].pos)
-    {
+pub fn body(list: &mut Vec<BeatInfo>, p: &Pass, lo: &mut i32, hi: &mut i32, v296: i32, kind: Kind) -> Result<i32, &'static str> {
+    if (p.cancelled)() || !matches!(p.sr, 44_100 | 48_000) || !(1..=900 * p.sr).contains(&p.total) ||
+        !p.v223.is_finite() || p.v223 <= 0.0 || !(2..=MAX_BEATS).contains(&list.len()) ||
+        v296 < 2 || v296 as usize > list.len() || *lo < 0 || *lo > *hi || *hi >= v296 ||
+        list[0].pos < 0 || list.last().unwrap().pos > p.total || list.windows(2).any(|w| w[0].pos >= w[1].pos) {
         return Err(INVALID_LIST);
     }
     // the off windows: ratios near the class but outside it (q is the distance from 1, so half
     // and double share q ~ 2, two thirds and 1.5 share q ~ 1.5)
     let near2 = matches!(kind, Kind::Half | Kind::Double);
-    let first = |x: f64| {
-        if near2 {
-            x > 1.07 && x < 1.8
-        } else {
-            x > 1.07 && x < 1.425
-        }
-    };
+    let first = |x: f64| if near2 { x > 1.07 && x < 1.8 } else { x > 1.07 && x < 1.425 };
     let off = |x: f64| first(x) || if near2 { x > 2.2 } else { x > 1.575 && x < 1.8 };
     let align = kind != Kind::Double;
     let sr = p.sr;
@@ -244,9 +207,7 @@ pub fn body(
         *hi = e;
     }
     *lo = s;
-    if e >= len || len < 2 {
-        return Err(INVALID_LIST);
-    }
+    if e >= len || len < 2 { return Err(INVALID_LIST); }
     let mut removed_start = false;
     let mut removed_end = false;
     if align {
@@ -258,9 +219,7 @@ pub fn body(
                 let t0 = list[s as usize].pos as f64 / srf;
                 let inv = 1.0 / srf;
                 // (the whole-stretch bodies read past the list's end without a check: as no match)
-                let hit = |tgt: f64, j: i32| {
-                    j < len && in_window(tgt, list[j as usize].pos as f64 * inv, v294)
-                };
+                let hit = |tgt: f64, j: i32| j < len && in_window(tgt, list[j as usize].pos as f64 * inv, v294);
                 let found = (s + 1..=s + cnt)
                     .find(|&j| hit(t0 + v3920, j))
                     .or_else(|| (s + 1..=s + cnt).find(|&j| hit(t0 + v3881, j)))
@@ -280,20 +239,11 @@ pub fn body(
             let te = list[e as usize].pos as f64 / srf;
             let m = e.min(5);
             let tgt1 = te - v3920;
-            let mut found = (1..=m)
-                .map(|d| e - d)
-                .find(|&j| in_window(tgt1, list[j as usize].pos as f64 / srf, v294));
+            let mut found = (1..=m).map(|d| e - d).find(|&j| in_window(tgt1, list[j as usize].pos as f64 / srf, v294));
             if found.is_none() {
                 let inv = 1.0 / srf;
                 let at = |j: i32| list[j as usize].pos as f64 * inv;
-                found = (1..=m)
-                    .map(|d| e - d)
-                    .find(|&j| in_window(te - v3881, at(j), v294))
-                    .or_else(|| {
-                        (1..=m)
-                            .map(|d| e - d)
-                            .find(|&j| in_window(te - v3869, at(j), v294))
-                    });
+                found = (1..=m).map(|d| e - d).find(|&j| in_window(te - v3881, at(j), v294)).or_else(|| (1..=m).map(|d| e - d).find(|&j| in_window(te - v3869, at(j), v294)));
             }
             let v1447 = found.unwrap_or(e);
             let v1435 = e - 1;
@@ -347,17 +297,13 @@ pub fn body(
     if per > 0 && v1494 >= v1496 + v1495 {
         let first = v1496 + v1495;
         let last = v1494;
-        if first < 0 || last + 1 >= len {
-            return Err(INVALID_LIST);
-        }
+        if first < 0 || last + 1 >= len { return Err(INVALID_LIST); }
         let added = (last - first + 1) * per;
         check_growth(list.len(), added)?;
         let intervals = &list[first as usize..=last as usize + 1];
         let mut replacement = Vec::with_capacity((last - first + 1 + added) as usize);
         for pair in intervals.windows(2) {
-            if (p.cancelled)() {
-                return Err(INVALID_LIST);
-            }
+            if (p.cancelled)() { return Err(INVALID_LIST); }
             let (a, b) = (pair[0].pos, pair[1].pos);
             replacement.push(pair[0]);
             if per == 2 {
@@ -375,9 +321,7 @@ pub fn body(
     }
     // the gap the end's widening left: even beats at the reference interval
     let fill = |list: &mut Vec<BeatInfo>, at: i32| -> Result<i32, &'static str> {
-        if (p.cancelled)() || at < 0 || at as usize + 1 >= list.len() {
-            return Err(INVALID_LIST);
-        }
+        if (p.cancelled)() || at < 0 || at as usize + 1 >= list.len() { return Err(INVALID_LIST); }
         let t0 = list[at as usize].pos as f64 / srf;
         let span = list[(at + 1) as usize].pos as f64 / srf - t0;
         let n = (span * 1000.0).mul_add(v297, 0.5) as i32;
@@ -387,10 +331,7 @@ pub fn body(
         check_growth(list.len(), n - 1)?;
         let inv = 1.0 / n as f64;
         let index = at as usize + 1;
-        list.splice(
-            index..index,
-            (1..n).map(|i| blank((span * i as f64).mul_add(inv, t0).mul_add(srf, 0.5) as i32)),
-        );
+        list.splice(index..index, (1..n).map(|i| blank((span * i as f64).mul_add(inv, t0).mul_add(srf, 0.5) as i32)));
         Ok(n - 1)
     };
     if v1492 && e >= 0 && e + 1 < len {
@@ -409,9 +350,7 @@ pub fn body(
         }
     }
     // a beat before the first one when there is room
-    if list.len() < 2 {
-        return Err(INVALID_LIST);
-    }
+    if list.len() < 2 { return Err(INVALID_LIST); }
     let first_pos = list[0].pos;
     let before = first_pos - (list[1].pos - first_pos);
     if before > 0 {
@@ -424,9 +363,7 @@ pub fn body(
     if v728 >= 2 {
         let last = list[(v728 - 1) as usize].pos;
         let d = last - list[(v728 - 2) as usize].pos;
-        if d <= 0 || last > p.total {
-            return Err(INVALID_LIST);
-        }
+        if d <= 0 || last > p.total { return Err(INVALID_LIST); }
         let remaining = p.total - last;
         if remaining > d {
             let count = remaining / d;
@@ -444,17 +381,13 @@ pub fn body(
 
 /// Check the whole expansion before allocating or shifting any suffix.
 fn check_growth(len: usize, additional: i32) -> Result<(), &'static str> {
-    if len > MAX_BEATS || additional < 0 || additional as usize > MAX_BEATS - len {
-        return Err(INVALID_LIST);
-    }
+    if len > MAX_BEATS || additional < 0 || additional as usize > MAX_BEATS - len { return Err(INVALID_LIST); }
     Ok(())
 }
 
 /// With the flag set: split a long interval by the spacing of the following interval.
 fn split_long_interval(list: &mut Vec<BeatInfo>, len: i32) -> Result<(), &'static str> {
-    if len < 2 || len as usize > list.len() || list.len() > MAX_BEATS {
-        return Err(INVALID_LIST);
-    }
+    if len < 2 || len as usize > list.len() || list.len() > MAX_BEATS { return Err(INVALID_LIST); }
     let stop = if len - 2 <= 1 { 1 } else { len - 2 };
     let mut i = 1;
     let (at, d, next) = loop {
@@ -471,9 +404,7 @@ fn split_long_interval(list: &mut Vec<BeatInfo>, len: i32) -> Result<(), &'stati
         }
         i += 1;
     };
-    if next <= 0 || d <= 0 {
-        return Err(INVALID_LIST);
-    }
+    if next <= 0 || d <= 0 { return Err(INVALID_LIST); }
     let n = d / next;
     if n < 2 {
         return Ok(());
@@ -496,18 +427,9 @@ mod tests {
         let total = 900 * 44_100;
         let mut beats: Vec<_> = (0..32).map(blank).collect();
         let q = [1.0; 32];
-        let pass = Pass {
-            q: &q,
-            sr: 44_100,
-            total,
-            v223: 500.0,
-            cancelled: &|| false,
-        };
+        let pass = Pass { q: &q, sr: 44_100, total, v223: 500.0, cancelled: &|| false };
         let (mut lo, mut hi) = (2, 14);
-        assert_eq!(
-            body(&mut beats, &pass, &mut lo, &mut hi, 32, Kind::Half),
-            Err(INVALID_LIST)
-        );
+        assert_eq!(body(&mut beats, &pass, &mut lo, &mut hi, 32, Kind::Half), Err(INVALID_LIST));
         assert!(beats.capacity() < 100);
 
         let mut sparse = vec![blank(0), blank(1), blank(total - 1), blank(total)];

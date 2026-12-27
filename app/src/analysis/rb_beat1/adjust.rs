@@ -12,17 +12,17 @@ use super::sensor::Biquad;
 use super::BeatInfo;
 
 pub(super) struct Uba {
-    total: i32,           // +8
-    sr4: i32,             // +12
-    count: i32,           // +16 decimated samples taken
-    ctr: i32,             // +24 candidate counter
-    maxlen: i32,          // +28
-    n: i32,               // +32
-    acc: Vec<f64>,        // +40
+    total: i32,      // +8
+    sr4: i32,        // +12
+    count: i32,      // +16 decimated samples taken
+    ctr: i32,        // +24 candidate counter
+    maxlen: i32,     // +28
+    n: i32,          // +32
+    acc: Vec<f64>,   // +40
     cands: Vec<Vec<i32>>, // +48
-    wave: Vec<i16>,       // +72
-    hp: Biquad,           // +96
-    lp: Biquad,           // +104
+    wave: Vec<i16>,  // +72
+    hp: Biquad,      // +96
+    lp: Biquad,      // +104
 }
 
 impl Uba {
@@ -53,11 +53,7 @@ impl Uba {
         }
         let v17 = 4 * self.count;
         let len = self.wave.len() as i32;
-        let v21 = if v17 + n > self.total {
-            self.total - v17
-        } else {
-            n
-        };
+        let v21 = if v17 + n > self.total { self.total - v17 } else { n };
         let q = if v21 < 0 { v21 + 3 } else { v21 } >> 2;
         let v23 = 900 * self.sr4;
         let v25 = if len + q > v23 { 4 * (v23 - len) } else { v21 };
@@ -95,8 +91,7 @@ impl Uba {
         let v10 = 900 * self.sr4;
         if !(v10 > self.wave.len() as i32) {
             let span = (v[0].pos as f64).mul_add(-0.25, v10 as f64);
-            a = ((((*bpm as f64) * f64::from_bits(0x3f91_1111_1111_1111)) * span)
-                / (self.sr4 as f64)) as i32;
+            a = ((((*bpm as f64) * f64::from_bits(0x3f91_1111_1111_1111)) * span) / (self.sr4 as f64)) as i32;
         }
         self.bpm_adjust(bpm, v, a);
         self.beat_position_adjust(v);
@@ -192,12 +187,7 @@ impl Uba {
         let mut best_bpm = 0.0f64; // d9
         let mut idx: i32 = 0; // w24
         let mut slot: f64;
-        let ev = |this: &mut Uba,
-                  cand: f64,
-                  best: &mut f64,
-                  best_bpm: &mut f64,
-                  idx: &mut i32,
-                  slot: &mut f64| {
+        let ev = |this: &mut Uba, cand: f64, best: &mut f64, best_bpm: &mut f64, idx: &mut i32, slot: &mut f64| {
             let s = this.eval(cand, start, a, slot);
             if !(*best >= s) {
                 *idx = this.ctr;
@@ -321,8 +311,7 @@ impl Uba {
     }
 
     fn reflect_beat_data(&mut self, d: f64, bpm: &mut f32, v: &mut Vec<BeatInfo>, a: i32) {
-        if !(d > 0.0) || a < 0 || (a as usize) >= self.cands.len() || !(*bpm > 0.0) || v.is_empty()
-        {
+        if !(d > 0.0) || a < 0 || (a as usize) >= self.cands.len() || !(*bpm > 0.0) || v.is_empty() {
             return;
         }
         if (((*bpm) as f64) * 1000.0) as i32 == (d * 1000.0) as i32 {

@@ -27,16 +27,8 @@ pub fn key_sort_key(label: &str) -> (u8, u32, String) {
     }
     let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
     let rest = &t[digits..];
-    if digits > 0
-        && digits <= 2
-        && rest.chars().count() == 1
-        && rest.chars().all(|c| c.is_ascii_alphabetic())
-    {
-        return (
-            1,
-            t[..digits].parse().unwrap_or(0),
-            rest.to_ascii_uppercase(),
-        );
+    if digits > 0 && digits <= 2 && rest.chars().count() == 1 && rest.chars().all(|c| c.is_ascii_alphabetic()) {
+        return (1, t[..digits].parse().unwrap_or(0), rest.to_ascii_uppercase());
     }
     (2, 0, t.to_lowercase())
 }
@@ -130,9 +122,7 @@ pub fn key_to_pitch(k: i32) -> (i32, bool) {
 }
 
 /// Track colour labels (index 1..8; 0 = none).
-pub const COLOR_NAMES: [&str; 9] = [
-    "No Color", "Pink", "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple",
-];
+pub const COLOR_NAMES: [&str; 9] = ["No Color", "Pink", "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple"];
 pub const COLOR_RGB: [[u8; 3]; 9] = [
     [0x50, 0x50, 0x50],
     [0xF8, 0x70, 0xF8],
@@ -164,11 +154,7 @@ pub const HOTCUE_PICKER: [u8; 16] = [49, 56, 60, 62, 1, 5, 9, 14, 18, 22, 26, 30
 /// points and orange for loops match the observed HotCueColorType=1 export.
 /// This does not imply a native index was stored, or predict other colour styles.
 pub(crate) fn imported_hotcue_fallback(looped: bool) -> u8 {
-    if looped {
-        HOTCUE_LOOP_DEFAULT
-    } else {
-        22
-    }
+    if looped { HOTCUE_LOOP_DEFAULT } else { 22 }
 }
 /// Recordbox's Colorful style colour for a new hot cue A.
 pub const HOTCUE_DEFAULT: u8 = 43;
@@ -192,23 +178,10 @@ pub fn hotcue_default_color(slot: i32, is_loop: bool) -> u8 {
 
 /// Device (CDJ/XDJ) palette used for hot cue RGB in exported analysis files; it differs from
 /// the desktop palette above (rekordbox-rea RF-05, device slot +0x170).
-pub const DEVICE_PALETTE: [u32; 64] = [
-    0x0000FF, 0x001CFF, 0x0038FF, 0x0054FF, 0x0070FF, 0x008CFF, 0x00A8FF, 0x00C4FF, 0x00E0FF,
-    0x00FFFF, 0x00FFE8, 0x00FFD1, 0x00FFBA, 0x00FFA3, 0x00FF8C, 0x00FF75, 0x00FF5E, 0x00FF47,
-    0x00FF30, 0x00FF1A, 0x00FF00, 0x1AFF00, 0x33FF00, 0x4DFF00, 0x66FF00, 0x80FF00, 0x99FF00,
-    0xB3FF00, 0xCCFF00, 0xE6FF00, 0xFFFF00, 0xFFE800, 0xFFD100, 0xFFBA00, 0xFFA300, 0xFF8C00,
-    0xFF7500, 0xFF5E00, 0xFF4700, 0xFF3000, 0xFF1A00, 0xFF0000, 0xFF0017, 0xFF002E, 0xFF0045,
-    0xFF005C, 0xFF0073, 0xFF008A, 0xFF00A1, 0xFF00B8, 0xFF00CF, 0xFF00E6, 0xFF00FF, 0xE600FF,
-    0xCC00FF, 0xB300FF, 0x9900FF, 0x8000FF, 0x6600FF, 0x4D00FF, 0x3300FF, 0x1A00FF, 0x000000,
-    0xFFFFFF,
-];
+pub const DEVICE_PALETTE: [u32; 64] = [0x0000FF, 0x001CFF, 0x0038FF, 0x0054FF, 0x0070FF, 0x008CFF, 0x00A8FF, 0x00C4FF, 0x00E0FF, 0x00FFFF, 0x00FFE8, 0x00FFD1, 0x00FFBA, 0x00FFA3, 0x00FF8C, 0x00FF75, 0x00FF5E, 0x00FF47, 0x00FF30, 0x00FF1A, 0x00FF00, 0x1AFF00, 0x33FF00, 0x4DFF00, 0x66FF00, 0x80FF00, 0x99FF00, 0xB3FF00, 0xCCFF00, 0xE6FF00, 0xFFFF00, 0xFFE800, 0xFFD100, 0xFFBA00, 0xFFA300, 0xFF8C00, 0xFF7500, 0xFF5E00, 0xFF4700, 0xFF3000, 0xFF1A00, 0xFF0000, 0xFF0017, 0xFF002E, 0xFF0045, 0xFF005C, 0xFF0073, 0xFF008A, 0xFF00A1, 0xFF00B8, 0xFF00CF, 0xFF00E6, 0xFF00FF, 0xE600FF, 0xCC00FF, 0xB300FF, 0x9900FF, 0x8000FF, 0x6600FF, 0x4D00FF, 0x3300FF, 0x1A00FF, 0x000000, 0xFFFFFF];
 
 pub fn device_rgb(idx: u8) -> [u8; 3] {
-    let v = if (1..=64).contains(&idx) {
-        DEVICE_PALETTE[idx as usize - 1]
-    } else {
-        DEVICE_PALETTE[21]
-    };
+    let v = if (1..=64).contains(&idx) { DEVICE_PALETTE[idx as usize - 1] } else { DEVICE_PALETTE[21] };
     [(v >> 16) as u8, (v >> 8) as u8, v as u8]
 }
 
@@ -305,19 +278,10 @@ impl Track {
     fn recorded_file_name(&self) -> Option<&str> {
         // A library can retain Windows paths even when opened on macOS or Linux.
         // Older XML imports can leave a leading slash before the drive letter.
-        let drive = self
-            .path
-            .strip_prefix('/')
-            .filter(|p| p.as_bytes().get(2) == Some(&b'\\'))
-            .unwrap_or(&self.path);
-        let tail = if matches!(drive.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
-        {
+        let drive = self.path.strip_prefix('/').filter(|p| p.as_bytes().get(2) == Some(&b'\\')).unwrap_or(&self.path);
+        let tail = if matches!(drive.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic()) {
             &drive[3..]
-        } else if let Some(unc) = self
-            .path
-            .strip_prefix(r"\\")
-            .or_else(|| self.path.strip_prefix("//").filter(|s| !s.starts_with('/')))
-        {
+        } else if let Some(unc) = self.path.strip_prefix(r"\\").or_else(|| self.path.strip_prefix("//").filter(|s| !s.starts_with('/'))) {
             unc.splitn(3, ['\\', '/']).nth(2)?
         } else {
             return std::path::Path::new(&self.path).file_name()?.to_str();
@@ -402,10 +366,7 @@ pub struct Beat {
 
 impl BeatGrid {
     pub(crate) fn from_anchors(anchors: Vec<GridAnchor>) -> Self {
-        Self {
-            anchors,
-            beat_list_signature: 0,
-        }
+        Self { anchors, beat_list_signature: 0 }
     }
 
     pub(crate) fn from_listed(anchors: Vec<GridAnchor>) -> Self {
@@ -435,30 +396,15 @@ impl BeatGrid {
     }
 
     pub(crate) fn shifted(&self, seconds: f64) -> Self {
-        let shifted = self
-            .anchors
-            .iter()
-            .map(|a| GridAnchor {
-                time: a.time + seconds,
-                ..*a
-            })
-            .collect();
-        if self.has_listed_beats() {
-            Self::from_listed(shifted)
-        } else {
-            Self::from_anchors(shifted)
-        }
+        let shifted = self.anchors.iter().map(|a| GridAnchor { time: a.time + seconds, ..*a }).collect();
+        if self.has_listed_beats() { Self::from_listed(shifted) } else { Self::from_anchors(shifted) }
     }
 
     pub fn is_empty(&self) -> bool {
         self.anchors.is_empty()
     }
     pub fn constant(first_beat: f64, bpm: f64, beat: u8) -> BeatGrid {
-        BeatGrid::from_anchors(vec![GridAnchor {
-            time: first_beat,
-            bpm,
-            beat,
-        }])
+        BeatGrid::from_anchors(vec![GridAnchor { time: first_beat, bpm, beat }])
     }
     pub fn first_bpm(&self) -> f64 {
         self.anchors.first().map(|a| a.bpm).unwrap_or(0.0)
@@ -466,19 +412,8 @@ impl BeatGrid {
     /// Every beat from the start of the track to `duration`.
     pub fn beats(&self, duration: f64) -> Vec<Beat> {
         if self.has_listed_beats() {
-            return self
-                .anchors
-                .iter()
-                .take_while(|a| a.time <= duration)
-                .filter(|a| a.time >= 0.0)
-                .enumerate()
-                .map(|(index, a)| Beat {
-                    time: a.time,
-                    bpm: a.bpm,
-                    beat: a.beat,
-                    index,
-                })
-                .collect();
+            return self.anchors.iter().take_while(|a| a.time <= duration).filter(|a| a.time >= 0.0)
+                .enumerate().map(|(index, a)| Beat { time: a.time, bpm: a.bpm, beat: a.beat, index }).collect();
         }
         let mut out = vec![];
         if self.anchors.is_empty() {
@@ -496,30 +431,17 @@ impl BeatGrid {
         beat_no = (beat_no - 1 - back).rem_euclid(4) + 1;
         let mut idx = 0usize;
         for (ai, a) in self.anchors.iter().enumerate() {
-            let end = self
-                .anchors
-                .get(ai + 1)
-                .map(|n| n.time)
-                .unwrap_or(duration + 1e-9);
+            let end = self.anchors.get(ai + 1).map(|n| n.time).unwrap_or(duration + 1e-9);
             if ai > 0 {
                 t = a.time;
                 beat_no = a.beat as i64;
             }
             let p = 60.0 / a.bpm.max(1.0);
             // A beat closer than half a period to the next anchor belongs to that anchor.
-            let stop = if ai + 1 < self.anchors.len() {
-                end - p * 0.5
-            } else {
-                end - 1e-6
-            };
+            let stop = if ai + 1 < self.anchors.len() { end - p * 0.5 } else { end - 1e-6 };
             while t < stop && t <= duration {
                 if t >= -1e-6 {
-                    out.push(Beat {
-                        time: t.max(0.0),
-                        bpm: a.bpm,
-                        beat: beat_no as u8,
-                        index: idx,
-                    });
+                    out.push(Beat { time: t.max(0.0), bpm: a.bpm, beat: beat_no as u8, index: idx });
                     idx += 1;
                 }
                 t += p;
@@ -549,46 +471,22 @@ impl BeatGrid {
             for (i, b) in beats.iter().enumerate() {
                 let bpm = b.bpm * 2.0;
                 let beat = map(b.beat);
-                out.push(GridAnchor {
-                    time: b.time,
-                    bpm,
-                    beat,
-                });
+                out.push(GridAnchor { time: b.time, bpm, beat });
                 if let Some(next) = beats.get(i + 1) {
-                    out.push(GridAnchor {
-                        time: (b.time + next.time) * 0.5,
-                        bpm,
-                        beat: beat % 4 + 1,
-                    });
+                    out.push(GridAnchor { time: (b.time + next.time) * 0.5, bpm, beat: beat % 4 + 1 });
                 }
             }
             return Self::from_listed(out);
         }
         let mut out = vec![];
         for (i, a) in self.anchors.iter().enumerate() {
-            out.push(GridAnchor {
-                time: a.time,
-                bpm: a.bpm * 2.0,
-                beat: map(a.beat),
-            });
-            let Some(n) = self.anchors.get(i + 1) else {
-                continue;
-            };
+            out.push(GridAnchor { time: a.time, bpm: a.bpm * 2.0, beat: map(a.beat) });
+            let Some(n) = self.anchors.get(i + 1) else { continue };
             let lo = if i == 0 { f64::MIN } else { a.time - 1e-9 };
-            let Some(last) = beats
-                .iter()
-                .rev()
-                .find(|b| b.time < n.time - 1e-9 && b.time >= lo)
-            else {
-                continue;
-            };
+            let Some(last) = beats.iter().rev().find(|b| b.time < n.time - 1e-9 && b.time >= lo) else { continue };
             let gap = n.time - last.time;
             if (gap - 60.0 / a.bpm.max(1.0)).abs() > 1e-6 {
-                out.push(GridAnchor {
-                    time: last.time + gap / 2.0,
-                    bpm: a.bpm * 2.0,
-                    beat: map(last.beat) % 4 + 1,
-                });
+                out.push(GridAnchor { time: last.time + gap / 2.0, bpm: a.bpm * 2.0, beat: map(last.beat) % 4 + 1 });
             }
         }
         BeatGrid::from_anchors(out)
@@ -598,44 +496,22 @@ impl BeatGrid {
     /// the new start of the 1–4 cycle (1→1, 2→4, 3→4, 4→1).
     pub fn halved(&self, duration: f64) -> BeatGrid {
         let beats = self.beats(duration);
-        let Some(first) = beats.first() else {
-            return self.clone();
-        };
+        let Some(first) = beats.first() else { return self.clone() };
         let start: usize = match first.beat {
             2 | 3 => 4,
             _ => 1,
         };
         if self.has_listed_beats() {
-            return Self::from_listed(
-                beats
-                    .iter()
-                    .step_by(2)
-                    .enumerate()
-                    .map(|(i, b)| GridAnchor {
-                        time: b.time,
-                        bpm: b.bpm * 0.5,
-                        beat: ((start - 1 + i) % 4 + 1) as u8,
-                    })
-                    .collect(),
-            );
+            return Self::from_listed(beats.iter().step_by(2).enumerate().map(|(i, b)| GridAnchor {
+                time: b.time, bpm: b.bpm * 0.5, beat: ((start - 1 + i) % 4 + 1) as u8,
+            }).collect());
         }
         let mut out = vec![];
         for (i, a) in self.anchors.iter().enumerate() {
             let lo = if i == 0 { f64::MIN } else { a.time - 1e-9 };
-            let hi = self
-                .anchors
-                .get(i + 1)
-                .map(|n| n.time - 1e-9)
-                .unwrap_or(f64::MAX);
-            if let Some(b) = beats
-                .iter()
-                .find(|b| b.index % 2 == 0 && b.time >= lo && b.time < hi)
-            {
-                out.push(GridAnchor {
-                    time: b.time,
-                    bpm: a.bpm / 2.0,
-                    beat: ((start - 1 + b.index / 2) % 4 + 1) as u8,
-                });
+            let hi = self.anchors.get(i + 1).map(|n| n.time - 1e-9).unwrap_or(f64::MAX);
+            if let Some(b) = beats.iter().find(|b| b.index % 2 == 0 && b.time >= lo && b.time < hi) {
+                out.push(GridAnchor { time: b.time, bpm: a.bpm / 2.0, beat: ((start - 1 + b.index / 2) % 4 + 1) as u8 });
             }
         }
         BeatGrid::from_anchors(out)
@@ -692,16 +568,9 @@ impl<'a> WavePreview<'a> {
             Self::Display(columns) => std::borrow::Cow::Borrowed(columns),
             Self::Linear(columns) => {
                 static TABLE: std::sync::LazyLock<[[u8; 4]; 256]> =
-                    std::sync::LazyLock::new(|| {
-                        std::array::from_fn(|v| Waveform::disp(&[v as u8; 8]))
-                    });
+                    std::sync::LazyLock::new(|| std::array::from_fn(|v| Waveform::disp(&[v as u8; 8])));
                 let table = &*TABLE;
-                std::borrow::Cow::Owned(
-                    columns
-                        .iter()
-                        .map(|c| std::array::from_fn(|k| table[c[k] as usize][k]))
-                        .collect(),
-                )
+                std::borrow::Cow::Owned(columns.iter().map(|c| std::array::from_fn(|k| table[c[k] as usize][k])).collect())
             }
         }
     }
@@ -709,9 +578,7 @@ impl<'a> WavePreview<'a> {
     pub(crate) fn linear_columns(self) -> std::borrow::Cow<'a, [[u8; 8]]> {
         match self {
             Self::Linear(columns) => std::borrow::Cow::Borrowed(columns),
-            Self::Display(columns) => {
-                std::borrow::Cow::Owned(Waveform::from_bytes(columns.as_flattened()).frames)
-            }
+            Self::Display(columns) => std::borrow::Cow::Owned(Waveform::from_bytes(columns.as_flattened()).frames),
         }
     }
 }
@@ -724,12 +591,7 @@ impl Waveform {
     }
     pub fn from_bytes(b: &[u8]) -> Waveform {
         if b.len() % 8 == 1 && b.first() == Some(&2) {
-            return Waveform {
-                frames: b[1..]
-                    .chunks_exact(8)
-                    .map(|c| [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])
-                    .collect(),
-            };
+            return Waveform { frames: b[1..].chunks_exact(8).map(|c| [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]).collect() };
         }
         // Older format (display levels only): approximate the linear values.
         let frames = b
@@ -826,65 +688,29 @@ mod tests {
             r"/D:\STRASSE\x\Café Mix.wav",
             "/Volumes/DJ/contents_42/Café Mix.wav",
         ] {
-            let track = Track {
-                path: path.into(),
-                ..Default::default()
-            };
+            let track = Track { path: path.into(), ..Default::default() };
             assert_eq!(track.file_name(), "Café Mix.wav");
             assert_eq!(track.display_title(), "Café Mix");
             assert_eq!(track.path, path);
         }
         for root in [r"C:\", r"\\nas\sets", "//NAS/Music", r"/D:\"] {
-            assert_eq!(
-                Track {
-                    path: root.into(),
-                    ..Default::default()
-                }
-                .file_name(),
-                ""
-            );
+            assert_eq!(Track { path: root.into(), ..Default::default() }.file_name(), "");
         }
         #[cfg(unix)]
-        for path in [
-            r"/music/Intro\Outro.wav",
-            r"/D:/music/Intro\Outro.wav",
-            r"///music/Intro\Outro.wav",
-        ] {
-            assert_eq!(
-                Track {
-                    path: path.into(),
-                    ..Default::default()
-                }
-                .file_name(),
-                r"Intro\Outro.wav"
-            );
+        for path in [r"/music/Intro\Outro.wav", r"/D:/music/Intro\Outro.wav", r"///music/Intro\Outro.wav"] {
+            assert_eq!(Track { path: path.into(), ..Default::default() }.file_name(), r"Intro\Outro.wav");
         }
     }
 
     fn times(g: &BeatGrid, d: f64) -> Vec<(i64, u8)> {
-        g.beats(d)
-            .iter()
-            .map(|b| ((b.time * 1e6).round() as i64, b.beat))
-            .collect()
+        g.beats(d).iter().map(|b| ((b.time * 1e6).round() as i64, b.beat)).collect()
     }
     #[test]
     fn loops_follow_the_grid_through_a_tempo_change() {
         // 120 BPM until 2.0 s, then 100 BPM.
-        let g = BeatGrid::from_anchors(vec![
-            GridAnchor {
-                time: 0.0,
-                bpm: 120.0,
-                beat: 1,
-            },
-            GridAnchor {
-                time: 2.0,
-                bpm: 100.0,
-                beat: 1,
-            },
-        ]);
+        let g = BeatGrid::from_anchors(vec![GridAnchor { time: 0.0, bpm: 120.0, beat: 1 }, GridAnchor { time: 2.0, bpm: 100.0, beat: 1 }]);
         let b = g.beats(10.0);
-        let end =
-            |s: f64, n: f64| (crate::app::loop_end_on_grid(&b, s, n).unwrap() * 1e6).round() as i64;
+        let end = |s: f64, n: f64| (crate::app::loop_end_on_grid(&b, s, n).unwrap() * 1e6).round() as i64;
         // Four beats from 1.0 s: two at 0.5 s and two at 0.6 s, not 4 x 0.5.
         assert_eq!(end(1.0, 4.0), 3_200_000);
         assert_eq!(end(0.0, 1.0), 500_000);
@@ -899,34 +725,17 @@ mod tests {
         let g = BeatGrid::constant(0.1, 120.0, 2);
         let d = g.doubled(4.0);
         let db = times(&d, 4.0);
-        assert_eq!(
-            &db[..4],
-            &[(100_000, 3), (350_000, 4), (600_000, 1), (850_000, 2)]
-        );
+        assert_eq!(&db[..4], &[(100_000, 3), (350_000, 4), (600_000, 1), (850_000, 2)]);
         // Half: beats 0, 2, 4… stay; a first beat numbered 2 starts the cycle at 4.
         let h = g.halved(4.0);
-        assert_eq!(
-            &times(&h, 4.0)[..3],
-            &[(100_000, 4), (1_100_000, 1), (2_100_000, 2)]
-        );
+        assert_eq!(&times(&h, 4.0)[..3], &[(100_000, 4), (1_100_000, 1), (2_100_000, 2)]);
         // Doubling then halving gives the original beat times back.
         let back: Vec<i64> = times(&d.halved(4.0), 4.0).iter().map(|x| x.0).collect();
         let orig: Vec<i64> = times(&g, 4.0).iter().map(|x| x.0).collect();
         assert_eq!(back, orig);
         // Two tempos with an uneven interval (0.7 s, not 0.5) across the change: every original
         // beat is kept and the added one sits at the midpoint of that interval.
-        let g2 = BeatGrid::from_anchors(vec![
-            GridAnchor {
-                time: 0.0,
-                bpm: 120.0,
-                beat: 1,
-            },
-            GridAnchor {
-                time: 2.2,
-                bpm: 100.0,
-                beat: 1,
-            },
-        ]);
+        let g2 = BeatGrid::from_anchors(vec![GridAnchor { time: 0.0, bpm: 120.0, beat: 1 }, GridAnchor { time: 2.2, bpm: 100.0, beat: 1 }]);
         let d2: Vec<i64> = times(&g2.doubled(5.0), 5.0).iter().map(|x| x.0).collect();
         for t in times(&g2, 5.0) {
             assert!(d2.contains(&t.0), "beat at {} lost", t.0);
@@ -940,9 +749,7 @@ mod tests {
     }
     #[test]
     fn preview_display_uses_each_linear_peak_once_and_preserves_legacy_columns() {
-        let frames: Vec<[u8; 8]> = (0..400)
-            .map(|i| [i as u8, 75, 109, 29, 10, 20, 30, 40])
-            .collect();
+        let frames: Vec<[u8; 8]> = (0..400).map(|i| [i as u8, 75, 109, 29, 10, 20, 30, 40]).collect();
         let wave = Waveform { frames };
         let stored = wave.frames.as_flattened();
         let display = wave.preview_bytes(400);
@@ -957,19 +764,12 @@ mod tests {
 
     #[test]
     fn imported_key_spelling_is_shown_until_the_key_changes() {
-        let mut t = Track {
-            key: parse_key("7A"),
-            key_text: "7A".into(),
-            ..Default::default()
-        };
+        let mut t = Track { key: parse_key("7A"), key_text: "7A".into(), ..Default::default() };
         // Shown as imported whatever the notation preference (as rekordbox lists "7A" beside "Fm").
         assert_eq!(t.key_label(false), "7A");
         assert_eq!(t.key_label(true), "7A");
         t.set_key(parse_key("Fm"));
-        assert_eq!(
-            (t.key_label(false), t.key_label(true)),
-            ("Fm".to_string(), "4A".to_string())
-        );
+        assert_eq!((t.key_label(false), t.key_label(true)), ("Fm".to_string(), "4A".to_string()));
     }
 
     #[test]
@@ -989,33 +789,22 @@ mod tests {
     }
     #[test]
     fn open_key_uses_the_relative_minor_and_major_at_each_position() {
-        let minor = [
-            "Am", "Em", "Bm", "F#m", "C#m", "G#m", "Ebm", "Bbm", "Fm", "Cm", "Gm", "Dm",
-        ];
-        let major = [
-            "C", "G", "D", "A", "E", "B", "Gb", "Db", "Ab", "Eb", "Bb", "F",
-        ];
+        let minor = ["Am", "Em", "Bm", "F#m", "C#m", "G#m", "Ebm", "Bbm", "Fm", "Cm", "Gm", "Dm"];
+        let major = ["C", "G", "D", "A", "E", "B", "Gb", "Db", "Ab", "Eb", "Bb", "F"];
         for (number, camelot) in (1..=12).zip([8, 9, 10, 11, 12, 1, 2, 3, 4, 5, 6, 7]) {
             for (suffix, letter, names) in [('m', 'A', minor), ('d', 'B', major)] {
                 let label = format!("{number}{suffix}");
                 let key = parse_key(&label);
                 assert_eq!(key, parse_key(names[number - 1]), "{label}");
                 assert_eq!(key_alnum(key), format!("{camelot}{letter}"), "{label}");
-                assert_eq!(
-                    parse_key(&format!(" {number:02}{} ", suffix.to_ascii_uppercase())),
-                    key
-                );
+                assert_eq!(parse_key(&format!(" {number:02}{} ", suffix.to_ascii_uppercase())), key);
                 assert_eq!(parse_key(&format!("{camelot:02}{letter}")), key);
             }
         }
         for invalid in ["0m", "13d", "1md", "1min", "2 d"] {
             assert_eq!(parse_key(invalid), -1);
         }
-        let imported = Track {
-            key: parse_key("1d"),
-            key_text: "1d".into(),
-            ..Default::default()
-        };
+        let imported = Track { key: parse_key("1d"), key_text: "1d".into(), ..Default::default() };
         assert_eq!(imported.stored_key_label(true), "1d");
     }
 
@@ -1044,13 +833,8 @@ mod key_sort_tests {
 
     #[test]
     fn keys_sort_as_they_are_shown() {
-        let mut v = vec![
-            "10A", "1A", "Em", "8A", "", "3A", "1B", "12A", "2A", "Abm", "9A", "01A",
-        ];
+        let mut v = vec!["10A", "1A", "Em", "8A", "", "3A", "1B", "12A", "2A", "Abm", "9A", "01A"];
         v.sort_by_key(|k| key_sort_key(k));
-        assert_eq!(
-            v,
-            ["", "1A", "01A", "1B", "2A", "3A", "8A", "9A", "10A", "12A", "Abm", "Em"]
-        );
+        assert_eq!(v, ["", "1A", "01A", "1B", "2A", "3A", "8A", "9A", "10A", "12A", "Abm", "Em"]);
     }
 }

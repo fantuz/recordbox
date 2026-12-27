@@ -4,6 +4,10 @@
 #![deny(float_literal_f32_fallback)]
 
 use eframe::egui;
+// The beat-grid reconstruction harness (fantuz/rekordbox-beatgrid-reconstruction,
+// tests/recordbox/build.py) copies these sources and patches them by exact text, so
+// they keep their own formatting. Reformat them together with the harness.
+#[rustfmt::skip]
 mod analysis;
 mod app;
 mod app_hooks;
@@ -96,6 +100,10 @@ mod midi_csv;
 mod midi_map;
 mod mix_selftest;
 mod mixer;
+// The beat-grid reconstruction harness (fantuz/rekordbox-beatgrid-reconstruction,
+// tests/recordbox/build.py) copies these sources and patches them by exact text, so
+// they keep their own formatting. Reformat them together with the harness.
+#[rustfmt::skip]
 mod model;
 mod motion;
 mod mpl;

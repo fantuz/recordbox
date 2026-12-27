@@ -43,32 +43,15 @@ impl Legacy2 {
 /// The legacy analysis of interleaved stereo at 44.1 or 48 kHz. `varied` = created for varied
 /// tempo (Analysis Mode Dynamic); `low` = the low-band envelope of 2_0's `UnitBeatAdjust`
 /// (`get_pdata_low`, `Uba::low`), which only exists when created for constant tempo.
-pub(super) fn analyze(
-    mut front: Front,
-    sr: u32,
-    varied: bool,
-    low: Option<&[i16]>,
-) -> Option<Legacy2> {
-    let r = bia2::analyze(
-        sr as i32,
-        &front.list,
-        front.total,
-        if varied { None } else { low },
-    );
-    if !r.bpm.is_finite() || r.bpm <= 0.0 {
-        return None;
-    }
+pub(super) fn analyze(mut front: Front, sr: u32, varied: bool, low: Option<&[i16]>) -> Option<Legacy2> {
+    let r = bia2::analyze(sr as i32, &front.list, front.total, if varied { None } else { low });
+    if !r.bpm.is_finite() || r.bpm <= 0.0 { return None; }
     let mut grid = r.list;
     front.adjust_envelope(r.bpm, &mut grid, varied);
     if grid.is_empty() {
         return None;
     }
-    Some(Legacy2 {
-        bpm: r.bpm,
-        beats: grid,
-        hendou: r.hendou,
-        halved: r.halved,
-    })
+    Some(Legacy2 { bpm: r.bpm, beats: grid, hendou: r.hendou, halved: r.halved })
 }
 
 #[cfg(test)]
@@ -78,34 +61,15 @@ mod tests {
     /// 128 to 86 BPM -> varied, the varied pass' 128.00.
     #[test]
     fn tempo_change_verdict_on_synthetic_programs() {
-        use super::super::super::rb_beat1::{
-            test_signals::{synth, SYNTH},
-            Front,
-        };
+        use super::super::super::rb_beat1::{test_signals::{synth, SYNTH}, Front};
         for (k, want_hendou, want_bpm100) in [(0usize, false, 12400), (3, true, 12800)] {
             let (secs, f, seed, gap) = SYNTH[k];
             let samples = synth(secs, &f, seed, gap);
             let env = super::super::uba::Uba::from_audio(44100, &samples[..samples.len() - 2]);
-            let l = super::analyze(
-                Front::from_audio(&samples[..samples.len() - 2], 44_100).unwrap(),
-                44100,
-                false,
-                Some(&env.low),
-            )
-            .unwrap();
-            assert_eq!(
-                (l.hendou, l.bpm100()),
-                (want_hendou, want_bpm100),
-                "program {k}"
-            );
+            let l = super::analyze(Front::from_audio(&samples[..samples.len() - 2], 44_100).unwrap(), 44100, false, Some(&env.low)).unwrap();
+            assert_eq!((l.hendou, l.bpm100()), (want_hendou, want_bpm100), "program {k}");
             // created for varied tempo there is no envelope: always varied
-            let v = super::analyze(
-                Front::from_audio(&samples[..samples.len() - 2], 44_100).unwrap(),
-                44100,
-                true,
-                None,
-            )
-            .unwrap();
+            let v = super::analyze(Front::from_audio(&samples[..samples.len() - 2], 44_100).unwrap(), 44100, true, None).unwrap();
             assert!(v.hendou, "program {k} varied");
         }
     }

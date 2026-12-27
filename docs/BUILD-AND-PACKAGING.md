@@ -412,7 +412,9 @@ security audit; remaining entries still need separate remediation.
 application crate is rustfmt-clean, so `cargo fmt --all -- --check` must report no
 changes; a failure names the first places to fix. Run
 `cargo fmt --manifest-path app/Cargo.toml --all` before committing. The
-formatting-only commit is listed in `.git-blame-ignore-revs`. Clippy uses
+formatting-only commits are listed in `.git-blame-ignore-revs`. `app/src/analysis.rs`,
+`app/src/analysis/` and `app/src/model.rs` are marked `#[rustfmt::skip]`: the beat-grid
+reconstruction harness patches them by exact text, so reformat them only together with it. Clippy uses
 `--cap-lints warn` so its existing deny-by-default lint findings are visible without
 requiring Rust source cleanup; compilation/type errors still fail. Regular builds
 and tests retain their normal compiler lint policy. After the Clippy baseline is

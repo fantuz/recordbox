@@ -37,14 +37,7 @@ const THIRD: f64 = 1.0 / 3.0;
 
 #[inline]
 fn blank(pos: i32) -> BeatInfo {
-    BeatInfo {
-        pos,
-        zero: 0,
-        interval: 0.0,
-        num: 0,
-        minus1: -1,
-        flag: false,
-    }
+    BeatInfo { pos, zero: 0, interval: 0.0, num: 0, minus1: -1, flag: false }
 }
 
 /// Sum of `v` as the 4 x 2-lane loop of the original (lanes l0..l7 over blocks of 8, then
@@ -128,24 +121,14 @@ fn halve_forward(list: &mut [BeatInfo], lo: usize, hi: usize) {
 /// between the two bars move half a beat (back after a long bar, forward after a short one)
 /// and a beat is added (4.5 then 4.5) or removed (3.5 then 3.5); a last single candidate moves
 /// every beat after it and adds a beat at the end (4.5) or moves the last one (3.5).
-fn half_beat_fix(
-    list: &mut Vec<BeatInfo>,
-    cand: &mut [(i32, i32)],
-    total: i32,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<(), &'static str> {
+fn half_beat_fix(list: &mut Vec<BeatInfo>, cand: &mut [(i32, i32)], total: i32, cancelled: &dyn Fn() -> bool) -> Result<(), &'static str> {
     let cnt = cand.len();
-    if !cand
-        .iter()
-        .all(|&(a, beats)| a >= 0 && (a as usize + 4) < list.len() && matches!(beats, 3 | 4))
-        || !cand.windows(2).all(|pair| pair[1].0 >= pair[0].0 + 4)
-    {
+    if !cand.iter().all(|&(a, beats)| a >= 0 && (a as usize + 4) < list.len() && matches!(beats, 3 | 4))
+        || !cand.windows(2).all(|pair| pair[1].0 >= pair[0].0 + 4) {
         return Err(INVALID_LIST);
     }
     for i in 0..cnt / 2 {
-        if cancelled() {
-            return Err(INVALID_LIST);
-        }
+        if cancelled() { return Err(INVALID_LIST); }
         let (a, k1) = cand[2 * i];
         let (b, k2) = cand[2 * i + 1];
         let (a, b) = (a as usize, b as usize);
@@ -193,9 +176,7 @@ fn half_beat_fix(
                 let d = (list[a + 4].pos - list[a + 3].pos) as f64;
                 list[a + 4].pos -= d.mul_add(THIRD, 0.5) as i32;
                 let p = ((list[b].pos + list[b + 1].pos) as f64).mul_add(0.5, 0.5) as i32;
-                if list.len() >= MAX_BEATS {
-                    return Err(INVALID_LIST);
-                }
+                if list.len() >= MAX_BEATS { return Err(INVALID_LIST); }
                 list.insert(b + 1, blank(p));
                 if cnt as i64 - (2 * i) as i64 >= 3 && 2 * i + 2 < cnt {
                     for c in cand.iter_mut().skip(2 * i + 2) {
@@ -219,9 +200,7 @@ fn half_beat_fix(
             if n > 1 {
                 let p = list[n - 1].pos - list[n - 2].pos + list[n - 1].pos;
                 if p <= total {
-                    if list.len() >= MAX_BEATS {
-                        return Err(INVALID_LIST);
-                    }
+                    if list.len() >= MAX_BEATS { return Err(INVALID_LIST); }
                     list.push(blank(p));
                 }
             }
@@ -247,41 +226,17 @@ fn half_beat_fix(
 /// does). `sr` = the Analyzer's rate (+20), `a7` = the network's bpm x 100 (`(int)get_bpm`),
 /// `bpm72` = +72 on entry.
 #[cfg(test)]
-pub fn analyze(
-    list: Vec<BeatInfo>,
-    sr: i32,
-    a7: i32,
-    bpm72: f32,
-    total: i32,
-) -> Result<TempoFocus, &'static str> {
+pub fn analyze(list: Vec<BeatInfo>, sr: i32, a7: i32, bpm72: f32, total: i32) -> Result<TempoFocus, &'static str> {
     analyze_cancellable(list, sr, a7, bpm72, total, &|| false)
 }
 
-pub(super) fn analyze_cancellable(
-    mut list: Vec<BeatInfo>,
-    sr: i32,
-    a7: i32,
-    bpm72: f32,
-    total: i32,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<TempoFocus, &'static str> {
-    if cancelled() {
-        return Err(INVALID_LIST);
-    }
-    if list.len() < 4 {
-        return Err(UNPORTED_SHORT);
-    }
-    if !matches!(sr, 44_100 | 48_000)
-        || total <= 0
-        || total > 900 * sr
-        || !(1..=100_000).contains(&a7)
-        || !(1.0..=1000.0).contains(&bpm72)
-        || list.len() > MAX_BEATS
-        || list.iter().any(|b| !(0..=total).contains(&b.pos))
-        || list.windows(2).any(|b| b[0].pos >= b[1].pos)
-    {
-        return Err(INVALID_LIST);
-    }
+pub(super) fn analyze_cancellable(mut list: Vec<BeatInfo>, sr: i32, a7: i32, bpm72: f32, total: i32, cancelled: &dyn Fn() -> bool) -> Result<TempoFocus, &'static str> {
+    if cancelled() { return Err(INVALID_LIST); }
+    if list.len() < 4 { return Err(UNPORTED_SHORT); }
+    if !matches!(sr, 44_100 | 48_000) || total <= 0 || total > 900 * sr ||
+        !(1..=100_000).contains(&a7) || !(1.0..=1000.0).contains(&bpm72) ||
+        list.len() > MAX_BEATS || list.iter().any(|b| !(0..=total).contains(&b.pos)) ||
+        list.windows(2).any(|b| b[0].pos >= b[1].pos) { return Err(INVALID_LIST); }
     let mut bpm72 = bpm72;
     let v110 = 60.0 / a7 as f64;
     let v3872 = a7 as f64 * 0.0125;
@@ -292,9 +247,7 @@ pub(super) fn analyze_cancellable(
     let mut v3880: i32 = 0;
     let mut first_pass = true;
     loop {
-        if cancelled() {
-            return Err(INVALID_LIST);
-        }
+        if cancelled() { return Err(INVALID_LIST); }
         let v3910 = first_pass;
         let n = list.len();
         if n == 0 {
@@ -304,31 +257,15 @@ pub(super) fn analyze_cancellable(
         // LABEL_68: times in whole ms (pairs as pos * (1000 / sr), the rest (pos * 1000) / sr)
         let v120 = sr as f64;
         let mut t = vec![0f64; n];
-        let v121 = if n > 2 {
-            n - if n & 1 == 0 { 2 } else { 1 }
-        } else {
-            0
-        };
+        let v121 = if n > 2 { n - if n & 1 == 0 { 2 } else { 1 } } else { 0 };
         let k = 1000.0 / v120;
         let inv = 1.0 / v120;
         for i in 0..n {
             let p = list[i].pos as f64;
-            t[i] = if i < v121 {
-                (p * k).round() * 0.001
-            } else {
-                (p * 1000.0 * inv).round() * 0.001
-            };
+            t[i] = if i < v121 { (p * k).round() * 0.001 } else { (p * 1000.0 * inv).round() * 0.001 };
         }
         // LABEL_76: intervals (ms) and their changes
-        let v133: i32 = if ni <= 21 {
-            if ni <= 1 {
-                0
-            } else {
-                ni - 2
-            }
-        } else {
-            20
-        };
+        let v133: i32 = if ni <= 21 { if ni <= 1 { 0 } else { ni - 2 } } else { 20 };
         let mut d = vec![0f64; n];
         let v136 = ni - 1;
         for i in 0..(n - 1) {
@@ -525,18 +462,10 @@ pub(super) fn analyze_cancellable(
                             if v283 < 0 || t_hi[k] != -1 || !prev_t {
                                 let mut v286 = p_lo[k];
                                 if cur >= 1.6724999999999999 || cur <= 1.3275000000000001 {
-                                    if v286 < 0
-                                        || p_hi[k] != -1
-                                        || prev >= 1.6724999999999999
-                                        || prev <= 1.3275000000000001
-                                    {
+                                    if v286 < 0 || p_hi[k] != -1 || prev >= 1.6724999999999999 || prev <= 1.3275000000000001 {
                                         let mut v288 = w_lo[k];
                                         if cur >= 2.23 || cur <= 1.77 {
-                                            if v288 >= 0
-                                                && w_hi[k] == -1
-                                                && prev < 2.23
-                                                && prev > 1.77
-                                            {
+                                            if v288 >= 0 && w_hi[k] == -1 && prev < 2.23 && prev > 1.77 {
                                                 w_hi[k] = v278;
                                             }
                                         } else {
@@ -545,8 +474,7 @@ pub(super) fn analyze_cancellable(
                                             }
                                             w_lo[k] = v288;
                                             if v275 >= v276 {
-                                                w_hi[k] =
-                                                    if w_hi[k] != -1 { w_hi[k] } else { v278 + 1 };
+                                                w_hi[k] = if w_hi[k] != -1 { w_hi[k] } else { v278 + 1 };
                                             }
                                         }
                                     } else {
@@ -598,9 +526,7 @@ pub(super) fn analyze_cancellable(
             let mut v296 = ni;
             let mut v298 = v248;
             loop {
-                if cancelled() {
-                    return Err(INVALID_LIST);
-                }
+                if cancelled() { return Err(INVALID_LIST); }
                 let v299 = v298;
                 v298 -= 1;
                 let k = v298;
@@ -708,26 +634,14 @@ pub(super) fn analyze_cancellable(
                         let v541 = (v539 + 0.5).trunc();
                         let v542 = (v539 - v541).abs();
                         if v540 >= 2 && v542 < 0.25 {
-                            if v511 < 0
-                                || v525 < v511
-                                || v525 as usize >= list.len()
-                                || v540 as usize - 1
-                                    > MAX_BEATS - (list.len() - (v525 - v511) as usize)
-                            {
+                            if v511 < 0 || v525 < v511 || v525 as usize >= list.len() ||
+                                v540 as usize - 1 > MAX_BEATS - (list.len() - (v525 - v511) as usize) {
                                 return Err(INVALID_LIST);
                             }
                             let v552 = 1.0 / v541;
-                            list.splice(
-                                v511 as usize + 1..v525 as usize + 1,
-                                (1..v540).map(|j| {
-                                    blank(
-                                        (v538 * j as f64)
-                                            .mul_add(v552, v537)
-                                            .mul_add(sr as f64, 0.5)
-                                            as i32,
-                                    )
-                                }),
-                            );
+                            list.splice(v511 as usize + 1..v525 as usize + 1, (1..v540).map(|j| {
+                                blank((v538 * j as f64).mul_add(v552, v537).mul_add(sr as f64, 0.5) as i32)
+                            }));
                             v3918 = list[0].pos;
                             v3880 = list[0].num;
                         }
@@ -761,13 +675,7 @@ pub(super) fn analyze_cancellable(
                         let mut var = 0f64;
                         if hi >= lo {
                             let cnt = (hi + 1 - lo) as f64;
-                            let ok = |i: i32| {
-                                if guard127 {
-                                    ((i - 1) as u32) <= 0x7e
-                                } else {
-                                    i >= 0 && len > i as i64
-                                }
-                            };
+                            let ok = |i: i32| if guard127 { ((i - 1) as u32) <= 0x7e } else { i >= 0 && len > i as i64 };
                             let mut s = 0f64;
                             for i in lo..=hi {
                                 if ok(i) {
@@ -786,15 +694,12 @@ pub(super) fn analyze_cancellable(
                         }
                         let mut d1 = 0f64;
                         if span >= 3 && lo + 1 < v296 && hi >= 1 {
-                            d1 = (r[(hi - 1) as usize] - r[(lo + 1) as usize]).abs()
-                                / (span - 2) as f64;
+                            d1 = (r[(hi - 1) as usize] - r[(lo + 1) as usize]).abs() / (span - 2) as f64;
                         }
                         let (mut d2a, mut d2b) = (0f64, 0f64);
                         if span > 3 && lo + 2 < v296 && hi >= 2 {
-                            d2a = (r[(hi - 2) as usize] - r[(lo + 1) as usize]).abs()
-                                / (span - 3) as f64;
-                            d2b = (r[(hi - 1) as usize] - r[(lo + 2) as usize]).abs()
-                                / (span - 3) as f64;
+                            d2a = (r[(hi - 2) as usize] - r[(lo + 1) as usize]).abs() / (span - 3) as f64;
+                            d2b = (r[(hi - 1) as usize] - r[(lo + 2) as usize]).abs() / (span - 3) as f64;
                         }
                         (var, d1, d2a, d2b)
                     };
@@ -812,114 +717,38 @@ pub(super) fn analyze_cancellable(
                     // the eight tests, in order; the first that holds runs its body
                     // (`rb_hp_class.rs`), whose new list length counts for the stretches before
                     use super::class::{body, Kind};
-                    let pass = super::class::Pass {
-                        q: &q,
-                        sr,
-                        total,
-                        v223,
-                        cancelled,
-                    };
+                    let pass = super::class::Pass { q: &q, sr, total, v223, cancelled };
                     let whole = v437 < 0.008 && v301 >= 0 && v436 < 0.015;
                     if v308 < 0.515 && v308 > 0.485 && whole {
-                        v296 = body(
-                            &mut list,
-                            &pass,
-                            &mut start[k],
-                            &mut end[k],
-                            v296,
-                            Kind::Half,
-                        )?;
+                        v296 = body(&mut list, &pass, &mut start[k], &mut end[k], v296, Kind::Half)?;
                         break 'seg;
                     }
-                    if (v369 + v353 + v370) * THIRD < 0.008
-                        && h_lo[k] >= 0
-                        && v355 >= 8
-                        && v354 < 0.015
-                    {
-                        v296 = body(
-                            &mut list,
-                            &pass,
-                            &mut h_lo[k],
-                            &mut h_hi[k],
-                            v296,
-                            Kind::Half,
-                        )?;
+                    if (v369 + v353 + v370) * THIRD < 0.008 && h_lo[k] >= 0 && v355 >= 8 && v354 < 0.015 {
+                        v296 = body(&mut list, &pass, &mut h_lo[k], &mut h_hi[k], v296, Kind::Half)?;
                         break 'seg;
                     }
                     if v308 < 0.6866666666666666 && v308 > 0.6466666666666666 && whole {
-                        v296 = body(
-                            &mut list,
-                            &pass,
-                            &mut start[k],
-                            &mut end[k],
-                            v296,
-                            Kind::TwoThirds,
-                        )?;
+                        v296 = body(&mut list, &pass, &mut start[k], &mut end[k], v296, Kind::TwoThirds)?;
                         break 'seg;
                     }
-                    if (v385 + v386 + v388) * THIRD < 0.008
-                        && t_lo[k] >= 0
-                        && v103 >= 8
-                        && v368 < 0.015
-                    {
-                        v296 = body(
-                            &mut list,
-                            &pass,
-                            &mut t_lo[k],
-                            &mut t_hi[k],
-                            v296,
-                            Kind::TwoThirds,
-                        )?;
+                    if (v385 + v386 + v388) * THIRD < 0.008 && t_lo[k] >= 0 && v103 >= 8 && v368 < 0.015 {
+                        v296 = body(&mut list, &pass, &mut t_lo[k], &mut t_hi[k], v296, Kind::TwoThirds)?;
                         break 'seg;
                     }
                     if v308 < 1.545 && v308 > 1.455 && whole {
-                        v296 = body(
-                            &mut list,
-                            &pass,
-                            &mut start[k],
-                            &mut end[k],
-                            v296,
-                            Kind::ThreeHalves,
-                        )?;
+                        v296 = body(&mut list, &pass, &mut start[k], &mut end[k], v296, Kind::ThreeHalves)?;
                         break 'seg;
                     }
-                    if (v413 + v392 + v414) * THIRD < 0.008
-                        && p_lo[k] >= 0
-                        && v394 >= 8
-                        && v393 < 0.015
-                    {
-                        v296 = body(
-                            &mut list,
-                            &pass,
-                            &mut p_lo[k],
-                            &mut p_hi[k],
-                            v296,
-                            Kind::ThreeHalves,
-                        )?;
+                    if (v413 + v392 + v414) * THIRD < 0.008 && p_lo[k] >= 0 && v394 >= 8 && v393 < 0.015 {
+                        v296 = body(&mut list, &pass, &mut p_lo[k], &mut p_hi[k], v296, Kind::ThreeHalves)?;
                         break 'seg;
                     }
                     if v308 < 2.06 && v308 > 1.94 && whole {
-                        v296 = body(
-                            &mut list,
-                            &pass,
-                            &mut start[k],
-                            &mut end[k],
-                            v296,
-                            Kind::Double,
-                        )?;
+                        v296 = body(&mut list, &pass, &mut start[k], &mut end[k], v296, Kind::Double)?;
                         break 'seg;
                     }
-                    if !((v431 + v432 + v434) * THIRD >= 0.008 || w_lo[k] < 0 || v419 < 8)
-                        && v412 < 0.015
-                    {
-                        v296 = body(
-                            &mut list,
-                            &pass,
-                            &mut w_lo[k],
-                            &mut w_hi[k],
-                            v296,
-                            Kind::Double,
-                        )?;
+                    if !((v431 + v432 + v434) * THIRD >= 0.008 || w_lo[k] < 0 || v419 < 8) && v412 < 0.015 {
+                        v296 = body(&mut list, &pass, &mut w_lo[k], &mut w_hi[k], v296, Kind::Double)?;
                         break 'seg;
                     }
                     let _ = v412;
@@ -939,9 +768,7 @@ pub(super) fn analyze_cancellable(
     let mut again = true;
     loop {
         let v1986 = again;
-        if cancelled() {
-            return Err(INVALID_LIST);
-        }
+        if cancelled() { return Err(INVALID_LIST); }
         let n = list.len() as i32;
         if n <= 2 {
             return Err(UNPORTED_SHORT);
@@ -961,9 +788,7 @@ pub(super) fn analyze_cancellable(
                     let v2013 = (v2012 + 0.5) as i32;
                     if v2013 >= 1 && v2012 > 1.8 && v2013 >= 2 {
                         let step = (v2011 / v2013 as f64 + 0.5) as i32;
-                        if v2013 as usize - 1 > MAX_BEATS - list.len() {
-                            return Err(INVALID_LIST);
-                        }
+                        if v2013 as usize - 1 > MAX_BEATS - list.len() { return Err(INVALID_LIST); }
                         let start = list[i].pos;
                         list.splice(i + 1..i + 1, (1..v2013).map(|m| blank(start + step * m)));
                     }
@@ -981,16 +806,9 @@ pub(super) fn analyze_cancellable(
                     v1998 = (v1997 - v1995) as f64 / v2001 as f64;
                 }
                 let v2002 = (v1999 + 0.5) as i32;
-                if v2002 >= 1
-                    && (v1998 + 0.5) as i32 >= 1
-                    && v1999 > 1.8
-                    && v1998 > 1.8
-                    && v2002 >= 2
-                {
+                if v2002 >= 1 && (v1998 + 0.5) as i32 >= 1 && v1999 > 1.8 && v1998 > 1.8 && v2002 >= 2 {
                     let step = ((v1997 - v1995) as f64 / v2002 as f64 + 0.5) as i32;
-                    if v2002 as usize - 1 > MAX_BEATS - list.len() {
-                        return Err(INVALID_LIST);
-                    }
+                    if v2002 as usize - 1 > MAX_BEATS - list.len() { return Err(INVALID_LIST); }
                     let start = list[i].pos;
                     list.splice(i + 1..i + 1, (1..v2002).map(|m| blank(start + step * m)));
                 }
@@ -1030,9 +848,7 @@ pub(super) fn analyze_cancellable(
                         v2024 = !v2041;
                     } else {
                         cand.push((m, v2032 as i32));
-                        if cand.len() == 128 {
-                            break;
-                        }
+                        if cand.len() == 128 { break; }
                         v2025 = 0;
                         v2024 = true;
                     }
@@ -1054,14 +870,7 @@ pub(super) fn analyze_cancellable(
             break;
         }
     }
-    if cancelled()
-        || list.len() < 4
-        || list.windows(2).any(|w| w[0].pos >= w[1].pos)
-        || list[0].pos < 0
-        || list.last().unwrap().pos > total
-    {
-        return Err(INVALID_LIST);
-    }
+    if cancelled() || list.len() < 4 || list.windows(2).any(|w| w[0].pos >= w[1].pos) || list[0].pos < 0 || list.last().unwrap().pos > total { return Err(INVALID_LIST); }
     // the tempo: median of the per-beat tempi (the last interval counted twice)
     let n = list.len();
     let srf = sr as f32;
@@ -1081,11 +890,7 @@ pub(super) fn analyze_cancellable(
             return Err(UNPORTED_SHORT);
         }
         tempi.sort_unstable_by(f32::total_cmp);
-        bpm72 = if n & 1 == 1 {
-            tempi[n >> 1]
-        } else {
-            (tempi[n >> 1] + tempi[(n >> 1) - 1]) * 0.5f32
-        };
+        bpm72 = if n & 1 == 1 { tempi[n >> 1] } else { (tempi[n >> 1] + tempi[(n >> 1) - 1]) * 0.5f32 };
     }
     // the beat nearest the reference, bar numbers from its number
     let ni = n as i32;
@@ -1124,11 +929,7 @@ pub(super) fn analyze_cancellable(
                     let v2278 = list[j].num;
                     let v2279 = list[j + 1].num;
                     let ok = |x: i32| x == 1 || x == -3;
-                    if !ok(v2277)
-                        || !ok(v2278 - v2276)
-                        || !ok(v2279 - v2278)
-                        || !ok(list[j + 2].num - v2279)
-                    {
+                    if !ok(v2277) || !ok(v2278 - v2276) || !ok(v2279 - v2278) || !ok(list[j + 2].num - v2279) {
                         v2208 = 0;
                         v3880 = list[0].num;
                     }
@@ -1150,9 +951,7 @@ pub(super) fn analyze_cancellable(
         let lo = i.max(8) - 8;
         let hi = if i + 8 >= ni { ni - 1 } else { i + 8 };
         if hi != lo {
-            list[i as usize].interval = ((list[hi as usize].pos - list[lo as usize].pos) as f32
-                * 1000.0f32)
-                / (srf * (hi - lo) as f32);
+            list[i as usize].interval = ((list[hi as usize].pos - list[lo as usize].pos) as f32 * 1000.0f32) / (srf * (hi - lo) as f32);
         }
     }
     // the first downbeat, then the mean interval per bar
@@ -1211,19 +1010,9 @@ mod tests {
         let mut seconds = 0.1;
         let mut list = Vec::new();
         for i in 0..240 {
-            let bpm = if ramp {
-                118.0 + 8.0 * f64::from(i) / 239.0
-            } else {
-                128.0
-            };
-            list.push(BeatInfo {
-                pos: (seconds * 44100.0_f64).round() as i32,
-                zero: 0,
-                num: i % 4 + 1,
-                interval: (60_000.0 / bpm) as f32,
-                minus1: -1,
-                flag: false,
-            });
+            let bpm = if ramp { 118.0 + 8.0 * f64::from(i) / 239.0 } else { 128.0 };
+            list.push(BeatInfo { pos: (seconds * 44100.0_f64).round() as i32, zero: 0,
+                num: i % 4 + 1, interval: (60_000.0 / bpm) as f32, minus1: -1, flag: false });
             seconds += 60.0 / bpm;
         }
         (list, (seconds * 44100.0) as i32)
@@ -1233,72 +1022,43 @@ mod tests {
     fn ambiguous_network_intervals_recover_the_reference_clock() {
         // One 32-interval region detected at each of the four alternative rates.
         // The surrounding 120 BPM pulse defines the expected timeline.
-        for (ratio, count, last) in [
-            (0.5, 104, 2_275_560),
-            (2.0 / 3.0, 109, 2_393_160),
-            (1.5, 136, 2_981_160),
-            (2.0, 152, 3_333_960),
-        ] {
+        for (ratio, count, last) in [(0.5, 104, 2_275_560), (2.0 / 3.0, 109, 2_393_160),
+                                     (1.5, 136, 2_981_160), (2.0, 152, 3_333_960)] {
             let mut pos = 4410.0_f64;
-            let list = (0..120)
-                .map(|i| {
-                    let scale = if (64..96).contains(&i) { ratio } else { 1.0 };
-                    let beat = BeatInfo {
-                        pos: pos.round() as i32,
-                        interval: (500.0 * scale) as f32,
-                        num: i % 4 + 1,
-                        zero: 0,
-                        minus1: -1,
-                        flag: false,
-                    };
-                    pos += 22_050.0 * scale;
-                    beat
-                })
-                .collect();
+            let list = (0..120).map(|i| {
+                let scale = if (64..96).contains(&i) { ratio } else { 1.0 };
+                let beat = BeatInfo { pos: pos.round() as i32, interval: (500.0 * scale) as f32, num: i % 4 + 1,
+                    zero: 0, minus1: -1, flag: false };
+                pos += 22_050.0 * scale;
+                beat
+            }).collect();
             let result = analyze(list, 44_100, 12_000, 120.0, pos.round() as i32).unwrap();
             assert_eq!(result.bpm72, 120.0);
-            assert_eq!(
-                (result.list.len(), result.list.last().unwrap().pos),
-                (count, last)
-            );
+            assert_eq!((result.list.len(), result.list.last().unwrap().pos), (count, last));
             for (i, beat) in result.list.iter().enumerate() {
                 assert_eq!(beat.num, i as i32 % 4 + 1);
                 // Two-thirds leaves a residual one-third beat at the far boundary.
-                if ratio != 2.0 / 3.0 || i < 83 {
-                    assert_eq!(beat.pos, 4410 + i as i32 * 22_050);
-                }
+                if ratio != 2.0 / 3.0 || i < 83 { assert_eq!(beat.pos, 4410 + i as i32 * 22_050); }
             }
         }
     }
 
     #[test]
     fn short_and_long_halfbeat_bars_realign_the_pulses() {
-        for (mut bars, expected) in [
-            (vec![(8, 3)], 120),
-            (vec![(8, 4)], 121),
-            (vec![(8, 3), (40, 3)], 119),
-            (vec![(8, 4), (40, 4)], 121),
-            (vec![(8, 3), (40, 4)], 120),
-            (vec![(8, 4), (40, 3)], 120),
-            (vec![(8, 3), (40, 3), (80, 4)], 120),
-        ] {
+        for (mut bars, expected) in [(vec![(8, 3)], 120), (vec![(8, 4)], 121),
+            (vec![(8, 3), (40, 3)], 119), (vec![(8, 4), (40, 4)], 121),
+            (vec![(8, 3), (40, 4)], 120), (vec![(8, 4), (40, 3)], 120),
+            (vec![(8, 3), (40, 3), (80, 4)], 120)] {
             let mut pos = 100;
-            let mut list: Vec<_> = (0..120)
-                .map(|i| {
-                    let beat = blank(pos);
-                    pos += bars
-                        .iter()
-                        .find(|(start, _)| i >= *start && i < *start + 4)
-                        .map_or(1000, |(_, k)| 250 * k + 125);
-                    beat
-                })
-                .collect();
+            let mut list: Vec<_> = (0..120).map(|i| {
+                let beat = blank(pos);
+                pos += bars.iter().find(|(start, _)| i >= *start && i < *start + 4)
+                    .map_or(1000, |(_, k)| 250 * k + 125);
+                beat
+            }).collect();
             half_beat_fix(&mut list, &mut bars, pos, &|| false).unwrap();
             assert_eq!(list.len(), expected);
-            assert!(list
-                .iter()
-                .enumerate()
-                .all(|(i, b)| b.pos == 100 + i as i32 * 1000));
+            assert!(list.iter().enumerate().all(|(i, b)| b.pos == 100 + i as i32 * 1000));
         }
     }
 
@@ -1319,15 +1079,8 @@ mod tests {
         let (list, total) = network_list(true);
         let positions: Vec<_> = list.iter().map(|b| b.pos).collect();
         let out = analyze(list, 44100, 12200, 128.0, total).unwrap();
-        assert_eq!(
-            out.list.iter().map(|b| b.pos).collect::<Vec<_>>(),
-            positions
-        );
-        assert!(out
-            .list
-            .iter()
-            .enumerate()
-            .all(|(i, b)| b.num == (i % 4) as i32 + 1));
+        assert_eq!(out.list.iter().map(|b| b.pos).collect::<Vec<_>>(), positions);
+        assert!(out.list.iter().enumerate().all(|(i, b)| b.num == (i % 4) as i32 + 1));
         assert!((out.bpm72 - 122.00014).abs() < 0.001);
         assert!((out.list[0].interval - 507.8630).abs() < 0.01);
         assert!((out.list[239].interval - 477.1097).abs() < 0.01);
@@ -1341,15 +1094,9 @@ mod tests {
         assert_eq!(out.list.len(), 240);
         assert!((out.list[96].pos - gap.pos).abs() <= 1);
         assert_eq!(out.list[96].num, gap.num);
-        assert_eq!(
-            analyze(out.list[..3].to_vec(), 44100, 12800, 128.0, total).err(),
-            Some(UNPORTED_SHORT)
-        );
+        assert_eq!(analyze(out.list[..3].to_vec(), 44100, 12800, 128.0, total).err(), Some(UNPORTED_SHORT));
         let mut repeated = out.list;
         repeated[2].pos = repeated[1].pos;
-        assert_eq!(
-            analyze(repeated, 44100, 12800, 128.0, total).err(),
-            Some(INVALID_LIST)
-        );
+        assert_eq!(analyze(repeated, 44100, 12800, 128.0, total).err(), Some(INVALID_LIST));
     }
 }

@@ -17,19 +17,11 @@ mod attack;
 use attack::attack;
 pub(crate) use attack::pulse_attack;
 
-fn fit_segment(
-    mono: &[f32],
-    sr: f64,
-    anchor: GridAnchor,
-    end: f64,
-    bpm_range: (f64, f64),
-) -> Option<GridAnchor> {
+fn fit_segment(mono: &[f32], sr: f64, anchor: GridAnchor, end: f64, bpm_range: (f64, f64)) -> Option<GridAnchor> {
     let period = 60.0 / anchor.bpm;
     let beats = ((end - anchor.time) / period).ceil() as usize;
     let count = beats.min(MAX_OBSERVATIONS);
-    if count < 8 {
-        return None;
-    }
+    if count < 8 { return None; }
     let mut points = Vec::with_capacity(count);
     for i in 0..count {
         let beat = (i * (beats - 1) / (count - 1)) as f64;
@@ -38,9 +30,7 @@ fn fit_segment(
             points.push((beat, time - predicted));
         }
     }
-    if points.len() < 8 || points.len() * 2 < count {
-        return None;
-    }
+    if points.len() < 8 || points.len() * 2 < count { return None; }
 
     // A median slope between distant beats tolerates stray hats, missed kicks
     // and breakdowns. Do not extrapolate a correction fitted to a short intro.
@@ -48,36 +38,21 @@ fn fit_segment(
     let mut slopes = Vec::new();
     for (i, &(x, y)) in points.iter().enumerate() {
         for &(other_x, other_y) in &points[i + 1..] {
-            if other_x - x >= span * 0.5 {
-                slopes.push((other_y - y) / (other_x - x));
-            }
+            if other_x - x >= span * 0.5 { slopes.push((other_y - y) / (other_x - x)); }
         }
     }
-    if slopes.is_empty() {
-        return None;
-    }
+    if slopes.is_empty() { return None; }
     let slope = median(&mut slopes);
     let mut offsets: Vec<_> = points.iter().map(|&(x, y)| y - slope * x).collect();
     let offset = median(&mut offsets);
     let n = points.len();
     points.retain(|&(x, y)| (y - offset - slope * x).abs() <= INLIER_SECONDS);
-    if points.len() < 8
-        || points.len() * 3 < n * 2
-        || points.last()?.0 - points.first()?.0 < span * 0.5
-    {
-        return None;
-    }
+    if points.len() < 8 || points.len() * 3 < n * 2 || points.last()?.0 - points.first()?.0 < span * 0.5 { return None; }
     let bpm = 60.0 / (period + slope);
-    if !(bpm_range.0..=bpm_range.1).contains(&bpm)
-        || offset.abs().max((offset + slope * span).abs()) > SEARCH_SECONDS
-    {
+    if !(bpm_range.0..=bpm_range.1).contains(&bpm) || offset.abs().max((offset + slope * span).abs()) > SEARCH_SECONDS {
         return None;
     }
-    Some(GridAnchor {
-        time: (anchor.time + offset).max(0.0),
-        bpm,
-        beat: anchor.beat,
-    })
+    Some(GridAnchor { time: (anchor.time + offset).max(0.0), bpm, beat: anchor.beat })
 }
 
 pub(super) fn refine(mono: &[f32], sr: f64, grid: &mut BeatGrid, bpm_min: f64, bpm_max: f64) {
@@ -91,13 +66,8 @@ pub(super) fn refine(mono: &[f32], sr: f64, grid: &mut BeatGrid, bpm_min: f64, b
     }
     // BeatGrid::beats gives a beat within half a period of the next anchor
     // to that anchor. Preserve the number of beats and bar phase at each join.
-    let interval_beats =
-        |w: &[GridAnchor]| ((w[1].time - w[0].time) * w[0].bpm / 60.0 - 0.5).ceil();
-    if fitted
-        .windows(2)
-        .zip(grid.anchors.windows(2))
-        .all(|(new, old)| new[1].time > new[0].time && interval_beats(new) == interval_beats(old))
-    {
+    let interval_beats = |w: &[GridAnchor]| ((w[1].time - w[0].time) * w[0].bpm / 60.0 - 0.5).ceil();
+    if fitted.windows(2).zip(grid.anchors.windows(2)).all(|(new, old)| new[1].time > new[0].time && interval_beats(new) == interval_beats(old)) {
         grid.anchors = fitted;
     }
 }
@@ -111,16 +81,8 @@ mod tests {
         let sr = 8000.0;
         let mut audio = vec![0.0; (sr * 20.0) as usize];
         let original = BeatGrid::from_anchors(vec![
-            GridAnchor {
-                time: 0.031,
-                bpm: 120.0,
-                beat: 3,
-            },
-            GridAnchor {
-                time: 10.031,
-                bpm: 128.0,
-                beat: 3,
-            },
+            GridAnchor { time: 0.031, bpm: 120.0, beat: 3 },
+            GridAnchor { time: 10.031, bpm: 128.0, beat: 3 }
         ]);
         for moment in [2.04, 5.04, 12.39] {
             let i = (moment * sr) as usize;
@@ -130,13 +92,7 @@ mod tests {
         refine(&audio, sr, &mut grid, 70.0, 180.0);
         assert_eq!(grid, original);
         let silence = vec![0.0; audio.len()];
-        let settings = super::super::AnalysisSettings {
-            use_recordbox_estimator: true,
-            high_precision: true,
-            ..Default::default()
-        };
-        assert!(super::super::grid_from_mono(&silence, sr, &settings)
-            .1
-            .is_none());
+        let settings = super::super::AnalysisSettings { use_recordbox_estimator: true, high_precision: true, ..Default::default() };
+        assert!(super::super::grid_from_mono(&silence, sr, &settings).1.is_none());
     }
 }

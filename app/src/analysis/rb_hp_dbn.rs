@@ -39,18 +39,13 @@ pub struct Dbn {
 fn beat_intervals(min_interval: f64, max_interval: f64, num_intervals: usize) -> Vec<u32> {
     let lo = min_interval.round();
     let hi = max_interval.round();
-    let mut iv: Vec<f64> = (0..)
-        .map(|k| lo + k as f64)
-        .take_while(|&x| x < hi + 1.0)
-        .collect();
+    let mut iv: Vec<f64> = (0..).map(|k| lo + k as f64).take_while(|&x| x < hi + 1.0).collect();
     if num_intervals > 0 && num_intervals < iv.len() {
         let mut n = num_intervals;
         loop {
             let (a, b) = (min_interval.log2(), max_interval.log2());
             let step = if n > 1 { (b - a) / (n - 1) as f64 } else { 0.0 };
-            let mut v: Vec<f64> = (0..n)
-                .map(|k| (a + k as f64 * step).exp2().round())
-                .collect();
+            let mut v: Vec<f64> = (0..n).map(|k| (a + k as f64 * step).exp2().round()).collect();
             v.sort_by(|x, y| x.partial_cmp(y).unwrap());
             v.dedup();
             iv = v;
@@ -64,15 +59,7 @@ fn beat_intervals(min_interval: f64, max_interval: f64, num_intervals: usize) ->
 }
 
 impl Dbn {
-    pub fn new(
-        beats: usize,
-        min_bpm: f64,
-        max_bpm: f64,
-        num_tempi: usize,
-        transition_lambda: f64,
-        observation_lambda: u32,
-        fps: f64,
-    ) -> Dbn {
+    pub fn new(beats: usize, min_bpm: f64, max_bpm: f64, num_tempi: usize, transition_lambda: f64, observation_lambda: u32, fps: f64) -> Dbn {
         let min_interval = fps * 60.0 / max_bpm;
         let max_interval = fps * 60.0 / min_bpm;
         let intervals = beat_intervals(min_interval, max_interval, num_tempi);
@@ -98,18 +85,7 @@ impl Dbn {
             }
         }
         let border = 1.0 / observation_lambda as f64;
-        let om_pointers = positions
-            .iter()
-            .map(|&p| {
-                if p < border {
-                    2
-                } else if p % 1.0 < border {
-                    1
-                } else {
-                    0
-                }
-            })
-            .collect();
+        let om_pointers = positions.iter().map(|&p| if p < border { 2 } else if p % 1.0 < border { 1 } else { 0 }).collect();
         // Tempo change probabilities between the last state of beat b-1 and the first of b.
         let n = intervals.len();
         let mut prob = vec![0f64; n * n];
@@ -153,27 +129,11 @@ impl Dbn {
         }
         tm_ptr.push(tm_from.len() as u32);
         let _ = state_interval;
-        Dbn {
-            intervals,
-            num_states,
-            positions,
-            om_pointers,
-            tm_ptr,
-            tm_from,
-            tm_prob,
-        }
+        Dbn { intervals, num_states, positions, om_pointers, tm_ptr, tm_from, tm_prob }
     }
 
     pub fn rekordbox() -> Dbn {
-        Dbn::new(
-            BEATS_PER_BAR,
-            MIN_BPM,
-            MAX_BPM,
-            NUM_TEMPI,
-            TRANSITION_LAMBDA,
-            OBSERVATION_LAMBDA,
-            FPS,
-        )
+        Dbn::new(BEATS_PER_BAR, MIN_BPM, MAX_BPM, NUM_TEMPI, TRANSITION_LAMBDA, OBSERVATION_LAMBDA, FPS)
     }
 
     /// `HiddenMarkovModel::viterbi` (0x1023035c4): the most likely state per frame.
@@ -187,24 +147,10 @@ impl Dbn {
         let nf = act.len();
         let lam = OBSERVATION_LAMBDA as f32;
         let inv = 1.0f32 / (lam + -1.0);
-        let dens: Vec<[f64; 3]> = act
-            .iter()
-            .map(|a| {
-                [
-                    ((1.0 - (a[0] + a[1])) * inv).ln() as f64,
-                    a[0].ln() as f64,
-                    a[1].ln() as f64,
-                ]
-            })
-            .collect();
+        let dens: Vec<[f64; 3]> = act.iter().map(|a| [((1.0 - (a[0] + a[1])) * inv).ln() as f64, a[0].ln() as f64, a[1].ln() as f64]).collect();
         let log_tp: Vec<f64> = self.tm_prob.iter().map(|p| p.ln()).collect();
         // states with several predecessors, in order, and their slot in the per-frame record
-        let multi: Vec<usize> = (0..ns)
-            .filter(|&s| {
-                self.tm_ptr[s + 1] - self.tm_ptr[s] != 1
-                    || self.tm_from[self.tm_ptr[s] as usize] as usize + 1 != s
-            })
-            .collect();
+        let multi: Vec<usize> = (0..ns).filter(|&s| self.tm_ptr[s + 1] - self.tm_ptr[s] != 1 || self.tm_from[self.tm_ptr[s] as usize] as usize + 1 != s).collect();
         let mut slot = vec![u32::MAX; ns];
         for (k, &s) in multi.iter().enumerate() {
             slot[s] = k as u32;
@@ -222,11 +168,7 @@ impl Dbn {
                     // single predecessor s - 1, log p = 0
                     let p = self.tm_ptr[s] as usize;
                     let v = prev[s - 1] + density + log_tp[p];
-                    cur[s] = if v > f64::NEG_INFINITY {
-                        v
-                    } else {
-                        f64::NEG_INFINITY
-                    };
+                    cur[s] = if v > f64::NEG_INFINITY { v } else { f64::NEG_INFINITY };
                     continue;
                 }
                 let mut best = f64::NEG_INFINITY;
@@ -255,11 +197,7 @@ impl Dbn {
         for fr in (0..nf).rev() {
             path[fr] = state as u32;
             let k = slot[state];
-            state = if k == u32::MAX {
-                state - 1
-            } else {
-                bt[fr * multi.len() + k as usize] as usize
-            };
+            state = if k == u32::MAX { state - 1 } else { bt[fr * multi.len() + k as usize] as usize };
         }
         path
     }
@@ -270,12 +208,7 @@ impl Dbn {
         // activation >= threshold.
         let mut first = 0usize;
         let mut last = 0usize;
-        let above: Vec<usize> = act
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| a[0] >= THRESHOLD || a[1] >= THRESHOLD)
-            .map(|(i, _)| i)
-            .collect();
+        let above: Vec<usize> = act.iter().enumerate().filter(|(_, a)| a[0] >= THRESHOLD || a[1] >= THRESHOLD).map(|(i, _)| i).collect();
         if let (Some(&a), Some(&b)) = (above.first(), above.last()) {
             first = a;
             last = (b + 1).min(act.len());
@@ -285,14 +218,8 @@ impl Dbn {
             return vec![];
         }
         let path = self.viterbi(act);
-        let beat_numbers: Vec<i32> = path
-            .iter()
-            .map(|&s| self.positions[s as usize] as i32 + 1)
-            .collect();
-        let beat_range: Vec<bool> = path
-            .iter()
-            .map(|&s| self.om_pointers[s as usize] >= 1)
-            .collect();
+        let beat_numbers: Vec<i32> = path.iter().map(|&s| self.positions[s as usize] as i32 + 1).collect();
+        let beat_range: Vec<bool> = path.iter().map(|&s| self.om_pointers[s as usize] >= 1).collect();
         let mut idx: Vec<usize> = vec![];
         for i in 1..beat_range.len() {
             if beat_range[i] != beat_range[i - 1] {
@@ -318,10 +245,7 @@ impl Dbn {
                 }
             }
             let peak = l + best.1 / 2;
-            out.push((
-                ((peak + first) as f64 * (1.0 / FPS)) as f32,
-                beat_numbers[peak],
-            ));
+            out.push((((peak + first) as f64 * (1.0 / FPS)) as f32, beat_numbers[peak]));
         }
         out
     }
@@ -370,12 +294,7 @@ pub struct ListBeat {
 }
 
 /// `madmom::get_beat_list(beats, n_samples, sr, 4)`.
-pub fn get_beat_list(
-    beats: &[(f32, i32)],
-    n_samples: i64,
-    sr: i32,
-    beats_per_bar: i32,
-) -> Vec<ListBeat> {
+pub fn get_beat_list(beats: &[(f32, i32)], n_samples: i64, sr: i32, beats_per_bar: i32) -> Vec<ListBeat> {
     use super::focus2::MAX_BEATS;
 
     if sr <= 0 || beats_per_bar <= 0 || !(1..=i64::from(i32::MAX)).contains(&n_samples) {
@@ -391,11 +310,7 @@ pub fn get_beat_list(
     let mut last_ms = -1;
     for &(time, bar) in beats {
         let ms = (time * 1000.0).round() as i64;
-        if !time.is_finite()
-            || time < 0.0
-            || ms <= last_ms
-            || ms > i64::from(i32::MAX) * 1000 / i64::from(sr)
-        {
+        if !time.is_finite() || time < 0.0 || ms <= last_ms || ms > i64::from(i32::MAX) * 1000 / i64::from(sr) {
             continue;
         }
         if v.len() == MAX_BEATS {
@@ -444,13 +359,7 @@ pub fn get_beat_list(
             }
         }
         let pos = ((((msec * sr as i64) as f32) * 0.001f32) as i32) as i64;
-        out.push(ListBeat {
-            index: i as i64,
-            bpm: b as i32,
-            pos,
-            msec,
-            num_bar: num,
-        });
+        out.push(ListBeat { index: i as i64, bpm: b as i32, pos, msec, num_bar: num });
     }
     if out.len() > 1 {
         let lastb = out[out.len() - 1];
@@ -514,11 +423,7 @@ mod tests {
         let act: Vec<[f32; 2]> = (0..n)
             .map(|i| {
                 if i % 50 == 10 {
-                    if (i / 50) % 4 == 0 {
-                        [0.05, 0.9]
-                    } else {
-                        [0.9, 0.05]
-                    }
+                    if (i / 50) % 4 == 0 { [0.05, 0.9] } else { [0.9, 0.05] }
                 } else {
                     [0.01, 0.005]
                 }
@@ -537,26 +442,14 @@ mod tests {
     fn overlapping_windows_keep_first_hits_at_both_edges() {
         let clean = [(1.0, 4), (1.5, 1), (2.0, 2)];
         let joined = [
-            (f32::NAN, 2),
-            (1.0, 4),
-            (1.0, 3),
-            (0.99, 1),
-            (1.5, 1),
-            (1.5002, 2),
-            (2.0, 2),
-            (2.0001, 3),
-            (1.99, 4),
-            (f32::INFINITY, 1),
-            (f32::MAX, 2),
+            (f32::NAN, 2), (1.0, 4), (1.0, 3), (0.99, 1), (1.5, 1), (1.5002, 2),
+            (2.0, 2), (2.0001, 3), (1.99, 4), (f32::INFINITY, 1), (f32::MAX, 2),
         ];
         for sr in [32000, 44100, 48000, 88200, 96000] {
             let list = |b: &[(f32, i32)]| get_beat_list(b, 3 * i64::from(sr), sr, 4);
             assert_eq!(list(&joined), list(&clean));
             assert_eq!(list(&[(1.0, 3), (1.0, 4), (0.99, 1)]), list(&[(1.0, 3)]));
-            assert_eq!(
-                list(&joined).iter().map(|b| b.num_bar).collect::<Vec<_>>(),
-                [2, 3, 4, 1, 2, 3]
-            );
+            assert_eq!(list(&joined).iter().map(|b| b.num_bar).collect::<Vec<_>>(), [2, 3, 4, 1, 2, 3]);
             let near = get_beat_list(&[(0.01049, 3), (0.01051, 4)], i64::from(sr) / 90, sr, 4);
             assert_eq!(near.len(), 2);
             assert!(near[0].pos < near[1].pos && near[0].bpm > 0 && near[0].bpm < i32::MAX);

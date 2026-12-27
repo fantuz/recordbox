@@ -29,11 +29,7 @@ pub fn params(inr: u32, outr: u32) -> (f64, f64) {
 /// The converter for `inr` → `outr` Hz; None where rekordbox's refuses (rates outside
 /// 8000 … 200,000 Hz or not multiples of 50).
 pub fn new(inr: u32, outr: u32) -> Option<Src> {
-    if !(8000..=200_000).contains(&inr)
-        || !(8000..=200_000).contains(&outr)
-        || inr % 50 != 0
-        || outr % 50 != 0
-    {
+    if !(8000..=200_000).contains(&inr) || !(8000..=200_000).contains(&outr) || inr % 50 != 0 || outr % 50 != 0 {
         return None;
     }
     let (fc, beta) = params(inr, outr);
@@ -41,11 +37,7 @@ pub fn new(inr: u32, outr: u32) -> Option<Src> {
     let m = (inr / 50) as usize;
     let fcn = fc / l.max(m) as f64;
     let n = TAPS * l;
-    let half = -((if (n as i32) < 0 {
-        n as i32 + 1
-    } else {
-        n as i32
-    }) >> 1);
+    let half = -((if (n as i32) < 0 { n as i32 + 1 } else { n as i32 }) >> 1);
     let two_pi_fc = fcn * f64::from_bits(0x401921fb54442d18);
     let pi = f64::from_bits(0x400921fb54442d18);
     let step = {
@@ -66,11 +58,7 @@ pub fn new(inr: u32, outr: u32) -> Option<Src> {
     let mut ir = vec![0f64; n];
     for (i, v) in ir.iter_mut().enumerate() {
         let t = half + i as i32;
-        let sinc = if t == 0 {
-            fcn + fcn
-        } else {
-            (two_pi_fc * t as f64).sin() / (t as f64 * pi)
-        };
+        let sinc = if t == 0 { fcn + fcn } else { (two_pi_fc * t as f64).sin() / (t as f64 * pi) };
         let u = i as f64 * step;
         let um1 = u + -1.0;
         let sq = u.mul_add(um1, -um1);
@@ -150,13 +138,10 @@ mod tests {
         mono[2 * 92 + 1] = -0.5;
         let out = converter.run(&mono);
         assert_eq!(out.len(), 65 * 2);
-        let peak = |ch: usize| {
-            (0..65)
-                .max_by(|&a, &b| out[2 * a + ch].abs().total_cmp(&out[2 * b + ch].abs()))
-                .unwrap()
-        };
+        let peak = |ch: usize| (0..65).max_by(|&a, &b|
+            out[2*a + ch].abs().total_cmp(&out[2*b + ch].abs())).unwrap();
         assert_eq!((peak(0), peak(1)), (23, 53));
-        assert_eq!(out[2 * 53 + 1], -0.5 * out[2 * 23]);
+        assert_eq!(out[2*53+1], -0.5 * out[2*23]);
         assert!(out[..16].iter().all(|&x| x == 0.0));
         assert!(new(11_025, 44_100).is_none());
     }
