@@ -334,6 +334,23 @@ sample for the same track, including the slip switch, search direction and
 stem mutes. Stopped decks, loop pad details and stale samples use a
 nonblocking read. An unavailable deck keeps its previous lights.
 
+Each frame's deck hand-off ([#60](https://github.com/fantuz/recordbox/issues/60))
+compares what it would write (about 30 controls per deck: tempo, bend, faders, EQ, COLOR,
+CUE level, sync state and so on) with what it last handed over for the same loaded audio.
+When nothing changed it takes no deck lock at all, so a frame never waits for the audio
+callback or a controller worker, and the callback never waits for the frame. A change takes
+the lock and writes every control, as before. The positions it reads for MASTER handover come
+from the callback's published record; without a running output a busy deck keeps its last
+reading instead of being waited for. Every 250 ms an unchanged deck is handed over
+again, only if its lock is free, in case another writer replaced a value. Hand-offs after an
+interface action (a button, a menu) still write every deck. Decks the layout hides are put
+away only when their lock is free, on a later frame otherwise. The Performance pads and SEQ.
+CALL read the sampler's state from a snapshot the audio callback publishes after each period,
+without the sampler's lock. Without a running output they take the lock only if it is free.
+`player_ext::frame_publish_tests` holds a deck, a hidden deck and the sampler from another
+thread for 300 ms: before, a frame waited 300 ms for each and 100 unchanged frames took 200
+deck locks; now they take none and the frame does not wait.
+
 In debug builds, the player and MIDI control paths log deck locks held longer
 than 100 microseconds. Timing starts after acquisition. The lock is released
 before logging, and repeated warnings are limited to counts 1, 2, 4, 8 and so

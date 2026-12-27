@@ -301,6 +301,9 @@ UI CPU, audio overruns and lock misses independently. In particular, a menu
 redraw should not rehash an unchanged library, and painting sampler controls
 should not copy the samples' settings and saved sequence events. Keep display
 snapshots small and do not hold an audio lock while painting or handling input.
+A per-frame hand-off to the engine compares first and locks only for a change
+(`publish_deck_controls`, [#60](https://github.com/fantuz/recordbox/issues/60)); anything
+it only refreshes, it refreshes with a lock attempt that cannot wait.
 
 ## Reproducing and recording results
 

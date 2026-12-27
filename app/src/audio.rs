@@ -1120,7 +1120,7 @@ impl FeedbackCell {
 /// Each deck's controller feedback as the output callback last rendered it (#60).
 pub static DECK_FEEDBACK: [FeedbackCell; 4] = [FeedbackCell::EMPTY; 4];
 
-fn activity_clock_us() -> u64 {
+pub(crate) fn activity_clock_us() -> u64 {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64 + 1
 }
@@ -2757,6 +2757,8 @@ fn mix_sampler(out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, rac
             let fx = rack.filter(|r| r.sampler_in_use());
             e.direct = fx.is_none();
             e.process(out, cue, rate);
+            // What the pads show, for the interface to read without this lock (#60).
+            crate::sampler::DISPLAY.publish(e);
             if let Some(rack) = fx {
                 let buf = e.mix_mut(out.len() / 2);
                 crate::fx_health::RACK_HEALTH.process_bus(crate::fx::SAMPLER, buf, |samples| {
