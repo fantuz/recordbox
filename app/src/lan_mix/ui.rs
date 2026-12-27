@@ -1,5 +1,5 @@
 use super::{
-    bridge::{AudioBridge, RATE},
+    bridge::AudioBridge,
     transport::{Phase, Session},
     ReceiveBuffer, Role,
 };
@@ -395,9 +395,8 @@ impl Panel {
                 running.bridge.set_muted(running.muted);
             }
             ui.weak(format!(
-                "Guest audio queued · {} ms (target {} ms)",
-                status.buffered_ms,
-                running.bridge.target_frames() * 1_000 / RATE as usize
+                "Guest audio queued · {} ms (target {} ms, adapts to the link)",
+                status.buffered_ms, status.target_ms
             ));
             ui.weak(format!(
                 "{} missing network packets · {} guest audio underruns",
@@ -413,9 +412,9 @@ impl Panel {
 
 fn buffer_label(buffer: ReceiveBuffer) -> &'static str {
     match buffer {
-        ReceiveBuffer::LowLatency => "Low latency (15 ms)",
-        ReceiveBuffer::Balanced => "Balanced (20 ms)",
-        ReceiveBuffer::ExtraBuffering => "Extra buffering (30 ms)",
+        ReceiveBuffer::LowLatency => "Low latency (wired)",
+        ReceiveBuffer::Balanced => "Balanced",
+        ReceiveBuffer::ExtraBuffering => "Extra buffering (Wi-Fi)",
     }
 }
 

@@ -15,7 +15,21 @@ The session uses private or link-local IPv4 and a random pairing code. Audio pac
 
 ## Choose a receive buffer
 
-Set the receive buffer on the host before starting the session. **Balanced** starts playback after 15 ms of received audio and targets 20 ms. **Low latency** starts at 10 ms and targets 15 ms for a steady connection. **Extra buffering** starts at 25 ms and targets 30 ms to absorb more variable packet arrival. The actual target can rise within the fixed queue if the host audio device requests larger blocks. Compare the guest strip's receive underruns over the same workload when choosing a setting. The output device, network and guest audio callback add their own delays.
+The guest sends its master in 2 ms packets of 24-bit PCM at 48 kHz, as soon as each audio callback has run. The host keeps a buffer of the guest's audio for its own audio callback, and that buffer adapts to the link. It never drops below what the host's longest audio callback needs: half a callback, two packets and the resampler's 0.7 ms look-ahead. A new session starts two margins above that. The buffer then shrinks by the spare audio that every host callback still found, by at most 2 ms per second. When a callback runs out, the buffer grows at once by at least 2 ms. A reconnection keeps what the session has learned.
+
+Set the receive buffer on the host before starting the session. It sets the margin: how much spare audio the host keeps above what the link and both audio devices have shown they need.
+
+| Receive buffer | Margin | Use it for |
+| --- | --- | --- |
+| **Low latency (wired)** | 1 ms | A direct or switched wired LAN with steady audio devices |
+| **Balanced** | 2 ms | Most wired networks (default) |
+| **Extra buffering (Wi-Fi)** | 6 ms | Wi-Fi, powerline adapters or a busy network |
+
+The two computers' sound cards never run at exactly the same rate. The host reads the guest's audio at a rate corrected within ±0.1 %, through the same band-limited resampler the decks use. The correction changes smoothly, so drift adds no clicks, pitch steps or dull passages.
+
+During a session the host shows the guest audio queued, the current target, missing network packets and guest audio underruns. Missing packets are faded out and back in. On Windows, both computers ask the system for a 1 ms timer while a session runs, so packets leave and are handled on time.
+
+The transport tests measure the drift correction on a 15 kHz tone and the delay of a click over loopback with 256-frame (5.3 ms) audio callbacks on both sides. The guest's and host's audio devices add their own output latency.
 
 ## Test two instances on one Windows PC
 
@@ -46,7 +60,7 @@ Windows may route these packets internally, even when the two addresses are assi
 
 ## Measure latency and reconnect on two computers
 
-- Start with short pulses or clicks you generated yourself. Measure from the guest's program output to the host's master using a shared recorder and compare their sample onsets. Record the audio devices, output buffer sizes and sample rate. The on-screen buffered duration and network round trip measure parts of the path. Use the recorded waveform to measure the complete delay and its variation.
+- Start with short pulses or clicks you generated yourself. Try **Low latency (wired)** first. If guest audio underruns rise during a set, choose **Balanced** or **Extra buffering (Wi-Fi)** for the next session. Measure from the guest's program output to the host's master using a shared recorder and compare their sample onsets. Record the audio devices, output buffer sizes and sample rate. The on-screen buffered duration and network round trip measure parts of the path. Use the recorded waveform to measure the complete delay and its variation.
 - During a set on the host, disconnect the guest's Ethernet cable. Listen through the fade of the guest strip and check the host's master for gaps. Reconnect the cable, wait for the guest indication, then verify level and cue routing. Repeat while both laptops are playing continuously.
 - Compare the host's callback timing with LAN Mix closed, open without a session, listening without a guest, and connected. Save the buffer-load and overrun readings separately from missing network packets. Repeat with the same generated input, interface and buffer sizes, then compare each receive buffer on the same network.
 
