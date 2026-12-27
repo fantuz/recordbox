@@ -157,6 +157,7 @@ The write holds a timing change, with its reason in the review, when:
 - the file type is not one whose cue rows were measured (MP3, MP4, M4A, FLAC, WAV and AIFF are);
 - rekordbox has no `contentCue` list for the track yet: set any cue there in rekordbox and import again;
 - rekordbox has no beat grid for the track, or Recordbox's grid differs from rekordbox's. A cue placed by time lands on the same beat only when both grids agree. Write the beat grid first, or fix it in rekordbox, import again, then write the cues. Write-back never changes a grid to make cues fit, so a locked native grid stays as it is;
+- a cue starts at or after, or a loop ends after, the track's length as rekordbox records it (`Length`, whole seconds). The collection XML route refuses the same cue;
 - the library uses Cloud Library Sync and the edit creates cue rows (below).
 
 #### Cues in a synced library
@@ -164,6 +165,8 @@ The write holds a timing change, with its reason in the review, when:
 New `djmdCue` rows get `rb_local_usn` NULL, as in rekordbox's own deck cues in the never-synced v7 demo. How rekordbox numbers the cue rows it creates in a synced library has not been checked. If sync uploads cue rows by their change number, a recreated memory cue could reach the other computers as a removal only. So on a library with recorded sync, Recordbox holds every edit that creates cue rows: new hot cues, memory cues and loops, and changed memory cues. A hot cue moved on its pad keeps its row and takes this write's change number like any other edit, so it is written. Names, colours and removals are written too. The hold lifts once the manual two-PC check listed in [PR #256](https://github.com/fantuz/recordbox/pull/256) shows how rekordbox numbers deck-created rows in a synced library. Until then, set new cues in AlphaTheta Rekordbox, or use the collection XML route below.
 
 With quantize on, rekordbox's own deck snaps a new hot cue to the nearest beat, 0–9 ms from where it was pressed. A cue written back keeps the exact time saved in Recordbox.
+
+Dynamic grids (several tempos) are covered by the same checks: a cue moved or created on one is written when both applications hold the same grid, a grid that differs anywhere along the track holds it, and the XML route carries one `TEMPO` per beat with its own tempo. The tests use a synthetic grid with a tempo step, a drifting tempo and a bar restart; a captured rekordbox Dynamic pair is still to be added.
 
 Native acceptance still needs a manual check in a disposable AlphaTheta profile: reopen it in rekordbox, press each pad and loop, then export to USB and load the track on a player. The automated tests use synthetic encrypted libraries only.
 

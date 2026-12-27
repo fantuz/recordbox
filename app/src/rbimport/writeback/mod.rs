@@ -810,6 +810,14 @@ fn checked_current(
             let timing = patch.changes_timing();
             if timing {
                 cue_timing_allowed(r, &now, &share, &analysis, local_grid)?;
+                // A cue past the end of the track as rekordbox records it: the XML route
+                // refuses the same cue, so direct write-back holds it too.
+                let length = r.as_ref().column_index("Length").ok()
+                    .and_then(|_| r.get::<_, Option<i64>>("Length").ok().flatten())
+                    .filter(|&seconds| seconds > 0);
+                if let Some(length) = length {
+                    ensure!(cue_view.within_length(length), cues::text::BEYOND_LENGTH);
+                }
             }
             Current {
                 value: Edit::Cues(view),
