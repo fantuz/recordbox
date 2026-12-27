@@ -177,7 +177,8 @@ def verify_package(archive, destination, source, version, commit, platform, arch
             and manifest.get("product") == "Recordbox" and manifest.get("version") == version, "Wrong product/version manifest")
     signature_files = build_archive.distribution_signature_files(manifest.get("distribution"), platform)
     if platform == "macos" and require_macos_ad_hoc_signature:
-        require(signature_files, "Missing the required ad-hoc macOS bundle signature")
+        # Ad-hoc, or Developer ID once the owner has added the Apple secrets (BUILD-AND-PACKAGING.md).
+        require(signature_files, "Missing the required macOS bundle signature (ad-hoc or Developer ID)")
     provenance, target = manifest.get("source"), manifest.get("target")
     require(isinstance(provenance, dict) and provenance.get("commit") == commit and isinstance(target, dict)
             and target.get("platform") == platform and target.get("architecture") == architecture, "Mixed source or target provenance")
@@ -284,7 +285,19 @@ def verify_smoke(directory, archive, manifest, commit, platform, *, macos_execut
     cdhash = report.get("macos_cdhash")
     has_identity = "macos_cdhash" in report or "macos_executable_sha256" in report
     if build_archive.distribution_signature_files(manifest["distribution"], platform):
-        require(report.get("macos_bundle_signature") == "ad-hoc", "Native smoke did not verify the macOS bundle signature")
+        signature = manifest["distribution"].get("signature")
+        require(report.get("macos_bundle_signature") == signature, "Native smoke did not verify the macOS bundle signature")
+        notarization = report.get("macos_notarization")
+        if signature == "developer-id":
+            # macos_signing.py notarize: Apple accepted this exact ZIP's app and its ticket is stapled.
+            require(isinstance(notarization, dict) and notarization.get("status") == "Accepted"
+                    and notarization.get("stapled") is True and isinstance(notarization.get("id"), str)
+                    and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", notarization["id"])
+                    and notarization.get("archive") == archive.name and notarization.get("archive_sha256") == sha256(archive)
+                    and notarization.get("cdhash") == report.get("macos_cdhash"),
+                    "Native smoke has no accepted, stapled notarization for this macOS archive")
+        else:
+            require(notarization is None, "Unexpected notarization evidence for an ad-hoc macOS archive")
         # Earlier signed releases recorded the native signature check only.
         version = re.split(r"[-+]", manifest["version"], maxsplit=1)[0]
         if has_identity or build_archive.version_tuple(version) >= (0, 9, 17):
@@ -312,7 +325,8 @@ def get_commit_log(source, commit):
                           check=True, capture_output=True, text=True, encoding="utf-8").stdout
 
 
-def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, macos_ad_hoc_signed=False, source=ROOT):
+def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, macos_ad_hoc_signed=False,
+                             macos_notarized=False, source=ROOT):
     """Refresh the complete Downloads section for this repository and version."""
     require(isinstance(repository, str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository),
             "Require a GitHub repository in owner/repo form")
@@ -332,10 +346,13 @@ def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, m
     notes = pin_guides(notes, repository, tag, source)
     if db_helper_kit.released(version, ("windows", "arm64")):
         docs = f"{base}/blob/{quote(tag, safe='')}/docs"
-        macos_note = ("The app is ad-hoc signed and lacks Developer ID signing and notarization."
-                      if macos_ad_hoc_signed else "The app lacks Developer ID signing and notarization.")
-        if has_macos_guide:
-            macos_note += f" See [first launch and verification]({docs}/MACOS-FIRST-LAUNCH.md) if macOS blocks it."
+        if macos_notarized:
+            macos_note = "The app is signed with a Developer ID and notarized by Apple, so it opens without a Gatekeeper prompt."
+        else:
+            macos_note = ("The app is ad-hoc signed and lacks Developer ID signing and notarization."
+                          if macos_ad_hoc_signed else "The app lacks Developer ID signing and notarization.")
+            if has_macos_guide:
+                macos_note += f" See [first launch and verification]({docs}/MACOS-FIRST-LAUNCH.md) if macOS blocks it."
         template = Path(__file__).with_name("release_downloads.md").read_text(encoding="utf-8")
         content = template.strip().format(download=download, version=quote(version, safe=""), docs=docs,
                                           macos_note=macos_note)
@@ -489,7 +506,7 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
                 if cdhash:
                     macos_cdhashes[arch] = cdhash
             if platform == "macos":
-                macos_signatures.add(manifest["distribution"]["signing_performed"])
+                macos_signatures.add(manifest["distribution"].get("signature"))
             verified[name] = checksum
         for platform, arch, name in helpers:
             archive = packages / name; checksum = sha256(archive)
@@ -513,7 +530,8 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
                                        packages / standard[platform, arch], commit, version, platform, arch)
             verified[name] = checksum
     require(len(macos_signatures) == 1, "macOS archives have different bundle signature policies")
-    macos_ad_hoc_signed = macos_signatures == {True}
+    macos_ad_hoc_signed = macos_signatures == {"ad-hoc"}
+    macos_notarized = macos_signatures == {"developer-id"}
     identity_table = ""
     if macos_cdhashes:
         require(macos_cdhashes.keys() == {"arm64", "x86_64"}, "Missing macOS code identity for one architecture")
@@ -523,8 +541,8 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
     require(bool(notes), "Release notes are empty")
     # Keep older tags reproducible and link only to a guide shipped by this release.
     has_macos_guide = (source / MACOS_FIRST_LAUNCH).is_file()
-    notes = render_release_downloads(notes, repository, tag, source=source,
-                                     has_macos_guide=has_macos_guide, macos_ad_hoc_signed=macos_ad_hoc_signed)
+    notes = render_release_downloads(notes, repository, tag, source=source, has_macos_guide=has_macos_guide,
+                                     macos_ad_hoc_signed=macos_ad_hoc_signed, macos_notarized=macos_notarized)
     signing_note = ""
     if not has_macos_guide:
         signing_note = ("The macOS apps carry ad-hoc signatures and ship without Apple notarization. " if macos_ad_hoc_signed
@@ -571,12 +589,14 @@ def main():
     parser.add_argument("--source-commit", required=True); parser.add_argument("--tag", required=True)
     parser.add_argument("--repository", required=True, help="GitHub owner/repo used for release download links")
     parser.add_argument("--source-root", type=Path, default=Path(__file__).resolve().parents[1])
-    parser.add_argument("--require-macos-ad-hoc-signature", action="store_true",
-                        help="Require each macOS archive to carry a native-verified ad-hoc bundle signature")
+    parser.add_argument("--require-macos-signature", "--require-macos-ad-hoc-signature", dest="require_macos_signature",
+                        action="store_true",
+                        help="Require each macOS archive to carry a native-verified bundle signature: ad-hoc, or "
+                             "Developer ID with an accepted, stapled notarization (the old name is kept for older workflows)")
     args = parser.parse_args()
     try:
         prepare_release(args.input, args.output, args.source_root, args.source_commit, args.tag, args.repository,
-                        require_macos_ad_hoc_signature=args.require_macos_ad_hoc_signature)
+                        require_macos_ad_hoc_signature=args.require_macos_signature)
     except (OSError, ValueError, KeyError, TypeError, struct.error, zipfile.BadZipFile, tarfile.TarError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Release verification failed: {error}\n")
 

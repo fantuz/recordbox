@@ -384,7 +384,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn(f"<!-- recordbox-release-source: {self.commit} -->", body)
 
     def test_signed_mac_release_requires_native_signature_evidence_for_each_zip(self):
-        with self.assertRaisesRegex(package.PackageError, "required ad-hoc macOS bundle signature"):
+        with self.assertRaisesRegex(package.PackageError, r"required macOS bundle signature \(ad-hoc or Developer ID\)"):
             self.stage(require_macos_ad_hoc_signature=True)
 
         def signed_manifest(manifest):
