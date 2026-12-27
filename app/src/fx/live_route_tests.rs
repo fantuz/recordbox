@@ -369,3 +369,66 @@ fn sampler_filter_and_every_sweep_ramp_their_coefficients() {
     }
     assert!(loud.is_empty(), "{}", loud.join("\n"));
 }
+
+/// The largest step crest (dB) over frames `from..to`, as the FX sound report measures clicks:
+/// each step between adjacent samples against the RMS of the steps within 2.5 ms on either
+/// side, both channels. A clean sine reads about 3 dB, a gain that steps on one sample more.
+fn step_crest_db(x: &[f32], from: usize, to: usize) -> f64 {
+    const HALF: usize = 120;
+    let frames = x.len() / 2;
+    let mut worst = f64::MIN;
+    for c in 0..2 {
+        let d: Vec<f64> = (0..frames).map(|i| if i == 0 { 0.0 } else { f64::from(x[i * 2 + c]) - f64::from(x[(i - 1) * 2 + c]) }).collect();
+        let mut energy = vec![0.0];
+        for v in &d {
+            energy.push(energy.last().unwrap() + v * v);
+        }
+        for i in from.max(1)..to.min(frames) {
+            let (a, b) = (i.saturating_sub(HALF).max(1), (i + HALF + 1).min(frames));
+            let rms = ((energy[b] - energy[a]) / (b - a) as f64).sqrt();
+            if rms > 1e-9 {
+                worst = worst.max(20.0 * (d[i].abs() / rms).log10());
+            }
+        }
+    }
+    worst
+}
+
+/// Notes of a 2 kHz tone through GATE COMP on a deck, one every 200 ms: each opens over a 2 ms
+/// raised cosine (the input itself has no step) to 0.5, then decays over `decay_ms`. Returns
+/// the output's step crest from the second second on (dB), and the input's.
+fn gate_comp_notes(color: f32, param: f32, parity: bool, decay_ms: f64) -> (f64, f64) {
+    let rate = 48_000usize;
+    let period = rate / 5;
+    let edge = rate / 500;
+    let total = 3 * rate;
+    let input: Vec<f32> = (0..total)
+        .flat_map(|i| {
+            let k = i % period;
+            let env = if k < edge { 0.25 - 0.25 * (std::f64::consts::PI * k as f64 / edge as f64).cos() } else { 0.5 * (-((k - edge) as f64) / (decay_ms * 0.001 * rate as f64)).exp() };
+            let v = env * (std::f64::consts::TAU * 2000.0 * i as f64 / rate as f64).sin();
+            [v as f32, (0.9 * v) as f32]
+        })
+        .collect();
+    let mut deck = crate::cfx::Cfx::new();
+    deck.set_gate_parity(parity);
+    let mut out = input.clone();
+    for block in out.chunks_mut(512) {
+        deck.process_live(8, color, param, block, rate as u32);
+    }
+    assert!(out.iter().all(|v| v.is_finite()));
+    (step_crest_db(&out, rate, total), step_crest_db(&input, rate, total))
+}
+
+#[test]
+fn gate_comp_gate_opens_without_a_step_on_the_live_routes() {
+    // #173: GATE COMP's gate opened on one sample (the high band's open rate is 1), so each
+    // note that reopened it stepped. Without rekordbox parity the opening eases over about
+    // 0.67 ms. 2 kHz notes decaying over 40 ms, COLOR fully left (the most gate), PARAM at
+    // the centre.
+    let (off, dry) = gate_comp_notes(0.0, 0.5, false, 40.0);
+    let (on, _) = gate_comp_notes(0.0, 0.5, true, 40.0);
+    println!("GATE COMP gate: step crest {off:.2} dB with parity off, {on:.2} dB with parity on (the notes {dry:.2} dB)");
+    assert!(on >= off + 3.0, "the measure no longer sees rekordbox's step: parity {on:.1} dB, off {off:.1} dB");
+    assert!(off <= dry + 3.0, "the gate still steps without parity: {off:.1} dB (the notes {dry:.1} dB)");
+}
