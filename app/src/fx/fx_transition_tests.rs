@@ -488,6 +488,34 @@ fn pitch_echo_vinyl_brake_reverb_and_helix_switch_within_their_texture() {
     assert!(c.excess(Event::BypassOut) >= 5.0, "parity no longer reproduces rekordbox's swell: {c:?}");
 }
 
+// ---- Knob and LEVEL moves with rekordbox parity off ----
+//
+// The FX sound report's committed reference (2026-12-20) had these events standing out above
+// the effect's own texture with rekordbox parity off: REVERB's ROOM SIZE knob +12.7 dB,
+// REVERB UP's LEVEL +8.4 and REVERB DOWN's LEVEL +3.5 (#173). LPF ECHO's ECHO MIX (+6.3
+// there) was fixed since by the per-sample MIX ramp; its test keeps it so. rekordbox parity
+// keeps rekordbox's interval reads and stepped input gain.
+
+#[test]
+fn reverb_room_size_moves_within_its_texture() {
+    assert_texture(Kind::Reverb, &[Event::Knob], &[false]);
+}
+
+#[test]
+fn reverb_up_level_moves_within_its_texture() {
+    assert_texture(Kind::ReverbUp, &[Event::Level], &[false]);
+}
+
+#[test]
+fn reverb_down_level_moves_within_its_texture() {
+    assert_texture(Kind::ReverbDown, &[Event::Level], &[false]);
+}
+
+#[test]
+fn lpf_echo_mix_moves_within_its_texture() {
+    assert_texture(Kind::LpfEcho, &[Event::Knob], &[false]);
+}
+
 /// A tone through `kind` (switched on for `on_ms`), then `change` applied after a block of
 /// `odd` frames, so the switch falls inside a block and no event spacing lines up with the
 /// delay. Returns the switch's crest over the texture before it and the render.
