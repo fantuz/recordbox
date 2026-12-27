@@ -828,3 +828,19 @@ components, not a promised reduction in total process CPU.
 ## Direct3D 12 on Windows (#97)
 
 From 0.10.0, **Preferences → View → Graphics** can draw the window with Direct3D 12 instead of OpenGL, from the next start. The choice is saved in `renderer.txt` in the data folder because it is needed before the library opens. A new choice starts as a trial (`d3d12-trial`, then `d3d12-starting`); three UI updates confirm it as `d3d12`. Closing cleanly before confirmation leaves the trial pending. After an interrupted trial or a reported Direct3D 12 window error, the next normal launch uses OpenGL and explains the fallback. This does not recover a running window or keep audio playing through a window failure. `--renderer opengl` or `--renderer d3d12` (or `RECORDBOX_RENDERER`) applies only to that session and does not change the saved choice, even if the window fails. The app log names the renderer: `renderer: OpenGL …` or `renderer: Direct3D 12 | Dx12 | <adapter> | driver …`, which `packaging/memory_growth.py` reports beside its measurement. To compare, run the playback memory measurement once with each renderer on the same NVIDIA PC.
+
+**First start on NVIDIA's OpenGL driver (0.11.11).** The driver is only known once the OpenGL window exists. When it is NVIDIA's and `renderer.txt` does not exist yet (no renderer was ever chosen), Recordbox writes `d3d12-trial`, logs `renderer: NVIDIA's OpenGL driver draws this window and no renderer was chosen; Direct3D 12 starts as a trial from the next start (#97)` and shows a note once. The next start is an ordinary Direct3D 12 trial, with the fallback above. A saved choice (including `opengl` after a fallback), `--renderer`, `RECORDBOX_RENDERER`, screenshot and benchmark runs and replacement windows never trigger it.
+
+Measured on TIM-N683 (Quadro P2000, driver 582.99, Windows build 26300, released 0.11.10, 27 Dec 2026), with OpenGL put on the Quadro through Windows' per-app GPU preference and memory sampled each second:
+
+| Run | Private memory | Per frame |
+|---|---:|---:|
+| OpenGL, Intel UHD 630, forced redraws (200 s) | −0.01 MB/s, 83 MB | 0 |
+| OpenGL, Quadro, forced redraws (200 s, ×2) | +1.61 MB/s | +27.6 KB |
+| OpenGL, Quadro, a deck playing, capped redraws (60 s, ×2) | +1.47 MB/s | +35.5 KB |
+| OpenGL, Quadro, debug output unfiltered (×2) or muted | +1.63 to +1.66 MB/s | +28 to +30 KB |
+| OpenGL, Quadro, mesh joining off | +8.05 MB/s | +137 KB |
+| Direct3D 12, Quadro, every run above | flat (±0.02 MB/s), about 800 MB | 0 |
+| Either renderer, normal start left idle | flat | (no frames) |
+
+So on this driver the growth follows the buffer uploads per frame, mesh joining divides it by five, and the debug-output workaround does not help. Direct3D 12 commits about 800 MB (about 250 MB resident) but does not grow.

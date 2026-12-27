@@ -9,6 +9,11 @@
 //! standalone WGL program with egui's uploads kept nothing on the A2000's driver, and the
 //! window grew by 24 MB/s while minimised at about 4 frames a second.
 //!
+//! On TIM-N683's Quadro P2000 with driver 582.99 (27 Dec 2026), neither mode changed the
+//! growth: about 28 KB a frame with it off, unfiltered or muted, and 137 KB a frame with mesh
+//! joining off, while Direct3D 12 on the same GPU stayed flat. A first start on NVIDIA's OpenGL
+//! driver therefore arms a Direct3D 12 trial for the next start (`renderer`).
+//!
 //! So it is off by default. Preferences → View → Graphics (or `RECORDBOX_GL_DEBUG_OUTPUT`)
 //! chooses, from the next start, between off, debug output as the forum describes it
 //! (enabled, nothing filtered, no callback), and debug output with notifications muted and a
@@ -113,6 +118,11 @@ pub(crate) fn applies(vendor: &str, renderer: &str, any_driver: bool) -> bool {
 static NVIDIA_OPENGL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The workaround is on in this session.
 static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether NVIDIA's OpenGL driver draws the current window (set by `install`).
+pub(crate) fn nvidia_opengl() -> bool {
+    NVIDIA_OPENGL.load(Relaxed)
+}
 
 /// The toast when Recordbox's memory grows quickly: on NVIDIA's OpenGL driver without the
 /// workaround, it points to the switch.

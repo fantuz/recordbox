@@ -116,6 +116,11 @@ and took 950–4,900 page faults a second where OpenGL took almost none. The sta
 read `expected set 6626 MiB … available now 4590 MiB`: on that machine the expected set does
 not fit, so the admission checks, not the target, decide what loads.
 
+On TIM-N683 (Quadro P2000, 27 Dec, 0.11.10) OpenGL on the Quadro grew by 1.5–1.6 MB/s while
+drawing (about 28 KB a frame; 5 times that with mesh joining off), and Direct3D 12 stayed
+flat at about 800 MB private, 250 MB resident. Intel OpenGL on the same laptop stayed flat at
+83 MB. See [Direct3D 12 on Windows](PLAYBACK-PERFORMANCE.md#direct3d-12-on-windows-97).
+
 ## What each consumer holds
 
 Recordbox holds each loaded deck's decoded audio as stereo float PCM. This costs about

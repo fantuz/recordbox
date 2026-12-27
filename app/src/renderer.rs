@@ -5,6 +5,11 @@
 //! Direct3D 12 does not share. The choice lives in a small file in the data folder because it
 //! must be known before the window, and with it the library, opens.
 //!
+//! The driver is only known once the OpenGL window exists, so a first start that finds
+//! NVIDIA's OpenGL driver, with no renderer ever chosen, arms a Direct3D 12 trial for the
+//! next start (#97; measured on a Quadro P2000, where OpenGL kept 28 KB a frame, Direct3D 12
+//! nothing, and debug output did not help).
+//!
 //! A saved Direct3D 12 choice starts as a trial. An interrupted trial or a reported
 //! window failure schedules a fallback to OpenGL on the next normal start.
 
@@ -56,6 +61,9 @@ const D3D12_FAILED: &str = "d3d12-failed";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Preference {
     LeaveAlone,
+    /// No renderer was ever chosen or forced: OpenGL by default, which a first start on
+    /// NVIDIA's OpenGL driver may replace with a Direct3D 12 trial for the next start.
+    Unchosen,
     SavedDirect3D,
     ArmedTrial,
 }
@@ -74,8 +82,20 @@ impl Start {
         }
     }
 
+    /// NVIDIA's OpenGL driver drew this window. If no renderer was ever chosen and this start
+    /// was not forced to one, arm a Direct3D 12 trial for the next start (#97).
+    pub fn arm_direct3d12_after_nvidia_opengl(self, data: &Path) -> bool {
+        // Read again: Preferences may have saved a choice while this window was open.
+        if self.preference != Preference::Unchosen || self.renderer != Renderer::OpenGl || !read(data).is_empty() {
+            return false;
+        }
+        write(data, D3D12_TRIAL);
+        crate::applog::info("renderer: NVIDIA's OpenGL driver draws this window and no renderer was chosen; Direct3D 12 starts as a trial from the next start (#97)");
+        true
+    }
+
     pub fn finish(self, data: &Path, window_error: bool) {
-        if self.preference == Preference::LeaveAlone { return; }
+        if matches!(self.preference, Preference::LeaveAlone | Preference::Unchosen) { return; }
         match (self.preference, window_error, read(data).as_str()) {
             (_, true, D3D12) | (Preference::ArmedTrial, true, D3D12_STARTING) => write(data, D3D12_FAILED),
             // A clean early close did not prove this renderer failed or worked.
@@ -263,6 +283,7 @@ fn for_platform_start(
             crate::applog::warn(format!("renderer: {reason}; falling back to OpenGL"));
             (opengl, Some(format!("{reason}, so Recordbox is drawing with OpenGL. You can try Direct3D 12 again in Preferences → View → Graphics.")))
         }
+        "" => (Start { renderer: Renderer::OpenGl, preference: Preference::Unchosen }, None),
         _ => (opengl, None),
     }
 }
@@ -423,6 +444,51 @@ mod tests {
             });
         });
         assert!(panic.is_err(), "application startup panic must propagate");
+    }
+
+    #[test]
+    fn a_first_start_on_nvidias_opengl_driver_arms_a_direct3d12_trial_for_the_next_start() {
+        // TIM-N683, Quadro P2000, driver 582.99: OpenGL grew 1.6 MB/s (28 KB a frame) while
+        // drawing, Direct3D 12 stayed flat, and the debug-output workaround changed nothing.
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let first = default_windows(data).0;
+        assert_eq!(first.renderer, Renderer::OpenGl);
+        assert!(first.arm_direct3d12_after_nvidia_opengl(data), "nothing chosen yet: arm the trial");
+        assert_eq!(read(data), D3D12_TRIAL);
+        let next = default_windows(data).0;
+        assert_eq!(next.renderer, Renderer::Direct3D12);
+        // The trial keeps its fallback: an interrupted one starts with OpenGL and says why.
+        let (fallback, note) = default_windows(data);
+        assert_eq!(fallback.renderer, Renderer::OpenGl);
+        assert!(note.unwrap().contains("trial was interrupted"));
+        // ...and after that fallback the OpenGL choice stands: no second automatic trial.
+        assert!(!default_windows(data).0.arm_direct3d12_after_nvidia_opengl(data));
+        assert_eq!(read(data), OPENGL);
+    }
+
+    #[test]
+    fn a_chosen_or_forced_renderer_is_never_replaced_after_nvidia_opengl() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        // Chosen in Preferences.
+        save(data, Renderer::OpenGl);
+        assert!(!default_windows(data).0.arm_direct3d12_after_nvidia_opengl(data));
+        assert_eq!(read(data), OPENGL);
+        // Forced for one session (benchmarks, --renderer opengl, RECORDBOX_RENDERER).
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let args = ["--renderer".to_owned(), "opengl".to_owned()];
+        assert!(!for_platform_start(data, &args, None, true).0.arm_direct3d12_after_nvidia_opengl(data));
+        assert!(!for_platform_start(data, &[], Some("opengl".into()), true).0.arm_direct3d12_after_nvidia_opengl(data));
+        assert_eq!(read(data), "");
+        // A build without Direct3D 12 has nothing to switch to.
+        assert!(!for_platform_start(data, &[], None, false).0.arm_direct3d12_after_nvidia_opengl(data));
+        assert_eq!(read(data), "");
+        // A replacement window after a graphics error is not a choice either.
+        let replacement = Start { renderer: Renderer::OpenGl, preference: Preference::LeaveAlone };
+        assert!(!replacement.arm_direct3d12_after_nvidia_opengl(data));
+        assert_eq!(read(data), "");
     }
 
     #[test]
