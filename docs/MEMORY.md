@@ -20,7 +20,7 @@ the code, the allocations and this table in step:
 <!-- budget table: memory_budget::markdown_table -->
 | Consumer | Expected set | How it is sized |
 | --- | ---: | --- |
-| Deck audio | 879 MiB | 4 decks × 10 min at 48 kHz, stereo f32: 220 MiB each. One deck holds at most 1024 MiB |
+| Deck audio | 879 MiB | 4 decks × 10 min at 48 kHz, stereo f32: 220 MiB each. One deck holds at most 1024 MiB by default, a setting of up to 4096 MiB |
 | STEMS | 3230 MiB | 4 tracks × 4 stereo parts at 44.1 kHz, f32: 808 MiB each |
 | STEMS separation in progress | 512 MiB | The live separator's buffer for one track, at most. The model's own working set is not counted |
 | Beat FX | 352 MiB | Rack at 48 kHz, both units on all six channels with the largest effect in every slot (an upper bound). Above 48 kHz it may add up to 192 MiB |
@@ -72,8 +72,8 @@ against the memory the operating system says is available now, less a safety mar
 Each load promises an estimate:
 
 - a deck its duration × rate × 2 channels × 4 bytes, plus 5 % and 8 MiB for the decoder, at
-  most the 1 GiB deck limit (a longer track stops there and asks to be split, rather than
-  being refused for memory);
+  most the deck limit, **Longest track a deck may load** (a longer track stops there with its
+  size and the setting's name, rather than being refused for memory);
 - STEMS their exact size from the cache header;
 - a separation its peak: with one f32 plane at 44.1 kHz as the unit, the planar input (2),
   the result (8), one source's channel pair (2) and the overlap-add sums (1), 13 planes, plus
@@ -85,7 +85,7 @@ reserved, so there the promise shrinks by what is reserved; Linux and macOS coun
 it is written, so there by what is written. The deck decoder and the STEMS reader note their
 progress as they go; a separation notes its input, then its progress through the result and
 the preview. A deck decode may grow to the memory that was free for it when it was admitted,
-at most 1 GiB. On an 8 GB Mac with 4 GiB available, two 7-minute decks decoding at once
+at most the deck limit. On an 8 GB Mac with 4 GiB available, two 7-minute decks decoding at once
 promise about 315 MiB, which leaves room for 7-minute STEMS.
 
 A refusal names the sizes, for example *Not enough memory to load STEMS for this track: they
@@ -105,9 +105,39 @@ discarded must fault, which shows the count works. The
 allocation tests in `audio::realtime_tests` still require zero heap calls on the same path.
 
 The growth warning runs on Windows, Linux and macOS (macOS since 0.11.11, from the physical
-footprint). Not done yet: pinning loaded audio in RAM (`mlock`, or a raised working-set
-minimum on Windows) so the operating system cannot page it out under pressure, a cap that
-is a setting, and a memory figure in the interface.
+footprint).
+
+### Seeing it, limiting it and keeping it (0.11.11)
+
+**Preferences → Audio → Memory** shows Recordbox's own memory as the system's monitor counts
+it (Windows private bytes, macOS physical footprint, Linux anonymous resident memory), what
+is available now, the budget above and the largest consumers: the distinct deck audio, loaded
+STEMS and live previews, the Beat FX rack's upper bound at the device rate, the working memory
+of running analysis jobs and what admitted loads still need. The app log's thread reads the
+process and system figures once a second; the page adds the rest from memory it already holds,
+at most once a second, reading each deck with `try_lock` and skipping a busy one. Recordbox's
+figure includes what the consumers leave out: the STEMS model, graphics, the library and the
+interface.
+
+**Longest track a deck may load** is the deck limit: 1 GiB of decoded audio by default (about
+50 minutes at 44.1 kHz, 23 at 96 kHz), in whole GiB up to 4 GiB or a quarter of installed
+memory, whichever is lower. A load reads it once when it starts. The budget table keeps the
+default. Batch analysis, a full-track STEMS decode and other whole-file decodes keep their own
+fixed limits.
+
+**Keep loaded tracks in memory** locks each deck's decoded audio in RAM after it is decoded
+and before the deck can play it, at most a quarter of installed memory in all. Windows raises
+the process's working-set minimum by the track's size (`SetProcessWorkingSetSizeEx`, soft
+limits) and calls `VirtualLock`; Linux calls `mlock` after raising `RLIMIT_MEMLOCK`'s soft
+limit to its hard limit, which is often only 8 MiB for a desktop user, so full tracks stay
+unlocked unless the limit is raised (`memlock` in `/etc/security/limits.conf`, or
+`LimitMEMLOCK=` for a systemd unit). macOS does nothing more: the decoder has written every
+page. A refusal is logged once and the load goes on. The audio is unlocked before it is freed,
+and switching the setting off unlocks what it locked. It is on by default from 16 GB of RAM
+(13 GiB reported, to allow for integrated graphics). `audio::prefault_tests` checks on Linux
+that the kernel refuses to reclaim a locked deck (`MADV_PAGEOUT`) and that playing it faults
+on no page; `memory_pin::tests` that the lock ends with the last reference. The Windows calls
+are compiled only by CI's Windows jobs and have not been run on a Windows machine yet.
 
 On LENOVO-MAX (Radeon Vega 8, 26 Dec, 0.11.10) private memory stayed flat while a deck
 played, on both renderers: within ±0.03 MiB/s over 50–70 s of forced redraws and 50 s of
@@ -124,13 +154,13 @@ flat at about 800 MB private, 250 MB resident. Intel OpenGL on the same laptop s
 ## What each consumer holds
 
 Recordbox holds each loaded deck's decoded audio as stereo float PCM. This costs about
-20 MiB/min at 44.1 kHz, 44 MiB/min at 96 kHz, and 88 MiB/min at 192 kHz. Whole-track
-loads stop before adding a packet that would take the decoded PCM over 1 GiB (about 23
-minutes at 96 kHz). For supported fixed-width AIFF/AIFC and classic PCM/IEEE-float WAV,
+20 MiB/min at 44.1 kHz, 44 MiB/min at 96 kHz, and 88 MiB/min at 192 kHz. Deck loads stop
+before adding a packet that would take the decoded PCM over the deck limit (1 GiB by default,
+about 23 minutes at 96 kHz); other whole-track decodes stop at 1 GiB. For supported fixed-width AIFF/AIFC and classic PCM/IEEE-float WAV,
 the load worker can refuse an oversized payload backed by the file’s recorded byte length before
 allocating deck PCM. Unverified headers and compressed formats still use the packet
 limit, not a guess from an imported duration. Sampling a short prefix is unaffected.
-Deck loading and a full-track STEMS decode use the same limit; a split
+A full-track STEMS decode keeps the fixed 1 GiB limit; a split
 copy of a long recording can be loaded without modifying the original. Decoder scratch
 space, allocator overhead and the separate pipeline limits are not part of this number.
 
@@ -164,6 +194,6 @@ the capacity notice shows the requested and prepared sizes for the same most-lim
 path. They're reported in rate-equivalent Hz, not as changes to your audio device. At device-rate
 changes a new rack is prepared before replacing the old one, which can briefly retain
 both; failed reservations keep the old rack or the baseline fallback active. The rack
-does not pin its pages in RAM. The above is not a single process-wide budget and
+does not lock its pages in RAM ("Keep loaded tracks in memory" covers deck audio only). The above is not a single process-wide budget and
 cannot guarantee against system memory exhaustion caused by several large decks, stems,
 driver memory or other applications. Leave system headroom before preparing a set.

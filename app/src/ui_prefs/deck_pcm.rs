@@ -1,5 +1,5 @@
 //! An explicit, lightweight snapshot of deck PCM lengths. Never polls the player.
-use crate::audio::{Player, WHOLE_PCM_BYTES};
+use crate::audio::Player;
 use eframe::egui::{self, Ui};
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -91,7 +91,9 @@ fn readout(ui: &mut Ui, ceiling: usize, capture: impl FnOnce() -> [Reading; 4]) 
 }
 
 pub(super) fn panel(ui: &mut Ui, player: &Player) {
-    readout(ui, WHOLE_PCM_BYTES, || {
+    // Preferences > Audio > Memory, "Longest track a deck may load".
+    let ceiling = usize::try_from(crate::memory_budget::deck_ceiling()).unwrap_or(usize::MAX);
+    readout(ui, ceiling, || {
         collect(&player.decks, |deck| deck.audio.as_ref(), |audio| audio.samples.len())
     });
 }

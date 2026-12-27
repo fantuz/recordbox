@@ -42,6 +42,14 @@ pub struct Decoded {
     pub truncated: bool,
 }
 
+impl Drop for Decoded {
+    fn drop(&mut self) {
+        // "Keep loaded tracks in memory" unlocks a deck's samples before they are freed
+        // (memory_pin.rs). One atomic load when nothing is locked.
+        crate::memory_pin::release(self.samples.as_ptr() as usize);
+    }
+}
+
 impl Decoded {
     pub fn frames(&self) -> usize {
         self.samples.len() / 2
@@ -168,8 +176,10 @@ pub fn decode_until(path: &str, cancelled: impl Fn() -> bool) -> Result<Decoded>
     decode_with_timeline(path, mp3_timeline(), cancelled)
 }
 
-pub(crate) fn decode_for_deck(path: &str, reserved_bytes: usize, cancelled: impl Fn() -> bool) -> Result<Decoded> {
-    decode_with_budget(path, mp3_timeline(), cancelled, DecodeLimit::Deck(reserved_bytes))
+/// Decode a deck track within `reserved_bytes` (the memory admitted for it) and `ceiling`
+/// (Preferences > Audio > Memory, "Longest track a deck may load"; `memory_budget::deck_ceiling`).
+pub(crate) fn decode_for_deck(path: &str, reserved_bytes: usize, ceiling: usize, cancelled: impl Fn() -> bool) -> Result<Decoded> {
+    decode_with_budget(path, mp3_timeline(), cancelled, DecodeLimit::Deck { room: reserved_bytes, ceiling, declared: None })
 }
 
 fn decode_with_timeline(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() -> bool) -> Result<Decoded> {
@@ -231,7 +241,7 @@ fn oversized_track_packet_is_rejected_before_reserving_pcm() {
 #[test]
 fn a_deck_load_over_the_memory_left_names_the_sizes() {
     let reserved = 300 * 1024 * 1024;
-    let limit = DecodeLimit::Deck(reserved);
+    let limit = DecodeLimit::Deck { room: reserved, ceiling: WHOLE_PCM_BYTES, declared: None };
     let mut samples = Vec::new();
     let error = limit.packet(&mut samples, 48_000, 0, limit.frames(48_000, 0) + 1).unwrap_err().to_string();
     assert!(error.contains("needs more than 300 MiB of decoded audio"), "{error}");
@@ -240,16 +250,58 @@ fn a_deck_load_over_the_memory_left_names_the_sizes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("long.wav");
     crate::demo::write_wav(&path, 48_000, &vec![0.1; 48_000 * 2 * 3]).unwrap();
-    let error = decode_with_budget(path.to_str().unwrap(), Mp3Timeline::Legacy, || false, DecodeLimit::Deck(48_000 * 8))
+    let error = decode_for_deck(path.to_str().unwrap(), 48_000 * 8, WHOLE_PCM_BYTES, || false)
         .err().unwrap().to_string();
     assert!(error.contains("needs 2 MiB of decoded audio"), "{error}");
     assert!(error.contains("1 MiB is available"), "{error}");
 }
 
+#[test]
+fn a_track_over_the_deck_limit_names_its_size_and_the_setting() {
+    const MIB: usize = 1024 * 1024;
+    // A WAV header gives the exact size: 3 s at 48 kHz is 1.1 MiB, over a 1 MiB limit with
+    // plenty of memory free.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("long.wav");
+    crate::demo::write_wav(&path, 48_000, &vec![0.1; 48_000 * 2 * 3]).unwrap();
+    let path = path.to_str().unwrap();
+    let error = decode_for_deck(path, 64 * MIB, MIB, || false).err().unwrap().to_string();
+    assert!(error.contains("This track needs 2 MiB of decoded audio"), "{error}");
+    assert!(error.contains("more than the 1 MiB a deck may load"), "{error}");
+    assert!(error.contains("Longest track a deck may load"), "names the setting: {error}");
+    assert!(!error.contains("available"), "not a memory refusal: {error}");
+    // Raised, the same track loads: the limit is read for each load.
+    let loaded = decode_for_deck(path, 64 * MIB, 2 * MIB, || false).unwrap();
+    assert_eq!(loaded.frames(), 3 * 48_000);
+    // Formats without an exact header stop at the limit while decoding; the declared length
+    // gives an estimate, else only a lower bound.
+    let mut samples = Vec::new();
+    let limit = DecodeLimit::Deck { room: 64 * MIB, ceiling: MIB, declared: Some(5 * MIB as u64 / 2) };
+    let error = limit.packet(&mut samples, 48_000, 0, limit.frames(48_000, 0) + 1).unwrap_err().to_string();
+    assert!(error.contains("needs about 3 MiB"), "{error}");
+    assert!(error.contains("Longest track a deck may load"), "{error}");
+    let limit = DecodeLimit::Deck { room: 64 * MIB, ceiling: MIB, declared: None };
+    let error = limit.packet(&mut samples, 48_000, 0, limit.frames(48_000, 0) + 1).unwrap_err().to_string();
+    assert!(error.contains("needs more than 1 MiB"), "{error}");
+    assert_eq!(samples.capacity(), 0, "refused before reserving");
+    // The default limit keeps 0.11.10's figure in the message.
+    let limit = DecodeLimit::Deck { room: usize::MAX, ceiling: WHOLE_PCM_BYTES, declared: None };
+    let error = limit.packet(&mut samples, 192_000, 0, limit.frames(192_000, 0) + 1).unwrap_err().to_string();
+    assert!(error.contains("more than the 1024 MiB a deck may load"), "{error}");
+    // The declared length only words the message: 10 minutes at 48 kHz, and a damaged header
+    // declaring u64::MAX frames saturates instead of overflowing on the load worker.
+    let tb = Some(symphonia::core::units::TimeBase::new(1, 48_000));
+    assert_eq!(declared_deck_bytes(600 * 48_000, tb, 48_000), 600 * 48_000 * 8);
+    assert_eq!(declared_deck_bytes(600 * 48_000, None, 48_000), 600 * 48_000 * 8);
+    assert_eq!(declared_deck_bytes(u64::MAX, tb, 48_000), u64::MAX);
+}
+
 #[derive(Clone, Copy)]
 enum DecodeLimit {
     Whole,
-    Deck(usize),
+    /// A deck load: `room` is the memory admitted for it, `ceiling` the longest track a deck may
+    /// load, `declared` the decoded size the container's declared length implies, if any.
+    Deck { room: usize, ceiling: usize, declared: Option<u64> },
     Prefix(usize),
     Optional(usize),
     Analysis(u64),
@@ -268,11 +320,34 @@ fn deck_limit_error(reserved: usize, needed: Option<u64>) -> anyhow::Error {
     anyhow!("This track needs {needs} of decoded audio, and {have} is available for loading a deck now. Free memory or finish another deck load, then try again.")
 }
 
+/// The decoded size a container's declared length implies, for a refusal's message only. A
+/// damaged header can declare any length: the size saturates rather than overflow.
+fn declared_deck_bytes(frames: u64, time_base: Option<symphonia::core::units::TimeBase>, sr: u32) -> u64 {
+    let seconds = time_base.map_or(frames as f64 / f64::from(sr.max(1)), |tb| {
+        let t = tb.calc_time(frames);
+        t.seconds as f64 + t.frac
+    });
+    ((seconds * f64::from(sr)) as u64).saturating_mul(2 * std::mem::size_of::<f32>() as u64)
+}
+
+/// A deck load longer than "Longest track a deck may load" allows, with the track's size:
+/// exact from a fixed-width header, else estimated from the declared length, else a lower bound.
+fn deck_ceiling_error(ceiling: usize, exact: Option<u64>, declared: Option<u64>) -> anyhow::Error {
+    use crate::memory_budget::size;
+    let limit = size(ceiling as u64);
+    let needs = match (exact, declared) {
+        (Some(bytes), _) => size(bytes),
+        (None, Some(bytes)) if bytes > ceiling as u64 => format!("about {}", size(bytes)),
+        _ => format!("more than {limit}"),
+    };
+    anyhow!("This track needs {needs} of decoded audio, more than the {limit} a deck may load. Choose a longer \"Longest track a deck may load\" in Preferences > Audio > Memory, or split the track into shorter files.")
+}
+
 impl DecodeLimit {
     fn frames(self, sr: u32, trim: usize) -> usize {
         match self {
             Self::Whole => WHOLE_PCM_FRAMES,
-            Self::Deck(bytes) => (bytes / (2 * std::mem::size_of::<f32>())).min(WHOLE_PCM_FRAMES),
+            Self::Deck { room, ceiling, .. } => room.min(ceiling) / (2 * std::mem::size_of::<f32>()),
             Self::Prefix(seconds) | Self::Optional(seconds) => {
                 // 256 MiB stereo PCM, even for unusually high source sample rates.
                 seconds.saturating_mul(sr as usize).min(32 * 1024 * 1024) + trim
@@ -293,8 +368,8 @@ impl DecodeLimit {
                 Self::Analysis(_) => return Err(crate::analysis::AnalysisMemoryLimit.into()),
                 Self::Prefix(_) => {}
                 Self::Whole => anyhow::bail!(WHOLE_PCM_LIMIT_ERROR),
-                Self::Deck(bytes) if bytes >= WHOLE_PCM_BYTES => anyhow::bail!(WHOLE_PCM_LIMIT_ERROR),
-                Self::Deck(bytes) => return Err(deck_limit_error(bytes, None)),
+                Self::Deck { room, ceiling, declared } if room >= ceiling => return Err(deck_ceiling_error(ceiling, None, declared)),
+                Self::Deck { room, .. } => return Err(deck_limit_error(room, None)),
                 Self::Optional(_) => anyhow::bail!("audio exceeds the optional decode limit"),
             }
         }
@@ -306,7 +381,7 @@ impl DecodeLimit {
             let capacity = (used + frames).max(used.saturating_add(additional)).min(limit);
             out.try_reserve_exact(capacity * 2 - out.len())?;
         }
-        if matches!(self, Self::Deck(_)) {
+        if matches!(self, Self::Deck { .. }) {
             // The deck's admission promised its estimate; what is reserved and written now
             // counts in the OS figure instead (memory_budget.rs).
             let sample = std::mem::size_of::<f32>();
@@ -326,17 +401,17 @@ fn decode_with_budget(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() ->
     // Save the background worker from decoding up to the cap for fixed-width
     // files whose payload is already known to exceed it. Tags and container
     // duration estimates are deliberately not used to reject a deck load.
-    if matches!(limit, DecodeLimit::Whole | DecodeLimit::Deck(_)) {
+    if matches!(limit, DecodeLimit::Whole | DecodeLimit::Deck { .. }) {
         let exact_frames = match aiff {
             Some(bounds) => Some(bounds.frames as u64),
             None => wav_bounds::frame_count(&mut file)?,
         };
         let allowed = limit.frames(0, 0);
         if let Some(frames) = exact_frames.filter(|&frames| frames > allowed as u64) {
+            let bytes = frames.saturating_mul(2 * std::mem::size_of::<f32>() as u64);
             match limit {
-                DecodeLimit::Deck(bytes) if allowed != WHOLE_PCM_FRAMES => {
-                    return Err(deck_limit_error(bytes, Some(frames.saturating_mul(2 * std::mem::size_of::<f32>() as u64))));
-                }
+                DecodeLimit::Deck { room, ceiling, .. } if room >= ceiling => return Err(deck_ceiling_error(ceiling, Some(bytes), None)),
+                DecodeLimit::Deck { room, .. } => return Err(deck_limit_error(room, Some(bytes))),
                 _ => anyhow::bail!(WHOLE_PCM_LIMIT_ERROR),
             }
         }
@@ -365,14 +440,23 @@ fn decode_with_budget(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() ->
         .clone();
     let track_id = track.id;
     let mut sr = track.codec_params.sample_rate.unwrap_or(44100);
-    if let DecodeLimit::Deck(bytes) = limit {
+    if let DecodeLimit::Deck { room, ceiling, .. } = limit {
         if lead > limit.frames(sr, 0) {
-            return Err(deck_limit_error(bytes, None));
+            return Err(if room >= ceiling { deck_ceiling_error(ceiling, None, None) } else { deck_limit_error(room, None) });
         }
     }
     let mut out = vec![0.0; lead * 2];
     let declared_frames = aiff.map(|b| b.frames as u64).or(track.codec_params.n_frames);
     let time_base = track.codec_params.time_base;
+    // A deck refusal at the limit names the size the declared length implies.
+    let limit = match limit {
+        DecodeLimit::Deck { room, ceiling, .. } => DecodeLimit::Deck {
+            room,
+            ceiling,
+            declared: declared_frames.map(|n| declared_deck_bytes(n, time_base, sr)),
+        },
+        other => other,
+    };
     let trim = if trim_untagged { MP3_UNTAGGED_SKIP } else { 0 };
     if let DecodeLimit::Optional(seconds) | DecodeLimit::Prefix(seconds) = limit {
         anyhow::ensure!(seconds > 0, "zero audio decode limit");
@@ -458,7 +542,7 @@ fn decode_with_budget(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() ->
     }
     // A deck keeps its audio for the whole set. The decode grows in steps of up to half the
     // audio so far; give that slack back rather than keep it committed (#110).
-    if matches!(limit, DecodeLimit::Whole | DecodeLimit::Deck(_)) {
+    if matches!(limit, DecodeLimit::Whole | DecodeLimit::Deck { .. }) {
         out.shrink_to_fit();
     }
     Ok(Decoded { sr, samples: out, raw_frames, damaged, truncated })

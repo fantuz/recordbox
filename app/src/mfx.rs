@@ -392,8 +392,8 @@ pub fn load_samples() -> Vec<(u16, Arc<Sample>)> {
 /// Decode the first two minutes of the selected sampler file on a worker.
 pub fn load_user(path: &str) -> Option<Arc<Sample>> {
     if path.is_empty() || !Path::new(path).is_file() { return None; }
-    let d = crate::audio::decode_prefix(path, 120).ok()?;
-    (d.samples.len() >= 4).then(|| Arc::new(Sample { data: d.samples, rate: d.sr as f32 }))
+    let mut d = crate::audio::decode_prefix(path, 120).ok()?;
+    (d.samples.len() >= 4).then(|| Arc::new(Sample { data: std::mem::take(&mut d.samples), rate: d.sr as f32 }))
 }
 
 /// A sample being played: its place (frames of the file) or `None`.

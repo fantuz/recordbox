@@ -57,6 +57,16 @@ Regular file imports remain incremental. A failed playlist append leaves
 already committed tracks in the collection. Incomplete imports and worker
 disconnects report an error. Retrying adds only missing playlist members.
 
+Restoring a library backup also runs on workers ([#65](https://github.com/fantuz/recordbox/issues/65)).
+One stages and checks the archive on a private copy. A second opens its own
+connection to the active library, writes the copy of the present library
+first, then copies the snapshot in as one write transaction. Cancellation,
+a failure or another writer busy for 30 seconds rolls it back. Before handing
+over, the UI connection switches to `query_only`, so no edit can reach the
+restored library before the UI reloads it. Queued edits and saves stay paused,
+and the UI lifts `query_only` when the worker reports. The
+`restore_worker_tests` trace the UI connection and cancel a held restore.
+
 The checkpoint worker normally runs a passive checkpoint. If it has copied
 every frame, the data version has stayed unchanged since the previous tick
 and the WAL still exceeds 64 MiB, it attempts a truncating checkpoint with

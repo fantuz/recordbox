@@ -25,6 +25,11 @@ pub(crate) fn log_inventory() -> (Option<String>, Option<u64>) {
     (cpu_name(), memory_bytes())
 }
 
+/// Installed memory, within a cgroup limit on Linux (`memory_budget::installed_memory`).
+pub(crate) fn installed_memory_bytes() -> Option<u64> {
+    memory_bytes()
+}
+
 pub(super) fn system_hardware() -> Hardware {
     let (simd, fma) = cpu_features();
     let threads = std::thread::available_parallelism().ok();
