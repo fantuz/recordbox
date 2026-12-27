@@ -311,6 +311,10 @@ jobs:
           cache-on-failure: true
       - name: Install pinned cargo-audit
         run: cargo install --locked cargo-audit --version 0.23.0
+      - name: Test the Linux accessibility header backport
+        working-directory: app/vendor/zbus4
+        run: |
+          cargo test --locked --lib message:: -- --test-threads=1
       - name: Audit and compare the explicit baseline
         shell: bash
         run: |
