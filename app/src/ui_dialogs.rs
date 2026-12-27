@@ -349,8 +349,8 @@ fn lookup_cli_setup(app: &mut App, ui: &mut Ui, review: &mut QueryReview, runnin
             }
         }
         ui.hyperlink_to(
-            "Get OneTagger 2.6.8 CLI",
-            "https://github.com/fantuz/onetagger/releases/tag/v2.6.8",
+            "Get OneTagger 2.6.9 CLI",
+            "https://github.com/fantuz/onetagger/releases/tag/v2.6.9",
         );
     });
     #[cfg(target_os = "macos")]
