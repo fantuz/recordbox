@@ -621,6 +621,12 @@ pub struct Prefs {
     /// STEMS > STEM Waveform Display: the waveform shows only the parts that sound.
     pub stem_waveform: bool,
     pub stemx: crate::stem_export::StemExportPrefs,
+    /// Audio > Memory: "Longest track a deck may load", in GiB of decoded audio (1–4). This
+    /// computer allows up to a quarter of its memory (memory_budget.rs, `deck_ceiling`).
+    pub deck_limit_gib: u8,
+    /// Audio > Memory: "Keep loaded tracks in memory" (memory_pin.rs). None follows the
+    /// default: on with 16 GB of RAM or more.
+    pub keep_tracks_in_memory: Option<bool>,
     /// The settings of rekordbox's Preferences that came with the full window (prefs_rb.rs).
     #[serde(default = "crate::prefs_rb::legacy_library_preferences")]
     pub rb: crate::prefs_rb::RbPrefs,
@@ -1341,6 +1347,8 @@ impl Default for Prefs {
             stem_reset_on_load: true,
             stem_waveform: true,
             stemx: Default::default(),
+            deck_limit_gib: 1,
+            keep_tracks_in_memory: None,
             delete_device_tracks: false,
             // rekordbox's standard: gain = -10 - integrated loudness.
             target_lufs: -10.0,
@@ -2389,6 +2397,7 @@ impl App {
             }
         }
         crate::prefs_ext::set_stream_opts(&prefs);
+        crate::memory_budget::apply_preferences(&prefs);
         let audio_device = prefs.audio_device.clone();
         let pool = AnalysisPool::new(ctx.clone(), prefs.analysis_threads);
         let stem = StemState::new();
@@ -2955,6 +2964,7 @@ impl App {
 
     pub fn save_prefs(&self) {
         self.stem.update_cache_limit(&self.prefs);
+        crate::memory_budget::apply_preferences(&self.prefs);
         // While the sub-browser's own columns and sort are swapped in, nothing is written
         // (ui_browser_ext.rs saves afterwards).
         if self.ext.in_sub {

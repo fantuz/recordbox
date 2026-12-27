@@ -42,8 +42,65 @@ pub(crate) const RECORDER_PREROLL: u64 = 192_000 * 2 * 4;
 /// SPSC samples between the recorder tap and the disk writer.
 pub(crate) const RECORDER_HANDOFF: u64 = (1 << 19) * 4;
 
-/// The longest whole-track deck load (audio.rs, `WHOLE_PCM_BYTES`).
-pub(crate) const DECK_CEILING: u64 = crate::audio::WHOLE_PCM_BYTES as u64;
+/// The longest whole-track deck load by default: 1 GiB of decoded PCM, about 50 minutes at
+/// 44.1 kHz or 23 at 96 kHz (audio.rs, `DecodeLimit::Deck`).
+pub(crate) const DEFAULT_DECK_CEILING: u64 = crate::audio::WHOLE_PCM_BYTES as u64;
+
+/// The most Preferences > Audio > Memory offers for "Longest track a deck may load", and never
+/// more than a quarter of installed memory (`allowed_deck_ceiling`).
+pub(crate) const MAX_DECK_CEILING: u64 = 4 * GIB;
+
+/// The ceiling this computer allows for the one requested in Preferences: whole GiB from the
+/// 1 GiB default up to the lower of 4 GiB and a quarter of installed memory. Unknown memory
+/// allows only the default.
+pub(crate) fn allowed_deck_ceiling(requested: u64, installed: Option<u64>) -> u64 {
+    let top = installed
+        .map_or(DEFAULT_DECK_CEILING, |ram| ram / 4 / GIB * GIB)
+        .clamp(DEFAULT_DECK_CEILING, MAX_DECK_CEILING);
+    (requested / GIB * GIB).clamp(DEFAULT_DECK_CEILING, top)
+}
+
+/// The choices Preferences offers on this computer, smallest first.
+pub(crate) fn deck_ceiling_choices(installed: Option<u64>) -> Vec<u64> {
+    let top = allowed_deck_ceiling(MAX_DECK_CEILING, installed);
+    (1..=top / GIB).map(|gib| gib * GIB).collect()
+}
+
+/// "Longest track a deck may load" as Preferences last saved it (`apply_preferences`).
+static DECK_CEILING_REQUEST: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(DEFAULT_DECK_CEILING);
+
+/// The ceiling for a deck load starting now: read once per load, by the load.
+pub(crate) fn deck_ceiling() -> u64 {
+    allowed_deck_ceiling(
+        DECK_CEILING_REQUEST.load(std::sync::atomic::Ordering::Relaxed),
+        installed_memory(),
+    )
+}
+
+/// Installed memory (within a cgroup limit on Linux), read once. `apply_preferences` reads it
+/// at startup, so a frame never waits for it.
+pub(crate) fn installed_memory() -> Option<u64> {
+    static INSTALLED: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *INSTALLED.get_or_init(crate::stems::installed_memory_bytes)
+}
+
+/// The memory settings of Preferences > Audio > Memory take effect for the next load. Called
+/// at startup and whenever preferences are saved; only atomics change here, apart from
+/// unlocking pinned decks when "Keep loaded tracks in memory" is switched off.
+pub(crate) fn apply_preferences(prefs: &crate::app::Prefs) {
+    DECK_CEILING_REQUEST.store(
+        u64::from(prefs.deck_limit_gib.max(1)) * GIB,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    // Tests lock memory only through `memory_pin::pin_within` under `memory_pin::TEST_SERIAL`:
+    // an App another test opens must not start locking (or unlocking) decks behind them.
+    if cfg!(not(test)) {
+        crate::memory_pin::set_enabled(prefs.keep_tracks_in_memory.unwrap_or_else(|| {
+            crate::memory_pin::on_by_default(installed_memory())
+        }));
+    }
+}
 
 /// The expected full set the budget is written for.
 pub(crate) const SET_DECKS: u64 = 4;
@@ -72,7 +129,7 @@ pub(crate) fn expected_set() -> Vec<(&'static str, u64, String)> {
     let khz = SET_RATE / 1000;
     vec![
         ("Deck audio", SET_DECKS * deck_bytes(SET_TRACK_SECONDS, SET_RATE), format!(
-            "{SET_DECKS} decks × {minutes} min at {khz} kHz, stereo f32: {} each. One deck holds at most {}", size(deck_bytes(SET_TRACK_SECONDS, SET_RATE)), size(DECK_CEILING))),
+            "{SET_DECKS} decks × {minutes} min at {khz} kHz, stereo f32: {} each. One deck holds at most {} by default, a setting of up to {}", size(deck_bytes(SET_TRACK_SECONDS, SET_RATE)), size(DEFAULT_DECK_CEILING), size(MAX_DECK_CEILING))),
         ("STEMS", SET_DECKS * stems_bytes(SET_TRACK_SECONDS), format!(
             "{SET_DECKS} tracks × 4 stereo parts at 44.1 kHz, f32: {} each", size(stems_bytes(SET_TRACK_SECONDS)))),
         ("STEMS separation in progress", LIVE_STEMS, "The live separator's buffer for one track, at most. The model's own working set is not counted".into()),
@@ -118,6 +175,106 @@ pub(crate) fn startup_line() -> String {
         available_now().map_or_else(|| "unknown".to_owned(), size),
         size(SAFETY_MARGIN),
     )
+}
+
+/// Recordbox's own memory and what is available, as the app log's thread last sampled them
+/// (applog.rs, once a second), for the memory panel. 0 and `u64::MAX`: not sampled.
+static PROCESS_SAMPLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AVAILABLE_SAMPLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// What the system's own monitor calls the figure `PROCESS_SAMPLE` holds.
+pub(crate) const PROCESS_FIGURE: &str = if cfg!(windows) {
+    "private bytes"
+} else if cfg!(target_os = "macos") {
+    "physical footprint"
+} else {
+    "anonymous resident"
+};
+
+/// The app log's thread publishes what it read (never the interface thread).
+pub(crate) fn publish_sample(process: Option<u64>, available: Option<u64>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if let Some(bytes) = process {
+        PROCESS_SAMPLE.store(bytes, Relaxed);
+    }
+    if let Some(bytes) = available {
+        AVAILABLE_SAMPLE.store(bytes.min(u64::MAX - 1), Relaxed);
+    }
+}
+
+/// The last samples: (Recordbox's memory, available now).
+pub(crate) fn last_sample() -> (Option<u64>, Option<u64>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let process = PROCESS_SAMPLE.load(Relaxed);
+    let available = AVAILABLE_SAMPLE.load(Relaxed);
+    ((process != 0).then_some(process), (available != u64::MAX).then_some(available))
+}
+
+/// The memory panel (Preferences > Audio > Memory): Recordbox's memory, the budget and the
+/// largest consumers. Gathered on the interface thread at most once a second from figures
+/// already in memory (`ui_prefs/memory_panel.rs`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Usage {
+    pub(crate) process: Option<u64>,
+    pub(crate) available: Option<u64>,
+    /// Distinct decoded deck audio.
+    pub(crate) decks: u64,
+    /// Loaded STEMS and live separation previews.
+    pub(crate) stems: u64,
+    /// The Beat FX rack's upper bound at the device rate.
+    pub(crate) fx: u64,
+    /// Working memory reserved by running analysis jobs (`None`: busy, not read).
+    pub(crate) analysis: Option<u64>,
+    /// What admitted loads still need (`Ledger::try_outstanding`).
+    pub(crate) loading: Option<u64>,
+    /// Deck audio locked in RAM (memory_pin.rs).
+    pub(crate) pinned: u64,
+    /// A deck was busy and is not counted.
+    pub(crate) busy: bool,
+}
+
+impl Usage {
+    pub(crate) fn lines(&self) -> Vec<String> {
+        let mut lines = vec![match self.process {
+            Some(bytes) => format!("Recordbox · {} ({PROCESS_FIGURE})", size(bytes)),
+            None => "Recordbox · not measured yet (the app log samples it every second)".to_owned(),
+        }];
+        lines.push(format!(
+            "Budget · {} expected for four decks with STEMS, target {}",
+            size(expected_total()),
+            size(TARGET_BYTES)
+        ));
+        if let Some(bytes) = self.available {
+            lines.push(format!(
+                "Available now · {} · loads keep {} free",
+                size(bytes),
+                size(SAFETY_MARGIN)
+            ));
+        }
+        let mut consumers: Vec<(u64, String)> = [
+            (Some(self.decks), "Decks"),
+            (Some(self.stems), "STEMS"),
+            (Some(self.fx), "Beat FX at most"),
+            (self.analysis, "Analysis"),
+            (self.loading, "Loading"),
+        ]
+        .into_iter()
+        .filter_map(|(bytes, name)| bytes.filter(|&b| b > 0).map(|b| (b, format!("{name} {}", size(b)))))
+        .collect();
+        consumers.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut largest = consumers.into_iter().map(|(_, text)| text).collect::<Vec<_>>().join(" · ");
+        if largest.is_empty() {
+            largest = "nothing loaded".into();
+        }
+        if self.busy {
+            largest.push_str(" (a busy deck is not counted)");
+        }
+        lines.push(format!("Largest · {largest}"));
+        if self.pinned > 0 {
+            lines.push(format!("Kept in memory · {} of deck audio", size(self.pinned)));
+        }
+        lines
+    }
 }
 
 /// Sizes for messages: MiB below 10 GiB, GiB with one decimal above.
@@ -224,6 +381,11 @@ impl Ledger {
     #[cfg(test)]
     pub(crate) fn outstanding(&self) -> u64 {
         Self::still_needed(&self.promises.lock())
+    }
+
+    /// As `outstanding`, for the interface: `None` rather than wait while a load is admitted.
+    pub(crate) fn try_outstanding(&self) -> Option<u64> {
+        self.promises.try_lock().map(|promises| Self::still_needed(&promises))
     }
 
     fn still_needed(promises: &[std::sync::Arc<Promise>]) -> u64 {
@@ -337,17 +499,24 @@ pub(crate) fn note_allocated(reserved: u64, written: u64) {
     });
 }
 
-/// What decoding a deck track of `seconds` at `rate` will hold: the PCM plus 5 % and 8 MiB for
-/// decoder scratch, at most the deck's ceiling (a longer track stops there with the "split it"
-/// message). Unknown or implausible metadata uses `DECK_UNKNOWN`.
+/// What decoding a deck track of `seconds` at `rate` will hold, against the ceiling in
+/// Preferences now (`deck_ceiling`).
 pub(crate) fn deck_estimate(seconds: f64, rate: u32) -> u64 {
+    deck_estimate_within(seconds, rate, deck_ceiling())
+}
+
+/// What decoding a deck track of `seconds` at `rate` will hold: the PCM plus 5 % and 8 MiB for
+/// decoder scratch, at most `ceiling` (a longer track stops there with a message naming the
+/// setting, rather than being refused for memory). Unknown or implausible metadata uses
+/// `DECK_UNKNOWN`.
+pub(crate) fn deck_estimate_within(seconds: f64, rate: u32, ceiling: u64) -> u64 {
     if !(seconds.is_finite() && seconds > 0.0 && seconds <= 24.0 * 3600.0)
         || !(8_000..=768_000).contains(&rate)
     {
-        return DECK_UNKNOWN;
+        return DECK_UNKNOWN.min(ceiling);
     }
     let pcm = (seconds * f64::from(rate)).ceil() as u64 * 2 * std::mem::size_of::<f32>() as u64;
-    (pcm + pcm / 20 + 8 * MIB).min(DECK_CEILING)
+    (pcm + pcm / 20 + 8 * MIB).min(ceiling)
 }
 
 /// The estimate when a track's duration or rate is unknown: ten minutes at 96 kHz.
@@ -425,6 +594,7 @@ mod tests {
         crate::demo::write_wav(&wav, 48_000, &vec![0.1; 3 * 48_000 * 2]).unwrap();
         let decoded = crate::audio::decode_for_deck(
             wav.to_str().unwrap(),
+            crate::audio::WHOLE_PCM_BYTES,
             crate::audio::WHOLE_PCM_BYTES,
             || false,
         )
@@ -643,23 +813,48 @@ mod tests {
 
     #[test]
     fn a_track_longer_than_the_deck_limit_is_estimated_at_the_limit() {
-        // Three hours at 96 kHz would be 8 GiB: the decode stops at the ceiling with the
-        // "split it" message, so the estimate must not refuse it as "not enough memory" or
+        // Three hours at 96 kHz would be 8 GiB: the decode stops at the ceiling with a message
+        // naming the setting, so the estimate must not refuse it as "not enough memory" or
         // hold several GiB off other decks.
-        assert_eq!(deck_estimate(3.0 * 3600.0, 96_000), DECK_CEILING);
+        let ceiling = DEFAULT_DECK_CEILING;
+        assert_eq!(deck_estimate_within(3.0 * 3600.0, 96_000, ceiling), ceiling);
         let ledger = Ledger::new();
         let long = ledger
             .admit(
                 Load::Deck,
-                deck_estimate(3.0 * 3600.0, 96_000),
+                deck_estimate_within(3.0 * 3600.0, 96_000, ceiling),
                 Some(3 * GIB),
             )
             .unwrap();
         assert!(ledger
-            .admit(Load::Deck, deck_estimate(420.0, 44_100), Some(3 * GIB))
+            .admit(Load::Deck, deck_estimate_within(420.0, 44_100, ceiling), Some(3 * GIB))
             .is_ok());
         drop(long);
-        assert!(deck_estimate(420.0, 44_100) < DECK_CEILING);
+        assert!(deck_estimate_within(420.0, 44_100, ceiling) < ceiling);
+        // A raised setting lets the estimate follow the track further.
+        assert_eq!(deck_estimate_within(3.0 * 3600.0, 96_000, 3 * GIB), 3 * GIB);
+        let two_hours = deck_estimate_within(2.0 * 3600.0, 44_100, 3 * GIB);
+        assert!(two_hours > 2 * GIB && two_hours < 3 * GIB, "{two_hours}");
+        assert_eq!(deck_estimate_within(f64::NAN, 44_100, 3 * GIB), DECK_UNKNOWN);
+    }
+
+    #[test]
+    fn the_deck_limit_setting_is_whole_gib_up_to_4_gib_or_a_quarter_of_memory() {
+        const GB16: u64 = 15 * GIB + GIB / 2; // what a "16 GB" machine reports
+        assert_eq!(allowed_deck_ceiling(4 * GIB, Some(32 * GIB)), 4 * GIB);
+        assert_eq!(allowed_deck_ceiling(64 * GIB, Some(256 * GIB)), MAX_DECK_CEILING);
+        assert_eq!(allowed_deck_ceiling(4 * GIB, Some(GB16)), 3 * GIB, "a quarter of 15.5 GiB");
+        assert_eq!(allowed_deck_ceiling(2 * GIB, Some(7 * GIB)), GIB, "an 8 GB machine keeps 1 GiB");
+        assert_eq!(allowed_deck_ceiling(0, Some(32 * GIB)), DEFAULT_DECK_CEILING, "never below the default");
+        assert_eq!(allowed_deck_ceiling(3 * GIB, None), DEFAULT_DECK_CEILING, "unknown memory keeps the default");
+        assert_eq!(allowed_deck_ceiling(2 * GIB + 1, Some(32 * GIB)), 2 * GIB);
+        assert_eq!(deck_ceiling_choices(Some(32 * GIB)), vec![GIB, 2 * GIB, 3 * GIB, 4 * GIB]);
+        assert_eq!(deck_ceiling_choices(Some(GB16)), vec![GIB, 2 * GIB, 3 * GIB]);
+        assert_eq!(deck_ceiling_choices(Some(8 * GIB)), vec![GIB, 2 * GIB]);
+        assert_eq!(deck_ceiling_choices(None), vec![GIB]);
+        // Nothing in the tests sets the preference: loads use the default.
+        assert_eq!(deck_ceiling(), DEFAULT_DECK_CEILING);
+        assert_eq!(crate::app::Prefs::default().deck_limit_gib, 1);
     }
 
     #[test]
@@ -675,6 +870,7 @@ mod tests {
             let _noted = deck.on_this_thread();
             crate::audio::decode_for_deck(
                 wav.to_str().unwrap(),
+                crate::audio::WHOLE_PCM_BYTES,
                 crate::audio::WHOLE_PCM_BYTES,
                 || false,
             )
@@ -721,6 +917,45 @@ mod tests {
             line.contains("available now ") && line.ends_with("loads keep 512 MiB free"),
             "{line}"
         );
+    }
+
+    #[test]
+    fn the_memory_figure_names_recordbox_the_budget_and_the_largest_consumers() {
+        let usage = Usage {
+            process: Some(1500 * MIB),
+            available: Some(4590 * MIB),
+            decks: 440 * MIB,
+            stems: 1616 * MIB,
+            fx: BEAT_FX_RACK_48K,
+            analysis: Some(300 * MIB),
+            loading: Some(0),
+            pinned: 440 * MIB,
+            busy: false,
+        };
+        let lines = usage.lines();
+        assert_eq!(lines[0], format!("Recordbox · 1500 MiB ({PROCESS_FIGURE})"));
+        assert_eq!(lines[1], "Budget · 6626 MiB expected for four decks with STEMS, target 7168 MiB");
+        assert_eq!(lines[2], "Available now · 4590 MiB · loads keep 512 MiB free");
+        assert_eq!(
+            lines[3],
+            "Largest · STEMS 1616 MiB · Decks 440 MiB · Beat FX at most 352 MiB · Analysis 300 MiB",
+            "largest first; nothing loading is left out"
+        );
+        assert_eq!(lines[4], "Kept in memory · 440 MiB of deck audio");
+        let empty = Usage { busy: true, ..Usage::default() }.lines();
+        assert!(empty[0].contains("not measured yet"), "{empty:?}");
+        assert_eq!(empty.len(), 3, "no available figure, no kept line: {empty:?}");
+        assert_eq!(empty[2], "Largest · nothing loaded (a busy deck is not counted)");
+    }
+
+    #[test]
+    fn the_sampled_figures_come_back_as_published() {
+        // Only the app log's thread publishes in the app; the tests have no app log.
+        let (before, _) = last_sample();
+        publish_sample(None, None);
+        assert_eq!(last_sample().0, before, "nothing read, nothing changes");
+        publish_sample(Some(700 * MIB), Some(3 * GIB));
+        assert_eq!(last_sample(), (Some(700 * MIB), Some(3 * GIB)));
     }
 
     #[test]

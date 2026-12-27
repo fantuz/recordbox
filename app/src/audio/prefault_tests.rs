@@ -185,3 +185,50 @@ fn the_check_sees_a_deck_whose_audio_was_never_touched() {
         "playing untouched audio faults as it reaches each new page"
     );
 }
+
+#[test]
+fn a_pinned_deck_stays_resident_when_the_system_reclaims_memory() {
+    // "Keep loaded tracks in memory" (memory_pin.rs): the kernel may reclaim a deck's pages
+    // under pressure (MADV_PAGEOUT asks for that now); a locked deck keeps them, so playing it
+    // faults on no page. 5 s at 48 kHz is 1.8 MiB, inside the usual 8 MiB RLIMIT_MEMLOCK.
+    let _serial = crate::memory_pin::TEST_SERIAL.lock();
+    let audio = tone(5.0, RATE);
+    let locked_before = crate::memory_pin::locked_bytes();
+    let pinned = crate::memory_pin::pin_within(&audio.samples, u64::MAX);
+    let start = (audio.samples.as_ptr() as usize).next_multiple_of(4096);
+    let end = (audio.samples.as_ptr() as usize + audio.samples.len() * 4) & !4095;
+    // SAFETY: the page-aligned range lies inside the deck's own private anonymous memory;
+    // MADV_PAGEOUT is non-destructive (the pages read back unchanged).
+    let reclaimed = unsafe {
+        libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_PAGEOUT)
+    };
+    let refusal = (reclaimed == -1).then(|| std::io::Error::last_os_error().raw_os_error()).flatten();
+    assert_eq!(
+        (pinned, refusal),
+        (true, Some(libc::EINVAL)),
+        "(locked, the kernel's refusal to reclaim): an unlocked deck may be paged out"
+    );
+    let decks = decks();
+    decks[2].lock().audio = Some(Arc::clone(&audio));
+    decks[2].lock().loop_range = None;
+    decks[2].lock().pos = 0.0;
+    let mut out = vec![0.0f32; FRAMES * 2];
+    let mut cue = vec![0.0f32; FRAMES * 2];
+    let mut recovery = stream_state();
+    let mut gain = MasterGain::default();
+    for _ in 0..64 {
+        render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None, &mut gain, None);
+    }
+    let before = page_faults();
+    for _ in 0..500 {
+        render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None, &mut gain, None);
+    }
+    let faults = page_faults() - before;
+    assert!(faults <= 8, "a pinned deck faulted {faults} times");
+    drop(decks);
+    drop(audio);
+    assert!(
+        crate::memory_pin::locked_bytes() <= locked_before + 8192,
+        "unlocked before it was freed"
+    );
+}

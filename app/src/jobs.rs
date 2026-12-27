@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use crate::analysis::{analyze_file_bounded, AnalysisResult, AnalysisSettings};
-use crate::audio::{decode_for_deck, Decoded, WHOLE_PCM_BYTES};
+use crate::audio::{decode_for_deck, Decoded};
 use crate::model::Track;
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender, TryRecvError};
 use std::path::PathBuf;
@@ -519,6 +519,12 @@ impl AnalysisPool {
         self.batch.workers.current_num_threads()
     }
 
+    /// Working memory reserved by analysis jobs running now, for the memory panel. `None`
+    /// rather than wait while a worker holds the queue.
+    pub(crate) fn reserved_bytes(&self) -> Option<u64> {
+        self.batch.queue.try_lock().map(|q| q.reserved)
+    }
+
     pub fn set_threads(&mut self, requested: usize) {
         self.desired_workers = analysis_threads(if requested == 0 { self.automatic_limit } else { requested }, self.available_cpus);
         self.apply_thread_change();
@@ -636,13 +642,18 @@ fn rb_waveform_columns(section: &[u8]) -> Option<Vec<[u8; 3]>> {
 pub fn spawn_load(track_id: i64, path: String, estimate: u64, native_base: Option<PathBuf>, ctx: egui::Context, cancel: Arc<AtomicBool>) -> Receiver<(i64, Result<LoadedTrack, String>)> {
     let (tx, rx) = bounded(1);
     std::thread::spawn(move || {
-        use crate::memory_budget::{available_now, Load, LOADS};
+        use crate::memory_budget::{available_now, deck_ceiling, Load, LOADS};
+        // "Longest track a deck may load" as Preferences say now, for this whole load.
+        let ceiling = usize::try_from(deck_ceiling()).unwrap_or(usize::MAX);
         let admitted = LOADS.admit(Load::Deck, estimate, available_now());
         let r = admitted.map_err(anyhow::Error::new).and_then(|admission| {
             let _noted = admission.on_this_thread();
-            let room = usize::try_from(admission.room).unwrap_or(usize::MAX).min(WHOLE_PCM_BYTES);
-            decode_for_deck(&path, room, || cancel.load(Ordering::Relaxed))
+            let room = usize::try_from(admission.room).unwrap_or(usize::MAX);
+            decode_for_deck(&path, room, ceiling, || cancel.load(Ordering::Relaxed))
         }).map(|audio| {
+            // Preferences > Audio > Memory, "Keep loaded tracks in memory": best effort, before
+            // the deck can play it. A refusal is logged once and never stops the load.
+            crate::memory_pin::pin(&audio.samples);
             // The same .2EX contains both waveforms and vocals. Keep its read and parsing off the UI thread.
             let sections = native_base.as_ref().filter(|_| !cancel.load(Ordering::Relaxed))
                 .map(|base| crate::export::anlz::read_sections(&base.with_extension("2EX")))

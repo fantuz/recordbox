@@ -567,7 +567,10 @@ fn check_system_commit(pressure: &mut CommitPressure, growth: &mut AllocationGro
     }
     let available_bytes = memory.CommitLimit.saturating_sub(memory.CommitTotal)
         .saturating_mul(memory.PageSize);
-    if let Some(process) = process_memory() {
+    let process = process_memory();
+    // The memory panel (Preferences > Audio > Memory) shows these; read here, off the frame.
+    crate::memory_budget::publish_sample(process.as_ref().map(|p| p.PrivateUsage as u64), crate::jobs::interactive_available_bytes());
+    if let Some(process) = process {
         if growth.observe(now, process.PrivateUsage, available_bytes) {
             GROWTH_WARNING.store(true, Ordering::Relaxed);
             warn(format!(
@@ -607,9 +610,11 @@ fn anonymous_bytes(status: &str) -> Option<usize> {
 
 #[cfg(target_os = "linux")]
 fn check_anonymous_growth(growth: &mut AllocationGrowth, now: Instant) {
-    let Some(bytes) = std::fs::read_to_string("/proc/self/status").ok()
-        .and_then(|s| anonymous_bytes(&s)) else { return };
-    let Some(available) = crate::jobs::linux_available_bytes() else { return };
+    let bytes = std::fs::read_to_string("/proc/self/status").ok().and_then(|s| anonymous_bytes(&s));
+    let available = crate::jobs::linux_available_bytes();
+    // The memory panel (Preferences > Audio > Memory) shows these; read here, off the frame.
+    crate::memory_budget::publish_sample(bytes.map(|b| b as u64), available);
+    let (Some(bytes), Some(available)) = (bytes, available) else { return };
     if growth.observe(now, bytes, usize::try_from(available).unwrap_or(usize::MAX)) {
         GROWTH_WARNING.store(true, Ordering::Relaxed);
         warn(format!("Recordbox anonymous memory is growing quickly · {} MiB resident · {} MiB available", bytes >> 20, available >> 20));
@@ -634,8 +639,11 @@ fn phys_footprint() -> Option<usize> {
 /// count on (#110).
 #[cfg(target_os = "macos")]
 fn check_footprint_growth(growth: &mut AllocationGrowth, now: Instant) {
-    let Some(bytes) = phys_footprint() else { return };
-    let Some(available) = crate::jobs::interactive_available_bytes() else { return };
+    let bytes = phys_footprint();
+    let available = crate::jobs::interactive_available_bytes();
+    // The memory panel (Preferences > Audio > Memory) shows these; read here, off the frame.
+    crate::memory_budget::publish_sample(bytes.map(|b| b as u64), available);
+    let (Some(bytes), Some(available)) = (bytes, available) else { return };
     if growth.observe(now, bytes, usize::try_from(available).unwrap_or(usize::MAX)) {
         GROWTH_WARNING.store(true, Ordering::Relaxed);
         warn(format!("Recordbox memory is growing quickly · {} MiB footprint · {} MiB available", bytes >> 20, available >> 20));

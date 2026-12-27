@@ -17,7 +17,7 @@ mod cache_tests;
 mod backend;
 mod hardware;
 pub use hardware::Hardware;
-pub(crate) use hardware::log_inventory;
+pub(crate) use hardware::{installed_memory_bytes, log_inventory};
 pub use backend::{forced_cpu, gpu_capability, GpuState};
 #[cfg(feature = "directml")]
 mod directml;

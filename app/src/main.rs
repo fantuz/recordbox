@@ -78,6 +78,7 @@ mod mfx_att;
 mod gl_debug;
 mod exit_request;
 mod memory_budget;
+mod memory_pin;
 mod session_log;
 mod icons;
 mod icons_player;
