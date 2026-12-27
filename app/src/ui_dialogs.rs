@@ -348,8 +348,15 @@ fn lookup_cli_setup(app: &mut App, ui: &mut Ui, review: &mut QueryReview, runnin
                 }
             }
         }
-        ui.hyperlink_to("Get OneTagger CLI", "https://github.com/fantuz/onetagger/releases");
+        ui.hyperlink_to(
+            "Get OneTagger 2.6.8 CLI",
+            "https://github.com/fantuz/onetagger/releases/tag/v2.6.8",
+        );
     });
+    #[cfg(target_os = "macos")]
+    if app.dialogs.onetagger_cli.is_none() {
+        ui.weak("Extract the notarized CLI ZIP for your Mac, then select the onetagger-cli executable. Keep your Mac online for its first check.");
+    }
     if let Some(path) = &app.dialogs.onetagger_cli {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         ui.label(format!("Selected executable · {name}")).on_hover_text(path.display().to_string());
