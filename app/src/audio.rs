@@ -2368,8 +2368,9 @@ fn convert_output<T: cpal::SizedSample + cpal::FromSample<f32>>(out: &mut [T], i
     }
 }
 
-/// Catmull-Rom interpolation between y1 (t = 0) and y2 (t = 1).
-#[inline]
+/// Catmull-Rom interpolation between y1 (t = 0) and y2 (t = 1): what the decks and their
+/// separated parts read with before the band-limited kernel (#123), kept as a reference.
+#[cfg(test)]
 fn cubic(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
     let a = -0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3;
     let b = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
@@ -2622,29 +2623,40 @@ impl Src<'_> {
         };
         if len < 2 { return unavailable; }
         let sp = sp.min((len - 1) as f64);
-        let si = sp as usize;
-        let sf = (sp - si as f64) as f32;
-        let taps = [si.saturating_sub(1), si, (si+1).min(len-1), (si+2).min(len-1)];
-        if taps[3] >= ready {
+        // The parts are read exactly as the original is, with the same band-limited kernel at
+        // the parts' own rate (#123). A cubic here disagreed with the original's kernel at every
+        // fractional read, and the instruments (the mix less the other parts) kept the
+        // difference: treble of a muted part leaked back at another output rate or a tempo.
+        let kernel = crate::sinc::Read::new(len, sp, rate * self.stem_ratio, self.out_rate);
+        let (first, last) = kernel.span();
+        if last >= ready {
             // A seek, loop or jog can immediately reach an unfinished portion of the track.
             return unavailable;
         }
-        let plane = |index: usize| -> Option<f32> {
+        let pair = |src: usize| -> Option<(f32, f32)> {
+            let (l, r) = (2 * src, 2 * src + 1);
             if let Some(st) = self.stems {
-                let row = &st.data[index*len..(index+1)*len];
-                return Some(cubic(row[taps[0]], row[si], row[taps[2]], row[taps[3]], sf));
+                return Some(kernel.planes(&st.data[l * len..(l + 1) * len], &st.data[r * len..(r + 1) * len]));
             }
             let live = self.preview?.0;
-            let first = taps[0];
-            if let Some(span) = live.plane_span(index, first, taps[3]+1) {
-                return Some(cubic(span[0], span[si-first], span[taps[2]-first], span[taps[3]-first], sf));
+            if let (Some(sl), Some(sr)) = (live.plane_span(l, first, last + 1), live.plane_span(r, first, last + 1)) {
+                return Some(kernel.planes_from(first, sl, sr));
             }
-            // Interpolating across the boundary between two finished slabs.
-            Some(cubic(live.sample(index, first)?, live.sample(index, si)?, live.sample(index, taps[2])?, live.sample(index, taps[3])?, sf))
+            // Reading across the boundary between two finished slabs, frame by frame. Every
+            // frame below `ready` is published.
+            let whole = std::cell::Cell::new(true);
+            let at = kernel.frames(|k| match (live.sample(l, k), live.sample(r, k)) {
+                (Some(a), Some(b)) => (a, b),
+                _ => {
+                    whole.set(false);
+                    (0.0, 0.0)
+                }
+            });
+            whole.get().then_some(at)
         };
         // Isolate a bad separation sample before deriving the instruments
         // residual. Even a muted part would otherwise contribute 0 * NaN.
-        let part = |src: usize| Some((finite_or_silence(plane(2*src)?), finite_or_silence(plane(2*src+1)?)));
+        let part = |src: usize| pair(src).map(|(l, r)| (finite_or_silence(l), finite_or_silence(r)));
         let (Some(d), Some(b), Some(v)) = (part(0), part(1), part(3)) else { return unavailable };
         // Instruments: the mix less drums, bass and vocals.
         let o = (ol - d.0 - b.0 - v.0, or - d.1 - b.1 - v.1);
@@ -2657,8 +2669,11 @@ impl Src<'_> {
             [gd*d.0 + gb*b.0 + go*o.0 + gv*v.0, gd*d.1 + gb*b.1 + go*o.1 + gv*v.1]
         } else { [0.0; 2] };
         if ready < len {
-            // Blend into the original over the last 3.3 ms of a growing prefix.
-            let wet = (((ready - 1) as f64 - sp) / (STEM_RAMP_SECS as f64 * crate::stems::htdemucs::SAMPLE_RATE as f64)).clamp(0.0, 1.0) as f32;
+            // Blend into the original over the 3.3 ms before reads reach the end of a growing
+            // prefix, so the parts have faded out where the kernel's reach first needs an
+            // unfinished frame.
+            let edge = (ready - 1 - (last - sp as usize)) as f64;
+            let wet = ((edge - sp) / (STEM_RAMP_SECS as f64 * crate::stems::htdemucs::SAMPLE_RATE as f64)).clamp(0.0, 1.0) as f32;
             ((ol + wet * (mixed.0 - ol), or + wet * (mixed.1 - or)),
              [ol + wet * (dry[0] - ol), or + wet * (dry[1] - or)])
         } else {
@@ -5525,7 +5540,7 @@ mod stem_mix_tests {
         for frame in [1000, 8191, 8192, 12000] {
             assert_eq!(src.at(frame as f64, 1.0), (parts[0][frame], parts[0][frame]));
         }
-        // Forward seek past the completed prefix and a cubic read straddling its end.
+        // Forward seek past the completed prefix and a read whose kernel reaches its end.
         for frame in [16383, 20000] {
             assert_eq!(src.at(frame as f64, 1.0), (original[frame], original[frame]));
         }
@@ -5617,6 +5632,55 @@ mod stem_mix_tests {
         s.stem_on[3] = true;
         let out = run(&mut s, 1000);
         assert!(out[200..].iter().zip(&mix[2200..]).all(|(a, b)| a == b));
+    }
+
+    /// A track at `file_rate` whose only treble (15 kHz) is in the vocal part, and a 1 kHz
+    /// tone in the instruments, played at +3 % on a 48 kHz output with the vocals muted.
+    /// Returns the output's left channel after the mute's fade.
+    fn muted_vocal_at_tempo(file_rate: u32) -> Vec<f64> {
+        use std::f64::consts::TAU;
+        crate::sinc::warm();
+        let secs = 2.0;
+        let tone = |hz: f64, amp: f64, rate: u32| -> Vec<f32> {
+            (0..(secs * f64::from(rate)) as usize).map(|i| (amp * (TAU * hz * i as f64 / f64::from(rate)).sin()) as f32).collect()
+        };
+        // The file: instruments (1 kHz) plus vocals (15 kHz).
+        let (inst, vocal) = (tone(1000.0, 0.3, file_rate), tone(15_000.0, 0.25, file_rate));
+        let mix: Vec<f32> = inst.iter().zip(&vocal).flat_map(|(a, b)| [a + b, a + b]).collect();
+        // The parts at the separation's own rate; drums and bass silent, and the stored
+        // instruments unused (they are the residual).
+        let sr = crate::stems::htdemucs::SAMPLE_RATE;
+        let len = (secs * f64::from(sr)) as usize;
+        let v44 = tone(15_000.0, 0.25, sr);
+        let mut data = vec![0.0f32; 8 * len];
+        data[6 * len..7 * len].copy_from_slice(&v44);
+        data[7 * len..8 * len].copy_from_slice(&v44);
+        let frames = mix.len() / 2;
+        let audio = Decoded { sr: file_rate, samples: mix, raw_frames: frames, damaged: 0, truncated: false };
+        let mut s = PlayState { audio: Some(Arc::new(audio)), stems: Some(Arc::new(crate::stems::Stems { len, data })), playing: true, volume: 1.0, gain: 1.0, tempo: 1.03, ..Default::default() };
+        s.stem_on[3] = false;
+        let mut out = vec![0.0f32; 9600 * 2];
+        render_deck(&mut s, &mut out, 2, 48_000);
+        let mut out = vec![0.0f32; 48_000 * 2];
+        render_deck(&mut s, &mut out, 2, 48_000);
+        out.chunks(2).map(|c| f64::from(c[0])).collect()
+    }
+
+    #[test]
+    fn a_muted_part_leaves_no_treble_at_fractional_reads() {
+        // #123: the parts were read with a 4-point cubic while the original used the
+        // band-limited kernel, so the instruments (original less the parts) kept whatever
+        // the two interpolations disagreed on: treble of a muted part leaked back.
+        use crate::sinc::measure::{db, fit, tone_level};
+        let mut report = Vec::new();
+        for file_rate in [44_100, 48_000] {
+            let x = muted_vocal_at_tempo(file_rate);
+            let leak = db(tone_level(&x, 48_000.0, 15_000.0 * 1.03) / 0.25);
+            let kept = db(fit(&x, 48_000.0, 1000.0 * 1.03).0 / 0.3);
+            report.push(format!("{file_rate} Hz deck: muted vocal's 15 kHz at {leak:.1} dB, instruments at {kept:.3} dB"));
+            assert!(leak < -60.0 && kept.abs() < 0.05, "{}", report.join("; "));
+        }
+        eprintln!("{}", report.join("; "));
     }
 
     #[test]
