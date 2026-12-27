@@ -5,7 +5,6 @@
 
 use crate::app::*;
 use crate::stem_export::{self as sx, Part};
-use crate::theme::*;
 use crate::ui_kit as kit;
 use eframe::egui;
 use egui::{vec2, Align2, Rect, Ui};

@@ -1,7 +1,7 @@
 use candle_core::Device;
 use std::sync::OnceLock;
 mod inventory;
-pub use inventory::{GpuCapability, GpuState};
+pub use inventory::GpuState;
 pub(super) use inventory::{adapter_identity, discover_adapters};
 pub use inventory::gpu_capability;
 

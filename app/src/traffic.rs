@@ -27,7 +27,6 @@
 //!   switches the line on for the "on" state only).
 
 use crate::app::*;
-use crate::model::*;
 use serde::{Deserialize, Serialize};
 
 /// Targets, with rekordbox's numbers: 1 MASTER, 2..5 DECK1..DECK4, 6 PLAYER A, 7 PLAYER B.

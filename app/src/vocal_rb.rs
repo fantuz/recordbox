@@ -909,7 +909,7 @@ mod bench {
         for line in pairs.lines().take(limit) {
             let Some((path, base)) = line.split_once('\t') else { continue };
             let sec = crate::export::anlz::read_sections(std::path::Path::new(&format!("{base}.2EX")));
-            let Some(pv) = sec.get("PVDI").and_then(|s| crate::app::parse_pvdi(s)) else { continue };
+            let Some(pv) = sec.get("PVDI").and_then(|s| crate::export::anlz::parse_pvdi(s)) else { continue };
             let Ok(dec) = crate::audio::decode_file(path) else {
                 eprintln!("SKIP (decode) {path}");
                 continue;

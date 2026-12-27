@@ -20,7 +20,6 @@
 
 use crate::app::*;
 use crate::automix::{Ask, State};
-use crate::model::*;
 use crate::theme::*;
 use crate::ui_browser::{list_font, ROW_H};
 use crate::ui_kit as kit;

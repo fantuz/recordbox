@@ -23,7 +23,7 @@
 //! a second press ending a latched RELEASE FX pad, and the menu the edit mode opens.
 
 use crate::app::*;
-use crate::fx::{self, Kind, PadSet, SlotParams};
+use crate::fx::{Kind, PadSet, SlotParams};
 use crate::theme::*;
 use crate::ui_player::{lighten, press_fired};
 use eframe::egui;

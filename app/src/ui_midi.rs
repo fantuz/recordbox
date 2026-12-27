@@ -16,7 +16,6 @@ use crate::theme::*;
 use eframe::egui;
 use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use std::collections::HashMap;
-use std::sync::atomic::Ordering::Relaxed;
 
 /// Content size of the window, and its title bar.
 mod setup;

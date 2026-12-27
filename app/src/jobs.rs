@@ -13,9 +13,9 @@ use std::sync::Arc;
 
 mod background_priority;
 mod compute_pool;
-pub(crate) use background_priority::{
-    compute_origin, deck_compute, enter_compute, lower_background_priority, lower_compute_priority,
-};
+#[cfg(any(test, target_os = "macos", feature = "directml"))]
+pub(crate) use background_priority::{compute_origin, enter_compute};
+pub(crate) use background_priority::{deck_compute, lower_background_priority, lower_compute_priority};
 pub(crate) use compute_pool::{compute_pool_summary, init_compute_pool, lower_candle_workers_once};
 
 pub struct AnalysisJob {

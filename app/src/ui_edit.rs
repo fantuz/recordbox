@@ -1212,7 +1212,7 @@ pub(crate) struct MenuItems {
 
 pub fn attach_menu(app: &mut App) {
     use muda::accelerator::{Accelerator, Code, Modifiers};
-    use muda::{MenuItem, MenuItemKind, PredefinedMenuItem, Submenu};
+    use muda::{MenuItem, MenuItemKind, Submenu};
     let Some(menu) = &app.menu else { return };
     let cmd = Modifiers::META;
     let defs: [(&'static str, &str, Option<Accelerator>, u8); 8] = [

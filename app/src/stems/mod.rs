@@ -640,12 +640,14 @@ pub(crate) fn separate_admitted(ledger: &crate::memory_budget::Ledger, available
     phase(SeparationPhase::CheckingDevice);
     let device = execution.device()?;
     let _job = execution.reserve_gpu(progress, || phase(SeparationPhase::WaitingForGpu))?;
-    // The app log notes each job and where it ran (#94).
+    // DirectML and Vulkan use a CPU Candle device even when they dispatch to a GPU.
+    // Describe the selected provider separately from the job's execution policy (#94).
     let started = std::time::Instant::now();
+    let provider = if execution == SeparationDevice::Cpu { "CPU" } else { backend_label() };
     crate::applog::info(format!(
         "stems: separating {:.0} s of audio on {} ({execution:?})",
         samples.len() as f64 / 2.0 / f64::from(sr),
-        if device.is_cpu() { "CPU" } else { "GPU" },
+        provider,
     ));
     phase(SeparationPhase::PreparingAudio);
     let (planar, len) = planar_44k(samples, sr);
@@ -864,7 +866,7 @@ mod vocal_bench {
         for (ti, line) in lines.iter().step_by(step).take(n).enumerate() {
             let Some((path, base)) = line.split_once('\t') else { continue };
             let sec = crate::export::anlz::read_sections(std::path::Path::new(&format!("{base}.2EX")));
-            let Some(pv) = sec.get("PVDI").and_then(|s| crate::app::parse_pvdi(s)) else { continue };
+            let Some(pv) = sec.get("PVDI").and_then(|s| crate::export::anlz::parse_pvdi(s)) else { continue };
             let Ok(dec) = crate::audio::decode_file(path) else { continue };
             let t0 = std::time::Instant::now();
             let voc = super::separate_vocals(&dec.samples, dec.sr, &mut |_| true).unwrap();

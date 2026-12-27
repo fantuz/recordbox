@@ -1114,6 +1114,8 @@ mod grid_jump_tests {
 
 #[cfg(test)]
 mod pvdi_tests {
+    use crate::export::anlz::parse_pvdi;
+
     #[test]
     fn reads_vocal_levels() {
         let mut s = b"PVDI".to_vec();
@@ -1124,21 +1126,21 @@ mod pvdi_tests {
         }
         s.extend_from_slice(&4u32.to_be_bytes());
         s.extend_from_slice(&[0, 2, 4, 1]);
-        let v = super::parse_pvdi(&s).unwrap();
+        let v = parse_pvdi(&s).unwrap();
         assert!((v.0 - 1024.0 / 22050.0).abs() < 1e-9);
         assert_eq!(v.1, vec![0, 2, 4, 1]);
         // Unknown versions and truncated sections are refused.
         let mut neg = s.clone();
         neg[12] = 0xff;
-        assert!(super::parse_pvdi(&neg).is_none());
-        assert!(super::parse_pvdi(&s[..26]).is_none());
+        assert!(parse_pvdi(&neg).is_none());
+        assert!(parse_pvdi(&s[..26]).is_none());
     }
 
     #[test]
     fn own_vocal_section_reads_back() {
         let levels = vec![0u8, 0, 1, 3, 4, 4, 2, 0];
         let sec = crate::export::anlz::pvdi(&levels);
-        let v = super::parse_pvdi(&sec).unwrap();
+        let v = parse_pvdi(&sec).unwrap();
         assert_eq!(v.1, levels);
         assert!((v.0 - crate::stems::VOCAL_HOP as f64 / 44100.0).abs() < 1e-9);
         // Silence has no vocals; a loud vocal over a quiet mix does.
@@ -6997,8 +6999,6 @@ fn grid_jump_by<T>(beats: &[T], p: f64, n: f64, time: impl Fn(&T) -> f64) -> Opt
     };
     Some(at(k) + frac * (at(k + 1) - at(k)))
 }
-
-pub(crate) use crate::export::anlz::parse_pvdi;
 
 pub fn fmt_time(secs: f64, tenths: bool) -> String {
     let s = secs.max(0.0);

@@ -2,7 +2,7 @@
 //! Track Filter, the docked Information window, Missing File Manager, Histories, Tag List,
 //! Matching, Related Tracks lists, the Playlist Palette and the iTunes / rekordbox xml sources.
 
-use crate::ui_kit::{self as kit, btn};
+use crate::ui_kit as kit;
 use crate::app::*;
 use crate::library_ext::*;
 use crate::model::*;
