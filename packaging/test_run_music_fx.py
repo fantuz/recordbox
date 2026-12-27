@@ -5,7 +5,7 @@ import unittest
 import wave
 
 from check_fx_level_takes import read_pair, validate_windows
-from run_music_fx import check_change, compare_case, fixtures, index, measurements, TRACKS
+from run_music_fx import check_change, compare_case, fixtures, generated_fixtures, index, measurements, TRACKS
 
 
 def example():
@@ -46,6 +46,20 @@ class MusicComparisonTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "fixture"):
                 fixtures(root, root)
             self.assertFalse((root / "strings.ogg").exists())
+
+    def test_generated_inputs_have_dry_signal_through_the_measurement_windows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            generated_fixtures(root)
+            self.assertEqual({path.name for path in root.iterdir()}, {"strings.wav", "vibe.wav"})
+            for track, (_, _, start) in TRACKS.items():
+                path = root / f"{track}.wav"
+                with wave.open(str(path), "rb") as fixture:
+                    self.assertEqual((fixture.getnchannels(), fixture.getsampwidth(), fixture.getframerate()),
+                                     (2, 2, 44100))
+                    self.assertEqual(fixture.getnframes(), (start + 4) * 44100)
+                rows = read_pair(path, path, rate=44100, seconds=start + 4)
+                validate_windows(rows, [0.0] * ((start + 4) * 10), rate=44100, seconds=start + 4)
 
     def test_44100_pcm_checks_every_window_including_the_last(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -81,7 +81,7 @@ You can also start `recordbox` from the terminal. A source install downloads the
 
 On some macOS Tahoe versions, Homebrew Python can fail to import `pyexpat` because the system Expat library is missing a symbol. Older recordbox recipes encountered this through `plistlib` after Cargo finished. The current recipe checks the packager and `plutil` up front. It uses the native tool to write the app's property list. [Homebrew Python issue](https://github.com/Homebrew/homebrew-core/issues/277330)
 
-The Homebrew pull-request and manual jobs exercise macOS 26 on both Intel and Apple Silicon. A second attempt can use macOS 15 when runners are scarce. Tap promotion keeps its two original checks on macOS 26 Apple Silicon and macOS 15 Intel. This runs the pinned Homebrew release. The package jobs build the PR's own source.
+The Homebrew pull-request and manual jobs start on macOS 26 on both Intel and Apple Silicon. Even-numbered attempts use macOS 15. Tap promotion checks macOS 26 Apple Silicon and macOS 15 Intel. Homebrew installs the pinned release. The package jobs build the PR's source.
 
 On Intel Macs, Homebrew no longer publishes prebuilt packages for new versions of its formulae. A source install there can first compile Python and the libraries Python needs. On the Intel CI runner this took about 25 minutes in December 2026. The Intel CI job also removes one link before it installs Python: the runner image points `/usr/local/bin/openssl` at `openssl@1.1` by hand. With that link in place, Homebrew cannot link the `openssl@3` it has just built, and it reports a failure although every package was built. [Native install checks](../.github/workflows/homebrew.yml)
 
@@ -227,7 +227,7 @@ package jobs also supply CUDA 12 archives. The verifier checks their native
 executables, CUDA imports, Pascal FP32 kernels, setup guide and checksums.
 The one-song comparison runs on a physical GPU. [CUDA setup and test](CUDA12.md)
 
-Apple Silicon packaging requests the free native macOS 26 image. Every retry (attempt 2 or later) requests macOS 15 and uses the matching build cache; the Homebrew install check does the same except when it promotes a tap revision. Both images build the ARM64 archive and launch the extracted app.
+Apple Silicon packaging requests the native macOS 26 image on odd attempts and macOS 15 on even attempts. Each attempt uses the matching build cache. Both images build the ARM64 archive and launch the extracted app.
 
 A new push cancels the older run of the same branch or pull request. A rerun (attempt 2 or later) queues in a concurrency group of its own, keyed by the head SHA it builds, so rerunning an obsolete run cannot cancel the current head's run, and a full rerun of a pull request run whose head has moved on stops in its first step. Reruns keep `cancel-in-progress` on within their own group: with it off, GitHub cancelled a rerun's own macOS job as superseded by "a higher priority waiting request" (#299, 27 Dec). Use **Re-run** on the current head's run.
 

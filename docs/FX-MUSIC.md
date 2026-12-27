@@ -1,4 +1,4 @@
-# Windows Beat FX on recorded music
+# Windows Beat FX on generated and recorded audio
 
 This comparison for [#148](https://github.com/fantuz/recordbox/issues/148) runs
 the same three-second passages on the [v0.11.2 source](https://github.com/fantuz/recordbox/tree/b3e64432bfbf11666a582a750172231986478326)
@@ -6,15 +6,20 @@ and on the proposed build. Each build uses its own decoder, deck reader,
 mixer, effects, REC OUT ring and master limiter. The release uses its
 original Performance limiter switch and deck recovery array. The test
 adapter supplies a recorder start hook and the common measurement code
-in a temporary copy. It does not replace release DSP.
+in a temporary copy and uses the original release DSP.
+
+CI generates two 44.1 kHz stereo WAV fixtures. The `strings` fixture is
+a steady multitone, and `vibe` adds a decaying low-frequency pulse twice
+per second. The comparison also checks both signals for a false
+phase-recovery candidate. The Windows artifact is named `generated-fx-windows-x64-<commit>`.
 
 ## Credits for the audio excerpts
 
-The [librosa data archive](https://github.com/librosa/data/tree/d151e0470d92f6bd3c8822e0f255e4376bdf6184/audio)
-supplies these recordings. The script verifies both files by SHA-256
-before decoding. The WAVs are stereo PCM16 excerpts. Each includes source
+The optional local recording comparison uses the two pinned files listed
+below. The script verifies both files by SHA-256 before decoding.
+The WAVs are stereo PCM16 excerpts. Each includes source
 attenuation and a fixed output setting. Named wet takes include the listed
-Recordbox effects. No endorsement is implied.
+Recordbox effects. [Fixture provenance](https://github.com/librosa/data/tree/d151e0470d92f6bd3c8822e0f255e4376bdf6184/audio)
 
 | Folder | Recording and credit | Terms | Start in decoded file |
 | --- | --- | --- | --- |
@@ -25,7 +30,7 @@ Keep these credits and the modification notice with any shared takes.
 
 ## Read the comparison
 
-1. Open the Windows x64 music artifact. Pick the same track, tap and
+1. Open the Windows x64 audio artifact. Pick the same track, tap and
    effect in the release and current folders. Listen to bypass and 25%,
    50% and 75% takes at fixed volume. The effect starts at the beginning
    of each take, after an unsaved 100 ms warm-up. No file is normalized.
@@ -43,11 +48,12 @@ Keep these credits and the modification notice with any shared takes.
    greater than 0.05 dB from the float measurement fails the check.
    The JSON includes first changed frame and sample peaks.
 5. `versions.csv` lists both taps separately. A negative change means
-   more attenuation than v0.11.2 on that setting. The first 100 ms and
-   the settled 700–3000 ms interval must not lose more than an additional
-   0.5 dB. Bypass peaks must stay within 0.25 dB. The worst individual
-   window is reported separately since timing changes can move a transient.
-   These are fixture regression limits, not perceptual thresholds.
+   more attenuation than v0.11.2 on that setting. On the pinned local
+   recordings, the first 100 ms and the settled 700–3000 ms interval
+   can lose up to an additional 0.5 dB, and bypass peaks must stay within
+   0.25 dB. Both fixture sets report the worst individual window separately
+   since timing changes can move a transient. The generated inputs check
+   routing, alignment and sample levels and report the cross-version changes.
 
 The original report does not identify the exact song or effect. These
 checks can reveal a reproducible mixer change and distinguish it from the
@@ -56,10 +62,13 @@ cannot measure the driver, speakers or an individual listener's experience.
 
 ## Reproduce a take
 
-The Windows x64 package job runs the comparison on pull requests and on
-request with the full Windows tests. Its pinned checkouts and the harness
-invocation are in `.github/workflows/build.yml`. To check a pair from a
-downloaded artifact with a checkout of this PR, set the two paths below.
+The Windows x64 package job runs `python packaging/run_music_fx.py --generated`
+on pull requests and on request with the full Windows tests. To run the
+recording comparison locally, follow the same build and v0.11.2 source
+checkout steps and use `python packaging/run_music_fx.py --audio /path/to/fixtures`
+with local copies of the pinned files. [Build workflow](../.github/workflows/build.yml)
+
+To check a generated pair from an artifact, use the bypass and wet paths.
 
 ```sh
 python packaging/compare_fx_levels.py current/vibe/beat-fx-levels-output-bypass.wav current/vibe/beat-fx-levels-output-Echo-50.wav --window-ms 100

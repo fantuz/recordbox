@@ -597,7 +597,9 @@ fn published_v6_catalog_keeps_native_anlz_registrations_in_sync() -> Result<()> 
         )?;
     }
     let media = root.join("fixture.mp3");
-    std::fs::copy(checkout.join(".testdata/empty.mp3"), &media)?;
+    // The registered files being verified are analysis sidecars. The import
+    // needs a local media path, with no audio decoding in this round trip.
+    std::fs::write(&media, b"opaque audio content")?;
     let path = media.to_str().unwrap();
     db.execute(
         "UPDATE djmdContent SET FolderPath=?1 WHERE ID=?2",

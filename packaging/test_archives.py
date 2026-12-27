@@ -30,7 +30,7 @@ def png(width=1, height=1, red=255, *, marker=False):
 
 
 def add_linux_audio_check(source):
-    """The Linux check script and its guide, which every Linux archive carries."""
+    """The tools, guide and notices carried in each Linux archive."""
     script = source / package.LINUX_AUDIO_CHECK
     script.parent.mkdir(parents=True, exist_ok=True)
     script.write_bytes(b"#!/usr/bin/env bash\necho 'audio check fixture'\n")

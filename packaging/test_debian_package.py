@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import build_archive as archive
 import build_debian_package as package
+from test_archives import add_linux_audio_check
 from test_release import executable, png
 
 
@@ -37,13 +38,12 @@ class DebianPackageTests(unittest.TestCase):
             "app/src/midi/profiles/mixxx/NOTICE.md": b"Profile fixture notice\n",
             "app/src/midi/profiles/mixxx/GPL-2.0.txt": b"Profile fixture licence\n",
             "packaging/Inter-OFL.txt": b"Inter fixture licence\n",
-            archive.LINUX_AUDIO_CHECK: b"#!/usr/bin/env bash\necho 'audio check fixture'\n",
-            archive.LINUX_LATENCY_GUIDE: b"# Linux low-latency guide fixture\n",
         }
         for name, content in files.items():
             path = self.source / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
+        add_linux_audio_check(self.source)
         binary = self.root / "recordbox"
         binary.write_bytes(executable("linux", "x86_64") + files["app/src/stems/vulkan/linear.wgsl"])
         binary.chmod(0o755)
