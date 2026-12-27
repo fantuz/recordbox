@@ -4077,6 +4077,7 @@ mod lan_mix_render_tests {
             audio: Some(audio),
             playing: true,
             volume: 1.0,
+            strip: 1,
             ch_fader: 0.25,
             cue_gain: 1.0,
             ..PlayState::default()
@@ -4118,6 +4119,7 @@ mod lan_mix_render_tests {
         let mut sent = [0.0; FRAMES * 2];
         assert_eq!(guest.pop_sent(&mut sent), sent.len());
         assert_eq!(sent, master);
+        assert!(cue.iter().any(|sample| *sample != 0.0));
         assert_ne!(sent, cue);
     }
 }
