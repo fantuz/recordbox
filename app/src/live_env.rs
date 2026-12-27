@@ -244,19 +244,24 @@ mod screensaver {
     struct SessionBus;
 
     impl super::Inhibitor for SessionBus {
-        type Held = (zbus::blocking::Connection, u32);
+        type Held = (zbus::Connection, u32);
 
         fn inhibit(&mut self) -> Result<Self::Held, String> {
-            let connection = zbus::blocking::Connection::session().map_err(|e| format!("no session D-Bus: {e}"))?;
-            let reply = connection
-                .call_method(Some(NAME), PATH, Some(NAME), "Inhibit", &("Recordbox", "Performance mode"))
-                .map_err(|e| e.to_string())?;
-            let cookie: u32 = reply.body().deserialize().map_err(|e| e.to_string())?;
-            Ok((connection, cookie))
+            zbus::block_on(async {
+                let connection = zbus::Connection::session().await.map_err(|e| format!("no session D-Bus: {e}"))?;
+                let reply = connection
+                    .call_method(Some(NAME), PATH, Some(NAME), "Inhibit", &("Recordbox", "Performance mode"))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let cookie: u32 = reply.body().deserialize().map_err(|e| e.to_string())?;
+                Ok((connection, cookie))
+            })
         }
 
         fn release(&mut self, (connection, cookie): Self::Held) -> Result<(), String> {
-            connection.call_method(Some(NAME), PATH, Some(NAME), "UnInhibit", &(cookie,)).map(drop).map_err(|e| e.to_string())
+            zbus::block_on(connection.call_method(Some(NAME), PATH, Some(NAME), "UnInhibit", &(cookie,)))
+                .map(drop)
+                .map_err(|e| e.to_string())
         }
     }
 

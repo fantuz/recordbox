@@ -766,51 +766,44 @@ fn session_bus() -> Result<Arc<dyn ReserveBus>, String> {
 /// The reservation protocol over a zbus connection.
 #[cfg(target_os = "linux")]
 pub(crate) struct ZbusBus {
-    connection: zbus::blocking::Connection,
+    connection: zbus::Connection,
 }
 
 #[cfg(target_os = "linux")]
 impl ZbusBus {
     pub(crate) fn session() -> Result<ZbusBus, String> {
-        let builder = zbus::blocking::connection::Builder::session()
-            .map_err(|error| format!("no session D-Bus ({error})"))?;
-        Self::build(builder)
+        Self::build(zbus::connection::Builder::session())
     }
 
     /// A connection to the bus at `address` (tests use a private bus).
     #[cfg(test)]
     pub(crate) fn at(address: &str) -> Result<ZbusBus, String> {
-        let builder = zbus::blocking::connection::Builder::address(address)
-            .map_err(|error| error.to_string())?;
-        Self::build(builder)
+        Self::build(zbus::connection::Builder::address(address))
     }
 
-    fn build(builder: zbus::blocking::connection::Builder<'_>) -> Result<ZbusBus, String> {
-        builder
-            .method_timeout(METHOD_TIMEOUT)
-            .build()
+    fn build(builder: zbus::connection::Builder<'_>) -> Result<ZbusBus, String> {
+        zbus::block_on(builder.method_timeout(METHOD_TIMEOUT).build())
             .map(|connection| ZbusBus { connection })
             .map_err(|error| format!("no session D-Bus ({error})"))
     }
 
     /// A call to the bus itself, without a proxy's property cache and signal matches.
-    fn ask_bus<R: serde::de::DeserializeOwned + zbus::zvariant::Type>(
+    fn ask_bus<R: serde::de::DeserializeOwned + zbus::Type>(
         &self,
         method: &str,
         name: &str,
     ) -> Option<R> {
-        self.connection
-            .call_method(
-                Some("org.freedesktop.DBus"),
-                "/org/freedesktop/DBus",
-                Some("org.freedesktop.DBus"),
-                method,
-                &(name,),
-            )
-            .ok()?
-            .body()
-            .deserialize::<R>()
-            .ok()
+        zbus::block_on(self.connection.call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            method,
+            &(name,),
+        ))
+        .ok()?
+        .body()
+        .deserialize::<R>()
+        .ok()
     }
 }
 
@@ -834,30 +827,30 @@ impl ReserveBus for ZbusBus {
         };
         let server = self.connection.object_server();
         // An object left at the path would answer for a reservation that is gone.
-        let _ = server.remove::<ReserveObject, _>(path.as_str());
-        server
-            .at(path.as_str(), object)
+        let _ = zbus::block_on(server.remove::<ReserveObject, _>(path.as_str()));
+        zbus::block_on(server.at(path.as_str(), object))
             .map(drop)
             .map_err(|error| BusError::Unavailable(error.to_string()))
     }
 
     fn unexport(&self, device: &str) {
-        let _ = self
-            .connection
-            .object_server()
-            .remove::<ReserveObject, _>(object_path(device).as_str());
+        let _ = zbus::block_on(
+            self.connection
+                .object_server()
+                .remove::<ReserveObject, _>(object_path(device).as_str()),
+        );
     }
 
     fn request_name(&self, device: &str, replace: bool) -> Result<NameReply, BusError> {
         use zbus::fdo::{RequestNameFlags, RequestNameReply};
-        let mut flags = RequestNameFlags::DoNotQueue | RequestNameFlags::AllowReplacement;
+        let mut flags = RequestNameFlags::DO_NOT_QUEUE | RequestNameFlags::ALLOW_REPLACEMENT;
         if replace {
-            flags |= RequestNameFlags::ReplaceExisting;
+            flags |= RequestNameFlags::REPLACE_EXISTING;
         }
-        match self
-            .connection
-            .request_name_with_flags(service(device).as_str(), flags)
-        {
+        match zbus::block_on(
+            self.connection
+                .request_name_with_flags(service(device).as_str(), flags),
+        ) {
             Ok(RequestNameReply::PrimaryOwner) => Ok(NameReply::PrimaryOwner),
             Ok(RequestNameReply::AlreadyOwner) => Ok(NameReply::AlreadyOwner),
             Ok(RequestNameReply::InQueue) => Ok(NameReply::InQueue),
@@ -867,7 +860,7 @@ impl ReserveBus for ZbusBus {
     }
 
     fn release_name(&self, device: &str) {
-        let _ = self.connection.release_name(service(device).as_str());
+        let _ = zbus::block_on(self.connection.release_name(service(device).as_str()));
     }
 
     fn owns(&self, device: &str) -> bool {
@@ -880,16 +873,14 @@ impl ReserveBus for ZbusBus {
 
     fn request_release(&self, device: &str, priority: i32) -> Result<bool, BusError> {
         let service = service(device);
-        let reply = self
-            .connection
-            .call_method(
-                Some(service.as_str()),
-                object_path(device).as_str(),
-                Some(INTERFACE),
-                "RequestRelease",
-                &(priority,),
-            )
-            .map_err(|error| BusError::NoAnswer(error.to_string()))?;
+        let reply = zbus::block_on(self.connection.call_method(
+            Some(service.as_str()),
+            object_path(device).as_str(),
+            Some(INTERFACE),
+            "RequestRelease",
+            &(priority,),
+        ))
+        .map_err(|error| BusError::NoAnswer(error.to_string()))?;
         reply
             .body()
             .deserialize::<bool>()
@@ -898,24 +889,17 @@ impl ReserveBus for ZbusBus {
 
     fn holder_name(&self, device: &str) -> Option<String> {
         let service = service(device);
-        let named = self
-            .connection
-            .call_method(
-                Some(service.as_str()),
-                object_path(device).as_str(),
-                Some("org.freedesktop.DBus.Properties"),
-                "Get",
-                &(INTERFACE, "ApplicationName"),
-            )
-            .ok()
-            .and_then(|reply| {
-                reply
-                    .body()
-                    .deserialize::<zbus::zvariant::OwnedValue>()
-                    .ok()
-            })
-            .and_then(|value| String::try_from(value).ok())
-            .filter(|name| !name.trim().is_empty());
+        let named = zbus::block_on(self.connection.call_method(
+            Some(service.as_str()),
+            object_path(device).as_str(),
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(INTERFACE, "ApplicationName"),
+        ))
+        .ok()
+        .and_then(|reply| reply.body().deserialize::<zbus::OwnedVariant>().ok())
+        .and_then(|value| String::try_from(value).ok())
+        .filter(|name| !name.trim().is_empty());
         named.or_else(|| {
             Some(process_name(
                 self.ask_bus::<u32>("GetConnectionUnixProcessID", &service)?,

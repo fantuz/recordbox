@@ -275,11 +275,10 @@ pub(super) fn started() -> bool {
 
 #[cfg(target_os = "linux")]
 mod system_bus {
-    //! power-profiles-daemon on the system bus through zbus's blocking API. Each hold has its
-    //! own connection, kept open until the hold is released.
+    //! power-profiles-daemon on the system bus, called by the profile worker. Each hold has
+    //! its own connection, kept open until the hold is released.
     use super::{Service, APP_ID, PROFILE, REASON};
-    use zbus::blocking::Connection;
-    use zbus::zvariant::{OwnedValue, Value};
+    use zbus::{block_on, Connection, OwnedVariant, Variant};
 
     pub(super) struct SystemBus;
 
@@ -289,60 +288,63 @@ mod system_bus {
         type Held = (Connection, Service, u32);
 
         fn hold(&mut self, service: Service) -> Result<Self::Held, String> {
-            let connection = Connection::system().map_err(|e| format!("no system D-Bus: {e}"))?;
-            let reply = connection
-                .call_method(
-                    Some(service.name),
-                    service.path,
-                    Some(service.name),
-                    "HoldProfile",
-                    &(PROFILE, REASON, APP_ID),
-                )
-                .map_err(|e| e.to_string())?;
-            let cookie: u32 = reply.body().deserialize().map_err(|e| e.to_string())?;
-            Ok((connection, service, cookie))
+            block_on(async {
+                let connection = Connection::system()
+                    .await
+                    .map_err(|e| format!("no system D-Bus: {e}"))?;
+                let reply = connection
+                    .call_method(
+                        Some(service.name),
+                        service.path,
+                        Some(service.name),
+                        "HoldProfile",
+                        &(PROFILE, REASON, APP_ID),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let cookie: u32 = reply.body().deserialize().map_err(|e| e.to_string())?;
+                Ok((connection, service, cookie))
+            })
         }
 
         fn release(&mut self, (connection, service, cookie): Self::Held) -> Result<(), String> {
-            connection
-                .call_method(
-                    Some(service.name),
-                    service.path,
-                    Some(service.name),
-                    "ReleaseProfile",
-                    &(cookie,),
-                )
-                .map(drop)
-                .map_err(|e| e.to_string())
+            block_on(connection.call_method(
+                Some(service.name),
+                service.path,
+                Some(service.name),
+                "ReleaseProfile",
+                &(cookie,),
+            ))
+            .map(drop)
+            .map_err(|e| e.to_string())
         }
 
         fn still_held(&mut self, (connection, service, _): &Self::Held) -> Result<bool, String> {
-            let reply = connection
-                .call_method(
-                    Some(service.name),
-                    service.path,
-                    Some(PROPERTIES),
-                    "Get",
-                    &(service.name, "ActiveProfileHolds"),
-                )
-                .map_err(|e| e.to_string())?;
-            let holds: OwnedValue = reply.body().deserialize().map_err(|e| e.to_string())?;
+            let reply = block_on(connection.call_method(
+                Some(service.name),
+                service.path,
+                Some(PROPERTIES),
+                "Get",
+                &(service.name, "ActiveProfileHolds"),
+            ))
+            .map_err(|e| e.to_string())?;
+            let holds: OwnedVariant = reply.body().deserialize().map_err(|e| e.to_string())?;
             lists_ours(&holds)
         }
     }
 
     /// Whether `ActiveProfileHolds` (`aa{sv}` with "ApplicationId", "Profile" and "Reason")
     /// lists Recordbox's hold. Any other shape is an error, so the hold is kept.
-    pub(super) fn lists_ours(holds: &Value<'_>) -> Result<bool, String> {
+    pub(super) fn lists_ours(holds: &Variant<'_>) -> Result<bool, String> {
         match holds {
-            Value::Value(inner) => lists_ours(inner),
-            Value::Array(holds) => Ok(holds.inner().iter().any(is_ours)),
+            Variant::Variant(inner) => lists_ours(inner),
+            Variant::Array(holds) => Ok(holds.inner().iter().any(is_ours)),
             _ => Err("unexpected ActiveProfileHolds value".into()),
         }
     }
 
-    fn is_ours(hold: &Value<'_>) -> bool {
-        let Value::Dict(fields) = hold else {
+    fn is_ours(hold: &Variant<'_>) -> bool {
+        let Variant::Dict(fields) = hold else {
             return false;
         };
         let field = |name: &str| {
@@ -356,10 +358,10 @@ mod system_bus {
             && field("Reason") == Some(REASON)
     }
 
-    fn text<'a>(value: &'a Value<'_>) -> Option<&'a str> {
+    fn text<'a>(value: &'a Variant<'_>) -> Option<&'a str> {
         match value {
-            Value::Str(text) => Some(text.as_str()),
-            Value::Value(inner) => text(inner),
+            Variant::Str(text) => Some(text.as_str()),
+            Variant::Variant(inner) => text(inner),
             _ => None,
         }
     }
@@ -790,34 +792,34 @@ mod tests {
     fn the_daemon_list_of_holds_is_read_by_application_reason_and_profile() {
         use super::system_bus::lists_ours;
         use std::collections::HashMap;
-        use zbus::zvariant::Value;
+        use zbus::Variant;
         let hold = |app: &'static str, profile: &'static str, reason: &'static str| {
             HashMap::from([
-                ("ApplicationId", Value::from(app)),
-                ("Profile", Value::from(profile)),
-                ("Reason", Value::from(reason)),
+                ("ApplicationId", Variant::from(app)),
+                ("Profile", Variant::from(profile)),
+                ("Reason", Variant::from(reason)),
             ])
         };
         let ours = hold(APP_ID, PROFILE, REASON);
         let other = hold("org.gnome.Software", PROFILE, "Installing updates");
         assert_eq!(
-            lists_ours(&Value::from(vec![other.clone(), ours.clone()])),
+            lists_ours(&Variant::from(vec![other.clone(), ours.clone()])),
             Ok(true)
         );
-        assert_eq!(lists_ours(&Value::from(vec![other.clone()])), Ok(false));
+        assert_eq!(lists_ours(&Variant::from(vec![other.clone()])), Ok(false));
         assert_eq!(
-            lists_ours(&Value::from(Vec::<HashMap<&str, Value>>::new())),
+            lists_ours(&Variant::from(Vec::<HashMap<&str, Variant>>::new())),
             Ok(false)
         );
         assert_eq!(
-            lists_ours(&Value::from(vec![hold(APP_ID, "power-saver", REASON)])),
+            lists_ours(&Variant::from(vec![hold(APP_ID, "power-saver", REASON)])),
             Ok(false)
         );
         // A property read through `Get` arrives wrapped in a variant.
         assert_eq!(
-            lists_ours(&Value::Value(Box::new(Value::from(vec![ours])))),
+            lists_ours(&Variant::Variant(Box::new(Variant::from(vec![ours])))),
             Ok(true)
         );
-        assert!(lists_ours(&Value::from("performance")).is_err());
+        assert!(lists_ours(&Variant::from("performance")).is_err());
     }
 }

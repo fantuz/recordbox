@@ -91,8 +91,7 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 alsa = "0.11"
 # RealtimeKit for the audio callback and the screen-saver inhibit in Performance mode (#131).
-# Already in the tree through rfd's desktop portal; `blocking-api` adds no crate.
-zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+zbus = { version = "6.9.0", default-features = false, features = ["default-rt", "proxy", "service"] }
 x11rb = "0.13"
 wgpu = { version = "30.0", default-features = false, features = ["wgsl", "vulkan"], optional = true }
 pollster = { version = "0.4", optional = true }
@@ -132,3 +131,5 @@ opt-level = 3
 # Keep Linux accessibility while replacing the legacy XML parser required
 # by zbus-lockstep. See vendor/zbus_xml/RECORD_BOX_PATCH.md.
 zbus_xml = { path = "vendor/zbus_xml" }
+# AccessKit/AT-SPI still require zbus 4. See vendor/zbus4/RECORD_BOX_PATCH.md.
+zbus = { path = "vendor/zbus4" }

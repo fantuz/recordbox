@@ -38,6 +38,10 @@ def add_linux_audio_check(source):
     guide = source / package.LINUX_LATENCY_GUIDE
     guide.parent.mkdir(parents=True, exist_ok=True)
     guide.write_text("# Linux low-latency guide fixture\n", encoding="utf-8")
+    zbus = source / "app/vendor/zbus4"
+    zbus.mkdir(parents=True, exist_ok=True)
+    (zbus / "LICENSE").write_text("zbus fixture license\n", encoding="utf-8")
+    (zbus / "RECORD_BOX_PATCH.md").write_text("zbus fixture backport notice\n", encoding="utf-8")
 
 
 class Archives(unittest.TestCase):
@@ -80,15 +84,15 @@ class Archives(unittest.TestCase):
                 self.assertEqual(archive.extractfile(member).read(), name.encode())
                 self.assertEqual(files[relative]["mode"], f"{mode:04o}")
 
-    def test_linux_archives_ship_the_audio_check_and_its_guide(self):
+    def test_linux_archives_ship_the_audio_check_and_required_notices(self):
         script = self.source / package.LINUX_AUDIO_CHECK
         guide = self.source / package.LINUX_LATENCY_GUIDE
         result = self.build(platform="linux", architecture="x86_64")
         files = {entry["path"]: entry for entry in result["manifest"]["files"]}
         prefix = f"{Path(result['bundle']).name}/"
         with tarfile.open(result["archive"], "r:gz") as archive:
-            for relative, source, mode in (("tools/recordbox-linux-audio-check.sh", script, 0o755),
-                                           ("LINUX-LOW-LATENCY.md", guide, 0o644)):
+            for relative, (original, mode, _) in package.LINUX_TOOLS.items():
+                source = self.source / original
                 member = archive.getmember(prefix + relative)
                 self.assertTrue(member.isfile(), relative)
                 self.assertEqual(member.mode, mode, relative)
@@ -101,9 +105,9 @@ class Archives(unittest.TestCase):
             self.output = self.root / f"output-{platform}"
             inspect = (lambda *_: package.BinaryInfo("x86_64", {"kernel32.dll": None})) if platform == "windows" else None
             paths = {entry["path"] for entry in self.build(platform, architecture, inspect)["manifest"]["files"]}
-            self.assertFalse(any("audio-check" in path or "LOW-LATENCY" in path for path in paths), platform)
+            self.assertTrue(paths.isdisjoint(package.LINUX_TOOLS), platform)
         # A Linux archive without them is refused.
-        for missing in (script, guide):
+        for missing in (script, guide, self.source / "app/vendor/zbus4/LICENSE"):
             with self.subTest(missing=missing.name):
                 kept = missing.read_bytes(); missing.unlink()
                 self.output = self.root / f"output-without-{missing.name}"

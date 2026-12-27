@@ -459,12 +459,16 @@ POSIX_EXECUTABLES = {
               "extras/rekordbox-db-helper/rekordbox-db-helper",
               "tools/recordbox-linux-audio-check.sh"},
 }
-# Every Linux archive carries the read-only audio check and the guide it points to
-# (docs/LINUX-LOW-LATENCY.md): archive path -> (source path, mode, name in errors).
+# Linux diagnostic files and bundled zbus notices, with source locations,
+# archive modes and labels for errors.
 LINUX_AUDIO_CHECK = "packaging/linux/recordbox-linux-audio-check.sh"
 LINUX_LATENCY_GUIDE = "docs/LINUX-LOW-LATENCY.md"
-LINUX_TOOLS = {"tools/recordbox-linux-audio-check.sh": (LINUX_AUDIO_CHECK, 0o755, "Linux audio check"),
-               "LINUX-LOW-LATENCY.md": (LINUX_LATENCY_GUIDE, 0o644, "Linux low-latency guide")}
+LINUX_TOOLS = {
+    "tools/recordbox-linux-audio-check.sh": (LINUX_AUDIO_CHECK, 0o755, "Linux audio check"),
+    "LINUX-LOW-LATENCY.md": (LINUX_LATENCY_GUIDE, 0o644, "Linux low-latency guide"),
+    "runtime-notices/zbus4/LICENSE-MIT.txt": ("app/vendor/zbus4/LICENSE", 0o644, "zbus 4 license"),
+    "runtime-notices/zbus4/RECORD_BOX_PATCH.md": ("app/vendor/zbus4/RECORD_BOX_PATCH.md", 0o644, "zbus 4 backport notice"),
+}
 
 
 def distribution_mode(path: Path, platform: str, bundle: Path | None = None) -> int:

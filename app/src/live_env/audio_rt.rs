@@ -522,10 +522,8 @@ mod rtkit {
     const NAME: &str = "org.freedesktop.RealtimeKit1";
     const PATH: &str = "/org/freedesktop/RealtimeKit1";
 
-    fn proxy(
-        connection: &zbus::blocking::Connection,
-    ) -> zbus::Result<zbus::blocking::Proxy<'static>> {
-        zbus::blocking::Proxy::new(connection, NAME, PATH, NAME)
+    async fn proxy(connection: &zbus::Connection) -> zbus::Result<zbus::Proxy<'static>> {
+        zbus::Proxy::new(connection, NAME, PATH, NAME).await
     }
 
     /// rtkit refuses a process without a CPU-time limit for its realtime threads, so lower the
@@ -562,40 +560,48 @@ mod rtkit {
     }
 
     pub(super) fn make_realtime(tid: u32, wanted: i32) -> Result<i32, String> {
-        let connection =
-            zbus::blocking::Connection::system().map_err(|e| format!("no system D-Bus: {e}"))?;
-        let rtkit = proxy(&connection).map_err(|e| format!("RealtimeKit unavailable: {e}"))?;
-        let max_priority: i32 = rtkit.get_property("MaxRealtimePriority").unwrap_or(20);
-        let max_rttime: i64 = rtkit.get_property("RTTimeUSecMax").unwrap_or(200_000);
-        limit_rttime(u64::try_from(max_rttime).unwrap_or(200_000))?;
-        let priority = wanted.clamp(1, max_priority.max(1));
-        connection
-            .call_method(
-                Some(NAME),
-                PATH,
-                Some(NAME),
-                "MakeThreadRealtime",
-                &(u64::from(tid), priority as u32),
-            )
-            .map_err(|e| format!("RealtimeKit refused: {e}"))?;
-        Ok(priority)
+        zbus::block_on(async {
+            let connection = zbus::Connection::system()
+                .await
+                .map_err(|e| format!("no system D-Bus: {e}"))?;
+            let rtkit = proxy(&connection).await.map_err(|e| format!("RealtimeKit unavailable: {e}"))?;
+            let max_priority: i32 = rtkit.get_property("MaxRealtimePriority").await.unwrap_or(20);
+            let max_rttime: i64 = rtkit.get_property("RTTimeUSecMax").await.unwrap_or(200_000);
+            limit_rttime(u64::try_from(max_rttime).unwrap_or(200_000))?;
+            let priority = wanted.clamp(1, max_priority.max(1));
+            connection
+                .call_method(
+                    Some(NAME),
+                    PATH,
+                    Some(NAME),
+                    "MakeThreadRealtime",
+                    &(u64::from(tid), priority as u32),
+                )
+                .await
+                .map_err(|e| format!("RealtimeKit refused: {e}"))?;
+            Ok(priority)
+        })
     }
 
     pub(super) fn make_high_priority(tid: u32, nice: i32) -> Result<(), String> {
-        let connection =
-            zbus::blocking::Connection::system().map_err(|e| format!("no system D-Bus: {e}"))?;
-        let rtkit = proxy(&connection).map_err(|e| format!("RealtimeKit unavailable: {e}"))?;
-        let min_nice: i32 = rtkit.get_property("MinNiceLevel").unwrap_or(-15);
-        connection
-            .call_method(
-                Some(NAME),
-                PATH,
-                Some(NAME),
-                "MakeThreadHighPriority",
-                &(u64::from(tid), nice.max(min_nice)),
-            )
-            .map_err(|e| format!("RealtimeKit refused: {e}"))?;
-        Ok(())
+        zbus::block_on(async {
+            let connection = zbus::Connection::system()
+                .await
+                .map_err(|e| format!("no system D-Bus: {e}"))?;
+            let rtkit = proxy(&connection).await.map_err(|e| format!("RealtimeKit unavailable: {e}"))?;
+            let min_nice: i32 = rtkit.get_property("MinNiceLevel").await.unwrap_or(-15);
+            connection
+                .call_method(
+                    Some(NAME),
+                    PATH,
+                    Some(NAME),
+                    "MakeThreadHighPriority",
+                    &(u64::from(tid), nice.max(min_nice)),
+                )
+                .await
+                .map_err(|e| format!("RealtimeKit refused: {e}"))?;
+            Ok(())
+        })
     }
 }
 
