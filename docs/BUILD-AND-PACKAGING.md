@@ -408,12 +408,15 @@ baseline, filtered report or execution error fails the check. Informational
 findings remain visible. An accepted advisory baseline does not mean a clean
 security audit; remaining entries still need separate remediation.
 
-**Tests and lint report** includes a rustfmt report and Clippy warnings. Existing
-formatting debt is advisory. Clippy uses `--cap-lints warn` so its existing
-deny-by-default lint findings are also visible without requiring Rust source
-cleanup; compilation/type errors still fail. Regular builds and tests retain
-their normal compiler lint policy. After the baseline is
-cleaned up, make rustfmt and `cargo clippy --all-targets -- -D warnings` strict.
+**Tests and lint report** checks formatting and reports Clippy warnings. The
+application crate is rustfmt-clean, so `cargo fmt --all -- --check` must report no
+changes; a failure names the first places to fix. Run
+`cargo fmt --manifest-path app/Cargo.toml --all` before committing. The
+formatting-only commit is listed in `.git-blame-ignore-revs`. Clippy uses
+`--cap-lints warn` so its existing deny-by-default lint findings are visible without
+requiring Rust source cleanup; compilation/type errors still fail. Regular builds
+and tests retain their normal compiler lint policy. After the Clippy baseline is
+cleaned up, make `cargo clippy --all-targets -- -D warnings` strict too.
 Native GUI smoke is a rendering/startup check, not a substitute for exercising
 real library imports, audio playback, USB devices or signed installers.
 The full serial application suite and Clippy run on Linux. Every native package

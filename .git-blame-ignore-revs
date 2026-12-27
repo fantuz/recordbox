@@ -1,0 +1,3 @@
+# Formatting-only commits, skipped by git blame (git config blame.ignoreRevsFile .git-blame-ignore-revs).
+# Apply rustfmt to the application crate
+03f57cbe439466ee55c4e39742ca5fdf75048dad
