@@ -127,10 +127,12 @@ pub(super) fn serve<B: ProfileBus>(
         match request {
             Some(false) => {
                 (want, attempts, delay) = (false, 0, None);
-                if let Some(kept) = held.take() {
-                    report(release(bus, kept));
-                }
+                let released = held.take().map(|kept| release(bus, kept));
+                // Clear the flag first: a thread woken by the report reads the same state.
                 shared.holding.store(false, Ordering::SeqCst);
+                if let Some(message) = released {
+                    report(message);
+                }
                 continue;
             }
             Some(true) => {
@@ -183,10 +185,11 @@ pub(super) fn serve<B: ProfileBus>(
             }
         }
     }
-    if let Some(kept) = held.take() {
-        report(release(bus, kept));
-    }
+    let released = held.take().map(|kept| release(bus, kept));
     shared.holding.store(false, Ordering::SeqCst);
+    if let Some(message) = released {
+        report(message);
+    }
 }
 
 /// The interface side: a cheap call every frame that starts the worker on the first `true`.
@@ -531,6 +534,41 @@ mod tests {
             fake.changes(),
             [format!("hold {NEW}"), format!("release 1 {NEW}")]
         );
+    }
+
+    /// Each report goes out after the hold flag it describes, so a thread that wakes on the
+    /// report reads the same state (a release reported before the flag cleared failed CI).
+    #[test]
+    fn each_report_goes_out_after_the_hold_flag_it_describes() {
+        let fake = Fake::default();
+        let (tx, rx) = requests::channel();
+        let (report_tx, reports) = crossbeam_channel::unbounded();
+        let shared: &'static Shared = Box::leak(Box::new(Shared::new()));
+        let mut bus = fake.clone();
+        let thread = std::thread::spawn(move || {
+            serve(&mut bus, &rx, TICK, shared, |m| {
+                report_tx
+                    .send((m, shared.holding.load(Ordering::SeqCst)))
+                    .unwrap()
+            })
+        });
+        let next = || {
+            reports
+                .recv_timeout(Duration::from_secs(5))
+                .expect("a report")
+        };
+        for on in [true, false, true] {
+            if shared.change(on) {
+                tx.send(on).unwrap();
+            }
+            let (message, holding) = next();
+            assert_eq!(holding, on, "{message}");
+        }
+        // Ending the worker releases the hold it still has.
+        drop(tx);
+        thread.join().unwrap();
+        let (message, holding) = next();
+        assert_eq!((message.as_str(), holding), (RELEASED, false));
     }
 
     #[test]
