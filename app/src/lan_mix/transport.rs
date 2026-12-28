@@ -56,10 +56,11 @@ const LEVEL_SMOOTHING_S: f64 = 0.2;
 const FLOOR_FRAMES: f64 = (2 * FRAMES + REACH) as f64;
 const MAX_TARGET: f64 = 3_072.0;
 const ADAPT_EVERY: Duration = Duration::from_millis(250);
-/// The target falls by at most 0.5 ms per step (2 ms a second) and rises by at least 2 ms
-/// after a host callback runs dry.
+/// The target falls by at most 0.5 ms per step (2 ms a second) and rises by 2 ms for each
+/// host callback that ran dry in the step, up to 16 ms (or by the margin, if larger).
 const MAX_FALL: f64 = 24.0;
 const MIN_RISE: f64 = 96.0;
+const MAX_RISE_STEPS: u32 = 8;
 type Nonce = [u8; 16];
 type Key = [u8; 16];
 type PacketMac = Hmac<Sha256>;
@@ -226,6 +227,10 @@ impl Session {
                 // would turn the guest's 1 ms send cadence into bursts the host must buffer.
                 #[cfg(windows)]
                 let _timer = TimerPeriod::request();
+                // Short waits must end on time: macOS otherwise coalesces them (a 1 ms poll
+                // overran enough on a CI runner to starve the host's strip). Same policy as
+                // the controller workers, below the audio thread.
+                crate::live_env::raise_control_priority();
                 crate::sinc::warm();
                 let network = Network {
                     socket,
@@ -1172,7 +1177,8 @@ impl Playout {
     }
 
     /// Read what can be read onto the host's clock and queue it for the callback. Before the
-    /// strip plays, queue only up to its start threshold.
+    /// strip plays, keep only the newest audio the start needs, but queue all of it: the
+    /// callback then never depends on this worker waking between its periods.
     fn produce(&mut self, bridge: &AudioBridge) {
         const CHUNK: usize = 64;
         self.retarget(bridge);
@@ -1194,9 +1200,6 @@ impl Playout {
         let mut out = [0.0f32; CHUNK * 2];
         let mut produced = 0;
         loop {
-            if !playing && bridge.received_samples() >= bridge.priming_samples() {
-                break;
-            }
             let mut read = self.read;
             let mut frames = 0;
             while frames < CHUNK && read + REACH as f64 <= self.written as f64 {
@@ -1260,8 +1263,11 @@ impl Playout {
         let underruns = bridge.underruns();
         let low = bridge.take_low_water();
         if underruns != self.underruns {
+            // One step per callback that ran dry in the window: wakeups coarser than the
+            // buffer need several, and one step per 250 ms would leave seconds of dropouts.
+            let dry = underruns.wrapping_sub(self.underruns).min(MAX_RISE_STEPS);
             self.underruns = underruns;
-            self.extra += self.margin.max(MIN_RISE);
+            self.extra += self.margin.max(MIN_RISE * f64::from(dry));
         } else if let Some(low) = low {
             let spare = (low / 2) as f64 - self.margin - self.error.max(0.0);
             if spare > 0.0 {
@@ -1466,6 +1472,28 @@ mod tests {
         assert_eq!(
             playout.prime_samples(),
             ((playout.target - REACH as f64) as usize) * 2
+        );
+    }
+
+    #[test]
+    fn several_dry_callbacks_in_one_window_raise_the_buffer_further() {
+        let bridge = AudioBridge::with_buffer(Role::Host, ReceiveBuffer::LowLatency);
+        let mut playout = Playout::new(ReceiveBuffer::LowLatency);
+        let now = Instant::now();
+        let before = playout.extra;
+        // Four times: the strip starts on a whole callback, then the next one finds nothing.
+        let mut out = [0.0; 2 * 1024];
+        for _ in 0..4 {
+            assert!(bridge.push_received(&[0.1; 2 * 1024]));
+            bridge.mix_received(&mut out);
+            bridge.mix_received(&mut out);
+        }
+        assert_eq!(bridge.underruns(), 4);
+        assert!(playout.adapt(&bridge, now));
+        assert!(
+            playout.extra >= before + 4.0 * MIN_RISE,
+            "{before} -> {}",
+            playout.extra
         );
     }
 
@@ -1769,6 +1797,67 @@ mod tests {
                 playout.target <= Playout::floor(&bridge) + 4.0 * buffer.margin_frames() as f64
             );
         }
+    }
+
+    /// Wakeups coarser than the buffer (a macOS CI runner coalesced 1 ms waits): packets
+    /// arrive in bursts every fourth 5.3 ms host callback, and the worker runs only then. The
+    /// buffer must climb to cover the gaps within the first second, not one step per 250 ms.
+    #[test]
+    fn the_buffer_climbs_quickly_when_packets_arrive_in_long_bursts() {
+        const PERIOD: usize = 256;
+        crate::sinc::warm();
+        let bridge = AudioBridge::with_buffer(Role::Host, ReceiveBuffer::LowLatency);
+        let shared = Shared::new();
+        let net = Network {
+            socket: UdpSocket::bind(local()).unwrap(),
+            key: [6; 16],
+            bridge: &bridge,
+            shared: &shared,
+            role: Role::Host,
+        };
+        let ids = Ids {
+            guest: [1; 16],
+            host: [2; 16],
+        };
+        let mut jitter = Jitter::new(ReceiveBuffer::LowLatency);
+        let mut bytes = [0; MAX_PACKET];
+        let (mut owed, mut number) = (0, 0u64);
+        let start = Instant::now();
+        let mut late_underruns = 0;
+        for step in 0..RATE * 4 / PERIOD {
+            let now = start + Duration::from_micros((step * PERIOD * 1_000_000 / RATE) as u64);
+            let before = bridge.underruns();
+            bridge.mix_received(&mut [0.0; PERIOD * 2]);
+            if bridge.underruns() != before && step > RATE / PERIOD {
+                late_underruns += 1;
+            }
+            owed += PERIOD;
+            if step % 4 == 3 {
+                // The burst: every whole packet owed, then one worker pass.
+                while owed >= FRAMES {
+                    owed -= FRAMES;
+                    let len = Packet::write(
+                        &mut bytes,
+                        &net.key,
+                        Kind::Audio,
+                        ids,
+                        number,
+                        &[0.1; SAMPLES],
+                    );
+                    let packet = Packet::read(&bytes[..len], &net.key).unwrap();
+                    assert!(jitter.insert(&packet, now, &net));
+                    number += 1;
+                }
+                jitter.drain(&net, now);
+                jitter.playout.adapt(&bridge, now);
+            }
+        }
+        assert_eq!(
+            late_underruns,
+            0,
+            "the strip ran dry after the first second ({} underruns in all)",
+            bridge.underruns()
+        );
     }
 
     /// The steady-state delay of a click from the guest's master to the host's mix over UDP

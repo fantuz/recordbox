@@ -15,7 +15,7 @@ The session uses private or link-local IPv4 and a random pairing code. Audio pac
 
 ## Choose a receive buffer
 
-The guest sends its master in 2 ms packets of 24-bit PCM at 48 kHz, as soon as each audio callback has run. The host keeps a buffer of the guest's audio for its own audio callback, and that buffer adapts to the link. It never drops below what the host's longest audio callback needs: half a callback, two packets and the resampler's 0.7 ms look-ahead. A new session starts two margins above that. The buffer then shrinks by the spare audio that every host callback still found, by at most 2 ms per second. When a callback runs out, the buffer grows at once by at least 2 ms. A reconnection keeps what the session has learned.
+The guest sends its master in 2 ms packets of 24-bit PCM at 48 kHz, as soon as each audio callback has run. The host keeps a buffer of the guest's audio for its own audio callback, and that buffer adapts to the link. It never drops below what the host's longest audio callback needs: half a callback, two packets and the resampler's 0.7 ms look-ahead. A new session starts two margins above that. The buffer then shrinks by the spare audio that every host callback still found, by at most 2 ms per second. When callbacks run out, the buffer grows at once by 2 ms for each one in that quarter second, up to 16 ms, or by the margin if that is larger. A reconnection keeps what the session has learned.
 
 Set the receive buffer on the host before starting the session. It sets the margin: how much spare audio the host keeps above what the link and both audio devices have shown they need.
 
