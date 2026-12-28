@@ -1933,9 +1933,16 @@ mod tests {
                  target {} ms, {} missing packets)",
                 status.buffered_ms, status.target_ms, status.lost_packets
             );
-            // The adaptive buffer, a 2 ms packet and the queue for one 5.3 ms host callback;
-            // a loaded CI machine stays well inside this.
-            assert!(ms < 40.0, "{buffer:?} steady-state delay {ms:.2} ms");
+            // The click passes through nothing but the audio queued at the host, a 2 ms packet
+            // and part of a 5.3 ms callback, however far a busy machine made the buffer grow
+            // (a macOS CI runner grew it to about 38 ms; a quiet Linux machine stays near 8 ms).
+            let queued = f64::from(status.buffered_ms.max(status.target_ms));
+            assert!(
+                ms < queued + 12.0,
+                "{buffer:?} steady-state delay {ms:.2} ms with {queued} ms queued"
+            );
+            // Within the largest buffer (64 ms), a packet and a callback.
+            assert!(ms < 80.0, "{buffer:?} steady-state delay {ms:.2} ms");
         }
     }
 
