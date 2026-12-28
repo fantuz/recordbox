@@ -17,7 +17,11 @@ pub struct Ratios {
 fn ratios(mut v: Vec<f64>, scale_n: usize, cnt: usize) -> Ratios {
     let n = v.len();
     let mx = max_val(&v);
-    let f = if mx == 0.0 { 333.33333333333331 } else { 1.0 / mx };
+    let f = if mx == 0.0 {
+        333.33333333333331
+    } else {
+        1.0 / mx
+    };
     for x in v.iter_mut().take(scale_n.min(n)) {
         *x *= f;
     }
@@ -41,7 +45,13 @@ fn ratios(mut v: Vec<f64>, scale_n: usize, cnt: usize) -> Ratios {
 }
 
 /// `VerseHookAnaData23` → (low-peak bars, low level, middle peak, per-beat 3832 series).
-pub fn verse_hook_ana_data23(lowpeak: &[f64], lowlevel: &[f64], s3832: &[f64], midpeak: &[f64], bar: i32) -> Option<[Ratios; 4]> {
+pub fn verse_hook_ana_data23(
+    lowpeak: &[f64],
+    lowlevel: &[f64],
+    s3832: &[f64],
+    midpeak: &[f64],
+    bar: i32,
+) -> Option<[Ratios; 4]> {
     if lowpeak.is_empty() {
         return None;
     }
@@ -62,7 +72,11 @@ pub fn verse_hook_ana_data23(lowpeak: &[f64], lowlevel: &[f64], s3832: &[f64], m
         let rc = if v31 >= 12 { v33.max(3) - 2 } else { 0 };
         ratios(bars, cnt, rc)
     } else {
-        Ratios { fold: vec![0.0; v33], sign: vec![0.0; v33], v: bars }
+        Ratios {
+            fold: vec![0.0; v33],
+            sign: vec![0.0; v33],
+            v: bars,
+        }
     };
     let g = |x: &[f64]| {
         let n = x.len();
@@ -75,7 +89,12 @@ const STEPS: [i32; 6] = [32, 64, 16, 96, 48, 80];
 
 /// `VerseHookJudge_LowPeak` → (count, positions): candidate boundaries every 16..96 beats from
 /// the intro end where the low band or the low-level flags mark a change.
-pub fn verse_hook_judge_lowpeak(p0: i32, flags: &[f64], bar: i32, lowlevel_flags: &[u8]) -> Option<(i32, Vec<i32>)> {
+pub fn verse_hook_judge_lowpeak(
+    p0: i32,
+    flags: &[f64],
+    bar: i32,
+    lowlevel_flags: &[u8],
+) -> Option<(i32, Vec<i32>)> {
     if lowlevel_flags.is_empty() {
         return None;
     }
@@ -96,8 +115,20 @@ pub fn verse_hook_judge_lowpeak(p0: i32, flags: &[f64], bar: i32, lowlevel_flags
     let mut v31 = 1i32;
     let mut v33 = 0i32;
     let mut cur = p0;
-    let fl = |i: i32| if i < 0 { 0.0 } else { v26.get(i as usize).copied().unwrap_or(0.0) };
-    let hb = |i: i32| if i < 0 { 0 } else { v16.get(i as usize).copied().unwrap_or(0) };
+    let fl = |i: i32| {
+        if i < 0 {
+            0.0
+        } else {
+            v26.get(i as usize).copied().unwrap_or(0.0)
+        }
+    };
+    let hb = |i: i32| {
+        if i < 0 {
+            0
+        } else {
+            v16.get(i as usize).copied().unwrap_or(0)
+        }
+    };
     'a: loop {
         // B: do { ... } while v32 < v29
         'b: loop {
@@ -107,7 +138,11 @@ pub fn verse_hook_judge_lowpeak(p0: i32, flags: &[f64], bar: i32, lowlevel_flags
                 // D: next in-range candidate, or out of the B loop (to L25)
                 let cand;
                 loop {
-                    let c = if ((v31 - 1) as u32) < 6 { STEPS[(v31 - 1) as usize] + cur } else { 16 * v31 + cur };
+                    let c = if ((v31 - 1) as u32) < 6 {
+                        STEPS[(v31 - 1) as usize] + cur
+                    } else {
+                        16 * v31 + cur
+                    };
                     if c < v28 {
                         cand = c;
                         break;
@@ -165,7 +200,9 @@ pub fn verse_hook_judge_lowpeak(p0: i32, flags: &[f64], bar: i32, lowlevel_flags
 }
 
 fn x4(v: &[f64], n: usize) -> Vec<f64> {
-    (0..4 * n).map(|i| v.get(i / 4).copied().unwrap_or(0.0)).collect()
+    (0..4 * n)
+        .map(|i| v.get(i / 4).copied().unwrap_or(0.0))
+        .collect()
 }
 fn z3(v: &mut [f64], i: i64, z: f64) -> f64 {
     if i < 0 {
@@ -191,7 +228,14 @@ fn at(v: &[f64], i: i64) -> f64 {
 
 /// `BreakFind` → (break start, break end, deep-break flag): a candidate where all three bands
 /// drop and come back within 4/8/12 beats.
-pub fn break_find(cnt: i32, pos: &[i32], bar: i32, low: &[f64], mid: &[f64], all: &[f64]) -> (i32, i32, i32) {
+pub fn break_find(
+    cnt: i32,
+    pos: &[i32],
+    bar: i32,
+    low: &[f64],
+    mid: &[f64],
+    all: &[f64],
+) -> (i32, i32, i32) {
     let v19 = low.len().min(mid.len()).min(all.len());
     let mut a = x4(low, v19);
     let mut b = x4(mid, v19);
@@ -245,7 +289,16 @@ pub fn break_find(cnt: i32, pos: &[i32], bar: i32, low: &[f64], mid: &[f64], all
 
 /// `BigChangeFind` → (p8, p9, p10, p11): the first and second bar where every band jumps.
 #[allow(clippy::too_many_arguments)]
-pub fn big_change_find(cnt: i32, pos: &[i32], bar: i32, low: &[f64], mid: &[f64], all: &[f64], lvl: &[f64], lowpeak: &[f64]) -> Option<(i32, i32, i32, i32)> {
+pub fn big_change_find(
+    cnt: i32,
+    pos: &[i32],
+    bar: i32,
+    low: &[f64],
+    mid: &[f64],
+    all: &[f64],
+    lvl: &[f64],
+    lowpeak: &[f64],
+) -> Option<(i32, i32, i32, i32)> {
     if pos.is_empty() {
         return None;
     }
@@ -256,7 +309,12 @@ pub fn big_change_find(cnt: i32, pos: &[i32], bar: i32, low: &[f64], mid: &[f64]
     let mut v82 = lowpeak[(bar - 1) as usize..].to_vec();
     let v88 = v82.len();
     let v90 = v21.len();
-    let v24 = low.len().min(mid.len()).min(all.len()).min((v88 as f64).mul_add(0.25, 0.5) as i32 as usize).min((v90 as f64).mul_add(0.25, 0.5) as i32 as usize);
+    let v24 = low
+        .len()
+        .min(mid.len())
+        .min(all.len())
+        .min((v88 as f64).mul_add(0.25, 0.5) as i32 as usize)
+        .min((v90 as f64).mul_add(0.25, 0.5) as i32 as usize);
     let mut a = x4(low, v24);
     let mut b = x4(mid, v24);
     let mut c = x4(all, v24);
@@ -293,7 +351,11 @@ pub fn big_change_find(cnt: i32, pos: &[i32], bar: i32, low: &[f64], mid: &[f64]
                 || (v72 > 1.2 && v69 > 2.5 && v70 > 2.5 && v71 > 1.7 && v73 > 3.0)
                 || (v72 > 6.5 && v69 > 8.5 && v70 < 0.94999999999999996 && v73 > 1.0)
                 || (v70 > 2.7000000000000002 && v71 > 2.5 && v73 > 1.5)
-                || (v72 < 0.10000000000000001 && v69 < 0.10000000000000001 && v70 > 1.0 && v71 < 0.80000000000000004 && v73 < 0.80000000000000004)
+                || (v72 < 0.10000000000000001
+                    && v69 < 0.10000000000000001
+                    && v70 > 1.0
+                    && v71 < 0.80000000000000004
+                    && v73 < 0.80000000000000004)
                 || (v72 > 4.0 && v69 > 2.5 && v70 > 1.3 && v71 < 1.0 && v73 < 1.0);
             if !hitc {
                 continue;
@@ -307,7 +369,10 @@ pub fn big_change_find(cnt: i32, pos: &[i32], bar: i32, low: &[f64], mid: &[f64]
                     break;
                 }
                 let v74 = (v54 + v41 as i64) as i32;
-                !pos.iter().take(cnt.max(1) as usize).skip(1).any(|x| *x == v74)
+                !pos.iter()
+                    .take(cnt.max(1) as usize)
+                    .skip(1)
+                    .any(|x| *x == v74)
             } else {
                 false
             };

@@ -51,7 +51,26 @@ pub fn fade_curve(i: usize) -> f32 {
 /// in 10 ms steps to 5.54 s; this is a line through 18 points of it (five steps differ from
 /// the original by one 10 ms step: 44, 98, 100, 120 and 160).
 pub fn vinyl_ms(idx: u8) -> f32 {
-    const K: [(f32, f32); 18] = [(12.0, 13.0), (26.0, 20.0), (44.0, 39.0), (58.0, 61.0), (63.0, 67.0), (79.0, 110.0), (97.0, 161.0), (106.0, 214.0), (129.0, 340.0), (130.0, 368.0), (141.0, 480.0), (160.0, 686.0), (162.0, 742.0), (191.0, 1372.0), (193.0, 1459.0), (223.0, 2764.0), (225.0, 2938.0), (255.0, 5548.0)];
+    const K: [(f32, f32); 18] = [
+        (12.0, 13.0),
+        (26.0, 20.0),
+        (44.0, 39.0),
+        (58.0, 61.0),
+        (63.0, 67.0),
+        (79.0, 110.0),
+        (97.0, 161.0),
+        (106.0, 214.0),
+        (129.0, 340.0),
+        (130.0, 368.0),
+        (141.0, 480.0),
+        (160.0, 686.0),
+        (162.0, 742.0),
+        (191.0, 1372.0),
+        (193.0, 1459.0),
+        (223.0, 2764.0),
+        (225.0, 2938.0),
+        (255.0, 5548.0),
+    ];
     let i = idx as f32;
     if idx < 12 {
         return 1.0;
@@ -126,7 +145,26 @@ impl Engine {
 
 impl Default for Engine {
     fn default() -> Self {
-        Engine { reverse: false, slip_reverse: false, slip_return: false, jog: Jog::None, jog_left: None, start_ms: 1.0, stop_ms: 1.0, bend_slope: 0.0, bend_acc: 0.0, warp: None, scan_grain: 0.0, sync_rate: 1.0, route: 255, xf: [1.0; 2], vel: 0.0, arm_loop: None, eqsw: EqSwitch::default(), nxs: NxsSteps::default() }
+        Engine {
+            reverse: false,
+            slip_reverse: false,
+            slip_return: false,
+            jog: Jog::None,
+            jog_left: None,
+            start_ms: 1.0,
+            stop_ms: 1.0,
+            bend_slope: 0.0,
+            bend_acc: 0.0,
+            warp: None,
+            scan_grain: 0.0,
+            sync_rate: 1.0,
+            route: 255,
+            xf: [1.0; 2],
+            vel: 0.0,
+            arm_loop: None,
+            eqsw: EqSwitch::default(),
+            nxs: NxsSteps::default(),
+        }
     }
 }
 
@@ -146,7 +184,11 @@ pub struct EqSwitch {
 
 impl Default for EqSwitch {
     fn default() -> Self {
-        EqSwitch { mode: 255, phase: 0, gain: Ramp::at(1.0) }
+        EqSwitch {
+            mode: 255,
+            phase: 0,
+            gain: Ramp::at(1.0),
+        }
     }
 }
 
@@ -203,7 +245,10 @@ pub struct NxsSteps {
 
 impl Default for NxsSteps {
     fn default() -> Self {
-        NxsSteps { cur: [0.0; 3], ready: false }
+        NxsSteps {
+            cur: [0.0; 3],
+            ready: false,
+        }
     }
 }
 
@@ -215,14 +260,20 @@ static NXS_TABLE: std::sync::OnceLock<[u16; 256]> = std::sync::OnceLock::new();
 /// The knob-to-step table, read once from the installed rekordbox 7.2.19 (it is not copied
 /// into recordbox); a straight line when that is not there.
 pub fn nxs_table() -> &'static [u16; 256] {
-    NXS_TABLE.get_or_init(|| read_nxs_table().unwrap_or_else(|| std::array::from_fn(|k| ((k as f32 * NXS_STEPS as f32 / 255.0).round()) as u16)))
+    NXS_TABLE.get_or_init(|| {
+        read_nxs_table().unwrap_or_else(|| {
+            std::array::from_fn(|k| ((k as f32 * NXS_STEPS as f32 / 255.0).round()) as u16)
+        })
+    })
 }
 
 /// Read `Equalizer::mp_s_vr_eqtbl` from the arm64 slice of the installed binary (7.2.19:
 /// slice offset 0x38E17F0, 256 little-endian u16, rising from 0 to 487).
 fn read_nxs_table() -> Option<[u16; 256]> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open("/Applications/rekordbox 7/rekordbox.app/Contents/MacOS/rekordbox").ok()?;
+    let mut f =
+        std::fs::File::open("/Applications/rekordbox 7/rekordbox.app/Contents/MacOS/rekordbox")
+            .ok()?;
     let mut head = [0u8; 8];
     f.read_exact(&mut head).ok()?;
     let be = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
@@ -231,7 +282,9 @@ fn read_nxs_table() -> Option<[u16; 256]> {
         let n = be(&head[4..8]) as usize;
         let mut arch = vec![0u8; 20 * n.min(8)];
         f.read_exact(&mut arch).ok()?;
-        (0..n.min(8)).find(|i| be(&arch[i * 20..]) == 0x0100_000C).map(|i| be(&arch[i * 20 + 8..]) as u64)?
+        (0..n.min(8))
+            .find(|i| be(&arch[i * 20..]) == 0x0100_000C)
+            .map(|i| be(&arch[i * 20 + 8..]) as u64)?
     } else {
         0
     };
@@ -239,7 +292,8 @@ fn read_nxs_table() -> Option<[u16; 256]> {
     let mut raw = [0u8; 512];
     f.read_exact(&mut raw).ok()?;
     let t: [u16; 256] = std::array::from_fn(|i| u16::from_le_bytes([raw[2 * i], raw[2 * i + 1]]));
-    (t[0] == 0 && t[255] == NXS_STEPS && t.windows(2).all(|w| w[0] <= w[1] && w[1] - w[0] <= 4)).then_some(t)
+    (t[0] == 0 && t[255] == NXS_STEPS && t.windows(2).all(|w| w[0] <= w[1] && w[1] - w[0] <= 4))
+        .then_some(t)
 }
 
 /// The filter step a knob position (0..1) asks for.
@@ -259,7 +313,11 @@ pub fn nxs_knob_of(step: f32) -> f32 {
     }
     let (a, b) = (i.saturating_sub(1), i.min(255));
     let (va, vb) = (t[a] as f32, t[b] as f32);
-    let k = if vb > va { a as f32 + (s - va) / (vb - va) } else { a as f32 };
+    let k = if vb > va {
+        a as f32 + (s - va) / (vb - va)
+    } else {
+        a as f32
+    };
     k / 255.0
 }
 
@@ -296,7 +354,12 @@ pub struct Ramp {
 
 impl Ramp {
     pub fn at(v: f32) -> Ramp {
-        Ramp { cur: v, target: v, inc: 0.0, left: 0 }
+        Ramp {
+            cur: v,
+            target: v,
+            inc: 0.0,
+            left: 0,
+        }
     }
     pub fn idle(&self) -> bool {
         self.left == 0
@@ -314,7 +377,11 @@ impl Ramp {
     pub fn next(&mut self) -> f32 {
         if self.left > 0 {
             self.left -= 1;
-            self.cur = if self.left == 0 { self.target } else { self.cur + self.inc };
+            self.cur = if self.left == 0 {
+                self.target
+            } else {
+                self.cur + self.inc
+            };
         }
         self.cur
     }
@@ -342,7 +409,11 @@ pub fn sync_rate_toggle(current: f64, master_bpm: f64, own_bpm: f64) -> f64 {
         return 1.0;
     }
     if current == 1.0 {
-        if 2.0 * master_bpm / own_bpm <= SYNC_MAX_SPEED { 2.0 } else { 0.5 }
+        if 2.0 * master_bpm / own_bpm <= SYNC_MAX_SPEED {
+            2.0
+        } else {
+            0.5
+        }
     } else if current == 2.0 {
         0.5
     } else if master_bpm / own_bpm <= SYNC_MAX_SPEED {
@@ -377,7 +448,9 @@ pub fn sync_speed_limited(master_bpm: f64, own_bpm: f64, rate: f64, limited: boo
         return None;
     }
     let v = master_bpm * rate / own_bpm;
-    (SYNC_LIMITED_MIN..=SYNC_LIMITED_MAX).contains(&v).then_some(v)
+    (SYNC_LIMITED_MIN..=SYNC_LIMITED_MAX)
+        .contains(&v)
+        .then_some(v)
 }
 
 /// The x1/2, x1, x2 button with the limited sync rate (`getToggleSyncRate`, the branch on
@@ -410,7 +483,11 @@ pub fn sync_rate_toggle_limited(current: f64, master_bpm: f64, own_bpm: f64, lim
             2.0
         }
     } else if r > hi || r < lo {
-        if 2.0 * r <= hi { 2.0 } else { 0.5 }
+        if 2.0 * r <= hi {
+            2.0
+        } else {
+            0.5
+        }
     } else {
         1.0
     }
@@ -441,7 +518,11 @@ pub const DECK_MASTER_JUMP_THRESHOLD_MS: f64 = -1.0;
 /// the follower's beat at rate 1 and 2, the master's at 1/2; the jump that corrects it is
 /// `-e * min(rate, 1)` of the follower's beats.
 pub fn sync_phase_error(follower_beats: f64, master_beats: f64, rate: f64) -> f64 {
-    let d = if rate >= 1.0 { follower_beats - rate * master_beats } else { follower_beats / rate - master_beats };
+    let d = if rate >= 1.0 {
+        follower_beats - rate * master_beats
+    } else {
+        follower_beats / rate - master_beats
+    };
     (d + 0.5).rem_euclid(1.0) - 0.5
 }
 
@@ -451,7 +532,11 @@ pub fn scratchable_by_inertia(jog_speed: f64, playing_speed: f64) -> bool {
     if (jog_speed < 0.0) == (playing_speed >= 0.0) {
         return true;
     }
-    if playing_speed < 0.0 { playing_speed > jog_speed } else { playing_speed < jog_speed }
+    if playing_speed < 0.0 {
+        playing_speed > jog_speed
+    } else {
+        playing_speed < jog_speed
+    }
 }
 
 // ---------------------------------------------------------------------- the beat grid
@@ -499,16 +584,35 @@ pub fn on_frame(t: f64, sr: u32) -> f64 {
 /// longer loop would not end before the last sample (`CueBehavior::isValidLoopCutRatio`).
 // Loops resize on the timing grid (`loop_scaled_times`); the beat-list form remains for tests.
 #[cfg_attr(not(test), allow(dead_code))]
-pub fn loop_scaled(beats: &[Beat], l: (f64, f64), factor: f64, sr: u32, duration: f64) -> Option<(f64, f64)> {
+pub fn loop_scaled(
+    beats: &[Beat],
+    l: (f64, f64),
+    factor: f64,
+    sr: u32,
+    duration: f64,
+) -> Option<(f64, f64)> {
     loop_scaled_by(beats, l, factor, sr, duration, |b| b.time)
 }
 
 /// `loop_scaled` on a timing grid (beat times only), for the shared loop actions (#117).
-pub(crate) fn loop_scaled_times(beats: &[f64], l: (f64, f64), factor: f64, sr: u32, duration: f64) -> Option<(f64, f64)> {
+pub(crate) fn loop_scaled_times(
+    beats: &[f64],
+    l: (f64, f64),
+    factor: f64,
+    sr: u32,
+    duration: f64,
+) -> Option<(f64, f64)> {
     loop_scaled_by(beats, l, factor, sr, duration, |b| *b)
 }
 
-fn loop_scaled_by<T>(beats: &[T], l: (f64, f64), factor: f64, sr: u32, duration: f64, time: impl Fn(&T) -> f64) -> Option<(f64, f64)> {
+fn loop_scaled_by<T>(
+    beats: &[T],
+    l: (f64, f64),
+    factor: f64,
+    sr: u32,
+    duration: f64,
+    time: impl Fn(&T) -> f64,
+) -> Option<(f64, f64)> {
     let (a, b) = l;
     let end = match (grid_pos_by(beats, a, &time), grid_pos_by(beats, b, &time)) {
         (Some(pa), Some(pb)) => grid_time_by(beats, pa + (pb - pa) * factor, &time)?,
@@ -531,7 +635,10 @@ pub fn loop_moved(beats: &[Beat], l: (f64, f64), n: i32, sr: u32, duration: f64)
     let (na, nb) = match (grid_pos(beats, a), grid_pos(beats, b)) {
         (Some(pa), Some(pb)) => {
             let len = pb - pa;
-            (grid_time(beats, pa + len * n as f64).unwrap_or(a), grid_time(beats, pb + len * n as f64).unwrap_or(b))
+            (
+                grid_time(beats, pa + len * n as f64).unwrap_or(a),
+                grid_time(beats, pb + len * n as f64).unwrap_or(b),
+            )
         }
         _ => (a + (b - a) * n as f64, b + (b - a) * n as f64),
     };
@@ -559,7 +666,15 @@ pub fn loop_edge(l: (f64, f64), is_in: bool, delta: f64, sr: u32, duration: f64)
     if is_in {
         (on_frame((a + delta).min(b - MIN_LOOP_SECS).max(0.0), sr), b)
     } else {
-        (a, on_frame((b + delta).max(a + MIN_LOOP_SECS).min(duration.max(a + MIN_LOOP_SECS)), sr))
+        (
+            a,
+            on_frame(
+                (b + delta)
+                    .max(a + MIN_LOOP_SECS)
+                    .min(duration.max(a + MIN_LOOP_SECS)),
+                sr,
+            ),
+        )
     }
 }
 
@@ -637,8 +752,17 @@ pub(crate) fn grid_time_times(beats: &[f64], pos: f64) -> Option<f64> {
     grid_time_by(beats, pos, |b| *b)
 }
 
-fn quantize_point_by<T>(beats: &[T], t: f64, kind: QType, unit: f64, reversed: bool, time: impl Fn(&T) -> f64) -> f64 {
-    let Some(p) = grid_pos_by(beats, t, &time) else { return t };
+fn quantize_point_by<T>(
+    beats: &[T],
+    t: f64,
+    kind: QType,
+    unit: f64,
+    reversed: bool,
+    time: impl Fn(&T) -> f64,
+) -> f64 {
+    let Some(p) = grid_pos_by(beats, t, &time) else {
+        return t;
+    };
     let u = unit.max(1.0 / 64.0);
     let mut th = quantize_threshold(u, raw_threshold(kind));
     if reversed {
@@ -646,7 +770,10 @@ fn quantize_point_by<T>(beats: &[T], t: f64, kind: QType, unit: f64, reversed: b
     }
     let k = ((p - th) / u + 1e-9).floor() + 1.0;
     let mut q = k * u;
-    while grid_time_by(beats, q, &time).map(|x| x < 0.0).unwrap_or(false) {
+    while grid_time_by(beats, q, &time)
+        .map(|x| x < 0.0)
+        .unwrap_or(false)
+    {
         q += u;
     }
     grid_time_by(beats, q, &time).unwrap_or(t)
@@ -662,7 +789,11 @@ pub fn crossfader_knee(bank: u8) -> f32 {
     // (Ties round to the even step, as rekordbox's table shows at 736.)
     let even = |x: f32| {
         let r = x.round();
-        if (x - x.floor() - 0.5).abs() < 1e-4 && r % 2.0 != 0.0 { r - 1.0 } else { r }
+        if (x - x.floor() - 0.5).abs() < 1e-4 && r % 2.0 != 0.0 {
+            r - 1.0
+        } else {
+            r
+        }
     };
     match bank.min(32) {
         16 => 450.63,
@@ -675,12 +806,20 @@ pub fn crossfader_knee(bank: u8) -> f32 {
 pub fn crossfader_curve(pos: f32, bank: u8) -> (f32, f32) {
     let i = (pos.clamp(0.0, 1.0) * 1023.0).round();
     let knee = crossfader_knee(bank);
-    let g = |i: f32| if i >= 1023.0 { 0.0 } else { ((1023.0 - i) / (1023.0 - knee).max(1e-6)).min(1.0) };
+    let g = |i: f32| {
+        if i >= 1023.0 {
+            0.0
+        } else {
+            ((1023.0 - i) / (1023.0 - knee).max(1e-6)).min(1.0)
+        }
+    };
     (g(i), g(1023.0 - i))
 }
 
 /// Headroom labels of the internal mixer, by stored value 1..8.
-pub const HEADROOM_LABELS: [&str; 8] = ["NONE", "-3dB", "-6dB", "-9dB", "-12dB", "-15dB", "-18dB", "-21dB"];
+pub const HEADROOM_LABELS: [&str; 8] = [
+    "NONE", "-3dB", "-6dB", "-9dB", "-12dB", "-15dB", "-18dB", "-21dB",
+];
 
 /// The gain the Headroom setting (1..8, default 4 = -9 dB) puts on every channel's trim.
 /// rekordbox hands the mixer `9 - 3 * (value - 1)` dB (`MainComponent::changeListenerCallback`
@@ -701,7 +840,11 @@ pub fn again_pos(db: f32) -> f32 {
     let (mut lo, mut hi) = (0.0f32, 1.0f32);
     for _ in 0..24 {
         let mid = 0.5 * (lo + hi);
-        if again_db(mid) < db { lo = mid } else { hi = mid }
+        if again_db(mid) < db {
+            lo = mid
+        } else {
+            hi = mid
+        }
     }
     0.5 * (lo + hi)
 }
@@ -752,7 +895,26 @@ pub struct DeckPrefs {
 
 impl Default for DeckPrefs {
     fn default() -> Self {
-        DeckPrefs { needle_lock: true, vinyl_brake: [0; 2], vinyl_start: [0; 2], jog_45: false, beat_sync: true, multi_bpm_sync: true, show_sync_rate: true, quantize_one_go: false, quantize_units: [6, 4, 6, 6], crossfader_curve: 16, headroom: 4, eq_nxs: false, hot_cue_countdown: true, limited_sync: false, player_quantize: [true; 4], player_sync: [false; 4], player_time_mode: [0; 4], player_dvs_mode: [1003; 4] }
+        DeckPrefs {
+            needle_lock: true,
+            vinyl_brake: [0; 2],
+            vinyl_start: [0; 2],
+            jog_45: false,
+            beat_sync: true,
+            multi_bpm_sync: true,
+            show_sync_rate: true,
+            quantize_one_go: false,
+            quantize_units: [6, 4, 6, 6],
+            crossfader_curve: 16,
+            headroom: 4,
+            eq_nxs: false,
+            hot_cue_countdown: true,
+            limited_sync: false,
+            player_quantize: [true; 4],
+            player_sync: [false; 4],
+            player_time_mode: [0; 4],
+            player_dvs_mode: [1003; 4],
+        }
     }
 }
 
@@ -883,7 +1045,11 @@ impl App {
     pub fn scan(&mut self, dir: i32) {
         let mut s = self.player.state.lock();
         s.dk.scan_grain = SCAN_GRAIN_SECS;
-        s.search = if s.audio.is_some() { dir.signum() as f64 * SCAN_SPEED } else { 0.0 };
+        s.search = if s.audio.is_some() {
+            dir.signum() as f64 * SCAN_SPEED
+        } else {
+            0.0
+        };
     }
 
     // ------------------------------------------------------------------ jog
@@ -965,7 +1131,12 @@ impl App {
     /// A follower that is bent, scratched or reversed keeps the master's tempo but no longer
     /// its beat position (rekordbox's message says how to get it back).
     fn sync_lost(&mut self) {
-        if self.performance() && self.sync_follower() && self.prefs.deck.beat_sync && !self.deck.x.dk.beat_lost && self.playing() {
+        if self.performance()
+            && self.sync_follower()
+            && self.prefs.deck.beat_sync
+            && !self.deck.x.dk.beat_lost
+            && self.playing()
+        {
             self.deck.x.dk.beat_lost = true;
             self.toast("BPM Sync on. Turn Sync off -> on to Beat Sync again.");
             self.push_deck_controls();
@@ -974,7 +1145,11 @@ impl App {
 
     /// Platter revolutions per second.
     pub fn platter_rps(&self) -> f64 {
-        if self.prefs.deck.jog_45 { 0.75 } else { RPM_33 / 60.0 }
+        if self.prefs.deck.jog_45 {
+            0.75
+        } else {
+            RPM_33 / 60.0
+        }
     }
 
     // ------------------------------------------------------------------ loops
@@ -986,10 +1161,14 @@ impl App {
     }
 
     pub fn select_loop_steps(&mut self, steps: i32, resize_active: bool) {
-        if steps == 0 { return; }
+        if steps == 0 {
+            return;
+        }
         // Shared with the controller worker (#117).
         let current = self.prefs.loop_beats;
-        let size = self.deck_action(|v, s, mem| crate::deck_actions::select_loop_steps(v, s, mem, current, steps, resize_active));
+        let size = self.deck_action(|v, s, mem| {
+            crate::deck_actions::select_loop_steps(v, s, mem, current, steps, resize_active)
+        });
         if size != self.prefs.loop_beats {
             self.prefs.loop_beats = size;
             self.save_prefs();
@@ -999,7 +1178,10 @@ impl App {
     /// The 4-beat loop shortcut (`UiPlayer::event4BeatLoop`): only when no loop runs and
     /// the deck is not at its end.
     pub fn loop_4beat(&mut self) {
-        if self.deck.audio.is_none() || self.loop_active().is_some() || self.pos() >= self.deck.duration - 0.05 {
+        if self.deck.audio.is_none()
+            || self.loop_active().is_some()
+            || self.pos() >= self.deck.duration - 0.05
+        {
             return;
         }
         self.deck.x.loop_adjust = 0;
@@ -1022,8 +1204,11 @@ impl App {
             self.beat_jump(count);
             return;
         };
-        let offset = |t| grid_pos(&self.deck.beats, t).and_then(|pos| grid_time(&self.deck.beats, pos + count))
-            .unwrap_or(t + count * self.beat_len());
+        let offset = |t| {
+            grid_pos(&self.deck.beats, t)
+                .and_then(|pos| grid_time(&self.deck.beats, pos + count))
+                .unwrap_or(t + count * self.beat_len())
+        };
         let sr = self.deck.audio.as_ref().map_or(44100, |a| a.sr);
         let n = bound_loop(offset(l.0), offset(l.1), sr, self.deck.duration);
         self.apply_loop_move(l, n);
@@ -1045,7 +1230,9 @@ impl App {
     /// of `60000 / rpm` per revolution, the rest is kept for the next reading).
     pub fn loop_edge_jog(&mut self, revolutions: f64) -> bool {
         let edge = self.deck.x.loop_adjust;
-        let Some(l) = self.loop_active() else { return false };
+        let Some(l) = self.loop_active() else {
+            return false;
+        };
         if edge == 0 {
             return false;
         }
@@ -1134,7 +1321,11 @@ impl App {
     /// `Player%d_TimeMode`, 0 or 1). The Performance header highlights the selected clock.
     pub fn time_mode_toggle(&mut self) {
         let n = (self.px.active as usize).min(3);
-        self.prefs.deck.player_time_mode[n] = if self.prefs.deck.player_time_mode[n] == 0 { 1 } else { 0 };
+        self.prefs.deck.player_time_mode[n] = if self.prefs.deck.player_time_mode[n] == 0 {
+            1
+        } else {
+            0
+        };
         self.save_prefs();
     }
 
@@ -1147,9 +1338,17 @@ impl App {
     /// Where an action of `kind` at `t` lands with Q on (`t` itself with Q off or no grid).
     pub fn quantize_action(&self, t: f64, kind: QType) -> f64 {
         // (Preferences > Controller > Others: the type's QUANTIZE switch and mode.)
-        let Some(k) = crate::prefs_bridge::quantize_kind(self, kind) else { return t };
+        let Some(k) = crate::prefs_bridge::quantize_kind(self, kind) else {
+            return t;
+        };
         if self.prefs.quantize && self.deck.beats.len() >= 2 {
-            quantize_point(&self.deck.beats, t, k, self.quantize_unit(kind), self.deck.x.dk.reverse)
+            quantize_point(
+                &self.deck.beats,
+                t,
+                k,
+                self.quantize_unit(kind),
+                self.deck.x.dk.reverse,
+            )
         } else {
             t
         }
@@ -1160,10 +1359,15 @@ impl App {
     /// was passed by less than 1/32 beat, else at the next one, sample exact in the audio
     /// callback. Returns false when the caller should jump plainly.
     pub fn hot_cue_quantized(&mut self, start: f64) -> bool {
-        if !(self.performance() && self.prefs.quantize && self.playing()) || self.deck.beats.len() < 2 || self.deck.x.dk.reverse {
+        if !(self.performance() && self.prefs.quantize && self.playing())
+            || self.deck.beats.len() < 2
+            || self.deck.x.dk.reverse
+        {
             return false;
         }
-        let Some(a) = self.deck.audio.clone() else { return false };
+        let Some(a) = self.deck.audio.clone() else {
+            return false;
+        };
         let p = self.pos();
         let exit = self.quantize_action(p, QType::HotCue);
         if exit <= p {
@@ -1203,7 +1407,12 @@ impl App {
         let (master_bpm, own) = self.sync_bpms();
         let cur = self.deck.x.dk.rate_now.max(0.5);
         let limited = self.limited_sync_rate();
-        self.deck.x.dk.sync_rate = Some(sync_rate_toggle_limited(if cur == 0.5 || cur == 2.0 { cur } else { 1.0 }, master_bpm, own, limited));
+        self.deck.x.dk.sync_rate = Some(sync_rate_toggle_limited(
+            if cur == 0.5 || cur == 2.0 { cur } else { 1.0 },
+            master_bpm,
+            own,
+            limited,
+        ));
         self.push_deck_controls();
         self.sync_align();
     }
@@ -1211,12 +1420,22 @@ impl App {
     /// The label of the sync rate button: "x1/2", "x1" or "x2".
     pub fn sync_rate_label(&self) -> &'static str {
         let r = self.deck.x.dk.rate_now;
-        if r == 0.5 { "x1/2" } else if r == 2.0 { "x2" } else { "x1" }
+        if r == 0.5 {
+            "x1/2"
+        } else if r == 2.0 {
+            "x2"
+        } else {
+            "x1"
+        }
     }
 
     /// The sync button's caption: BEAT SYNC, or BPM SYNC with that sync type.
     pub fn sync_label(&self) -> &'static str {
-        if self.prefs.deck.beat_sync { "BEAT SYNC" } else { "BPM SYNC" }
+        if self.prefs.deck.beat_sync {
+            "BEAT SYNC"
+        } else {
+            "BPM SYNC"
+        }
     }
 
     /// (the master's tempo as it plays, the active deck's own BPM where it stands)
@@ -1231,7 +1450,14 @@ impl App {
                 let s = self.player.decks[m as usize].lock();
                 s.audio.as_ref().map(|a| s.pos / a.sr as f64).unwrap_or(0.0)
             };
-            let bpm = if d.beats.is_empty() { d.track.and_then(|id| self.track(id)).map(|t| t.bpm).unwrap_or(0.0) } else { crate::player_ext::bpm_at(&d.beats, pos) };
+            let bpm = if d.beats.is_empty() {
+                d.track
+                    .and_then(|id| self.track(id))
+                    .map(|t| t.bpm)
+                    .unwrap_or(0.0)
+            } else {
+                crate::player_ext::bpm_at(&d.beats, pos)
+            };
             bpm * (1.0 + d.x.tempo_adj)
         };
         (master, own)
@@ -1253,7 +1479,9 @@ impl App {
     /// Set the tempo from the slider (`VirtualDeckPanel::applyTempoSliderValue`).
     pub fn set_tempo_slider(&mut self, s: f64) {
         if self.sync_follower() {
-            self.toast_err("Invalid operation. In Sync mode, Tempo Slider is only available for Master Deck.");
+            self.toast_err(
+                "Invalid operation. In Sync mode, Tempo Slider is only available for Master Deck.",
+            );
             return;
         }
         self.deck.x.tempo_adj = -s.clamp(-1.0, 1.0) * self.tempo_range();
@@ -1283,7 +1511,11 @@ impl App {
             return false;
         }
         let step = (frac.clamp(0.0, 1.0) * 400.0) as u16;
-        self.needle_at_step(step, self.prefs.deck.needle_lock, self.deck.x.dk.jog != Jog::None);
+        self.needle_at_step(
+            step,
+            self.prefs.deck.needle_lock,
+            self.deck.x.dk.jog != Jog::None,
+        );
         true
     }
 
@@ -1293,7 +1525,11 @@ impl App {
             return;
         }
         if lock && self.playing() && !platter_held {
-            if !self.toasts.iter().any(|t| t.text.starts_with("Needle Lock")) {
+            if !self
+                .toasts
+                .iter()
+                .any(|t| t.text.starts_with("Needle Lock"))
+            {
                 self.toast_err("Needle Lock. Not available during playback.");
             }
             return;
@@ -1315,7 +1551,9 @@ impl App {
         if src == dst || src >= self.deck_count() {
             return;
         }
-        let Some(id) = self.deck_of(src).track else { return };
+        let Some(id) = self.deck_of(src).track else {
+            return;
+        };
         if self.deck.track != Some(id) {
             // The track comes over first; the double is taken when it has been read.
             self.load_track_here(id);
@@ -1339,8 +1577,16 @@ impl App {
         }
         let window = 5.0 / self.platter_rps();
         let p = self.pos();
-        let next = self.deck.cues.iter().filter(|c| c.kind == CueKind::Hot && c.start > p && c.start - p <= window).min_by(|a, b| a.start.total_cmp(&b.start))?;
-        Some((((next.start - p) / window * 359.0) as f32, crate::theme::hotcue_color(next.color)))
+        let next = self
+            .deck
+            .cues
+            .iter()
+            .filter(|c| c.kind == CueKind::Hot && c.start > p && c.start - p <= window)
+            .min_by(|a, b| a.start.total_cmp(&b.start))?;
+        Some((
+            ((next.start - p) / window * 359.0) as f32,
+            crate::theme::hotcue_color(next.color),
+        ))
     }
 
     // ------------------------------------------------------------------ to the audio thread
@@ -1359,7 +1605,11 @@ impl App {
         }
     }
 
-    pub(crate) fn prepare_deck_engine(&mut self, own_bpm: [f64; 4], master_bpm: f64) -> [DeckEngineControls; 4] {
+    pub(crate) fn prepare_deck_engine(
+        &mut self,
+        own_bpm: [f64; 4],
+        master_bpm: f64,
+    ) -> [DeckEngineControls; 4] {
         let perf = self.performance();
         let count = self.deck_count();
         let head = headroom_gain(self.prefs.deck.headroom);
@@ -1375,13 +1625,21 @@ impl App {
         let rules = self.sync_rules(master);
         for n in 0..count {
             let own = own_bpm[n as usize];
-            let (brake, start) = (self.prefs.deck.vinyl_brake[(n % 2) as usize], self.prefs.deck.vinyl_start[(n % 2) as usize]);
+            let (brake, start) = (
+                self.prefs.deck.vinyl_brake[(n % 2) as usize],
+                self.prefs.deck.vinyl_start[(n % 2) as usize],
+            );
             let assign = self.px.mix[n as usize].assign;
             let d = self.deck_of_mut(n);
             // The follower rule is shared with the controller worker (#117).
             let sync_deck = crate::deck_actions::SyncDeck {
-                beat_sync: d.x.beat_sync, track: d.track.is_some(), bpm: own, tempo_adj: d.x.tempo_adj,
-                sync_rate: d.x.dk.sync_rate, beat_lost: d.x.dk.beat_lost, bpm_only: bpm_only[n as usize],
+                beat_sync: d.x.beat_sync,
+                track: d.track.is_some(),
+                bpm: own,
+                tempo_adj: d.x.tempo_adj,
+                sync_rate: d.x.dk.sync_rate,
+                beat_lost: d.x.dk.beat_lost,
+                bpm_only: bpm_only[n as usize],
             };
             let engine = crate::deck_actions::engine_sync(&rules, n, &sync_deck, master_bpm);
             let mut went_out = false;
@@ -1396,7 +1654,11 @@ impl App {
             let jog_bend = d.x.dk.jog_bend;
             if went_out {
                 // (`PlayCuePanel::updatePlayerComponent` picks the message by the limit.)
-                self.toast_err(if limited { "Out of range.BPM Sync is not available because Tempo Range exceeds +/-50%." } else { "Out of range. BPM Sync is not available because Tempo Range exceeds 100%." });
+                self.toast_err(if limited {
+                    "Out of range.BPM Sync is not available because Tempo Range exceeds +/-50%."
+                } else {
+                    "Out of range. BPM Sync is not available because Tempo Range exceeds 100%."
+                });
             }
             controls[n as usize] = DeckEngineControls {
                 start_ms: vinyl_ms(start),
@@ -1436,19 +1698,31 @@ pub fn platter_hook(app: &mut App, ui: &mut egui::Ui, n: u8, c: egui::Pos2, radi
         // (From the position mark on, `drawHotCueCountDown`.)
         let a0 = platter_angle_deg(app.pos(), app.platter_rps() * 60.0).to_radians();
         let steps = (deg / 6.0).ceil().max(1.0) as usize;
-        let pts: Vec<egui::Pos2> = (0..=steps).map(|i| a0 + (deg.to_radians() * i as f32 / steps as f32)).map(|a| c + vec2(a.cos(), a.sin()) * (radius - 1.5)).collect();
-        ui.painter().add(egui::Shape::line(pts, Stroke::new(2.0_f32, col)));
+        let pts: Vec<egui::Pos2> = (0..=steps)
+            .map(|i| a0 + (deg.to_radians() * i as f32 / steps as f32))
+            .map(|a| c + vec2(a.cos(), a.sin()) * (radius - 1.5))
+            .collect();
+        ui.painter()
+            .add(egui::Shape::line(pts, Stroke::new(2.0_f32, col)));
     }
     if app.deck.audio.is_none() {
         return;
     }
     // The ring between the inner disc (where the BPM and tempo buttons are) and the edge.
     let inner = 0.78 * radius;
-    let resp = ui.interact(Rect::from_center_size(c, vec2(radius * 2.0, radius * 2.0)), ui.id().with(("platterjog", n)), Sense::drag());
-    let Some(pp) = ui.input(|i| i.pointer.latest_pos()) else { return };
+    let resp = ui.interact(
+        Rect::from_center_size(c, vec2(radius * 2.0, radius * 2.0)),
+        ui.id().with(("platterjog", n)),
+        Sense::drag(),
+    );
+    let Some(pp) = ui.input(|i| i.pointer.latest_pos()) else {
+        return;
+    };
     let now = ui.input(|i| i.time);
     if resp.drag_started() {
-        let Some(origin) = ui.input(|i| i.pointer.press_origin()) else { return };
+        let Some(origin) = ui.input(|i| i.pointer.press_origin()) else {
+            return;
+        };
         let dist = (origin - c).length();
         if dist < inner || dist > radius {
             return;
@@ -1494,7 +1768,9 @@ pub fn platter_hook(app: &mut App, ui: &mut egui::Ui, n: u8, c: egui::Pos2, radi
         app.jog_touch(false);
         // Let go over another deck: instant doubles there.
         let rects = app.px.sampler.deck_rects;
-        if let Some(dst) = (0..app.deck_count()).find(|d| *d != n && rects[*d as usize].contains(pp)) {
+        if let Some(dst) =
+            (0..app.deck_count()).find(|d| *d != n && rects[*d as usize].contains(pp))
+        {
             app.with_deck(dst, |a| a.instant_double_from(n));
         }
     }
@@ -1514,12 +1790,26 @@ pub fn prefs_deck(app: &mut App, ui: &mut egui::Ui) {
         }
     });
     card(ui, "Vinyl Speed Adjust", |ui| {
-        for (title, vals) in [("Touch/Brake", &mut p.vinyl_brake), ("Release/Start", &mut p.vinyl_start)] {
+        for (title, vals) in [
+            ("Touch/Brake", &mut p.vinyl_brake),
+            ("Release/Start", &mut p.vinyl_start),
+        ] {
             sub(ui, title);
             for (i, label) in ["Deck1,3", "Deck2,4"].iter().enumerate() {
                 let mut t = vals[i] as f32 / 255.0;
                 let ms = vinyl_ms(vals[i]);
-                crate::ui_kit::line(ui, &format!("{label}: {} ({})", vals[i], if ms >= 1000.0 { format!("{:.2} s", ms / 1000.0) } else { format!("{ms:.0} ms") }));
+                crate::ui_kit::line(
+                    ui,
+                    &format!(
+                        "{label}: {} ({})",
+                        vals[i],
+                        if ms >= 1000.0 {
+                            format!("{:.2} s", ms / 1000.0)
+                        } else {
+                            format!("{ms:.0} ms")
+                        }
+                    ),
+                );
                 if crate::ui_kit::slider(ui, &mut t).changed() {
                     vals[i] = (t * 255.0).round() as u8;
                     changed = true;
@@ -1544,7 +1834,11 @@ pub fn prefs_deck(app: &mut App, ui: &mut egui::Ui) {
                 changed = true;
             }
         }
-        changed |= toggle(ui, &mut p.multi_bpm_sync, "Half / double tempo sync (x1/2, x2)");
+        changed |= toggle(
+            ui,
+            &mut p.multi_bpm_sync,
+            "Half / double tempo sync (x1/2, x2)",
+        );
     });
     card(ui, "Quantize", |ui| {
         sub(ui, "Setting");
@@ -1555,7 +1849,10 @@ pub fn prefs_deck(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         sub(ui, "Beat value");
-        for (i, label) in ["SNAP", "HOT CUE", "LOOP/SAMPLER(LOOP)", "REVERSE"].iter().enumerate() {
+        for (i, label) in ["SNAP", "HOT CUE", "LOOP/SAMPLER(LOOP)", "REVERSE"]
+            .iter()
+            .enumerate()
+        {
             crate::ui_kit::labeled(ui, label, |ui| {
                 let names = ["1/16", "1/8", "1/4", "1/2", "1/1"];
                 let cur = (p.quantize_units[i].clamp(2, 6) - 2) as usize;
@@ -1574,7 +1871,13 @@ pub fn prefs_deck(app: &mut App, ui: &mut egui::Ui) {
     if changed {
         if app.prefs.deck.quantize_one_go {
             // "All Decks": every deck takes the Q state in force (`setQuantizeOnIfAny`).
-            let any = app.prefs.quantize || app.px.parked_quantize.iter().take(app.deck_count() as usize).any(|q| *q);
+            let any = app.prefs.quantize
+                || app
+                    .px
+                    .parked_quantize
+                    .iter()
+                    .take(app.deck_count() as usize)
+                    .any(|q| *q);
             app.prefs.quantize = any;
             app.px.parked_quantize = [any; 4];
         }
@@ -1628,15 +1931,43 @@ pub fn prefs_mixer(app: &mut App, ui: &mut egui::Ui) {
 /// rekordbox's yellow; a click steps it (`TrackInfoView::updateSyncRateButtonDrawing`).
 pub fn sync_rate_hook(app: &mut App, ui: &mut egui::Ui, n: u8, sync_btn: egui::Rect) {
     use egui::{pos2, vec2, Align2, Rect, Sense};
-    if !(app.prefs.deck.multi_bpm_sync && app.prefs.deck.show_sync_rate && app.sync_follower() && app.deck.track.is_some()) {
+    if !(app.prefs.deck.multi_bpm_sync
+        && app.prefs.deck.show_sync_rate
+        && app.sync_follower()
+        && app.deck.track.is_some())
+    {
         return;
     }
-    let r = Rect::from_min_size(pos2(sync_btn.min.x - 27.0, sync_btn.max.y - 10.0), vec2(25.0, 10.0));
+    let r = Rect::from_min_size(
+        pos2(sync_btn.min.x - 27.0, sync_btn.max.y - 10.0),
+        vec2(25.0, 10.0),
+    );
     let resp = ui.interact(r, ui.id().with(("syncrate", n)), Sense::click());
     let out = app.deck.x.dk.out_of_range;
-    ui.painter().rect_filled(r, 1.0, if resp.hovered() { crate::theme::gy(0x323232) } else { crate::theme::gy(0x282828) });
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, app.sync_rate_label(), crate::theme::caps(7.5), if out { crate::theme::gy(0x646464) } else { crate::theme::hex(0xFFFF64) });
-    if resp.on_hover_text("Sync rate: follow the master at half, the same or double its tempo.").clicked() {
+    ui.painter().rect_filled(
+        r,
+        1.0,
+        if resp.hovered() {
+            crate::theme::gy(0x323232)
+        } else {
+            crate::theme::gy(0x282828)
+        },
+    );
+    ui.painter().text(
+        r.center(),
+        Align2::CENTER_CENTER,
+        app.sync_rate_label(),
+        crate::theme::caps(7.5),
+        if out {
+            crate::theme::gy(0x646464)
+        } else {
+            crate::theme::hex(0xFFFF64)
+        },
+    );
+    if resp
+        .on_hover_text("Sync rate: follow the master at half, the same or double its tempo.")
+        .clicked()
+    {
         app.sync_rate_toggle();
     }
 }
@@ -1644,7 +1975,13 @@ pub fn sync_rate_hook(app: &mut App, ui: &mut egui::Ui, n: u8, sync_btn: egui::R
 /// A-GAIN on the TRIM label (`MixerControlComp::buttonClicked`): a click on the label swaps
 /// the knob between TRIM and the loaded track's auto gain, shown in rekordbox's orange with
 /// the label A-GAIN; turning it sets the track's gain (kept with the track).
-pub fn again_hook(app: &mut App, ui: &mut egui::Ui, n: u8, knob_c: egui::Pos2, label_c: egui::Pos2) {
+pub fn again_hook(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    n: u8,
+    knob_c: egui::Pos2,
+    label_c: egui::Pos2,
+) {
     use egui::{vec2, Align2, Rect, Sense};
     let lr = Rect::from_center_size(label_c, vec2(36.0, 10.0));
     let resp = ui.interact(lr, ui.id().with(("againl", n)), Sense::click());
@@ -1660,7 +1997,13 @@ pub fn again_hook(app: &mut App, ui: &mut egui::Ui, n: u8, knob_c: egui::Pos2, l
     let panel = crate::theme::gy(0x1E1E1E);
     p.rect_filled(Rect::from_center_size(knob_c, vec2(26.0, 26.0)), 0.0, panel);
     p.rect_filled(lr, 0.0, panel);
-    p.text(label_c, Align2::CENTER_CENTER, "A-GAIN", crate::theme::caps(8.0), orange);
+    p.text(
+        label_c,
+        Align2::CENTER_CENTER,
+        "A-GAIN",
+        crate::theme::caps(8.0),
+        orange,
+    );
     let loaded = app.deck_of(n).track.is_some();
     let db = app.with_deck(n, |a| a.gain_db());
     let pos = again_pos(db);
@@ -1727,7 +2070,11 @@ pub fn selftest_call(a: &mut App, what: &str) {
         "timemode" => a.time_mode_toggle(),
         "spscratch" => a.sample_scratch_pad(0),
         "userbpm" => {
-            let it = crate::pads::PadItem { function: "Transport".into(), value: "BPM + MEDIUM".into(), key: None };
+            let it = crate::pads::PadItem {
+                function: "Transport".into(),
+                value: "BPM + MEDIUM".into(),
+                key: None,
+            };
             a.user_pad_down(&it, false);
             a.user_pad_up();
         }
@@ -1751,9 +2098,28 @@ pub fn state_line(a: &App, n: u8) -> String {
     }
     let (s, sr) = {
         let g = a.player.decks[n as usize].lock();
-        (Snap { pos: g.pos, playing: g.playing, dk: g.dk, loop_range: g.loop_range, slip_pos: g.slip_pos, search: g.search, sync_follow: g.sync_follow }, g.audio.as_ref().map(|x| x.sr as f64).unwrap_or(1.0))
+        (
+            Snap {
+                pos: g.pos,
+                playing: g.playing,
+                dk: g.dk,
+                loop_range: g.loop_range,
+                slip_pos: g.slip_pos,
+                search: g.search,
+                sync_follow: g.sync_follow,
+            },
+            g.audio.as_ref().map(|x| x.sr as f64).unwrap_or(1.0),
+        )
     };
-    let status = if d.cue_preview { CUE_HELD } else if s.playing { PLAYING } else if d.audio.is_some() && (s.pos / sr - d.cue_point).abs() < 0.01 { CUED } else { PAUSED };
+    let status = if d.cue_preview {
+        CUE_HELD
+    } else if s.playing {
+        PLAYING
+    } else if d.audio.is_some() && (s.pos / sr - d.cue_point).abs() < 0.01 {
+        CUED
+    } else {
+        PAUSED
+    };
     format!(
         "DECK{} status {status} pos {:.2}s cue {:.2}s speed {:+.3} reverse {} (slip {}) jog {:?} loop {:?} ({} beats) slip-bg {:?} scan {} sync {} rate x{} follow {} out-of-range {} beat-lost {} master {} | limited {} eq-strip {} armed-loop {:?} loop-in {:?} SLIP {} grid-tab {} grid-first-beat {:?} grid-undo {} tempo {:+.2}% time-mode {} | last message {:?}",
         n + 1,
@@ -1802,9 +2168,17 @@ mod tests {
 
     /// A ramp, so that a sample's value tells its position (frame * 1e-5).
     fn ramp_deck(frames: usize) -> PlayState {
-        let x: Vec<f32> = (0..frames).flat_map(|i| [i as f32 * 1e-5, i as f32 * 1e-5]).collect();
+        let x: Vec<f32> = (0..frames)
+            .flat_map(|i| [i as f32 * 1e-5, i as f32 * 1e-5])
+            .collect();
         set(PlayState::default(), |s| {
-            s.audio = Some(Arc::new(Decoded { sr: SR, samples: x, raw_frames: frames, damaged: 0, truncated: false }));
+            s.audio = Some(Arc::new(Decoded {
+                sr: SR,
+                samples: x,
+                raw_frames: frames,
+                damaged: 0,
+                truncated: false,
+            }));
             s.playing = true;
             s.volume = 1.0;
             s.gain = 1.0;
@@ -1814,7 +2188,13 @@ mod tests {
     /// A constant 0.5, with the fades and ramps on.
     fn dc_deck(frames: usize) -> PlayState {
         set(PlayState::default(), |s| {
-            s.audio = Some(Arc::new(Decoded { sr: SR, samples: vec![0.5; frames * 2], raw_frames: frames, damaged: 0, truncated: false }));
+            s.audio = Some(Arc::new(Decoded {
+                sr: SR,
+                samples: vec![0.5; frames * 2],
+                raw_frames: frames,
+                damaged: 0,
+                truncated: false,
+            }));
             s.playing = true;
             s.volume = 1.0;
             s.gain = 1.0;
@@ -1829,7 +2209,9 @@ mod tests {
     }
 
     fn max_step(x: &[f32]) -> f32 {
-        x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+        x.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
     }
 
     fn grid(n: usize, change_at: usize) -> Vec<Beat> {
@@ -1838,7 +2220,12 @@ mod tests {
         (0..n)
             .map(|i| {
                 let bpm = if i < change_at { 120.0 } else { 150.0 };
-                let b = Beat { time: t, bpm, beat: (i % 4) as u8 + 1, index: i };
+                let b = Beat {
+                    time: t,
+                    bpm,
+                    beat: (i % 4) as u8 + 1,
+                    index: i,
+                };
                 t += 60.0 / bpm;
                 b
             })
@@ -1863,7 +2250,9 @@ mod tests {
 
     #[test]
     fn slip_reverse_returns_to_where_the_track_would_be() {
-        let mut s = set(ramp_deck(44100 * 4), |s| { s.smooth = true; });
+        let mut s = set(ramp_deck(44100 * 4), |s| {
+            s.smooth = true;
+        });
         run(&mut s, 6000);
         let at = s.pos;
         s.dk.reverse = true;
@@ -1873,10 +2262,16 @@ mod tests {
         s.dk.reverse = false;
         s.dk.slip_reverse = false;
         run(&mut s, 100);
-        assert!((s.pos - (at + 3100.0)).abs() < 1.0, "{}", s.pos - (at + 3100.0));
+        assert!(
+            (s.pos - (at + 3100.0)).abs() < 1.0,
+            "{}",
+            s.pos - (at + 3100.0)
+        );
         assert!(s.slip_pos.is_none());
         // Plain reverse (no SLIP): playback goes on from where reverse ended.
-        let mut s = set(ramp_deck(44100 * 4), |s| { s.smooth = true; });
+        let mut s = set(ramp_deck(44100 * 4), |s| {
+            s.smooth = true;
+        });
         run(&mut s, 5000);
         let at = s.pos;
         s.dk.reverse = true;
@@ -1885,7 +2280,10 @@ mod tests {
         run(&mut s, 100);
         assert!((s.pos - (at - 2900.0)).abs() < 1.0);
         // With the SLIP button on, plain reverse slips too.
-        let mut s = set(ramp_deck(44100 * 4), |s| { s.smooth = true; s.slip = true; });
+        let mut s = set(ramp_deck(44100 * 4), |s| {
+            s.smooth = true;
+            s.slip = true;
+        });
         run(&mut s, 5000);
         let at = s.pos;
         s.dk.reverse = true;
@@ -1898,7 +2296,18 @@ mod tests {
     #[test]
     fn vinyl_ramps_take_the_time_of_the_setting() {
         // The table's values at steps the trace report quotes.
-        for (idx, ms) in [(0u8, 1.0f32), (11, 1.0), (12, 10.0), (25, 10.0), (50, 40.0), (75, 90.0), (150, 570.0), (200, 1760.0), (250, 5110.0), (255, 5540.0)] {
+        for (idx, ms) in [
+            (0u8, 1.0f32),
+            (11, 1.0),
+            (12, 10.0),
+            (25, 10.0),
+            (50, 40.0),
+            (75, 90.0),
+            (150, 570.0),
+            (200, 1760.0),
+            (250, 5110.0),
+            (255, 5540.0),
+        ] {
             assert_eq!(vinyl_ms(idx), ms, "step {idx}");
         }
         for idx in [0u8, 50, 75, 150] {
@@ -1912,7 +2321,10 @@ mod tests {
                 run(&mut s, 1);
                 n += 1.0;
             }
-            assert!((n - want).abs() <= 2.0, "start, step {idx}: {n} frames, want {want}");
+            assert!(
+                (n - want).abs() <= 2.0,
+                "start, step {idx}: {n} frames, want {want}"
+            );
             run(&mut s, 500);
             // Stop: pause brakes to rest in the set time, without a step, and ends silent.
             s.playing = false;
@@ -1926,13 +2338,18 @@ mod tests {
                     break;
                 }
             }
-            assert!((n - want).abs() <= 2.0, "stop, step {idx}: {n} frames, want {want}");
+            assert!(
+                (n - want).abs() <= 2.0,
+                "stop, step {idx}: {n} frames, want {want}"
+            );
             assert!(max_step(&out) < 0.02 && *out.last().unwrap() == 0.0);
             // The platter travels half the ramp's length while it brakes.
             assert!(((s.pos - pos) - want / 2.0).abs() < 2.0, "{}", s.pos - pos);
         }
         // Master Tempo with a short ramp: pause only fades (44 frames), the speed is kept.
-        let mut s = set(dc_deck(44100), |s| { s.master_tempo = true; });
+        let mut s = set(dc_deck(44100), |s| {
+            s.master_tempo = true;
+        });
         run(&mut s, 500);
         s.playing = false;
         let out = run(&mut s, 100);
@@ -1942,15 +2359,26 @@ mod tests {
     #[test]
     fn scratch_follows_the_platter() {
         // A paused deck moved by hand: the sound is the samples the platter passes over.
-        let mut s = set(ramp_deck(40000), |s| { s.playing = false; });
+        let mut s = set(ramp_deck(40000), |s| {
+            s.playing = false;
+        });
         s.pos = 10000.0;
         let mut expect = 10000.0f64;
-        for (speed, frames) in [(0.5, 1000usize), (-1.0, 500), (2.0, 300), (0.0, 50), (-0.25, 400)] {
+        for (speed, frames) in [
+            (0.5, 1000usize),
+            (-1.0, 500),
+            (2.0, 300),
+            (0.0, 50),
+            (-0.25, 400),
+        ] {
             s.dk.jog = Jog::Speed(speed);
             let out = run(&mut s, frames);
             for (i, v) in out.iter().enumerate() {
                 let p = expect + speed * i as f64;
-                assert!((*v as f64 - p * 1e-5).abs() < 2e-6, "speed {speed} frame {i}: {v} for {p}");
+                assert!(
+                    (*v as f64 - p * 1e-5).abs() < 2e-6,
+                    "speed {speed} frame {i}: {v} for {p}"
+                );
             }
             expect += speed * frames as f64;
             assert!((s.pos - expect).abs() < 1e-6);
@@ -1967,15 +2395,27 @@ mod tests {
         run(&mut s, 5000);
         s.dk.jog = Jog::Touch;
         let out = run(&mut s, 1764 + 2);
-        assert!(s.dk.vel == 0.0 && *out.last().unwrap() == 0.0 && out[800] > 0.0 && max_step(&out) < 0.02);
+        assert!(
+            s.dk.vel == 0.0
+                && *out.last().unwrap() == 0.0
+                && out[800] > 0.0
+                && max_step(&out) < 0.02
+        );
         let held = s.pos;
         run(&mut s, 1000);
         assert_eq!(s.pos, held);
         s.dk.jog = Jog::None;
         let out = run(&mut s, 3969 + 2);
-        assert!(s.dk.vel == 1.0 && (out[3900] - 0.5).abs() < 1e-6 && max_step(&out) < 0.02, "{}", s.dk.vel);
+        assert!(
+            s.dk.vel == 1.0 && (out[3900] - 0.5).abs() < 1e-6 && max_step(&out) < 0.02,
+            "{}",
+            s.dk.vel
+        );
         // Scratching with SLIP: the track runs on underneath and playback returns to it.
-        let mut s = set(ramp_deck(44100 * 4), |s| { s.smooth = true; s.slip = true; });
+        let mut s = set(ramp_deck(44100 * 4), |s| {
+            s.smooth = true;
+            s.slip = true;
+        });
         run(&mut s, 2000);
         let at = s.pos;
         s.dk.jog = Jog::Speed(-1.5);
@@ -2040,9 +2480,12 @@ mod tests {
         let g = grid(40, 8);
         let dur = 14.0;
         let l = (2.0, 4.0); // beats 4..8
-        // Double: 8 beats, ending at beat 12 = 4.0 + 4 * 0.4.
+                            // Double: 8 beats, ending at beat 12 = 4.0 + 4 * 0.4.
         let d = loop_scaled(&g, l, 2.0, SR, dur).unwrap();
-        assert!((d.0 - 2.0).abs() < 1e-9 && (d.1 - 5.6).abs() < 1e-4, "{d:?}");
+        assert!(
+            (d.0 - 2.0).abs() < 1e-9 && (d.1 - 5.6).abs() < 1e-4,
+            "{d:?}"
+        );
         // Double again: 16 beats, to beat 20 = 4.0 + 12 * 0.4.
         let d2 = loop_scaled(&g, d, 2.0, SR, dur).unwrap();
         assert!((d2.1 - 8.8).abs() < 1e-4);
@@ -2056,7 +2499,10 @@ mod tests {
         assert!((loop_scaled(&g, across, 0.5, SR, dur).unwrap().1 - 4.0).abs() < 1e-4);
         // Move on by its own length: beats 4..8 become 8..12, and back.
         let m = loop_moved(&g, l, 1, SR, dur);
-        assert!((m.0 - 4.0).abs() < 1e-4 && (m.1 - 5.6).abs() < 1e-4, "{m:?}");
+        assert!(
+            (m.0 - 4.0).abs() < 1e-4 && (m.1 - 5.6).abs() < 1e-4,
+            "{m:?}"
+        );
         let back = loop_moved(&g, m, -1, SR, dur);
         assert!((back.0 - 2.0).abs() < 1e-4 && (back.1 - 4.0).abs() < 1e-4);
         // Not before the start of the track, not past its end.
@@ -2093,7 +2539,10 @@ mod tests {
                 p = a + (p - b) % (b - a);
                 wraps += 1;
             }
-            assert!((*v as f64 - p * 1e-5).abs() < 2e-6, "frame {i}: {v} for {p}");
+            assert!(
+                (*v as f64 - p * 1e-5).abs() < 2e-6,
+                "frame {i}: {v} for {p}"
+            );
             p += 1.07;
         }
         assert!(wraps >= 9 && (s.pos - p).abs() < 1e-6);
@@ -2117,7 +2566,11 @@ mod tests {
     #[test]
     fn fades_have_rekordboxs_shape_and_no_step() {
         // The curve: 44 steps of a raised cosine from 0 to 1.
-        assert!(fade_curve(0).abs() < 1e-7 && (fade_curve(43) - 1.0).abs() < 1e-6 && (fade_curve(21) + fade_curve(22) - 1.0).abs() < 1e-6);
+        assert!(
+            fade_curve(0).abs() < 1e-7
+                && (fade_curve(43) - 1.0).abs() < 1e-6
+                && (fade_curve(21) + fade_curve(22) - 1.0).abs() < 1e-6
+        );
         let mut s = dc_deck(44100);
         let a = run(&mut s, 200);
         for i in 0..43 {
@@ -2148,22 +2601,58 @@ mod tests {
     #[test]
     fn crossfader_curves_and_assign() {
         // Curve 0: a straight blend over the whole travel.
-        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 2e-4 && (a.1 - b.1).abs() < 2e-4;
-        assert!(near(crossfader_curve(0.0, 0), (1.0, 0.0)) && near(crossfader_curve(1.0, 0), (0.0, 1.0)));
-        assert!(near(crossfader_curve(0.5, 0), (0.4995, 0.5005)), "{:?}", crossfader_curve(0.5, 0));
+        let near =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 2e-4 && (a.1 - b.1).abs() < 2e-4;
+        assert!(
+            near(crossfader_curve(0.0, 0), (1.0, 0.0))
+                && near(crossfader_curve(1.0, 0), (0.0, 1.0))
+        );
+        assert!(
+            near(crossfader_curve(0.5, 0), (0.4995, 0.5005)),
+            "{:?}",
+            crossfader_curve(0.5, 0)
+        );
         // Curve 16 (the default): full level to step 450, 0.893 / 0.895 at the centre.
-        assert!(near(crossfader_curve(0.0, 16), (1.0, 0.0)) && near(crossfader_curve(1.0, 16), (0.0, 1.0)));
-        assert!(near(crossfader_curve(0.5, 16), (0.8928, 0.8945)), "{:?}", crossfader_curve(0.5, 16));
-        assert!(crossfader_curve(450.0 / 1023.0, 16).0 == 1.0 && crossfader_curve(452.0 / 1023.0, 16).0 < 1.0);
+        assert!(
+            near(crossfader_curve(0.0, 16), (1.0, 0.0))
+                && near(crossfader_curve(1.0, 16), (0.0, 1.0))
+        );
+        assert!(
+            near(crossfader_curve(0.5, 16), (0.8928, 0.8945)),
+            "{:?}",
+            crossfader_curve(0.5, 16)
+        );
+        assert!(
+            crossfader_curve(450.0 / 1023.0, 16).0 == 1.0
+                && crossfader_curve(452.0 / 1023.0, 16).0 < 1.0
+        );
         // Curve 32: both sides at full level until the very end.
-        assert!(near(crossfader_curve(0.0, 32), (1.0, 0.0)) && near(crossfader_curve(1.0, 32), (0.0, 1.0)));
-        assert!(near(crossfader_curve(0.5, 32), (1.0, 1.0)) && near(crossfader_curve(0.999, 32), (1.0, 1.0)));
+        assert!(
+            near(crossfader_curve(0.0, 32), (1.0, 0.0))
+                && near(crossfader_curve(1.0, 32), (0.0, 1.0))
+        );
+        assert!(
+            near(crossfader_curve(0.5, 32), (1.0, 1.0))
+                && near(crossfader_curve(0.999, 32), (1.0, 1.0))
+        );
         // Knees as in rekordbox's family.
-        for (bank, knee) in [(0u8, 0.0f32), (1, 28.0), (5, 141.0), (12, 337.0), (15, 422.0), (17, 486.0), (24, 736.0), (31, 987.0), (32, 1023.0)] {
+        for (bank, knee) in [
+            (0u8, 0.0f32),
+            (1, 28.0),
+            (5, 141.0),
+            (12, 337.0),
+            (15, 422.0),
+            (17, 486.0),
+            (24, 736.0),
+            (31, 987.0),
+            (32, 1023.0),
+        ] {
             assert_eq!(crossfader_knee(bank), knee, "bank {bank}");
         }
         // In the deck: the crossfader gain moves over 2 ms (88 frames).
-        let mut s = set(dc_deck(44100), |s| { s.smooth = false; });
+        let mut s = set(dc_deck(44100), |s| {
+            s.smooth = false;
+        });
         s.dk.route = 1;
         s.dk.xf = [1.0, 0.0];
         run(&mut s, 500);
@@ -2176,7 +2665,13 @@ mod tests {
         s.dk.route = 2;
         let out1 = run(&mut s, 146);
         let out2 = run(&mut s, 146);
-        assert!(out1[0] > 0.49 && out1[145] == 0.0 && out2[0] > 0.0 && out2[0] < 0.01 && out2[145] == 0.5);
+        assert!(
+            out1[0] > 0.49
+                && out1[145] == 0.0
+                && out2[0] > 0.0
+                && out2[0] < 0.01
+                && out2[145] == 0.5
+        );
         assert!(max_step(&out1) < 0.5 / 145.0 && max_step(&out2) < 0.5 / 145.0);
     }
 
@@ -2198,8 +2693,8 @@ mod tests {
     #[test]
     fn quantize_rules() {
         let g = grid(40, 100); // 120 BPM: a beat every 0.5 s
-        // Thresholds: half the unit for SNAP; 1/32 beat for HOT CUE and LOOP (half the unit
-        // when the unit is that small).
+                               // Thresholds: half the unit for SNAP; 1/32 beat for HOT CUE and LOOP (half the unit
+                               // when the unit is that small).
         assert_eq!(quantize_threshold(1.0, 0.5), 0.5);
         assert_eq!(quantize_threshold(0.25, 0.5), 0.125);
         assert_eq!(quantize_threshold(0.25, 0.03125), 0.03125);
@@ -2215,10 +2710,16 @@ mod tests {
         assert!((q(1.02, QType::HotCue, 0.25) - 1.125).abs() < 1e-9);
         assert!((q(1.124, QType::HotCue, 0.25) - 1.125).abs() < 1e-9);
         // Units as stored.
-        assert_eq!([unit_beats(2), unit_beats(4), unit_beats(6)], [0.0625, 0.25, 1.0]);
+        assert_eq!(
+            [unit_beats(2), unit_beats(4), unit_beats(6)],
+            [0.0625, 0.25, 1.0]
+        );
         // The grid mapping follows a tempo change.
         let g = grid(40, 8);
-        assert!((grid_pos(&g, 4.2).unwrap() - 8.5).abs() < 1e-9 && (grid_time(&g, 9.5).unwrap() - 4.6).abs() < 1e-9);
+        assert!(
+            (grid_pos(&g, 4.2).unwrap() - 8.5).abs() < 1e-9
+                && (grid_time(&g, 9.5).unwrap() - 4.6).abs() < 1e-9
+        );
     }
 
     #[test]
@@ -2234,15 +2735,24 @@ mod tests {
         run(&mut s, 44100);
         assert_eq!(s.dk.bend_acc, BEND_LIMIT);
         // The engine's tempo limit is +-100 %: speed 0 .. 2.
-        let mut s = set(ramp_deck(44100), |s| { s.smooth = false; s.tempo = 3.0; });
+        let mut s = set(ramp_deck(44100), |s| {
+            s.smooth = false;
+            s.tempo = 3.0;
+        });
         run(&mut s, 1000);
         assert_eq!(s.pos, 2000.0);
-        let mut s = set(ramp_deck(44100), |s| { s.smooth = false; s.tempo = -0.5; });
+        let mut s = set(ramp_deck(44100), |s| {
+            s.smooth = false;
+            s.tempo = -0.5;
+        });
         s.pos = 500.0;
         run(&mut s, 1000);
         assert_eq!(s.pos, 500.0);
         // Scan: 20 times the speed in 133 ms grains, on a paused deck too.
-        let mut s = set(ramp_deck(44100 * 60), |s| { s.playing = false; s.search = SCAN_SPEED; });
+        let mut s = set(ramp_deck(44100 * 60), |s| {
+            s.playing = false;
+            s.search = SCAN_SPEED;
+        });
         s.dk.scan_grain = SCAN_GRAIN_SECS;
         for _ in 0..100 {
             run(&mut s, 441);
@@ -2278,7 +2788,11 @@ mod tests {
         assert!((level([0.0, 0.5, 0.5], 70.0) + 26.4).abs() < 0.5);
         assert!((level([0.5, 0.5, 0.0], 13000.0) + 26.4).abs() < 0.5);
         // The bands are peaks, not shelves: LOW fully left takes far less off 1 kHz than off 70 Hz.
-        assert!(level([0.0, 0.5, 0.5], 1000.0) > -6.0, "{}", level([0.0, 0.5, 0.5], 1000.0));
+        assert!(
+            level([0.0, 0.5, 0.5], 1000.0) > -6.0,
+            "{}",
+            level([0.0, 0.5, 0.5], 1000.0)
+        );
     }
 
     #[test]
@@ -2298,17 +2812,31 @@ mod tests {
         // x2 with r/2 under 0.5 and r in range -> x1.
         assert_eq!(sync_rate_toggle_limited(2.0, 70.0, 140.0, true), 1.0);
         // Unlimited keeps the old rule.
-        assert_eq!(sync_rate_toggle_limited(1.0, 128.0, 126.0, false), sync_rate_toggle(1.0, 128.0, 126.0));
-        assert!(motorized_jog_device("DDJ-REV7") && motorized_jog_device("Pioneer DDJ-REV7 MIDI") && !motorized_jog_device("DDJ-FLX10"));
+        assert_eq!(
+            sync_rate_toggle_limited(1.0, 128.0, 126.0, false),
+            sync_rate_toggle(1.0, 128.0, 126.0)
+        );
+        assert!(
+            motorized_jog_device("DDJ-REV7")
+                && motorized_jog_device("Pioneer DDJ-REV7 MIDI")
+                && !motorized_jog_device("DDJ-FLX10")
+        );
         // A deck master's play head has no ms threshold: any error over 0.01 beat jumps.
-        assert!(jump_threshold_deviation(0.011, 128.0, DECK_MASTER_JUMP_THRESHOLD_MS));
-        assert!(!jump_threshold_deviation(0.02, 120.0, 20.0) && jump_threshold_deviation(0.05, 120.0, 20.0));
+        assert!(jump_threshold_deviation(
+            0.011,
+            128.0,
+            DECK_MASTER_JUMP_THRESHOLD_MS
+        ));
+        assert!(
+            !jump_threshold_deviation(0.02, 120.0, 20.0)
+                && jump_threshold_deviation(0.05, 120.0, 20.0)
+        );
     }
 
     #[test]
     fn loop_out_and_auto_loop_points_follow_the_loop_value() {
         let g = grid(64, 64); // 0.5 s beats
-        // LOOP value 1 beat: OUT 0.3 beat after a beat waits for the next beat...
+                              // LOOP value 1 beat: OUT 0.3 beat after a beat waits for the next beat...
         assert!((quantize_point(&g, 1.15, QType::Loop, 1.0, false) - 1.5).abs() < 1e-9);
         // ...but one passed by less than 1/32 beat is taken now.
         assert!((quantize_point(&g, 1.0 + 0.01 * 0.5, QType::Loop, 1.0, false) - 1.0).abs() < 1e-9);
@@ -2347,7 +2875,12 @@ mod tests {
         s.strip = 2;
         let out = run(&mut s, 1000);
         let n = (EQ_SWITCH_SECS * SR as f32).round() as usize;
-        let min_i = out.iter().enumerate().min_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).map(|x| x.0).unwrap();
+        let min_i = out
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .map(|x| x.0)
+            .unwrap();
         assert!(out[min_i].abs() < 0.01, "dip {}", out[min_i]);
         assert!((min_i as i64 - n as i64).abs() <= 2, "{min_i} vs {n}");
         assert!(out[2 * n + 20].abs() > 0.3);
@@ -2390,5 +2923,4 @@ mod tests {
         assert!(((v - 128.0) / 0.02 - ((v - 128.0) / 0.02).round()).abs() < 1e-6 && v < 128.0);
         assert!((bpm_drag_value(128.0, 128.0, 0.10, -1000.0) - 140.8).abs() < 1e-9);
     }
-
 }

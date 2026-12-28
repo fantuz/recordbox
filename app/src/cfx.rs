@@ -16,7 +16,17 @@
 use crate::fx::finite_feedback;
 
 /// The USER menu's nine types in rekordbox's order (the effect if recordbox has it).
-pub const LIST: [(&str, Option<u8>); 9] = [("FILTER", Some(0)), ("JET", Some(1)), ("CRUSH", Some(2)), ("NOISE", Some(3)), ("PITCH", Some(4)), ("SPACE", Some(5)), ("DUB ECHO", Some(6)), ("SWEEP", Some(7)), ("GATE COMP", Some(8))];
+pub const LIST: [(&str, Option<u8>); 9] = [
+    ("FILTER", Some(0)),
+    ("JET", Some(1)),
+    ("CRUSH", Some(2)),
+    ("NOISE", Some(3)),
+    ("PITCH", Some(4)),
+    ("SPACE", Some(5)),
+    ("DUB ECHO", Some(6)),
+    ("SWEEP", Some(7)),
+    ("GATE COMP", Some(8)),
+];
 
 /// The effects DEFAULT offers for a mixer, in the order of its buttons. Without hardware
 /// rekordbox shows FILTER alone; the lists of its supported mixers were not traced, so this is
@@ -27,7 +37,11 @@ pub fn name(kind: u8) -> &'static str {
     match kind {
         LPF => "LPF",
         HPF => "HPF",
-        _ => LIST.iter().find(|x| x.1 == Some(kind)).map(|x| x.0).unwrap_or("FILTER"),
+        _ => LIST
+            .iter()
+            .find(|x| x.1 == Some(kind))
+            .map(|x| x.0)
+            .unwrap_or("FILTER"),
     }
 }
 
@@ -38,8 +52,12 @@ pub const HPF: u8 = 13;
 /// Cutoff of rekordbox's CFX-style low-pass (12 kHz down to 93 Hz) or high-pass (61 Hz up to
 /// 8.95 kHz) for how far the knob is turned (0..1): its 124-step tables, every 15th step.
 pub fn inst_fc(hp: bool, x: f32) -> f32 {
-    const LP: [f32; 9] = [12000.0, 6634.1, 3685.5, 1949.0, 990.7, 509.1, 249.7, 132.7, 93.0];
-    const HP: [f32; 9] = [61.0, 154.0, 292.0, 523.0, 994.0, 1750.0, 3136.0, 5418.0, 8951.0];
+    const LP: [f32; 9] = [
+        12000.0, 6634.1, 3685.5, 1949.0, 990.7, 509.1, 249.7, 132.7, 93.0,
+    ];
+    const HP: [f32; 9] = [
+        61.0, 154.0, 292.0, 523.0, 994.0, 1750.0, 3136.0, 5418.0, 8951.0,
+    ];
     crate::fx::knots(if hp { &HP } else { &LP }, x)
 }
 
@@ -49,12 +67,24 @@ pub fn inst_law(hp: bool, a: f32, p: f32) -> (f32, f32, f32) {
     if a < 4.0 {
         return (0.0, if hp { 61.0 } else { 12000.0 }, 1.44);
     }
-    let wet = if a > 37.0 { 1.0 } else { ((a - 4.0) * 0.029412).min(1.0) };
-    let u = if hp { (a - 3.0) * 0.0039683 } else { (255.0 - a) * 0.0039683 };
+    let wet = if a > 37.0 {
+        1.0
+    } else {
+        ((a - 4.0) * 0.029412).min(1.0)
+    };
+    let u = if hp {
+        (a - 3.0) * 0.0039683
+    } else {
+        (255.0 - a) * 0.0039683
+    };
     let v7 = (1.0 - u) - u * (1.0 - u);
     let k = (255.0 - p) * 0.0039216;
     let v8 = 1.44 - k * k * (255.0 - p) * if hp { 0.0050974 } else { 0.0056471 };
-    (wet, inst_fc(hp, (a / 2.0).floor() / 123.0), (v8 - v7.powi(8) * v8).max(0.0))
+    (
+        wet,
+        inst_fc(hp, (a / 2.0).floor() / 123.0),
+        (v8 - v7.powi(8) * v8).max(0.0),
+    )
 }
 
 /// rekordbox's CFX JET for COLOR `c` and PARAM `p` in 8-bit steps (`ColorFxJetRZX::
@@ -67,13 +97,37 @@ pub fn jet_law(c: f32, p: f32) -> (f32, f32, f32, f32) {
     } else if c < 124.0 {
         let n = 124.0 - c;
         delay = 2.6667 + 0.13978 * n;
-        (dry, wet) = if c >= 105.0 { (1.0 - 0.015 * n, 0.035 * n) } else { (0.7, 0.7) };
-        fb = if c >= 25.0 { 0.55 } else if c < 7.0 { 0.3 } else { 1.8526 - 0.013158 * n };
+        (dry, wet) = if c >= 105.0 {
+            (1.0 - 0.015 * n, 0.035 * n)
+        } else {
+            (0.7, 0.7)
+        };
+        fb = if c >= 25.0 {
+            0.55
+        } else if c < 7.0 {
+            0.3
+        } else {
+            1.8526 - 0.013158 * n
+        };
     } else {
         let m = c - 131.0;
-        delay = if c <= 140.0 { 2.6667 } else { (2.8623 - 0.021739 * m).max(0.16667) };
-        (dry, wet) = if c <= 150.0 { (1.0 - 0.015 * m, 0.035 * m) } else { (0.7, 0.7) };
-        fb = if c <= 193.0 { 0.6 } else if c <= 217.0 { 1.344 - 0.012 * m } else { 0.3 };
+        delay = if c <= 140.0 {
+            2.6667
+        } else {
+            (2.8623 - 0.021739 * m).max(0.16667)
+        };
+        (dry, wet) = if c <= 150.0 {
+            (1.0 - 0.015 * m, 0.035 * m)
+        } else {
+            (0.7, 0.7)
+        };
+        fb = if c <= 193.0 {
+            0.6
+        } else if c <= 217.0 {
+            1.344 - 0.012 * m
+        } else {
+            0.3
+        };
     }
     if p <= 123.0 {
         fb *= p * 0.0080645;
@@ -90,14 +144,50 @@ pub fn dub_law(c: f32, p: f32) -> (f32, f32, f32) {
     if c <= 115.0 {
         let n = 116.0 - c;
         let x = n * 0.0086207;
-        let fbp = if p <= 115.0 { 0.0075 * p } else if p < 140.0 { 0.87 } else { 0.87 + 0.0010345 * (p - 139.0) };
-        let k = if p < 140.0 { 1.0 } else { (255.0 - p) * 0.0086207 };
-        if x >= 0.2 { ((n * 0.028736).min(1.0), 55.0 + 167.5 * (x - 0.2), (fbp + 0.1 * (x - 0.2) * k).min(0.993)) } else { ((n * 0.028736).min(1.0), 55.0, 0.87) }
+        let fbp = if p <= 115.0 {
+            0.0075 * p
+        } else if p < 140.0 {
+            0.87
+        } else {
+            0.87 + 0.0010345 * (p - 139.0)
+        };
+        let k = if p < 140.0 {
+            1.0
+        } else {
+            (255.0 - p) * 0.0086207
+        };
+        if x >= 0.2 {
+            (
+                (n * 0.028736).min(1.0),
+                55.0 + 167.5 * (x - 0.2),
+                (fbp + 0.1 * (x - 0.2) * k).min(0.993),
+            )
+        } else {
+            ((n * 0.028736).min(1.0), 55.0, 0.87)
+        }
     } else if c > 138.0 {
         let m = c - 139.0;
-        let fbp = if p <= 115.0 { 0.0075862 * p } else if p < 140.0 { 0.88 } else { 0.88 + 0.00094828 * (p - 139.0) };
-        let k = if p < 140.0 { 1.0 } else { (255.0 - p) * 0.0086207 };
-        if m * 0.0086207 >= 0.2 { ((m * 0.028736).min(1.0), 31.25 + 1.0237 * m, (fbp + 0.00086207 * m * k).min(0.993)) } else { ((m * 0.028736).min(1.0), 55.0, fbp.min(0.993)) }
+        let fbp = if p <= 115.0 {
+            0.0075862 * p
+        } else if p < 140.0 {
+            0.88
+        } else {
+            0.88 + 0.00094828 * (p - 139.0)
+        };
+        let k = if p < 140.0 {
+            1.0
+        } else {
+            (255.0 - p) * 0.0086207
+        };
+        if m * 0.0086207 >= 0.2 {
+            (
+                (m * 0.028736).min(1.0),
+                31.25 + 1.0237 * m,
+                (fbp + 0.00086207 * m * k).min(0.993),
+            )
+        } else {
+            ((m * 0.028736).min(1.0), 55.0, fbp.min(0.993))
+        }
     } else {
         (0.0, 55.0, 0.87)
     }
@@ -112,7 +202,11 @@ pub fn dub_law(c: f32, p: f32) -> (f32, f32, f32) {
 /// c)^2 (k = 17.4 and damping 1.0079 at 125 .. 130), damping 0.7079 + 0.009375 (162 - c) down to
 /// 0.7079.
 pub fn sweep_coef(c: i32, p: i32) -> (f64, f64, f64) {
-    let (base, step, v) = if p < 128 { (60.0, 7.4015748, p) } else { (1000.0, 149.606299, p - 128) };
+    let (base, step, v) = if p < 128 {
+        (60.0, 7.4015748, p)
+    } else {
+        (1000.0, 149.606299, p - 128)
+    };
     let f = base + step * v as f64;
     if c < 125 {
         if c == 124 {
@@ -124,7 +218,11 @@ pub fn sweep_coef(c: i32, p: i32) -> (f64, f64, f64) {
     }
     if c > 130 {
         let k = ((256 - c) as f64).powi(2) * 0.00100781053 + 1.4;
-        let d = if c <= 161 { (162 - c) as f64 * 0.009375 + 0.707945784 } else { 0.707945784 };
+        let d = if c <= 161 {
+            (162 - c) as f64 * 0.009375 + 0.707945784
+        } else {
+            0.707945784
+        };
         (f / k, f * k, d)
     } else {
         (f * 0.0574712644, f * 17.4, 1.00794578)
@@ -134,9 +232,19 @@ pub fn sweep_coef(c: i32, p: i32) -> (f64, f64, f64) {
 /// SWEEP's blend (`ColorFxSweep::calculateMixRatio` 0x102a49054): (dry, wet); dry until the
 /// knob is 30 steps from the centre on either side, where the filtered sound has taken over.
 pub fn sweep_mix(c: i32) -> (f32, f32) {
-    let v2 = if (124..132).contains(&c) { 0.5 } else if c < 124 { 1.0 + c as f32 * -0.004065 } else { 0.5 + (c - 132) as f32 * 0.004065 };
+    let v2 = if (124..132).contains(&c) {
+        0.5
+    } else if c < 124 {
+        1.0 + c as f32 * -0.004065
+    } else {
+        0.5 + (c - 132) as f32 * 0.004065
+    };
     let v8 = (v2 + v2) - 1.0;
-    let v9 = if v8 >= 0.25 { 0.0 } else { (v2 * -8.0 + 4.0) + 1.0 };
+    let v9 = if v8 >= 0.25 {
+        0.0
+    } else {
+        (v2 * -8.0 + 4.0) + 1.0
+    };
     let dry = v9 * v9;
     (dry, 1.0 - dry)
 }
@@ -166,7 +274,22 @@ pub struct Sweep {
 
 impl Sweep {
     pub fn new() -> Sweep {
-        Sweep { c: crate::fx_core::ShiftInt::new(127, 0.66667, 48000.0), p: 0, cur: 127, left: false, lp: Default::default(), hp: Default::default(), g: [crate::fx_core::SmoothF::new(1.0, 3.3333, 48000.0), crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0)], rate: 48000, target: [[0.0; 5]; 2], delta: [[0.0; 5]; 2], ramp_left: 0 }
+        Sweep {
+            c: crate::fx_core::ShiftInt::new(127, 0.66667, 48000.0),
+            p: 0,
+            cur: 127,
+            left: false,
+            lp: Default::default(),
+            hp: Default::default(),
+            g: [
+                crate::fx_core::SmoothF::new(1.0, 3.3333, 48000.0),
+                crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0),
+            ],
+            rate: 48000,
+            target: [[0.0; 5]; 2],
+            delta: [[0.0; 5]; 2],
+            ramp_left: 0,
+        }
     }
 
     /// The coefficients for COLOR's current step: at once (`live` false, or the filters just
@@ -179,7 +302,10 @@ impl Sweep {
         self.g[1].set(wet);
         let (h, l, d) = sweep_coef(self.cur, self.p);
         let r = self.rate as f64;
-        self.target = [crate::fx_core::make_hpf2(h, d, 1.0, r), crate::fx_core::make_lpf2(l, d, 1.0, r)];
+        self.target = [
+            crate::fx_core::make_hpf2(h, d, 1.0, r),
+            crate::fx_core::make_lpf2(l, d, 1.0, r),
+        ];
         if !live {
             [self.hp.c, self.lp.c] = self.target;
             self.ramp_left = 0;
@@ -187,7 +313,11 @@ impl Sweep {
         }
         self.ramp_left = (r * 0.00066667).max(1.0) as u32;
         let n = f64::from(self.ramp_left);
-        for (d, (from, to)) in self.delta.iter_mut().zip([self.hp.c, self.lp.c].into_iter().zip(self.target)) {
+        for (d, (from, to)) in self
+            .delta
+            .iter_mut()
+            .zip([self.hp.c, self.lp.c].into_iter().zip(self.target))
+        {
             for (d, (a, b)) in d.iter_mut().zip(from.into_iter().zip(to)) {
                 *d = (b - a) / n;
             }
@@ -203,7 +333,13 @@ impl Sweep {
         if self.ramp_left == 0 {
             [self.hp.c, self.lp.c] = self.target;
         } else {
-            for (coef, delta) in self.hp.c.iter_mut().chain(&mut self.lp.c).zip(self.delta.iter().flatten()) {
+            for (coef, delta) in self
+                .hp
+                .c
+                .iter_mut()
+                .chain(&mut self.lp.c)
+                .zip(self.delta.iter().flatten())
+            {
                 *coef += delta;
             }
         }
@@ -244,14 +380,23 @@ impl Sweep {
         let mut n = 0;
         while n < frames {
             let moving = self.c.moving();
-            let len = if moving { (self.c.count.max(1) as usize).min(frames - n) } else { frames - n };
+            let len = if moving {
+                (self.c.count.max(1) as usize).min(frames - n)
+            } else {
+                frames - n
+            };
             self.c.advance(len as i32);
             for f in buf[n * 2..(n + len) * 2].chunks_exact_mut(2) {
                 self.advance_coefficients();
                 let (gd, gw) = (self.g[0].next(), self.g[1].next());
                 for (ch, v) in f.iter_mut().enumerate() {
                     let x = *v as f64;
-                    let y = if self.left { self.lp.run(ch, x) + self.hp.run(ch, x) } else { let l = self.lp.run(ch, x); self.hp.run(ch, l) };
+                    let y = if self.left {
+                        self.lp.run(ch, x) + self.hp.run(ch, x)
+                    } else {
+                        let l = self.lp.run(ch, x);
+                        self.hp.run(ch, l)
+                    };
                     *v = *v * gd + y as f32 * gw;
                 }
             }
@@ -285,7 +430,11 @@ impl Bq {
         let (s, c) = w.sin_cos();
         let alpha = s / (2.0 * q.max(0.05));
         let a0 = 1.0 + alpha;
-        self.b = if hp { [(1.0 + c) / 2.0 / a0, -(1.0 + c) / a0, (1.0 + c) / 2.0 / a0] } else { [(1.0 - c) / 2.0 / a0, (1.0 - c) / a0, (1.0 - c) / 2.0 / a0] };
+        self.b = if hp {
+            [(1.0 + c) / 2.0 / a0, -(1.0 + c) / a0, (1.0 + c) / 2.0 / a0]
+        } else {
+            [(1.0 - c) / 2.0 / a0, (1.0 - c) / a0, (1.0 - c) / 2.0 / a0]
+        };
         self.a = [-2.0 * c / a0, (1.0 - alpha) / a0];
     }
 
@@ -359,7 +508,12 @@ pub fn filter_coef(c: i32, p: i32) -> (f32, f32, f32, f32) {
         let y = p as f32 * 0.0078125;
         ((1.0 - y) - y * (1.0 - y)) * 3.5 + 0.5
     };
-    let w = if c > 127 { (c - 192).abs() } else { (c - 64).abs() } as f32 * 0.0078125;
+    let w = if c > 127 {
+        (c - 192).abs()
+    } else {
+        (c - 64).abs()
+    } as f32
+        * 0.0078125;
     let d = q.max(reso);
     let k = if d < 0.5 { d + d } else { 1.0 };
     (lp_fc, hp_fc, d, (w + 0.5) * k + (0.5 - w))
@@ -387,8 +541,17 @@ pub struct NxsFilter {
 impl NxsFilter {
     pub fn new() -> NxsFilter {
         let s = crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0);
-        let mut f = NxsFilter { c: s, p: s, lp: Default::default(), hp: Default::default(), g: [0.0, 1.0, 0.0],
-            target: [[0.0; 5]; 2], delta: [[0.0; 5]; 2], ramp_left: 0, rate: 0 };
+        let mut f = NxsFilter {
+            c: s,
+            p: s,
+            lp: Default::default(),
+            hp: Default::default(),
+            g: [0.0, 1.0, 0.0],
+            target: [[0.0; 5]; 2],
+            delta: [[0.0; 5]; 2],
+            ramp_left: 0,
+            rate: 0,
+        };
         f.coef(false);
         f
     }
@@ -406,7 +569,11 @@ impl NxsFilter {
     }
 
     fn coef(&mut self, live: bool) {
-        let rate = if self.rate == 0 { 48000.0 } else { self.rate as f64 };
+        let rate = if self.rate == 0 {
+            48000.0
+        } else {
+            self.rate as f64
+        };
         let (lfc, hfc, d, g) = filter_coef(self.c.cur, self.p.cur);
         self.target = [
             crate::fx_core::make_lpf2(lfc as f64, d as f64, g as f64, rate),
@@ -422,19 +589,33 @@ impl NxsFilter {
         // input/output history also remains valid as its coefficients move.
         self.ramp_left = (rate * 0.00033333).max(1.0) as u32;
         let n = f64::from(self.ramp_left);
-        for (d, (from, to)) in self.delta.iter_mut().zip([self.lp.c, self.hp.c].into_iter().zip(self.target)) {
-            for (d, (a, b)) in d.iter_mut().zip(from.into_iter().zip(to)) { *d = (b - a) / n; }
+        for (d, (from, to)) in self
+            .delta
+            .iter_mut()
+            .zip([self.lp.c, self.hp.c].into_iter().zip(self.target))
+        {
+            for (d, (a, b)) in d.iter_mut().zip(from.into_iter().zip(to)) {
+                *d = (b - a) / n;
+            }
         }
     }
 
     #[inline]
     fn advance_coefficients(&mut self) {
-        if self.ramp_left == 0 { return; }
+        if self.ramp_left == 0 {
+            return;
+        }
         self.ramp_left -= 1;
         if self.ramp_left == 0 {
             [self.lp.c, self.hp.c] = self.target;
         } else {
-            for (coef, delta) in self.lp.c.iter_mut().chain(&mut self.hp.c).zip(self.delta.iter().flatten()) {
+            for (coef, delta) in self
+                .lp
+                .c
+                .iter_mut()
+                .chain(&mut self.hp.c)
+                .zip(self.delta.iter().flatten())
+            {
                 *coef += delta;
             }
         }
@@ -533,9 +714,11 @@ pub fn warm_tables() {
         if std::env::var_os("RECORDBOX_EFFECT_TABLE_SOURCE").is_none() {
             return;
         }
-        let _ = std::thread::Builder::new().name("cfx-tables".into()).spawn(|| {
-            FC_TABLES.get_or_init(read_fc_tables);
-        });
+        let _ = std::thread::Builder::new()
+            .name("cfx-tables".into())
+            .spawn(|| {
+                FC_TABLES.get_or_init(read_fc_tables);
+            });
     });
 }
 
@@ -561,7 +744,9 @@ fn read_fc_tables() -> Option<FcTables> {
 
 fn read_reference(path: &std::path::Path) -> Option<FcTables> {
     use std::io::{Read, Seek, SeekFrom};
-    if !std::fs::metadata(path).ok()?.is_file() { return None; }
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
     let mut f = std::fs::File::open(path).ok()?;
     let file_len = f.metadata().ok()?.len();
     let mut head = [0u8; 8];
@@ -570,13 +755,17 @@ fn read_reference(path: &std::path::Path) -> Option<FcTables> {
     let le = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
     let (base, slice_len) = if be(&head[0..4]) == 0xCAFE_BABE {
         let n = usize::try_from(be(&head[4..8])).ok()?;
-        if n > 32 { return None; }
+        if n > 32 {
+            return None;
+        }
         let mut arch = vec![0u8; 20 * n];
         f.read_exact(&mut arch).ok()?;
         let arm = arch.chunks_exact(20).find(|a| be(a) == 0x0100_000C)?;
         let base = u64::from(be(&arm[8..]));
         let len = u64::from(be(&arm[12..]));
-        if base.checked_add(len)? > file_len { return None; }
+        if base.checked_add(len)? > file_len {
+            return None;
+        }
         (base, len)
     } else {
         (0, file_len)
@@ -589,7 +778,9 @@ fn read_reference(path: &std::path::Path) -> Option<FcTables> {
     }
     let ncmds = le(&mh[16..]) as usize;
     let size = le(&mh[20..]) as usize;
-    if size > 1 << 20 || size as u64 + 32 > slice_len || ncmds > size / 8 { return None; }
+    if size > 1 << 20 || size as u64 + 32 > slice_len || ncmds > size / 8 {
+        return None;
+    }
     let mut cmds = vec![0u8; size];
     f.read_exact(&mut cmds).ok()?;
     let mut remaining = cmds.as_slice();
@@ -597,7 +788,9 @@ fn read_reference(path: &std::path::Path) -> Option<FcTables> {
     for _ in 0..ncmds {
         let h = remaining.get(..8)?;
         let len = le(&h[4..]) as usize;
-        if len < 8 { return None; }
+        if len < 8 {
+            return None;
+        }
         let command = remaining.get(..len)?;
         remaining = &remaining[len..];
         if le(h) != 0x19 || command.get(8..15) != Some(b"__TEXT\0") {
@@ -613,20 +806,35 @@ fn read_reference(path: &std::path::Path) -> Option<FcTables> {
         }
     }
     let (soff, ssz) = sect?;
-    if ssz > 64 << 20 || soff.checked_add(ssz)? > slice_len { return None; }
+    if ssz > 64 << 20 || soff.checked_add(ssz)? > slice_len {
+        return None;
+    }
     let mut data = vec![0u8; ssz as usize];
     f.seek(SeekFrom::Start(base + soff)).ok()?;
     f.read_exact(&mut data).ok()?;
-    let key: Vec<u8> = [20.0f32, 21.0, 22.0, 23.0, 24.0, 25.0, 26.0, 27.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let key: Vec<u8> = [20.0f32, 21.0, 22.0, 23.0, 24.0, 25.0, 26.0, 27.0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
     let fl = |at: usize| f32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
     let mut at = 0;
     while at + key.len() <= data.len() {
         if data[at..at + key.len()] == key[..] && at + 3 * 496 <= data.len() {
             let hpf: [f32; 124] = std::array::from_fn(|i| fl(at + 496 + 4 * i));
             let lpf: [f32; 124] = std::array::from_fn(|i| fl(at + 992 + 4 * i));
-            let ok = hpf[0] == 61.0 && (hpf[123] - 8951.0).abs() < 1.0 && lpf[0] == 12000.0 && (lpf[123] - 93.0).abs() < 1.0 && hpf.windows(2).all(|w| w[0] < w[1]) && lpf.windows(2).all(|w| w[0] > w[1]);
+            let ok = hpf[0] == 61.0
+                && (hpf[123] - 8951.0).abs() < 1.0
+                && lpf[0] == 12000.0
+                && (lpf[123] - 93.0).abs() < 1.0
+                && hpf.windows(2).all(|w| w[0] < w[1])
+                && lpf.windows(2).all(|w| w[0] > w[1]);
             if ok {
-                return Some(FcTables { lpf, hpf, lfo: find_lfo_tables(&data), verb: find_verb_tables(&data) });
+                return Some(FcTables {
+                    lpf,
+                    hpf,
+                    lfo: find_lfo_tables(&data),
+                    verb: find_verb_tables(&data),
+                });
             }
         }
         at += 4;
@@ -643,8 +851,16 @@ fn find_lfo_tables(data: &[u8]) -> Option<Box<[[f64; 129]; 4]>> {
     while at + 4 * size <= data.len() {
         let v = d(at);
         if v > 23000.0 && v < 24500.0 {
-            let t: [[f64; 129]; 4] = std::array::from_fn(|k| std::array::from_fn(|i| d(at + k * size + 8 * i)));
-            let ok = t[0].windows(2).all(|w| w[0] > w[1]) && t[0][128] < 1000.0 && t[1].windows(2).all(|w| w[0] > w[1]) && t[1][0] > 10000.0 && t[2].windows(2).all(|w| w[0] < w[1]) && t[2][0] > 40.0 && t[2][0] < 70.0 && (0..129).all(|i| (t[3][i] / t[2][i] - 4.0).abs() < 1e-3);
+            let t: [[f64; 129]; 4] =
+                std::array::from_fn(|k| std::array::from_fn(|i| d(at + k * size + 8 * i)));
+            let ok = t[0].windows(2).all(|w| w[0] > w[1])
+                && t[0][128] < 1000.0
+                && t[1].windows(2).all(|w| w[0] > w[1])
+                && t[1][0] > 10000.0
+                && t[2].windows(2).all(|w| w[0] < w[1])
+                && t[2][0] > 40.0
+                && t[2][0] < 70.0
+                && (0..129).all(|i| (t[3][i] / t[2][i] - 4.0).abs() < 1e-3);
             if ok {
                 return Some(Box::new(t));
             }
@@ -659,14 +875,21 @@ fn find_lfo_tables(data: &[u8]) -> Option<Box<[[f64; 129]; 4]>> {
 /// `fx_verb::dyn_params`' fitted gains (which pick the place).
 fn find_verb_tables(data: &[u8]) -> Option<Box<[[f32; 100]; 10]>> {
     let fl = |at: usize| f32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
-    let fit = |k: usize, p: i32| crate::fx_verb::fitted_gain(if k < 5 { 2 * k } else { 2 * (k - 5) + 1 }, p);
+    let fit = |k: usize, p: i32| {
+        crate::fx_verb::fitted_gain(if k < 5 { 2 * k } else { 2 * (k - 5) + 1 }, p)
+    };
     let first = fit(0, 1);
     let mut at = 0;
     while at + 4000 <= data.len() {
         let v = fl(at);
         if (v - first).abs() < 0.01 {
-            let t: [[f32; 100]; 10] = std::array::from_fn(|k| std::array::from_fn(|i| fl(at + 400 * k + 4 * i)));
-            let ok = (0..10).all(|k| t[k].windows(2).all(|w| w[0] <= w[1]) && (0..100).all(|i| t[k][i] < 1.0 && (t[k][i] - fit(k, i as i32 + 1)).abs() < 0.01));
+            let t: [[f32; 100]; 10] =
+                std::array::from_fn(|k| std::array::from_fn(|i| fl(at + 400 * k + 4 * i)));
+            let ok = (0..10).all(|k| {
+                t[k].windows(2).all(|w| w[0] <= w[1])
+                    && (0..100)
+                        .all(|i| t[k][i] < 1.0 && (t[k][i] - fit(k, i as i32 + 1)).abs() < 0.01)
+            });
             if ok {
                 return Some(Box::new(t));
             }
@@ -679,7 +902,13 @@ fn find_verb_tables(data: &[u8]) -> Option<Box<[[f32; 100]; 10]>> {
 /// `ColorFxFilterBase::FcTableReadingHelper::getFcFromTable` 0x1029d1ba8: the table step of an
 /// 8-bit knob value.
 pub fn fc_index(a: i32) -> usize {
-    if a < 4 || a >= 256 { 0 } else if a <= 247 { (a >> 1) as usize } else { 123 }
+    if a < 4 || a >= 256 {
+        0
+    } else if a <= 247 {
+        (a >> 1) as usize
+    } else {
+        123
+    }
 }
 
 /// The cutoff of step `i` of the CFX-style low-pass (`hp` false) or high-pass: the table read
@@ -687,7 +916,13 @@ pub fn fc_index(a: i32) -> usize {
 pub fn inst_step_fc(hp: bool, i: usize) -> f32 {
     let i = i.min(123);
     match fc_tables() {
-        Some(t) => if hp { t.hpf[i] } else { t.lpf[i] },
+        Some(t) => {
+            if hp {
+                t.hpf[i]
+            } else {
+                t.lpf[i]
+            }
+        }
         None => inst_fc(hp, i as f32 / 123.0),
     }
 }
@@ -717,7 +952,11 @@ pub fn inst_params(kind: InstKind, a: i32, p: i32) -> (f32, f32, f32, f32) {
         if a < 4 {
             return (1.0, 0.0, fc, 0.0);
         }
-        let v = if a >= 130 { 0.0 } else { (a as f32 * -0.0079365 + 1.0).max(0.0) };
+        let v = if a >= 130 {
+            0.0
+        } else {
+            (a as f32 * -0.0079365 + 1.0).max(0.0)
+        };
         let d = v * v;
         let u = (a - 3) as f32 * 0.0039683;
         let v9 = (1.0 - u) - u * (1.0 - u);
@@ -729,9 +968,18 @@ pub fn inst_params(kind: InstKind, a: i32, p: i32) -> (f32, f32, f32, f32) {
     if a < 4 {
         return (1.0, 0.0, if hp { 61.0 } else { 12000.0 }, 1.44);
     }
-    let (dry, wet) = if a > 37 { (0.0, 1.0) } else { let w = ((a - 4) as f32 * 0.029412).min(1.0); (1.0 - w, w) };
+    let (dry, wet) = if a > 37 {
+        (0.0, 1.0)
+    } else {
+        let w = ((a - 4) as f32 * 0.029412).min(1.0);
+        (1.0 - w, w)
+    };
     let fc = inst_step_fc(hp, fc_index(a));
-    let u = if hp { (a - 3) as f32 * 0.0039683 } else { (255 - a) as f32 * 0.0039683 };
+    let u = if hp {
+        (a - 3) as f32 * 0.0039683
+    } else {
+        (255 - a) as f32 * 0.0039683
+    };
     let v7 = (1.0 - u) - u * (1.0 - u);
     let k = (255 - p) as f32 * 0.0039216;
     let v8 = k * k * ((255 - p) as f32 * if hp { -0.0050974 } else { -0.0056471 }) + 1.44;
@@ -766,7 +1014,19 @@ pub struct InstFilter {
 impl InstFilter {
     pub fn new(kind: InstKind) -> InstFilter {
         let s = crate::fx_core::ShiftInt::new(0, 0.66667, 48000.0);
-        InstFilter { kind, a: s, p: s, h: [[0.0; 5]; 2], dry: crate::fx_core::SmoothF::new(1.0, 3.3333, 48000.0), wet: crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0), rate: 0, made: (-1, -1, 0), m: [0.0; 5], o: [0.0; 3], rg: 0.0 }
+        InstFilter {
+            kind,
+            a: s,
+            p: s,
+            h: [[0.0; 5]; 2],
+            dry: crate::fx_core::SmoothF::new(1.0, 3.3333, 48000.0),
+            wet: crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0),
+            rate: 0,
+            made: (-1, -1, 0),
+            m: [0.0; 5],
+            o: [0.0; 3],
+            rg: 0.0,
+        }
     }
 
     pub fn reset(&mut self, a: i32, p: i32) {
@@ -814,7 +1074,11 @@ impl InstFilter {
                 self.dry.set(d);
                 self.wet.set(w);
                 let lp = self.kind == InstKind::Lpf;
-                self.m = if lp { crate::fx_core::iir_lpf2(fc as f64, 0.707106781, r) } else { crate::fx_core::iir_hpf2(fc as f64, 0.707106781, r) };
+                self.m = if lp {
+                    crate::fx_core::iir_lpf2(fc as f64, 0.707106781, r)
+                } else {
+                    crate::fx_core::iir_hpf2(fc as f64, 0.707106781, r)
+                };
                 self.o = crate::fx_core::iir_1st(fc as f64, r, lp);
                 self.rg = rg;
             }
@@ -851,13 +1115,21 @@ pub fn dub_set(c: i32, p: i32) -> [Option<(f32, f32, f32)>; 2] {
     if c <= 115 {
         let (_, ms, fb) = dub_law(c as f32, p as f32);
         let n = (116 - c) as f32;
-        let inp = if n * 0.0086207 < 0.3 { n * 0.028736 } else { 1.0 };
+        let inp = if n * 0.0086207 < 0.3 {
+            n * 0.028736
+        } else {
+            1.0
+        };
         return [Some((inp, ms, fb)), None];
     }
     if c > 138 {
         let (_, ms, fb) = dub_law(c as f32, p as f32);
         let m = (c - 139) as f32;
-        let inp = if m * 0.0086207 < 0.3 { m * 0.028736 } else { 1.0 };
+        let inp = if m * 0.0086207 < 0.3 {
+            m * 0.028736
+        } else {
+            1.0
+        };
         return [None, Some((inp, ms, fb))];
     }
     let (a, b, k) = if p <= 115 {
@@ -866,7 +1138,11 @@ pub fn dub_set(c: i32, p: i32) -> [Option<(f32, f32, f32)>; 2] {
         (0.87, 0.88, 1.0)
     } else {
         let q = (p - 139) as f32;
-        (0.87 + 0.0010345 * q, 0.88 + 0.00094828 * q, (255 - p) as f32 * 0.00017241 + 0.98)
+        (
+            0.87 + 0.0010345 * q,
+            0.88 + 0.00094828 * q,
+            (255 - p) as f32 * 0.00017241 + 0.98,
+        )
     };
     [Some((0.0, 55.0, k * a)), Some((0.0, 55.0, k * b))]
 }
@@ -886,7 +1162,12 @@ struct GainSm {
 
 impl GainSm {
     fn new(v: f32) -> GainSm {
-        GainSm { cur: v, target: v, step: 0.0, left: 0 }
+        GainSm {
+            cur: v,
+            target: v,
+            step: 0.0,
+            left: 0,
+        }
     }
 
     fn set(&mut self, t: f32, rate: f32) {
@@ -906,7 +1187,11 @@ impl GainSm {
     fn next(&mut self) -> f32 {
         if self.left > 0 {
             self.left -= 1;
-            self.cur = if self.left == 0 { self.target } else { self.cur + self.step };
+            self.cur = if self.left == 0 {
+                self.target
+            } else {
+                self.cur + self.step
+            };
         }
         self.cur
     }
@@ -934,7 +1219,17 @@ struct TapeEcho {
 
 impl TapeEcho {
     fn new(len: usize) -> TapeEcho {
-        TapeEcho { line: vec![0.0; len * 2], len, w: 0, d: 0.0, want: 0.0, to: 0.0, xf: None, fb: 0.0, ms: 3.3 }
+        TapeEcho {
+            line: vec![0.0; len * 2],
+            len,
+            w: 0,
+            d: 0.0,
+            want: 0.0,
+            to: 0.0,
+            xf: None,
+            fb: 0.0,
+            ms: 3.3,
+        }
     }
 
     fn reset(&mut self) {
@@ -986,8 +1281,10 @@ impl TapeEcho {
             }
         }
         let fb = self.fb;
-        self.line[self.w * 2] = finite_feedback(finite_feedback(v[0]) + y[0] * fb).clamp(-64.0, 64.0);
-        self.line[self.w * 2 + 1] = finite_feedback(finite_feedback(v[1]) + y[1] * fb).clamp(-64.0, 64.0);
+        self.line[self.w * 2] =
+            finite_feedback(finite_feedback(v[0]) + y[0] * fb).clamp(-64.0, 64.0);
+        self.line[self.w * 2 + 1] =
+            finite_feedback(finite_feedback(v[1]) + y[1] * fb).clamp(-64.0, 64.0);
         self.w = (self.w + 1) % self.len;
         y
     }
@@ -1008,7 +1305,14 @@ struct DubCore {
 
 impl DubCore {
     fn new() -> DubCore {
-        DubCore { pre: None, post: None, pre_h: [[0.0; 4]; 2], post_h: [[0.0; 4]; 2], vol: GainSm::new(0.0), echo: TapeEcho::new(DUB_LEN) }
+        DubCore {
+            pre: None,
+            post: None,
+            pre_h: [[0.0; 4]; 2],
+            post_h: [[0.0; 4]; 2],
+            vol: GainSm::new(0.0),
+            echo: TapeEcho::new(DUB_LEN),
+        }
     }
 
     fn reset(&mut self) {
@@ -1027,7 +1331,8 @@ impl DubCore {
     #[inline]
     fn iir(c: &[f32; 5], h: &mut [f32; 4], x: f32) -> f32 {
         let x = finite_feedback(x);
-        let y = finite_feedback(((h[0] * c[1] + h[1] * c[2]) - (h[2] * c[3] + h[3] * c[4])) + x * c[0]);
+        let y =
+            finite_feedback(((h[0] * c[1] + h[1] * c[2]) - (h[2] * c[3] + h[3] * c[4])) + x * c[0]);
         h[1] = h[0];
         h[0] = x;
         h[3] = h[2];
@@ -1069,17 +1374,40 @@ const DUB_POST_GAIN: f32 = 0.7;
 /// over 0.5 in use); COLOR shortens it toward the centre from either side. Above 144 PARAM also
 /// keeps fewer mantissa bits.
 pub fn crush_law(c: i32, p: i32) -> (f32, u32, f32) {
-    let top = if p < 128 { 0.10417 + 0.0030924 * p as f32 } else { 0.5 + 0.0019531 * (p - 128) as f32 };
-    let hold = if c <= 127 { top - c as f32 * 0.0078431 * top } else { top * (c as f32 * 0.0078431 - 1.0) }.clamp(0.0, 0.5);
-    let mask = if hold <= 0.10417 || p <= 144 { u32::MAX } else { (0xFFFF_0000u32).wrapping_shl(((8 * p - 1024) >> 7) as u32) };
-    let hp = if c > 127 { 20.0 * (4129.0f32 / 20.0).powf(((c - 128) as f32 / 127.0).clamp(0.0, 1.0)) } else { 20.0 };
+    let top = if p < 128 {
+        0.10417 + 0.0030924 * p as f32
+    } else {
+        0.5 + 0.0019531 * (p - 128) as f32
+    };
+    let hold = if c <= 127 {
+        top - c as f32 * 0.0078431 * top
+    } else {
+        top * (c as f32 * 0.0078431 - 1.0)
+    }
+    .clamp(0.0, 0.5);
+    let mask = if hold <= 0.10417 || p <= 144 {
+        u32::MAX
+    } else {
+        (0xFFFF_0000u32).wrapping_shl(((8 * p - 1024) >> 7) as u32)
+    };
+    let hp = if c > 127 {
+        20.0 * (4129.0f32 / 20.0).powf(((c - 128) as f32 / 127.0).clamp(0.0, 1.0))
+    } else {
+        20.0
+    };
     (hold, mask, hp)
 }
 
 /// CFX NOISE's noise level for COLOR in 8-bit steps (`ColorFxNoise::calcColorGain`).
 pub fn noise_color_gain(c: i32) -> f32 {
     if c <= 123 {
-        let w = if c >= 41 { let v = (c - 40) as f32 * 0.0014; let a = (1.0 - v) * (1.0 - v); a * a } else { 1.0 };
+        let w = if c >= 41 {
+            let v = (c - 40) as f32 * 0.0014;
+            let a = (1.0 - v) * (1.0 - v);
+            a * a
+        } else {
+            1.0
+        };
         return w * (1.3913 - 0.01122 * c as f32);
     }
     if c < 132 {
@@ -1097,11 +1425,30 @@ pub fn noise_color_gain(c: i32) -> f32 {
 
 /// CFX NOISE's band-pass (`updateFilterCoef`): (centre Hz, Q, its gain).
 pub fn noise_filter(c: i32) -> (f32, f32, f32) {
-    let x = |n: i32| { let t = (n as f32 * 0.0081301).powi(2); t.powi(8) * 0.1 + 0.7 };
+    let x = |n: i32| {
+        let t = (n as f32 * 0.0081301).powi(2);
+        t.powi(8) * 0.1 + 0.7
+    };
     let (q, g, v) = if c <= 123 {
-        (if c >= 117 { 2.0 * 2f32.powf(-(c - 116) as f32 * 0.090909) } else { 2.0 }, x(123 - c), c)
+        (
+            if c >= 117 {
+                2.0 * 2f32.powf(-(c - 116) as f32 * 0.090909)
+            } else {
+                2.0
+            },
+            x(123 - c),
+            c,
+        )
     } else if c >= 132 {
-        (if c >= 245 { 2.0 * 2f32.powf(-(c - 244) as f32 * 0.090909) } else { 2.0 }, x(c - 132), c - 128)
+        (
+            if c >= 245 {
+                2.0 * 2f32.powf(-(c - 244) as f32 * 0.090909)
+            } else {
+                2.0
+            },
+            x(c - 132),
+            c - 128,
+        )
     } else {
         (2.0, 0.7, c.max(128) - 128)
     };
@@ -1119,7 +1466,13 @@ const PITCH_PRIME_SECS: f32 = 0.045;
 /// CFX PITCH's law for COLOR `c` and PARAM `p` in 8-bit steps: the shifter's setting (ratio -
 /// 1), or `None` in the centre where the sound stays dry.
 pub fn pitch_law(c: i32, p: i32) -> Option<f32> {
-    let semis = if p <= 126 { 2.0 + 0.07874 * p as f32 } else if p < 129 { 12.0 } else { 12.0 + 0.094488 * (p - 128) as f32 };
+    let semis = if p <= 126 {
+        2.0 + 0.07874 * p as f32
+    } else if p < 129 {
+        12.0
+    } else {
+        12.0 + 0.094488 * (p - 128) as f32
+    };
     if (124..=131).contains(&c) {
         // (rekordbox mixes it dry from 124 to 131; the shift is 0 up to 130.)
         return None;
@@ -1179,7 +1532,6 @@ pub struct Cfx {
     sweep: Sweep,
 }
 
-
 /// Master and sampler Color FX keep rekordbox's knob ranges and take the live routes'
 /// coefficient ramps only where they have them: FILTER and SWEEP.
 fn live_coefficients(kind: u8) -> bool {
@@ -1187,14 +1539,54 @@ fn live_coefficients(kind: u8) -> bool {
 }
 
 fn live_filter_color(color: f32) -> f32 {
-    let offset = if color.is_finite() { color.clamp(0.0, 1.0) - 0.5 } else { 0.0 };
+    let offset = if color.is_finite() {
+        color.clamp(0.0, 1.0) - 0.5
+    } else {
+        0.0
+    };
     0.5 + 0.5 * offset.signum() * crate::fx::live_strength(2.0 * offset.abs())
 }
 
 impl Cfx {
     pub fn new() -> Cfx {
         warm_tables();
-        Cfx { kind: 0, selection_splice: Default::default(), was_audible: false, color: 0.5, lp: Bq::default(), hp: Bq::default(), band: Bq::default(), noise_coefficients: None, seed: 0x1234_5678, hold: [0.0; 2], hold_n: 0.0, delay: Vec::new(), w: 0, fb_lp: [0.0; 2], made: (-1.0, -1.0, 0), ps: crate::fx_core::PitchShifter::new(48000.0), ps_rate: 48000, space: crate::cfx_space::Space::new(), gc: crate::cfx_space::GateComp::new(), gate_alignment: None, flt: NxsFilter::new(), inst: InstFilter::new(InstKind::Lpf), sc: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), sp: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), dub: [DubCore::new(), DubCore::new()], dub_peak: 0.0, pitch_mix: 0.0, pitch_stale: false, pitch_prime: 0, jet: TapeEcho::new(4096), jet_g: [crate::fx_core::SmoothF::new(1.0, 3.3333, 48000.0), crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0)], sweep: Sweep::new() }
+        Cfx {
+            kind: 0,
+            selection_splice: Default::default(),
+            was_audible: false,
+            color: 0.5,
+            lp: Bq::default(),
+            hp: Bq::default(),
+            band: Bq::default(),
+            noise_coefficients: None,
+            seed: 0x1234_5678,
+            hold: [0.0; 2],
+            hold_n: 0.0,
+            delay: Vec::new(),
+            w: 0,
+            fb_lp: [0.0; 2],
+            made: (-1.0, -1.0, 0),
+            ps: crate::fx_core::PitchShifter::new(48000.0),
+            ps_rate: 48000,
+            space: crate::cfx_space::Space::new(),
+            gc: crate::cfx_space::GateComp::new(),
+            gate_alignment: None,
+            flt: NxsFilter::new(),
+            inst: InstFilter::new(InstKind::Lpf),
+            sc: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0),
+            sp: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0),
+            dub: [DubCore::new(), DubCore::new()],
+            dub_peak: 0.0,
+            pitch_mix: 0.0,
+            pitch_stale: false,
+            pitch_prime: 0,
+            jet: TapeEcho::new(4096),
+            jet_g: [
+                crate::fx_core::SmoothF::new(1.0, 3.3333, 48000.0),
+                crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0),
+            ],
+            sweep: Sweep::new(),
+        }
     }
 
     fn reset(&mut self) {
@@ -1234,7 +1626,11 @@ impl Cfx {
         self.sc.set(c);
         self.sp.set(p);
         let (held, _, _) = crush_law(self.sc.cur, self.sp.cur);
-        let mask = if held <= 0.10417 || p <= 144 { u32::MAX } else { (0xFFFF_0000u32).wrapping_shl(((8 * p - 1024) >> 7) as u32) };
+        let mask = if held <= 0.10417 || p <= 144 {
+            u32::MAX
+        } else {
+            (0xFFFF_0000u32).wrapping_shl(((8 * p - 1024) >> 7) as u32)
+        };
         let frames = buf.len() / 2;
         let mut n = 0;
         while n < frames {
@@ -1248,7 +1644,10 @@ impl Cfx {
             let (hold_ms, _, _) = crush_law(self.sc.cur, self.sp.cur);
             let hold = (hold_ms * 0.001 * r).max(1.0);
             for f in buf[n * 2..(n + len) * 2].chunks_exact_mut(2) {
-                let x = [f32::from_bits(f[0].to_bits() & mask), f32::from_bits(f[1].to_bits() & mask)];
+                let x = [
+                    f32::from_bits(f[0].to_bits() & mask),
+                    f32::from_bits(f[1].to_bits() & mask),
+                ];
                 self.hold_n += 1.0;
                 if self.hold_n >= hold {
                     self.hold_n -= hold;
@@ -1257,8 +1656,13 @@ impl Cfx {
                 f[0] = self.hold[0];
                 f[1] = self.hold[1];
             }
-            let a = if self.sc.cur > 127 { ((self.sc.cur as f32 * 0.0078431 - 1.0) * 255.0) as i32 } else { 0 };
-            self.inst.process(&mut buf[n * 2..(n + len) * 2], a, 0, rate);
+            let a = if self.sc.cur > 127 {
+                ((self.sc.cur as f32 * 0.0078431 - 1.0) * 255.0) as i32
+            } else {
+                0
+            };
+            self.inst
+                .process(&mut buf[n * 2..(n + len) * 2], a, 0, rate);
             self.sc.advance(len as i32);
             self.sp.advance(len as i32);
             n += len;
@@ -1313,10 +1717,18 @@ impl Cfx {
     /// the high core plus 0.7 x the low core. The tails ring on in the centre; once they are
     /// silent the sound passes untouched.
     fn dub_echo(&mut self, buf: &mut [f32], color: f32, param: f32, rate: u32) {
-        let (c, p) = ((color.clamp(0.0, 1.0) * 255.0) as i32, (param.clamp(0.0, 1.0) * 255.0) as i32);
+        let (c, p) = (
+            (color.clamp(0.0, 1.0) * 255.0) as i32,
+            (param.clamp(0.0, 1.0) * 255.0) as i32,
+        );
         let r = rate as f32;
         let centred = (116..=138).contains(&c);
-        if centred && !self.sc.moving() && (116..=138).contains(&self.sc.cur) && self.dub_peak < 1e-7 && self.dub.iter().all(|d| d.vol.cur == 0.0 && d.vol.left == 0) {
+        if centred
+            && !self.sc.moving()
+            && (116..=138).contains(&self.sc.cur)
+            && self.dub_peak < 1e-7
+            && self.dub.iter().all(|d| d.vol.cur == 0.0 && d.vol.left == 0)
+        {
             return;
         }
         self.sc.set_rate(r);
@@ -1373,8 +1785,12 @@ impl Cfx {
         match self.kind {
             4 => self.pitch_mix > 0.0,
             5 => self.space.ringing() || !(124..=131).contains(&self.space.color()),
-            6 => self.sc.moving() || !(116..=138).contains(&self.sc.cur) || self.dub_peak >= 1e-7
-                || self.dub.iter().any(|d| d.vol.cur != 0.0 || d.vol.left != 0),
+            6 => {
+                self.sc.moving()
+                    || !(116..=138).contains(&self.sc.cur)
+                    || self.dub_peak >= 1e-7
+                    || self.dub.iter().any(|d| d.vol.cur != 0.0 || d.vol.left != 0)
+            }
             _ => false,
         }
     }
@@ -1398,7 +1814,11 @@ impl Cfx {
     /// Live deck Sound Color FILTER has a gentler bipolar knob. Its existing internal
     /// cutoff and filter-gain ramps still follow the mapped value, sample by sample.
     pub fn process_live(&mut self, kind: u8, color: f32, param: f32, buf: &mut [f32], rate: u32) {
-        let color = if kind == 0 { live_filter_color(color) } else { color };
+        let color = if kind == 0 {
+            live_filter_color(color)
+        } else {
+            color
+        };
         self.process_inner(kind, color, param, buf, rate, true);
     }
 
@@ -1406,9 +1826,21 @@ impl Cfx {
     /// set. Once FILTER is fully dry, skip both biquads but keep the selection
     /// splice clock running. Clear their short histories before the next sweep
     /// so the idle interval cannot replay samples from the previous one.
-    pub(crate) fn process_master(&mut self, kind: u8, color: f32, param: f32, buf: &mut [f32], rate: u32) {
-        if kind == 0 && self.kind == 0 && self.flt.dry() && !self.flt.p.moving()
-            && self.flt.ramp_left == 0 && rate != 0 && buf.len() >= 2
+    pub(crate) fn process_master(
+        &mut self,
+        kind: u8,
+        color: f32,
+        param: f32,
+        buf: &mut [f32],
+        rate: u32,
+    ) {
+        if kind == 0
+            && self.kind == 0
+            && self.flt.dry()
+            && !self.flt.p.moving()
+            && self.flt.ramp_left == 0
+            && rate != 0
+            && buf.len() >= 2
         {
             self.flt.lp.clear();
             self.flt.hp.clear();
@@ -1427,7 +1859,14 @@ impl Cfx {
 
     /// The sampler's Color FX: the knob's original range, with the decks' and the master's
     /// short coefficient ramps for FILTER and SWEEP (#173; before, its FILTER stepped).
-    pub(crate) fn process_sampler(&mut self, kind: u8, color: f32, param: f32, buf: &mut [f32], rate: u32) {
+    pub(crate) fn process_sampler(
+        &mut self,
+        kind: u8,
+        color: f32,
+        param: f32,
+        buf: &mut [f32],
+        rate: u32,
+    ) {
         self.process_inner(kind, color, param, buf, rate, live_coefficients(kind));
     }
 
@@ -1436,35 +1875,69 @@ impl Cfx {
         self.process_inner(kind, color, param, buf, rate, false);
     }
 
-    fn process_inner(&mut self, kind: u8, color: f32, param: f32, buf: &mut [f32], rate: u32, live: bool) {
-        if rate == 0 || buf.len() < 2 { return; }
+    fn process_inner(
+        &mut self,
+        kind: u8,
+        color: f32,
+        param: f32,
+        buf: &mut [f32],
+        rate: u32,
+        live: bool,
+    ) {
+        if rate == 0 || buf.len() < 2 {
+            return;
+        }
         let at = (buf.len() / 2 - 1) * 2;
         let dry = [buf[at], buf[at + 1]];
         let engaged = (color - 0.5).abs() > 0.011;
         let changed = kind != self.kind && (self.was_audible || engaged);
         self.render_selection(kind, color, param, buf, rate, live);
         self.was_audible = engaged || [buf[at], buf[at + 1]] != dry;
-        let fade = if changed { crate::fx::splice_frames(rate as f32, usize::MAX) } else { 0 };
+        let fade = if changed {
+            crate::fx::splice_frames(rate as f32, usize::MAX)
+        } else {
+            0
+        };
         self.selection_splice.block(buf, fade);
     }
 
-    fn render_selection(&mut self, kind: u8, color: f32, param: f32, buf: &mut [f32], rate: u32, live: bool) {
+    fn render_selection(
+        &mut self,
+        kind: u8,
+        color: f32,
+        param: f32,
+        buf: &mut [f32],
+        rate: u32,
+        live: bool,
+    ) {
         let ci = (color.clamp(0.0, 1.0) * 255.0).round() as i32;
         let pi = (param.clamp(0.0, 1.0) * 255.0).round() as i32;
         if kind != self.kind {
             self.kind = kind;
             self.reset();
-            if kind == 5 { self.space.reset(ci); }
-            if kind == 8 { self.gc.reset(ci); }
+            if kind == 5 {
+                self.space.reset(ci);
+            }
+            if kind == 8 {
+                self.gc.reset(ci);
+            }
             self.flt.reset(ci, pi);
-            self.inst = InstFilter::new(match kind { HPF => InstKind::Hpf, 2 => InstKind::CrushHpf, _ => InstKind::Lpf });
+            self.inst = InstFilter::new(match kind {
+                HPF => InstKind::Hpf,
+                2 => InstKind::CrushHpf,
+                _ => InstKind::Lpf,
+            });
             // (CRUSH's knobs step every 0.33333 ms, DUB ECHO's every 0.66667 ms, both
             // truncated by DUB ECHO.)
             let ms = if kind == 6 { 0.66667 } else { 0.33333 };
             self.sc = crate::fx_core::ShiftInt::new(ci, ms, rate as f32);
             self.sp = crate::fx_core::ShiftInt::new(pi, ms, rate as f32);
             if kind == 7 {
-                self.sweep.reset((color.clamp(0.0, 1.0) * 255.0) as i32, (param.clamp(0.0, 1.0) * 255.0) as i32, rate);
+                self.sweep.reset(
+                    (color.clamp(0.0, 1.0) * 255.0) as i32,
+                    (param.clamp(0.0, 1.0) * 255.0) as i32,
+                    rate,
+                );
             }
             if kind == 1 {
                 self.jet.reset();
@@ -1476,7 +1949,10 @@ impl Cfx {
                 self.jet.fb = fb;
             }
             if kind == 6 {
-                let (c8, p8) = ((color.clamp(0.0, 1.0) * 255.0) as i32, (param.clamp(0.0, 1.0) * 255.0) as i32);
+                let (c8, p8) = (
+                    (color.clamp(0.0, 1.0) * 255.0) as i32,
+                    (param.clamp(0.0, 1.0) * 255.0) as i32,
+                );
                 self.sc.reset(c8);
                 self.sp.reset(p8);
                 for d in self.dub.iter_mut() {
@@ -1489,7 +1965,8 @@ impl Cfx {
                 self.dub[0].pre = Some(crate::fx_core::iir_bpf2(fc(1375.0), 0.707106781, r as f64));
                 self.dub[0].post = None;
                 self.dub[1].pre = Some(crate::fx_core::iir_hpf2(fc(2500.0), 0.707106781, r as f64));
-                self.dub[1].post = Some(crate::fx_core::iir_lpf2(fc(12000.0), 0.707106781, r as f64));
+                self.dub[1].post =
+                    Some(crate::fx_core::iir_lpf2(fc(12000.0), 0.707106781, r as f64));
                 for (k, set) in dub_set(c8, p8).into_iter().enumerate() {
                     if let Some(v) = set {
                         self.dub[k].set(v, r);
@@ -1499,7 +1976,13 @@ impl Cfx {
             }
         }
         if kind == 7 {
-            self.sweep.process(buf, (color.clamp(0.0, 1.0) * 255.0) as i32, (param.clamp(0.0, 1.0) * 255.0) as i32, rate, live);
+            self.sweep.process(
+                buf,
+                (color.clamp(0.0, 1.0) * 255.0) as i32,
+                (param.clamp(0.0, 1.0) * 255.0) as i32,
+                rate,
+                live,
+            );
             self.color = color;
             return;
         }
@@ -1538,8 +2021,19 @@ impl Cfx {
         if kind == 5 || kind == 8 {
             // SPACE / GATE COMP glide COLOR themselves (0.66667 ms a step). At the centre with
             // nothing left ringing the sound passes untouched.
-            let now = if kind == 5 { self.space.color() } else { self.gc.color() };
-            if (124..=131).contains(&ci) && now == ci && (if kind == 5 { !self.space.ringing() } else { self.gc.dry() }) {
+            let now = if kind == 5 {
+                self.space.color()
+            } else {
+                self.gc.color()
+            };
+            if (124..=131).contains(&ci)
+                && now == ci
+                && (if kind == 5 {
+                    !self.space.ringing()
+                } else {
+                    self.gc.dry()
+                })
+            {
                 self.color = color;
                 return;
             }
@@ -1588,8 +2082,13 @@ impl Cfx {
                         Some((cached, co, level)) if cached == key => (co, level),
                         _ => {
                             let (fc, q, fg) = noise_filter(ci);
-                            let level = noise_color_gain(ci) * pi as f32 * 0.0039216 * 1.0592537 * fg;
-                            let co = crate::fx_core::iir_bpf2(fc.min(0.45 * r) as f64, q as f64, r as f64);
+                            let level =
+                                noise_color_gain(ci) * pi as f32 * 0.0039216 * 1.0592537 * fg;
+                            let co = crate::fx_core::iir_bpf2(
+                                fc.min(0.45 * r) as f64,
+                                q as f64,
+                                r as f64,
+                            );
                             self.noise_coefficients = Some((key, co, level));
                             (co, level)
                         }
@@ -1625,7 +2124,8 @@ impl Cfx {
                             // shifter's crossing search sees it first.)
                             let len = (frames - i).min(crate::fx_core::PitchShifter::BLOCK);
                             let bb = &*buf;
-                            self.ps.begin_block((i..i + len).map(|k| (bb[k * 2], bb[k * 2 + 1])));
+                            self.ps
+                                .begin_block((i..i + len).map(|k| (bb[k * 2], bb[k * 2 + 1])));
                         }
                         let (l, rr) = self.ps.process(buf[i * 2], buf[i * 2 + 1]);
                         let target = if self.pitch_prime > 0 {
@@ -1671,7 +2171,10 @@ mod tests {
             let mut dry = [0.25; 1024];
             c.process_live(0, 0.5, 0.5, &mut dry, rate);
             c.process_live(5, 0.5, 0.5, &mut dry, rate);
-            assert_eq!(dry, [0.25; 1024], "dry-to-dry switches must not modify audio");
+            assert_eq!(
+                dry, [0.25; 1024],
+                "dry-to-dry switches must not modify audio"
+            );
 
             let mut filtered = [0.25; 1024];
             for _ in 0..16 {
@@ -1679,18 +2182,30 @@ mod tests {
                 c.process_live(0, 0.95, 0.5, &mut filtered, rate);
             }
             let last = filtered[1022];
-            assert!((last - 0.25).abs() > 0.1, "old selection must be distinctly audible");
+            assert!(
+                (last - 0.25).abs() > 0.1,
+                "old selection must be distinctly audible"
+            );
             let mut next = [0.25; 1024];
             for piece in next.chunks_mut(64) {
                 c.process_live(5, 0.5, 0.5, piece, rate);
             }
-            assert_eq!(next[0], last, "new selection begins without a one-sample step");
-            assert_eq!(next[1022], 0.25, "fade is finished at the chosen sample rate");
+            assert_eq!(
+                next[0], last,
+                "new selection begins without a one-sample step"
+            );
+            assert_eq!(
+                next[1022], 0.25,
+                "fade is finished at the chosen sample rate"
+            );
 
             c.invalidate_selection();
             let mut next = [0.125; 32];
             c.process_live(0, 0.5, 0.5, &mut next, rate);
-            assert_eq!(next, [0.125; 32], "no stale CFX transition after external Pitch");
+            assert_eq!(
+                next, [0.125; 32],
+                "no stale CFX transition after external Pitch"
+            );
         }
     }
 
@@ -1709,13 +2224,19 @@ mod tests {
         assert_eq!(resumed, [0.0; 1024]);
     }
 
-
     fn level(kind: u8, color: f32, param: f32, freq: f32) -> f32 {
         let mut fx = Cfx::new();
-        let mut x: Vec<f32> = (0..48000).flat_map(|i| { let v = (i as f32 * freq * std::f32::consts::TAU / 48000.0).sin() * 0.5; [v, v] }).collect();
+        let mut x: Vec<f32> = (0..48000)
+            .flat_map(|i| {
+                let v = (i as f32 * freq * std::f32::consts::TAU / 48000.0).sin() * 0.5;
+                [v, v]
+            })
+            .collect();
         fx.process(kind, color, param, &mut x, 48000);
         let tail = &x[48000..];
-        20.0 * ((tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt() / (0.5 * std::f32::consts::FRAC_1_SQRT_2)).log10()
+        20.0 * ((tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt()
+            / (0.5 * std::f32::consts::FRAC_1_SQRT_2))
+            .log10()
     }
 
     #[test]
@@ -1736,7 +2257,13 @@ mod tests {
 
     #[test]
     fn live_filter_is_gentler_on_both_sides_of_center() {
-        for (input, expected) in [(0.0, 0.0), (0.25, 0.375), (0.5, 0.5), (0.75, 0.625), (1.0, 1.0)] {
+        for (input, expected) in [
+            (0.0, 0.0),
+            (0.25, 0.375),
+            (0.5, 0.5),
+            (0.75, 0.625),
+            (1.0, 1.0),
+        ] {
             assert_eq!(live_filter_color(input), expected);
         }
         assert_eq!(live_filter_color(f32::NAN), 0.5);
@@ -1773,7 +2300,9 @@ mod tests {
             assert!((lo..=hi).contains(&filter.lp.c[i]));
         }
         assert_ne!(filter.lp.c, target);
-        while filter.ramp_left > 0 { filter.advance_coefficients(); }
+        while filter.ramp_left > 0 {
+            filter.advance_coefficients();
+        }
         assert_eq!(filter.lp.c, target);
     }
 
@@ -1784,7 +2313,15 @@ mod tests {
             let mut single = Cfx::new();
             let span = rate as usize * 3 / 1000;
             let (mut t, mut prev, mut max_jump, mut peak) = (0, 0.0_f32, 0.0_f32, 0.0_f32);
-            let steps = [(64, 64), (0, 127), (127, 0), (63, 97), (1, 0), (125, 127), (64, 64)];
+            let steps = [
+                (64, 64),
+                (0, 127),
+                (127, 0),
+                (63, 97),
+                (1, 0),
+                (125, 127),
+                (64, 64),
+            ];
             for (knob, param) in steps.into_iter().cycle().take(70) {
                 let mut x = Vec::with_capacity(span * 2);
                 for _ in 0..span {
@@ -1798,7 +2335,10 @@ mod tests {
                 for frame in one.chunks_exact_mut(2) {
                     single.process_live(0, c, p, frame, rate);
                 }
-                assert_eq!(x, one, "live filter must not depend on callback boundaries at {rate}");
+                assert_eq!(
+                    x, one,
+                    "live filter must not depend on callback boundaries at {rate}"
+                );
                 for frame in x.chunks_exact(2) {
                     assert!(frame.iter().all(|v| v.is_finite()));
                     max_jump = max_jump.max((frame[0] - prev).abs());
@@ -1806,10 +2346,17 @@ mod tests {
                     prev = frame[0];
                 }
             }
-            assert!(max_jump < 0.09 && peak < 0.45, "{rate} Hz: jump {max_jump}, peak {peak}");
+            assert!(
+                max_jump < 0.09 && peak < 0.45,
+                "{rate} Hz: jump {max_jump}, peak {peak}"
+            );
             let mut settle = vec![0.1; rate as usize / 2];
             single.process_live(0, 0.5, 0.5, &mut settle, rate);
-            assert_eq!(&settle[settle.len() - 16 ..], &[0.1; 16], "centre must be bit-exact dry");
+            assert_eq!(
+                &settle[settle.len() - 16..],
+                &[0.1; 16],
+                "centre must be bit-exact dry"
+            );
         }
     }
 
@@ -1876,7 +2423,11 @@ mod tests {
         let (_, _, d, g) = filter_coef(64, 255);
         assert!(near(d, 0.034912, 1e-5) && near(g, 0.534912, 1e-5));
         // The bottom of the high-pass: damping up to 2.
-        assert!(near(filter_coef(131, 128).2, 2.0, 1e-6) && near(filter_coef(170, 128).2, 0.5, 1e-6) && filter_coef(160, 128).2 > 0.58);
+        assert!(
+            near(filter_coef(131, 128).2, 2.0, 1e-6)
+                && near(filter_coef(170, 128).2, 0.5, 1e-6)
+                && filter_coef(160, 128).2 > 0.58
+        );
         // The knobs glide one step per 0.33333 ms (15 frames at 48 kHz): 128 -> 0 takes 128 steps.
         let mut f = NxsFilter::new();
         let mut x = vec![0.0f32; 2 * 15 * 64];
@@ -1903,12 +2454,26 @@ mod tests {
                 let mut fx = Cfx::new();
                 // (GATE COMP's gate is tried with a quiet sound: a loud one passes it untouched.)
                 let amp = if kind == 8 && color < 0.5 { 0.1 } else { 0.5 };
-                let x: Vec<f32> = (0..48000).flat_map(|i| { let v = (i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * amp; [v, v] }).collect();
+                let x: Vec<f32> = (0..48000)
+                    .flat_map(|i| {
+                        let v = (i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * amp;
+                        [v, v]
+                    })
+                    .collect();
                 let mut y = x.clone();
                 fx.process(kind, color, 0.5, &mut y, 48000);
                 let peak = y.iter().fold(0.0f32, |a, b| a.max(b.abs()));
-                assert!(peak.is_finite() && peak < 4.0, "{name} at {color}: peak {peak}");
-                let diff = (x.iter().zip(&y).map(|(a, b)| (a - b) * (a - b)).sum::<f32>() / x.len() as f32).sqrt();
+                assert!(
+                    peak.is_finite() && peak < 4.0,
+                    "{name} at {color}: peak {peak}"
+                );
+                let diff = (x
+                    .iter()
+                    .zip(&y)
+                    .map(|(a, b)| (a - b) * (a - b))
+                    .sum::<f32>()
+                    / x.len() as f32)
+                    .sqrt();
                 assert!(diff > 0.003, "{name} at {color} changes the sound ({diff})");
             }
         }
@@ -1916,8 +2481,20 @@ mod tests {
 
     #[test]
     fn pitch_and_gate_comp() {
-        let tone = |amp: f32| -> Vec<f32> { (0..96000).flat_map(|i| { let v = (i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * amp; [v, v] }).collect() };
-        let hz = |x: &[f32]| x.chunks_exact(2).zip(x.chunks_exact(2).skip(1)).filter(|(a, b)| a[0] <= 0.0 && b[0] > 0.0).count() as f32;
+        let tone = |amp: f32| -> Vec<f32> {
+            (0..96000)
+                .flat_map(|i| {
+                    let v = (i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * amp;
+                    [v, v]
+                })
+                .collect()
+        };
+        let hz = |x: &[f32]| {
+            x.chunks_exact(2)
+                .zip(x.chunks_exact(2).skip(1))
+                .filter(|(a, b)| a[0] <= 0.0 && b[0] > 0.0)
+                .count() as f32
+        };
         let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
         // PITCH: an octave up at the right end, an octave down at the left.
         for (color, want) in [(1.0, 880.0), (0.0, 220.0)] {
@@ -1933,7 +2510,11 @@ mod tests {
         let mut fx = Cfx::new();
         let mut x = tone(0.1);
         fx.process(8, 0.0, 0.5, &mut x, 48000);
-        assert!((rms(&x[96000..]) / (0.1 * std::f32::consts::FRAC_1_SQRT_2) - 1.0).abs() < 0.1, "{}", rms(&x[96000..]));
+        assert!(
+            (rms(&x[96000..]) / (0.1 * std::f32::consts::FRAC_1_SQRT_2) - 1.0).abs() < 0.1,
+            "{}",
+            rms(&x[96000..])
+        );
         let level = |amp: f32| {
             let mut fx = Cfx::new();
             let mut x = tone(amp);
@@ -1941,7 +2522,10 @@ mod tests {
             rms(&x[96000..]) / (amp * std::f32::consts::FRAC_1_SQRT_2)
         };
         let (loud, quiet) = (level(0.8), level(0.08));
-        assert!(loud > 0.3 && loud < 0.6 && (loud - quiet).abs() < 0.02, "{loud} {quiet}");
+        assert!(
+            loud > 0.3 && loud < 0.6 && (loud - quiet).abs() < 0.02,
+            "{loud} {quiet}"
+        );
     }
 
     #[test]
@@ -1956,7 +2540,11 @@ mod tests {
         assert!(near(d, 0.85) && near(w, 0.35) && near(ms, 4.0645) && near(fb, 0.55));
         let (_, _, ms, fb) = jet_law(255.0, 128.0);
         assert!(near(ms, 0.16667) && near(fb, 0.3));
-        assert!(near(jet_law(180.0, 128.0).3, 0.6) && near(jet_law(180.0, 62.0).3, 0.3) && near(jet_law(180.0, 255.0).3, 0.8));
+        assert!(
+            near(jet_law(180.0, 128.0).3, 0.6)
+                && near(jet_law(180.0, 62.0).3, 0.3)
+                && near(jet_law(180.0, 255.0).3, 0.8)
+        );
         // DUB ECHO: 55 ms and 0.87 near the centre, 189 ms fully left, 150 ms fully right;
         // the input comes in over the first 30 % of the travel.
         assert_eq!(dub_law(128.0, 128.0), (0.0, 55.0, 0.87));
@@ -1973,43 +2561,96 @@ mod tests {
         let (h, l, _) = sweep_coef(123, 128);
         assert!((h - 1000.0).abs() < 0.01 && (l - 1000.0).abs() < 0.01);
         let (h, l, d) = sweep_coef(255, 128);
-        assert!((h - 1000.0 / 1.40100781).abs() < 1e-3 && (l - 1401.00781).abs() < 1e-3 && (d - 0.707945784).abs() < 1e-9);
-        assert!((sweep_coef(140, 128).2 - (22.0 * 0.009375 + 0.707945784)).abs() < 1e-9 && (sweep_coef(128, 0).0 - 60.0 / 17.4).abs() < 1e-6);
+        assert!(
+            (h - 1000.0 / 1.40100781).abs() < 1e-3
+                && (l - 1401.00781).abs() < 1e-3
+                && (d - 0.707945784).abs() < 1e-9
+        );
+        assert!(
+            (sweep_coef(140, 128).2 - (22.0 * 0.009375 + 0.707945784)).abs() < 1e-9
+                && (sweep_coef(128, 0).0 - 60.0 / 17.4).abs() < 1e-6
+        );
         // Its blend: dry at the centre, wet from 30 steps out.
         assert_eq!(sweep_mix(128), (1.0, 0.0));
         assert_eq!(sweep_mix(0), (0.0, 1.0));
         assert_eq!(sweep_mix(255), (0.0, 1.0));
         let (d, w) = sweep_mix(110);
-        assert!((d - (5.0f32 - 8.0 * (1.0 - 0.004065 * 110.0)).powi(2)).abs() < 1e-5 && (d + w - 1.0).abs() < 1e-6);
+        assert!(
+            (d - (5.0f32 - 8.0 * (1.0 - 0.004065 * 110.0)).powi(2)).abs() < 1e-5
+                && (d + w - 1.0).abs() < 1e-6
+        );
         // LPF / HPF: the cutoffs' ends, the blend over the first steps, the resonance law.
-        assert!(near(inst_fc(false, 0.0), 12000.0) && near(inst_fc(false, 1.0), 93.0) && near(inst_fc(true, 0.0), 61.0) && near(inst_fc(true, 1.0), 8951.0));
+        assert!(
+            near(inst_fc(false, 0.0), 12000.0)
+                && near(inst_fc(false, 1.0), 93.0)
+                && near(inst_fc(true, 0.0), 61.0)
+                && near(inst_fc(true, 1.0), 8951.0)
+        );
         assert_eq!(inst_law(false, 0.0, 128.0).0, 0.0);
-        assert!(near(inst_law(false, 21.0, 128.0).0, 0.5) && inst_law(false, 100.0, 128.0).0 == 1.0);
-        assert!(inst_law(false, 255.0, 128.0).2 < 1e-4 && near(inst_law(false, 10.0, 255.0).2, 1.44) && near(inst_law(true, 255.0, 255.0).2, 1.44));
+        assert!(
+            near(inst_law(false, 21.0, 128.0).0, 0.5) && inst_law(false, 100.0, 128.0).0 == 1.0
+        );
+        assert!(
+            inst_law(false, 255.0, 128.0).2 < 1e-4
+                && near(inst_law(false, 10.0, 255.0).2, 1.44)
+                && near(inst_law(true, 255.0, 255.0).2, 1.44)
+        );
     }
 
     #[test]
     fn inst_filters_and_their_tables() {
         // CRUSH's table is round(20 x (4129/20)^(i/123)): its ends and a middle step.
-        assert_eq!((crush_fc(0), crush_fc(60), crush_fc(100), crush_fc(123)), (20.0, 269.0, 1524.0, 4129.0));
-        assert_eq!((fc_index(3), fc_index(4), fc_index(100), fc_index(247), fc_index(250)), (0, 2, 50, 123, 123));
+        assert_eq!(
+            (crush_fc(0), crush_fc(60), crush_fc(100), crush_fc(123)),
+            (20.0, 269.0, 1524.0, 4129.0)
+        );
+        assert_eq!(
+            (
+                fc_index(3),
+                fc_index(4),
+                fc_index(100),
+                fc_index(247),
+                fc_index(250)
+            ),
+            (0, 2, 50, 123, 123)
+        );
         // The LPF / HPF tables, read from the installed rekordbox (skipped without it): ends,
         // and every 15th step as listed in the fx3 notes.
         if let Some(t) = fc_tables_now() {
             assert_eq!((t.lpf[0], t.hpf[0], t.hpf[123]), (12000.0, 61.0, 8951.0));
-            assert!((t.lpf[60] - 1080.91).abs() < 0.01 && (t.lpf[123] - 93.0).abs() < 1e-3 && t.hpf[60] == 915.0);
+            assert!(
+                (t.lpf[60] - 1080.91).abs() < 0.01
+                    && (t.lpf[123] - 93.0).abs() < 1e-3
+                    && t.hpf[60] == 915.0
+            );
         }
         // `InstFxLPF::updateParameter`: dry below 4, the blend over 4..37, the resonance law.
-        assert_eq!(inst_params(InstKind::Lpf, 3, 128), (1.0, 0.0, 12000.0, 1.44));
+        assert_eq!(
+            inst_params(InstKind::Lpf, 3, 128),
+            (1.0, 0.0, 12000.0, 1.44)
+        );
         let (d, w, _, q) = inst_params(InstKind::Lpf, 21, 0);
         assert!((w - 0.5).abs() < 1e-3 && (d - 0.5).abs() < 1e-3 && q.abs() < 1e-3);
         assert!((inst_params(InstKind::Lpf, 10, 255).3 - 1.44).abs() < 1e-4);
         // `ColorFxCrush::IfxHPF`: dry (1 - a/126)^2, gone from 130; resonance up to 1.2998.
         let (d, w, fc, q) = inst_params(InstKind::CrushHpf, 63, 0);
-        assert!((d - 0.25).abs() < 1e-3 && (w - 0.75).abs() < 1e-3 && fc == crush_fc(31) && q > 0.0 && q < 1.2998);
+        assert!(
+            (d - 0.25).abs() < 1e-3
+                && (w - 0.75).abs() < 1e-3
+                && fc == crush_fc(31)
+                && q > 0.0
+                && q < 1.2998
+        );
         assert_eq!(inst_params(InstKind::CrushHpf, 200, 0).0, 0.0);
         // The filter: fully turned the LPF (93 Hz) takes 5 kHz away; at 0 it is dry exactly.
-        let tone = |f: f32| -> Vec<f32> { (0..48000).flat_map(|i| { let v = (i as f32 * f * std::f32::consts::TAU / 48000.0).sin() * 0.5; [v, v] }).collect() };
+        let tone = |f: f32| -> Vec<f32> {
+            (0..48000)
+                .flat_map(|i| {
+                    let v = (i as f32 * f * std::f32::consts::TAU / 48000.0).sin() * 0.5;
+                    [v, v]
+                })
+                .collect()
+        };
         let mut x = tone(5000.0);
         let mut fl = InstFilter::new(InstKind::Lpf);
         fl.process(&mut x, 255, 0, 48000);
@@ -2055,7 +2696,12 @@ mod tests {
 
     /// The largest sample-to-sample step of the left channel.
     fn left_step(buf: &[f32]) -> f32 {
-        buf.chunks_exact(2).map(|f| f[0]).collect::<Vec<_>>().windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+        buf.chunks_exact(2)
+            .map(|f| f[0])
+            .collect::<Vec<_>>()
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
     }
 
     #[test]
@@ -2066,43 +2712,72 @@ mod tests {
         for rate in [48_000u32, 96_000, 192_000] {
             for block in [64usize, 512] {
                 let frames = rate as usize * 3 / 2;
-                let input: Vec<f32> = (0..frames).flat_map(|i| {
-                    let v = 0.25 * (std::f32::consts::TAU * 440.0 * i as f32 / rate as f32).sin();
-                    [v, v]
-                }).collect();
+                let input: Vec<f32> = (0..frames)
+                    .flat_map(|i| {
+                        let v =
+                            0.25 * (std::f32::consts::TAU * 440.0 * i as f32 / rate as f32).sin();
+                        [v, v]
+                    })
+                    .collect();
                 let switch_at = [rate as usize / 2, rate as usize];
                 // COLOR: shifted, then centred, then shifted again.
-                let color = |frame: usize| if frame < switch_at[0] || frame >= switch_at[1] { 0.7 } else { 0.5 };
+                let color = |frame: usize| {
+                    if frame < switch_at[0] || frame >= switch_at[1] {
+                        0.7
+                    } else {
+                        0.5
+                    }
+                };
                 let mut moving = Cfx::new();
                 let mut steady = Cfx::new();
                 let (mut out, mut reference) = (input.clone(), input.clone());
                 let mut at = 0;
-                for (o, r) in out.chunks_mut(block * 2).zip(reference.chunks_mut(block * 2)) {
+                for (o, r) in out
+                    .chunks_mut(block * 2)
+                    .zip(reference.chunks_mut(block * 2))
+                {
                     moving.process_master(4, color(at), 0.5, o, rate);
                     steady.process_master(4, 0.7, 0.5, r, rate);
                     at += block;
                 }
                 // Steady steps: the dry sine and the settled shifted signal.
                 let window = rate as usize / 100;
-                let settled_wet = left_step(&reference[(switch_at[0] - 4 * window) * 2..switch_at[0] * 2]);
+                let settled_wet =
+                    left_step(&reference[(switch_at[0] - 4 * window) * 2..switch_at[0] * 2]);
                 let dry = left_step(&input[..window * 2]);
                 let limit = 2.0 * settled_wet.max(dry);
                 for (n, &frame) in switch_at.iter().enumerate() {
                     // Blocks may end after the nominal frame; look from the block start.
                     let start = frame / block * block;
-                    let step = left_step(&out[start.saturating_sub(4) * 2..(start + window * 2) * 2]);
+                    let step =
+                        left_step(&out[start.saturating_sub(4) * 2..(start + window * 2) * 2]);
                     println!("PITCHX {rate} Hz {block} frames switch {n}: step {step:.4}, dry {dry:.4}, shifted {settled_wet:.4}");
                     assert!(step <= limit, "{rate} Hz, {block}-frame blocks, switch {n}: step {step} > {limit} (dry {dry}, shifted {settled_wet})");
                 }
                 // Settled centre is exactly dry; settled shifted is exactly the steady shifter.
                 let centre = (switch_at[0] + 3 * window)..(switch_at[1] - window);
-                assert_eq!(&out[centre.start * 2..centre.end * 2], &input[centre.start * 2..centre.end * 2], "{rate} Hz: centre is not dry");
+                assert_eq!(
+                    &out[centre.start * 2..centre.end * 2],
+                    &input[centre.start * 2..centre.end * 2],
+                    "{rate} Hz: centre is not dry"
+                );
                 // Settled shifted output has the steady shifter's level, and is not dry.
                 let wet = (switch_at[1] + 10 * window)..frames;
-                let rms = |b: &[f32]| (b.iter().map(|v| v * v).sum::<f32>() / b.len() as f32).sqrt();
-                let (got, want) = (rms(&out[wet.start * 2..wet.end * 2]), rms(&reference[wet.start * 2..wet.end * 2]));
-                assert!((20.0 * (got / want).log10()).abs() < 1.0, "{rate} Hz: shifted level {got} vs steady {want}");
-                assert_ne!(&out[wet.start * 2..wet.end * 2], &input[wet.start * 2..wet.end * 2], "{rate} Hz: still dry");
+                let rms =
+                    |b: &[f32]| (b.iter().map(|v| v * v).sum::<f32>() / b.len() as f32).sqrt();
+                let (got, want) = (
+                    rms(&out[wet.start * 2..wet.end * 2]),
+                    rms(&reference[wet.start * 2..wet.end * 2]),
+                );
+                assert!(
+                    (20.0 * (got / want).log10()).abs() < 1.0,
+                    "{rate} Hz: shifted level {got} vs steady {want}"
+                );
+                assert_ne!(
+                    &out[wet.start * 2..wet.end * 2],
+                    &input[wet.start * 2..wet.end * 2],
+                    "{rate} Hz: still dry"
+                );
             }
         }
     }
@@ -2123,7 +2798,12 @@ mod tests {
 
     #[test]
     fn filter_centre_is_dry_and_glides_to_a_side() {
-        let dry: Vec<f32> = (0..9600).flat_map(|i| { let v = (i as f32 * 0.05).sin() * 0.5; [v, v] }).collect();
+        let dry: Vec<f32> = (0..9600)
+            .flat_map(|i| {
+                let v = (i as f32 * 0.05).sin() * 0.5;
+                [v, v]
+            })
+            .collect();
         let mut y = dry.clone();
         let mut f = Cfx::new();
         f.process(0, 0.5, 0.5, &mut y, 48000);
@@ -2150,7 +2830,10 @@ mod tests {
                     buf
                 };
                 let clean = render(0.0);
-                assert!(clean[1030..].iter().any(|v| v.abs() > 1e-6), "{kind} {color} {rate}");
+                assert!(
+                    clean[1030..].iter().any(|v| v.abs() > 1e-6),
+                    "{kind} {color} {rate}"
+                );
                 for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
                     let actual = render(bad);
                     assert!(actual == clean, "{kind} {color} {rate} {bad}");
@@ -2163,9 +2846,15 @@ mod tests {
     fn dub_echo_cores_follow_rekordbox() {
         // `onCfxKnobValueChanged`: the centre feeds neither core and sets 55 ms and PARAM's
         // feedback (low 0.87, high 0.88 at PARAM's centre; x (0.98 + ...) above 139).
-        assert_eq!(dub_set(128, 128), [Some((0.0, 55.0, 0.87)), Some((0.0, 55.0, 0.88))]);
+        assert_eq!(
+            dub_set(128, 128),
+            [Some((0.0, 55.0, 0.87)), Some((0.0, 55.0, 0.88))]
+        );
         let [a, b] = dub_set(128, 255);
-        assert!((a.unwrap().2 - 0.98 * (0.87 + 0.0010345 * 116.0)).abs() < 1e-5 && (b.unwrap().2 - 0.98 * (0.88 + 0.00094828 * 116.0)).abs() < 1e-5);
+        assert!(
+            (a.unwrap().2 - 0.98 * (0.87 + 0.0010345 * 116.0)).abs() < 1e-5
+                && (b.unwrap().2 - 0.98 * (0.88 + 0.00094828 * 116.0)).abs() < 1e-5
+        );
         let [a, b] = dub_set(0, 128);
         assert!(b.is_none() && a.unwrap().0 == 1.0 && (a.unwrap().1 - 189.0).abs() < 0.01);
         let [a, b] = dub_set(255, 128);
@@ -2181,7 +2870,16 @@ mod tests {
             x[401] = 1.0;
             fx.process(6, color, 0.5, &mut x[400..], 48000);
             let tail = &x[800..];
-            let (i, v) = tail.chunks_exact(2).enumerate().fold((0, 0.0f32), |m, (i, f)| if f[0].abs() > m.1 { (i, f[0].abs()) } else { m });
+            let (i, v) = tail
+                .chunks_exact(2)
+                .enumerate()
+                .fold((0, 0.0f32), |m, (i, f)| {
+                    if f[0].abs() > m.1 {
+                        (i, f[0].abs())
+                    } else {
+                        m
+                    }
+                });
             (i + 400 - 200, v)
         };
         let (i, _) = first(0.0);
@@ -2195,7 +2893,12 @@ mod tests {
         assert!(DUB_POST_GAIN == 0.7 && y == [0.0, 0.0]);
         // Back at the centre with the tails gone the sound is untouched.
         let mut fx = Cfx::new();
-        let dry: Vec<f32> = (0..4800).flat_map(|i| { let v = (i as f32 * 0.03).sin() * 0.5; [v, v] }).collect();
+        let dry: Vec<f32> = (0..4800)
+            .flat_map(|i| {
+                let v = (i as f32 * 0.03).sin() * 0.5;
+                [v, v]
+            })
+            .collect();
         let mut y = dry.clone();
         fx.process(6, 0.5, 0.5, &mut y, 48000);
         assert_eq!(dry, y);
@@ -2213,11 +2916,21 @@ mod tests {
         fx.process(1, 0.0, 0.5, &mut x[2..], 48000);
         assert!((x[2] - 0.7).abs() < 1e-6, "{}", x[2]);
         let at = |k: usize| x[(1 + k) * 2];
-        assert!((at(960) - 0.7 * 0.98).abs() < 0.01 && (at(959) - 0.7 * 0.02).abs() < 0.01, "{} {}", at(960), at(959));
+        assert!(
+            (at(960) - 0.7 * 0.98).abs() < 0.01 && (at(959) - 0.7 * 0.02).abs() < 0.01,
+            "{} {}",
+            at(960),
+            at(959)
+        );
         assert!(((at(1920) + at(1919) + at(1921)) / (0.7 * 0.3) - 1.0).abs() < 0.02);
         // In the centre the sound is dry exactly.
         let mut fx = Cfx::new();
-        let dry: Vec<f32> = (0..4800).flat_map(|i| { let v = (i as f32 * 0.03).sin() * 0.5; [v, v] }).collect();
+        let dry: Vec<f32> = (0..4800)
+            .flat_map(|i| {
+                let v = (i as f32 * 0.03).sin() * 0.5;
+                [v, v]
+            })
+            .collect();
         let mut y = dry.clone();
         fx.process(1, 0.5, 0.5, &mut y, 48000);
         assert_eq!(dry, y);

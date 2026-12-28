@@ -248,8 +248,13 @@ fn exercise(dir: &Path) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(10);
     for n in 123.. {
         resumed.push(frame(&mut gui, n, |_| {}));
-        if n >= 133 && gui.app.analysis_total == 0 { break; }
-        assert!(Instant::now() < deadline, "queued analysis save did not complete");
+        if n >= 133 && gui.app.analysis_total == 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "queued analysis save did not complete"
+        );
         std::thread::yield_now();
     }
     if let Some(out) = std::env::var_os("RECORDBOX_LIBRARY_REPORT_DIR") {

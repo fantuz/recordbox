@@ -13,10 +13,34 @@ pub struct DemoSpec {
 }
 
 pub const DEMOS: [DemoSpec; 4] = [
-    DemoSpec { name: "Demo Loop 1 - Night Drive", bpm: 124.0, root: 9, minor: true, bars: 24 },
-    DemoSpec { name: "Demo Loop 2 - Warehouse", bpm: 128.0, root: 0, minor: true, bars: 24 },
-    DemoSpec { name: "Demo Loop 3 - Sunrise", bpm: 120.0, root: 7, minor: false, bars: 20 },
-    DemoSpec { name: "Demo Loop 4 - Breaks", bpm: 132.0, root: 2, minor: true, bars: 24 },
+    DemoSpec {
+        name: "Demo Loop 1 - Night Drive",
+        bpm: 124.0,
+        root: 9,
+        minor: true,
+        bars: 24,
+    },
+    DemoSpec {
+        name: "Demo Loop 2 - Warehouse",
+        bpm: 128.0,
+        root: 0,
+        minor: true,
+        bars: 24,
+    },
+    DemoSpec {
+        name: "Demo Loop 3 - Sunrise",
+        bpm: 120.0,
+        root: 7,
+        minor: false,
+        bars: 20,
+    },
+    DemoSpec {
+        name: "Demo Loop 4 - Breaks",
+        bpm: 132.0,
+        root: 2,
+        minor: true,
+        bars: 24,
+    },
 ];
 
 pub fn write_wav(path: &Path, sr: u32, stereo: &[f32]) -> std::io::Result<()> {
@@ -60,7 +84,11 @@ pub fn synth(spec: &DemoSpec, sr: u32) -> Vec<f32> {
     };
     let third = if spec.minor { 3 } else { 4 };
     let chord = [0, third, 7];
-    let prog: [i32; 4] = if spec.minor { [0, 5, 0, 7] } else { [0, 5, 7, 0] };
+    let prog: [i32; 4] = if spec.minor {
+        [0, 5, 0, 7]
+    } else {
+        [0, 5, 7, 0]
+    };
     let base = 36 + spec.root as i64;
     let beats = spec.bars * 4;
     for k in 0..beats {
@@ -68,14 +96,16 @@ pub fn synth(spec: &DemoSpec, sr: u32) -> Vec<f32> {
         let s0 = (t0 * srf) as usize;
         let bar = k / 4;
         let section = bar / 8; // 8-bar phrases
-        // Kick (skip in a breakdown section for variety).
+                               // Kick (skip in a breakdown section for variety).
         let breakdown = section == 1 && spec.bars > 16 && bar % 8 >= 4;
         if !breakdown || (spec.name.contains("Breaks") && k % 4 != 1) {
             let amp = if k % 4 == 0 { 1.0 } else { 0.85 };
             for i in 0..(0.25 * srf) as usize {
                 let t = i as f64 / srf;
                 let f = 50.0 + 90.0 * (-t * 30.0).exp();
-                let ph = 2.0 * std::f64::consts::PI * (50.0 * t + 90.0 / 30.0 * (1.0 - (-t * 30.0).exp()));
+                let ph = 2.0
+                    * std::f64::consts::PI
+                    * (50.0 * t + 90.0 / 30.0 * (1.0 - (-t * 30.0).exp()));
                 let _ = f;
                 let env = (-t * 9.0).exp();
                 if s0 + i < n {
@@ -108,7 +138,8 @@ pub fn synth(spec: &DemoSpec, sr: u32) -> Vec<f32> {
             for i in 0..(beat / 4.0 * srf * 0.9) as usize {
                 let t = i as f64 / srf;
                 let env = (-t * 6.0).exp();
-                let v = (2.0 * std::f64::consts::PI * bf * t).sin() * 0.5 + (4.0 * std::f64::consts::PI * bf * t).sin() * 0.15;
+                let v = (2.0 * std::f64::consts::PI * bf * t).sin() * 0.5
+                    + (4.0 * std::f64::consts::PI * bf * t).sin() * 0.15;
                 if st + i < n {
                     l[st + i] += (v * env * 0.35) as f32;
                 }
@@ -144,14 +175,62 @@ pub fn synth(spec: &DemoSpec, sr: u32) -> Vec<f32> {
 /// More original loops for README screenshots only (PREPDECK_SHOT_EXTRA with --screenshot),
 /// so a shot shows a fuller library than the four first-start demos.
 pub const SHOT_EXTRAS: [DemoSpec; 8] = [
-    DemoSpec { name: "Sketch 05 - Low Tide", bpm: 122.0, root: 4, minor: true, bars: 20 },
-    DemoSpec { name: "Sketch 06 - Glass Hours", bpm: 125.0, root: 9, minor: true, bars: 20 },
-    DemoSpec { name: "Sketch 07 - Rooftop", bpm: 126.0, root: 0, minor: false, bars: 20 },
-    DemoSpec { name: "Sketch 08 - Static Bloom", bpm: 124.0, root: 2, minor: true, bars: 20 },
-    DemoSpec { name: "Sketch 09 - Afterglow", bpm: 118.0, root: 7, minor: true, bars: 20 },
-    DemoSpec { name: "Sketch 10 - Tunnel Lights", bpm: 128.0, root: 5, minor: true, bars: 20 },
-    DemoSpec { name: "Sketch 11 - Paper Moon", bpm: 121.0, root: 11, minor: false, bars: 20 },
-    DemoSpec { name: "Sketch 12 - Last Train", bpm: 127.0, root: 9, minor: false, bars: 20 },
+    DemoSpec {
+        name: "Sketch 05 - Low Tide",
+        bpm: 122.0,
+        root: 4,
+        minor: true,
+        bars: 20,
+    },
+    DemoSpec {
+        name: "Sketch 06 - Glass Hours",
+        bpm: 125.0,
+        root: 9,
+        minor: true,
+        bars: 20,
+    },
+    DemoSpec {
+        name: "Sketch 07 - Rooftop",
+        bpm: 126.0,
+        root: 0,
+        minor: false,
+        bars: 20,
+    },
+    DemoSpec {
+        name: "Sketch 08 - Static Bloom",
+        bpm: 124.0,
+        root: 2,
+        minor: true,
+        bars: 20,
+    },
+    DemoSpec {
+        name: "Sketch 09 - Afterglow",
+        bpm: 118.0,
+        root: 7,
+        minor: true,
+        bars: 20,
+    },
+    DemoSpec {
+        name: "Sketch 10 - Tunnel Lights",
+        bpm: 128.0,
+        root: 5,
+        minor: true,
+        bars: 20,
+    },
+    DemoSpec {
+        name: "Sketch 11 - Paper Moon",
+        bpm: 121.0,
+        root: 11,
+        minor: false,
+        bars: 20,
+    },
+    DemoSpec {
+        name: "Sketch 12 - Last Train",
+        bpm: 127.0,
+        root: 9,
+        minor: false,
+        bars: 20,
+    },
 ];
 
 pub fn shot_extra_files() -> Vec<PathBuf> {

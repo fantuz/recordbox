@@ -40,8 +40,16 @@ fn at(a: &Decoded, p: f64) -> (f32, f32) {
     let t = (p - i as f64) as f32;
     let s = &a.samples;
     let ix = |k: isize| (k.clamp(0, frames as isize - 1) as usize) * 2;
-    let (i0, i1, i2, i3) = (ix(i as isize - 1), ix(i as isize), ix(i as isize + 1), ix(i as isize + 2));
-    (cubic(s[i0], s[i1], s[i2], s[i3], t), cubic(s[i0 + 1], s[i1 + 1], s[i2 + 1], s[i3 + 1], t))
+    let (i0, i1, i2, i3) = (
+        ix(i as isize - 1),
+        ix(i as isize),
+        ix(i as isize + 1),
+        ix(i as isize + 2),
+    );
+    (
+        cubic(s[i0], s[i1], s[i2], s[i3], t),
+        cubic(s[i0 + 1], s[i1 + 1], s[i2 + 1], s[i3 + 1], t),
+    )
 }
 
 #[inline]
@@ -71,7 +79,15 @@ struct Stretch {
 
 impl Stretch {
     const fn new() -> Stretch {
-        Stretch { active: false, cur: 0.0, prev: 0.0, same: true, n: 0, hop: 882, tmpl: [0.0; TMPL] }
+        Stretch {
+            active: false,
+            cur: 0.0,
+            prev: 0.0,
+            same: true,
+            n: 0,
+            hop: 882,
+            tmpl: [0.0; TMPL],
+        }
     }
 
     /// Where the sound that is fading in is being read right now.
@@ -138,7 +154,11 @@ impl Stretch {
         } else if self.n >= hop {
             let natural = self.cur + h * ps;
             self.prev = self.cur;
-            self.cur = if (pos - natural).abs() < 0.5 { natural } else { self.pick(a, pos, natural, ps) };
+            self.cur = if (pos - natural).abs() < 0.5 {
+                natural
+            } else {
+                self.pick(a, pos, natural, ps)
+            };
             self.same = (self.cur - natural).abs() < 1e-6;
             self.n = 0;
         }
@@ -187,7 +207,26 @@ pub struct Voice {
 
 impl Voice {
     pub const fn new() -> Voice {
-        Voice { audio: None, score: None, pos: 0.0, playing: false, loop_on: false, loop_range: None, keep_pitch: false, instant: false, st: Stretch::new(), expect: 0.0, primed: false, tail: None, tail_g: 1.0, gate: 0.0, mute_g: 1.0, sec: 0, out_src: 0.0, step: 1.0 }
+        Voice {
+            audio: None,
+            score: None,
+            pos: 0.0,
+            playing: false,
+            loop_on: false,
+            loop_range: None,
+            keep_pitch: false,
+            instant: false,
+            st: Stretch::new(),
+            expect: 0.0,
+            primed: false,
+            tail: None,
+            tail_g: 1.0,
+            gate: 0.0,
+            mute_g: 1.0,
+            sec: 0,
+            out_src: 0.0,
+            step: 1.0,
+        }
     }
 
     /// Unload: nothing sounds any more. Returns what was loaded so that the caller frees it
@@ -209,7 +248,11 @@ impl Voice {
         let v = &s.position;
         let ok = |i: usize| v.get(i).map(|x| p >= x.start && p < x.end).unwrap_or(false);
         if !ok(self.sec) {
-            self.sec = if ok(self.sec + 1) { self.sec + 1 } else { v.partition_point(|x| x.end <= p) };
+            self.sec = if ok(self.sec + 1) {
+                self.sec + 1
+            } else {
+                v.partition_point(|x| x.end <= p)
+            };
         }
         let x = v.get(self.sec)?;
         if p < x.start {
@@ -256,7 +299,11 @@ impl Voice {
                     break;
                 }
             } else if self.gate < 1.0 {
-                self.gate = if self.instant { 1.0 } else { (self.gate + 1.0 / fade_n as f32).min(1.0) };
+                self.gate = if self.instant {
+                    1.0
+                } else {
+                    (self.gate + 1.0 / fade_n as f32).min(1.0)
+                };
             }
             let (mut l, mut r);
             if fading_out {
@@ -289,7 +336,11 @@ impl Voice {
                     // A join, a loop wrap or a seek: what was sounding fades out from where
                     // it was being read, the new place fades in (and starts at its own mute
                     // state: the cross-fade is the ramp).
-                    let from = if self.keep_pitch && self.st.active { self.st.reading(ps) } else { self.expect };
+                    let from = if self.keep_pitch && self.st.active {
+                        self.st.reading(ps)
+                    } else {
+                        self.expect
+                    };
                     self.tail = Some((from, fade_n));
                     self.tail_g = self.mute_g;
                     self.mute_g = target;
@@ -299,23 +350,38 @@ impl Voice {
                     self.mute_g = target;
                 }
                 self.primed = true;
-                (l, r) = if self.keep_pitch { self.st.frame(audio, src, ps, hop) } else { at(audio, src) };
+                (l, r) = if self.keep_pitch {
+                    self.st.frame(audio, src, ps, hop)
+                } else {
+                    at(audio, src)
+                };
                 self.mute_g += (target - self.mute_g).clamp(-mute_k, mute_k);
                 l *= self.mute_g;
                 r *= self.mute_g;
                 if let Some((op, left)) = self.tail {
                     // Equal power: the two sides of a join are different audio.
                     let x = 1.0 - left as f32 / fade_n as f32;
-                    let (wi, wo) = ((x * std::f32::consts::FRAC_PI_2).sin(), (x * std::f32::consts::FRAC_PI_2).cos() * self.tail_g);
+                    let (wi, wo) = (
+                        (x * std::f32::consts::FRAC_PI_2).sin(),
+                        (x * std::f32::consts::FRAC_PI_2).cos() * self.tail_g,
+                    );
                     let (ol, or) = at(audio, op);
                     l = l * wi + ol * wo;
                     r = r * wi + or * wo;
                     let tail_step = if self.keep_pitch { ps } else { self.step };
-                    self.tail = if left > 1 { Some((op + tail_step, left - 1)) } else { None };
+                    self.tail = if left > 1 {
+                        Some((op + tail_step, left - 1))
+                    } else {
+                        None
+                    };
                 }
                 self.step = if self.keep_pitch { ps } else { step };
                 self.expect = src + step;
-                self.out_src = if self.keep_pitch { self.st.reading(ps) } else { src + step };
+                self.out_src = if self.keep_pitch {
+                    self.st.reading(ps)
+                } else {
+                    src + step
+                };
                 self.pos += beat_step;
             }
             let g = gain * (0.5 - 0.5 * (std::f32::consts::PI * self.gate).cos());
@@ -357,7 +423,26 @@ pub struct Engine {
 
 impl Engine {
     pub const fn new() -> Engine {
-        Engine { main: Voice::new(), pals: [Voice::new(), Voice::new(), Voice::new(), Voice::new(), Voice::new(), Voice::new(), Voice::new(), Voice::new()], pal_ids: [0; PAL_VOICES], pal_started: [0; PAL_VOICES], pal_seq: 0, volume: 0.9, gain: 1.0, muted: false, peak: [0.0; 2] }
+        Engine {
+            main: Voice::new(),
+            pals: [
+                Voice::new(),
+                Voice::new(),
+                Voice::new(),
+                Voice::new(),
+                Voice::new(),
+                Voice::new(),
+                Voice::new(),
+                Voice::new(),
+            ],
+            pal_ids: [0; PAL_VOICES],
+            pal_started: [0; PAL_VOICES],
+            pal_seq: 0,
+            volume: 0.9,
+            gain: 1.0,
+            muted: false,
+            peak: [0.0; 2],
+        }
     }
 
     /// The player holding a palette entry.
@@ -367,7 +452,9 @@ impl Engine {
 
     /// A palette entry is playing.
     pub fn pal_playing(&self, id: u32) -> bool {
-        self.pal_of(id).map(|k| self.pals[k].playing).unwrap_or(false)
+        self.pal_of(id)
+            .map(|k| self.pals[k].playing)
+            .unwrap_or(false)
     }
 
     pub fn any_pal_playing(&self) -> bool {
@@ -376,7 +463,16 @@ impl Engine {
 
     /// A player for a palette entry: its own, else a silent one, else the one started first.
     pub fn pal_slot(&mut self, id: u32) -> usize {
-        let k = self.pal_of(id).or_else(|| (0..PAL_VOICES).find(|k| !self.pals[*k].playing && self.pals[*k].gate <= 0.0)).unwrap_or_else(|| (0..PAL_VOICES).min_by_key(|k| self.pal_started[*k]).unwrap_or(0));
+        let k = self
+            .pal_of(id)
+            .or_else(|| {
+                (0..PAL_VOICES).find(|k| !self.pals[*k].playing && self.pals[*k].gate <= 0.0)
+            })
+            .unwrap_or_else(|| {
+                (0..PAL_VOICES)
+                    .min_by_key(|k| self.pal_started[*k])
+                    .unwrap_or(0)
+            });
         self.pal_ids[k] = id;
         self.pal_seq += 1;
         self.pal_started[k] = self.pal_seq;
@@ -406,7 +502,8 @@ pub(crate) fn wants_to_play() -> bool {
 }
 
 pub(crate) fn mix(out: &mut [f32], channels: usize, rate: u32, wait: &mut std::time::Duration) {
-    let Some(mut g) = crate::audio::lock_for_audio(&EDIT, &crate::audio::EDIT_LOCK_TIMEOUTS, wait) else {
+    let Some(mut g) = crate::audio::lock_for_audio(&EDIT, &crate::audio::EDIT_LOCK_TIMEOUTS, wait)
+    else {
         return;
     };
     let e = &mut *g;
@@ -456,8 +553,14 @@ pub mod tests {
         for k in [a, b] {
             e.pals[k].render(&mut both, 2, SR, 1.0);
         }
-        let (p1, p2) = (one.iter().fold(0.0f32, |m, v| m.max(v.abs())), both.iter().fold(0.0f32, |m, v| m.max(v.abs())));
-        assert!((p2 - 2.0 * p1).abs() < 1e-3 * p1.max(1e-6) + 1e-4, "{p1} {p2}");
+        let (p1, p2) = (
+            one.iter().fold(0.0f32, |m, v| m.max(v.abs())),
+            both.iter().fold(0.0f32, |m, v| m.max(v.abs())),
+        );
+        assert!(
+            (p2 - 2.0 * p1).abs() < 1e-3 * p1.max(1e-6) + 1e-4,
+            "{p1} {p2}"
+        );
         // Starting the same clip again reuses its player; a ninth clip takes the oldest one's.
         assert_eq!(start(&mut e, 1), a);
         for id in 3..=8 {
@@ -482,13 +585,20 @@ pub mod tests {
             let n = beat_frames[k.min(beat_frames.len() - 1)];
             let f = 200.0 + 20.0 * k as f64;
             for i in 0..n {
-                let v = (0.5 * (2.0 * std::f64::consts::PI * f * i as f64 / SR as f64).sin()) as f32;
+                let v =
+                    (0.5 * (2.0 * std::f64::consts::PI * f * i as f64 / SR as f64).sin()) as f32;
                 s.push(v);
                 s.push(v);
             }
         }
         let frames = s.len() / 2;
-        Arc::new(Decoded { sr: SR, samples: s, raw_frames: frames, damaged: 0, truncated: false })
+        Arc::new(Decoded {
+            sr: SR,
+            samples: s,
+            raw_frames: frames,
+            damaged: 0,
+            truncated: false,
+        })
     }
 
     pub fn score(beats: usize, beat_frames: &[usize], bpm: f64) -> ScoreSet {
@@ -499,7 +609,12 @@ pub mod tests {
             t += beat_frames[k.min(beat_frames.len() - 1)] as f64 * 1000.0 / SR as f64;
         }
         let last = org.last().unwrap().1;
-        ScoreSet::new(1, bpm, SongGrid::new(org, 0, last, bpm), Prepared::default())
+        ScoreSet::new(
+            1,
+            bpm,
+            SongGrid::new(org, 0, last, bpm),
+            Prepared::default(),
+        )
     }
 
     fn voice(a: Arc<Decoded>, s: ScoreSet) -> Voice {
@@ -548,7 +663,11 @@ pub mod tests {
         let a = beat_tones(8, &[BEAT]);
         let mut v = voice(a.clone(), score(8, &[BEAT], 120.0));
         let out = run(&mut v, 4 * BEAT);
-        let worst = out.iter().enumerate().map(|(i, s)| (s - a.samples[i * 2]).abs()).fold(0.0f32, f32::max);
+        let worst = out
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s - a.samples[i * 2]).abs())
+            .fold(0.0f32, f32::max);
         assert!(worst < 1e-4, "difference from the file {worst}");
         assert!((v.pos - 4.0).abs() < 1e-6, "position {}", v.pos);
         // It stops at the end of the score.
@@ -566,14 +685,27 @@ pub mod tests {
         let mut v = voice(a, s);
         let out = run(&mut v, 6 * BEAT);
         let f = |beat: usize| freq(&out[beat * BEAT + 2000..(beat + 1) * BEAT - 2000]);
-        assert!((f(0) - 200.0).abs() < 1.0 && (f(1) - 220.0).abs() < 1.0, "{} {}", f(0), f(1));
-        assert!((f(2) - 280.0).abs() < 1.0 && (f(3) - 300.0).abs() < 1.0, "{} {}", f(2), f(3));
+        assert!(
+            (f(0) - 200.0).abs() < 1.0 && (f(1) - 220.0).abs() < 1.0,
+            "{} {}",
+            f(0),
+            f(1)
+        );
+        assert!(
+            (f(2) - 280.0).abs() < 1.0 && (f(3) - 300.0).abs() < 1.0,
+            "{} {}",
+            f(2),
+            f(3)
+        );
         // The join is on the beat: 10 ms before it is the old tone, 10 ms after the new one.
         let j = 2 * BEAT;
         assert!((freq(&out[j - 2205..j - 220]) - 220.0).abs() < 6.0);
         assert!((freq(&out[j + 220..j + 2205]) - 280.0).abs() < 6.0);
         // Cross-faded over 4 ms: no step larger than the signal itself makes.
-        let step = out[j - 400..j + 400].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        let step = out[j - 400..j + 400]
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max);
         assert!(step < 0.06, "step at the join {step}");
         run(&mut v, 64);
         assert!(!v.playing && v.pos == 6.0);
@@ -590,7 +722,10 @@ pub mod tests {
         // Silent from 3.3 ms after the edge until the section ends.
         let ramp = (MUTE_RAMP_SECS * SR as f32) as usize + 2;
         assert!(rms(&out[BEAT + ramp..2 * BEAT]) < 1e-6);
-        assert!(rms(&out[BEAT..BEAT + ramp / 2]) > 0.01, "the edge is a ramp, not a cut");
+        assert!(
+            rms(&out[BEAT..BEAT + ramp / 2]) > 0.01,
+            "the edge is a ramp, not a cut"
+        );
         assert!(rms(&out[2 * BEAT + ramp..3 * BEAT]) > 0.3);
     }
 

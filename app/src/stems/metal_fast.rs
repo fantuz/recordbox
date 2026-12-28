@@ -11,7 +11,10 @@
 //! uses frequency = 1. Transformer tokens are (tokens, channels) in (frequency, time) order.
 
 use candle_core::backend::BackendStorage;
-use candle_core::{CpuStorage, CustomOp1, CustomOp2, DType, Layout, MetalDevice, MetalStorage, Result, Shape, Storage, Tensor};
+use candle_core::{
+    CpuStorage, CustomOp1, CustomOp2, DType, Layout, MetalDevice, MetalStorage, Result, Shape,
+    Storage, Tensor,
+};
 use candle_metal_kernels::metal::{Buffer, ComputePipeline, Library};
 use objc2_metal::{MTLResourceOptions, MTLSize};
 use std::collections::HashMap;
@@ -213,14 +216,21 @@ fn pipeline(dev: &MetalDevice, name: &'static str) -> Result<Arc<ComputePipeline
     let lib = match libs.iter().find(|l| l.0 == id) {
         Some(l) => l.1.clone(),
         None => {
-            let lib = Arc::new(dev.metal_device().new_library_with_source(KERNELS, None).map_err(msg)?);
+            let lib = Arc::new(
+                dev.metal_device()
+                    .new_library_with_source(KERNELS, None)
+                    .map_err(msg)?,
+            );
             libs.push((id, lib.clone()));
             lib
         }
     };
     let func = lib.get_function(name, None).map_err(msg)?;
-    let pipe = Arc::new(dev.metal_device().new_compute_pipeline_state_with_function(&func)
-        .map_err(|e| crate::stems::backend::metal_pipeline_error(name, e))?);
+    let pipe = Arc::new(
+        dev.metal_device()
+            .new_compute_pipeline_state_with_function(&func)
+            .map_err(|e| crate::stems::backend::metal_pipeline_error(name, e))?,
+    );
     pipes.push((id, name, pipe.clone()));
     Ok(pipe)
 }
@@ -231,7 +241,8 @@ fn pipeline(dev: &MetalDevice, name: &'static str) -> Result<Arc<ComputePipeline
 /// (measured: about 15 % of a segment's time). They are kept here until `release_buffers`.
 /// Buffers are only reused on the device (command queue) that made them, since that is
 /// what keeps the order of use.
-static POOL: Mutex<Vec<(candle_core::metal_backend::DeviceId, Arc<Buffer>)>> = Mutex::new(Vec::new());
+static POOL: Mutex<Vec<(candle_core::metal_backend::DeviceId, Arc<Buffer>)>> =
+    Mutex::new(Vec::new());
 
 fn alloc(dev: &MetalDevice, elements: usize) -> Result<Arc<Buffer>> {
     let bytes = elements.max(1) * 4;
@@ -239,11 +250,23 @@ fn alloc(dev: &MetalDevice, elements: usize) -> Result<Arc<Buffer>> {
     // A buffer nobody else holds is free: commands already encoded against it run before
     // anything encoded later.
     let id = dev.id();
-    let free = pool.iter().filter(|(d, b)| *d == id && Arc::strong_count(b) == 1 && b.length() >= bytes && b.length() <= bytes + bytes / 4 + 4096).min_by_key(|(_, b)| b.length());
+    let free = pool
+        .iter()
+        .filter(|(d, b)| {
+            *d == id
+                && Arc::strong_count(b) == 1
+                && b.length() >= bytes
+                && b.length() <= bytes + bytes / 4 + 4096
+        })
+        .min_by_key(|(_, b)| b.length());
     if let Some((_, b)) = free {
         return Ok(b.clone());
     }
-    let buffer = Arc::new(dev.metal_device().new_buffer(bytes, MTLResourceOptions::StorageModeShared).map_err(msg)?);
+    let buffer = Arc::new(
+        dev.metal_device()
+            .new_buffer(bytes, MTLResourceOptions::StorageModeShared)
+            .map_err(msg)?,
+    );
     pool.push((id, buffer.clone()));
     Ok(buffer)
 }
@@ -262,14 +285,25 @@ pub fn release_buffers() {
 pub fn read(t: &Tensor) -> Result<Vec<f32>> {
     t.device().synchronize()?;
     let (storage, layout) = t.storage_and_layout();
-    let Storage::Metal(s) = &*storage else { candle_core::bail!("read: tensor is not on Metal") };
+    let Storage::Metal(s) = &*storage else {
+        candle_core::bail!("read: tensor is not on Metal")
+    };
     let count = layout.shape().elem_count();
-    if !layout.is_contiguous() || s.dtype() != DType::F32 || (layout.start_offset() + count) * 4 > s.buffer().length() {
+    if !layout.is_contiguous()
+        || s.dtype() != DType::F32
+        || (layout.start_offset() + count) * 4 > s.buffer().length()
+    {
         candle_core::bail!("read: tensor must be contiguous f32")
     }
     // SAFETY: the buffer is CPU-visible shared memory of at least `start + count` f32s (checked
     // above), it stays alive through `storage`, and every command writing it has completed.
-    Ok(unsafe { std::slice::from_raw_parts((s.buffer().contents() as *const f32).add(layout.start_offset()), count) }.to_vec())
+    Ok(unsafe {
+        std::slice::from_raw_parts(
+            (s.buffer().contents() as *const f32).add(layout.start_offset()),
+            count,
+        )
+    }
+    .to_vec())
 }
 
 /// Candle's matrix multiply kernel, writing into a pooled buffer. Operands (.., m, k) and
@@ -280,26 +314,63 @@ impl CustomOp2 for Gemm {
     fn name(&self) -> &'static str {
         "gemm"
     }
-    fn cpu_fwd(&self, _: &CpuStorage, _: &Layout, _: &CpuStorage, _: &Layout) -> Result<(CpuStorage, Shape)> {
+    fn cpu_fwd(
+        &self,
+        _: &CpuStorage,
+        _: &Layout,
+        _: &CpuStorage,
+        _: &Layout,
+    ) -> Result<(CpuStorage, Shape)> {
         candle_core::bail!("gemm runs on Metal only")
     }
-    fn metal_fwd(&self, lhs: &MetalStorage, ll: &Layout, rhs: &MetalStorage, rl: &Layout) -> Result<(MetalStorage, Shape)> {
+    fn metal_fwd(
+        &self,
+        lhs: &MetalStorage,
+        ll: &Layout,
+        rhs: &MetalStorage,
+        rl: &Layout,
+    ) -> Result<(MetalStorage, Shape)> {
         let (ld, rd) = (ll.dims(), rl.dims());
         let rank = ld.len();
-        if rank < 2 || rd.len() != rank || ld[..rank - 2] != rd[..rank - 2] || ld[rank - 1] != rd[rank - 2] {
+        if rank < 2
+            || rd.len() != rank
+            || ld[..rank - 2] != rd[..rank - 2]
+            || ld[rank - 1] != rd[rank - 2]
+        {
             candle_core::bail!("gemm: shapes {ld:?} and {rd:?} do not multiply")
         }
-        let (b, m, k, n) = (ld[..rank - 2].iter().product::<usize>(), ld[rank - 2], ld[rank - 1], rd[rank - 1]);
+        let (b, m, k, n) = (
+            ld[..rank - 2].iter().product::<usize>(),
+            ld[rank - 2],
+            ld[rank - 1],
+            rd[rank - 1],
+        );
         let dev = lhs.device().clone();
         let out = alloc(&dev, b * m * n)?;
         let enc = dev.command_encoder()?;
         enc.set_label("gemm");
-        candle_metal_kernels::call_mlx_gemm(dev.metal_device(), &enc, dev.kernels(), candle_metal_kernels::GemmDType::F32, (b, m, n, k), ll.stride(), ll.start_offset() * 4, lhs.buffer(), rl.stride(), rl.start_offset() * 4, rhs.buffer(), &out)
-            .map_err(|e| crate::stems::backend::metal_pipeline_error("MLX GEMM", e))?;
+        candle_metal_kernels::call_mlx_gemm(
+            dev.metal_device(),
+            &enc,
+            dev.kernels(),
+            candle_metal_kernels::GemmDType::F32,
+            (b, m, n, k),
+            ll.stride(),
+            ll.start_offset() * 4,
+            lhs.buffer(),
+            rl.stride(),
+            rl.start_offset() * 4,
+            rhs.buffer(),
+            &out,
+        )
+        .map_err(|e| crate::stems::backend::metal_pipeline_error("MLX GEMM", e))?;
         drop(enc);
         let mut shape = ld[..rank - 2].to_vec();
         shape.extend([m, n]);
-        Ok((MetalStorage::new(out, dev, b * m * n, DType::F32), Shape::from(shape)))
+        Ok((
+            MetalStorage::new(out, dev, b * m * n, DType::F32),
+            Shape::from(shape),
+        ))
     }
 }
 
@@ -314,7 +385,14 @@ fn add(a: &Tensor, b: &Tensor) -> Result<Tensor> {
     }
     let n = a.elem_count();
     let width = n.min(1 << 14);
-    run("add2", a, &[b], vec![width as u32, n as u32], a.dims(), (width, n.div_ceil(width), 1))
+    run(
+        "add2",
+        a,
+        &[b],
+        vec![width as u32, n as u32],
+        a.dims(),
+        (width, n.div_ceil(width), 1),
+    )
 }
 
 /// One kernel call: buffers are the input, then `extra`, then the output, then `params`.
@@ -352,7 +430,9 @@ impl CustomOp1 for Kernel {
         // untracked buffers. Keep the command guard alive through dispatch.
         encoder.set_input_buffer(0, Some(storage.buffer()), layout.start_offset() * 4);
         for (i, (s, l)) in extra.iter().enumerate() {
-            let Storage::Metal(s) = &**s else { candle_core::bail!("{}: inputs must be on Metal", self.name) };
+            let Storage::Metal(s) = &**s else {
+                candle_core::bail!("{}: inputs must be on Metal", self.name)
+            };
             if !l.is_contiguous() || s.dtype() != DType::F32 {
                 candle_core::bail!("{}: input {} must be contiguous f32", self.name, i + 1)
             }
@@ -360,10 +440,15 @@ impl CustomOp1 for Kernel {
         }
         let k = extra.len() + 1;
         encoder.set_output_buffer(k, Some(&out), 0);
-        encoder.set_bytes_directly(k + 1, self.params.len() * 4, self.params.as_ptr() as *const std::ffi::c_void);
+        encoder.set_bytes_directly(
+            k + 1,
+            self.params.len() * 4,
+            self.params.as_ptr() as *const std::ffi::c_void,
+        );
         // Thread group: powers of two per axis, within the pipeline's limit.
         let limit = pipe.max_total_threads_per_threadgroup().max(1);
-        let mut group = candle_metal_kernels::utils::get_block_dims(self.grid.0, self.grid.1, self.grid.2);
+        let mut group =
+            candle_metal_kernels::utils::get_block_dims(self.grid.0, self.grid.1, self.grid.2);
         while group.width * group.height * group.depth > limit {
             if group.depth > 1 {
                 group.depth /= 2
@@ -373,14 +458,37 @@ impl CustomOp1 for Kernel {
                 group.width /= 2
             }
         }
-        encoder.dispatch_threads(MTLSize { width: self.grid.0, height: self.grid.1, depth: self.grid.2 }, group);
+        encoder.dispatch_threads(
+            MTLSize {
+                width: self.grid.0,
+                height: self.grid.1,
+                depth: self.grid.2,
+            },
+            group,
+        );
         drop(enc);
-        Ok((MetalStorage::new(out, dev, count, DType::F32), Shape::from(self.out.clone())))
+        Ok((
+            MetalStorage::new(out, dev, count, DType::F32),
+            Shape::from(self.out.clone()),
+        ))
     }
 }
 
-fn run(name: &'static str, x: &Tensor, extra: &[&Tensor], params: Vec<u32>, out: &[usize], grid: (usize, usize, usize)) -> Result<Tensor> {
-    x.apply_op1_no_bwd(&Kernel { name, extra: extra.iter().map(|t| (*t).clone()).collect(), params, out: out.to_vec(), grid })
+fn run(
+    name: &'static str,
+    x: &Tensor,
+    extra: &[&Tensor],
+    params: Vec<u32>,
+    out: &[usize],
+    grid: (usize, usize, usize),
+) -> Result<Tensor> {
+    x.apply_op1_no_bwd(&Kernel {
+        name,
+        extra: extra.iter().map(|t| (*t).clone()).collect(),
+        params,
+        out: out.to_vec(),
+        grid,
+    })
 }
 
 /// Convolution geometry along (frequency, time).
@@ -397,8 +505,19 @@ struct Geo {
 fn im2col(x: &Tensor, g: Geo, out: (usize, usize)) -> Result<Tensor> {
     let (c, f, t) = x.dims3()?;
     let rows = c * g.k.0 * g.k.1 + 1;
-    let params = [c, f, t, g.k.0, g.k.1, g.s.0, g.s.1, g.p.0, g.p.1, g.d.0, g.d.1, out.0, out.1].map(|v| v as u32).to_vec();
-    run("im2col", x, &[], params, &[rows, out.0 * out.1], (out.1, out.0, rows))
+    let params = [
+        c, f, t, g.k.0, g.k.1, g.s.0, g.s.1, g.p.0, g.p.1, g.d.0, g.d.1, out.0, out.1,
+    ]
+    .map(|v| v as u32)
+    .to_vec();
+    run(
+        "im2col",
+        x,
+        &[],
+        params,
+        &[rows, out.0 * out.1],
+        (out.1, out.0, rows),
+    )
 }
 
 /// Group-norm statistics of x (C, F, T): [sums, sums of squares] per group (per frequency
@@ -407,9 +526,18 @@ fn stats(x: &Tensor, per_f: bool) -> Result<Tensor> {
     let (c, f, t) = x.dims3()?;
     let blk = if t <= 512 { t } else { 256 };
     let nb = t.div_ceil(blk);
-    let s = run("row_stats", x, &[], [c, f, t, blk, nb].map(|v| v as u32).to_vec(), &[2, f, c, nb], (nb, c, f))?;
+    let s = run(
+        "row_stats",
+        x,
+        &[],
+        [c, f, t, blk, nb].map(|v| v as u32).to_vec(),
+        &[2, f, c, nb],
+        (nb, c, f),
+    )?;
     let groups = if per_f { f } else { 1 };
-    s.reshape((2 * groups, (f / groups) * c * nb))?.sum_keepdim(1)?.flatten_all()
+    s.reshape((2 * groups, (f / groups) * c * nb))?
+        .sum_keepdim(1)?
+        .flatten_all()
 }
 
 struct Norm<'a> {
@@ -420,19 +548,46 @@ struct Norm<'a> {
 
 /// norm (optional) -> activation (0 none, 1 GELU, 2 GLU) -> optional residual with layer
 /// scale; `ones` appends a channel of ones for the next layer's bias.
-fn norm_act(x: &Tensor, norm: Option<Norm>, act: u32, res: Option<&Tensor>, ones: bool) -> Result<Tensor> {
+fn norm_act(
+    x: &Tensor,
+    norm: Option<Norm>,
+    act: u32,
+    res: Option<&Tensor>,
+    ones: bool,
+) -> Result<Tensor> {
     let (c, f, t) = x.dims3()?;
     let cout = if act == 2 { c / 2 } else { c };
     let (st, cst, groups, n) = match &norm {
         Some(nm) => {
             let groups = if nm.per_f { f } else { 1 };
-            (stats(x, nm.per_f)?, nm.cst.clone(), groups, (c * f * t / groups) as f32)
+            (
+                stats(x, nm.per_f)?,
+                nm.cst.clone(),
+                groups,
+                (c * f * t / groups) as f32,
+            )
         }
         None => (x.clone(), x.clone(), 0, 1.0),
     };
-    let params = vec![c as u32, f as u32, t as u32, groups as u32, act, res.is_some() as u32, n.to_bits(), 1e-5f32.to_bits()];
+    let params = vec![
+        c as u32,
+        f as u32,
+        t as u32,
+        groups as u32,
+        act,
+        res.is_some() as u32,
+        n.to_bits(),
+        1e-5f32.to_bits(),
+    ];
     let ch = cout + ones as usize;
-    run("norm_act", x, &[&st, &cst, res.unwrap_or(x)], params, &[ch, f, t], (t, f, ch))
+    run(
+        "norm_act",
+        x,
+        &[&st, &cst, res.unwrap_or(x)],
+        params,
+        &[ch, f, t],
+        (t, f, ch),
+    )
 }
 
 struct DconvLayer {
@@ -452,13 +607,36 @@ impl Dconv {
         let (_, f, t) = x.dims3()?;
         let mut x = x.clone();
         for (i, l) in self.0.iter().enumerate() {
-            let geo = Geo { k: (1, 3), s: (1, 1), p: (0, l.dilation), d: (1, l.dilation) };
+            let geo = Geo {
+                k: (1, 3),
+                s: (1, 1),
+                p: (0, l.dilation),
+                d: (1, l.dilation),
+            };
             let y = mm(&l.conv, &im2col(&x, geo, (f, t))?)?;
             let h = y.dim(0)?;
-            let y = norm_act(&y.reshape((h, f, t))?, Some(Norm { cst: &l.norm1, per_f }), 1, None, true)?;
+            let y = norm_act(
+                &y.reshape((h, f, t))?,
+                Some(Norm {
+                    cst: &l.norm1,
+                    per_f,
+                }),
+                1,
+                None,
+                true,
+            )?;
             let z = mm(&l.expand, &y.reshape((h + 1, f * t))?)?;
             let c2 = z.dim(0)?;
-            x = norm_act(&z.reshape((c2, f, t))?, Some(Norm { cst: &l.norm2, per_f }), 2, Some(&x), ones && i + 1 == self.0.len())?;
+            x = norm_act(
+                &z.reshape((c2, f, t))?,
+                Some(Norm {
+                    cst: &l.norm2,
+                    per_f,
+                }),
+                2,
+                Some(&x),
+                ones && i + 1 == self.0.len(),
+            )?;
         }
         Ok(x)
     }
@@ -482,14 +660,28 @@ const HEADS: usize = 8;
 
 fn ln_rows(x: &Tensor, cst: &Tensor, ones: bool) -> Result<Tensor> {
     let (l, c) = x.dims2()?;
-    run("ln_rows", x, &[cst], vec![c as u32, ones as u32, 1e-5f32.to_bits()], &[l, c + ones as usize], (l, 1, 1))
+    run(
+        "ln_rows",
+        x,
+        &[cst],
+        vec![c as u32, ones as u32, 1e-5f32.to_bits()],
+        &[l, c + ones as usize],
+        (l, 1, 1),
+    )
 }
 
 /// Columns [off, off + c) of x (L, W) as attention heads (1, heads, L, c / heads).
 fn split_heads(x: &Tensor, off: usize, c: usize) -> Result<Tensor> {
     let (l, w) = x.dims2()?;
     let d = c / HEADS;
-    run("split_heads", x, &[], [l, w, off, d].map(|v| v as u32).to_vec(), &[1, HEADS, l, d], (d, l, HEADS))
+    run(
+        "split_heads",
+        x,
+        &[],
+        [l, w, off, d].map(|v| v as u32).to_vec(),
+        &[1, HEADS, l, d],
+        (d, l, HEADS),
+    )
 }
 
 /// One transformer layer (self- or cross-attention) with its weights as transposed matrices
@@ -520,14 +712,32 @@ fn linear_t(w: &Tensor, b: &Tensor, scale: Option<&Tensor>) -> Result<Tensor> {
 
 impl Layer {
     fn new(w: &Weights, name: &str, cross: bool) -> Result<Self> {
-        let norm = |n: &str| Tensor::cat(&[get(w, &format!("{name}.{n}.weight"))?, get(w, &format!("{name}.{n}.bias"))?], 0);
+        let norm = |n: &str| {
+            Tensor::cat(
+                &[
+                    get(w, &format!("{name}.{n}.weight"))?,
+                    get(w, &format!("{name}.{n}.bias"))?,
+                ],
+                0,
+            )
+        };
         let attn = format!("{name}.{}", if cross { "cross_attn" } else { "self_attn" });
-        let (iw, ib) = (get(w, &format!("{attn}.in_proj_weight"))?, get(w, &format!("{attn}.in_proj_bias"))?);
+        let (iw, ib) = (
+            get(w, &format!("{attn}.in_proj_weight"))?,
+            get(w, &format!("{attn}.in_proj_bias"))?,
+        );
         let c = iw.dim(1)?;
         let dev = iw.device();
         let q_scale = Tensor::full((1.0 / ((c / HEADS) as f64).sqrt()) as f32, c, dev)?;
         let (in_q, in_kv) = if cross {
-            (linear_t(&iw.narrow(0, 0, c)?, &ib.narrow(0, 0, c)?, Some(&q_scale))?, Some(linear_t(&iw.narrow(0, c, 2 * c)?, &ib.narrow(0, c, 2 * c)?, None)?))
+            (
+                linear_t(&iw.narrow(0, 0, c)?, &ib.narrow(0, 0, c)?, Some(&q_scale))?,
+                Some(linear_t(
+                    &iw.narrow(0, c, 2 * c)?,
+                    &ib.narrow(0, c, 2 * c)?,
+                    None,
+                )?),
+            )
         } else {
             let scale = Tensor::cat(&[q_scale, Tensor::ones(2 * c, DType::F32, dev)?], 0)?;
             (linear_t(&iw, &ib, Some(&scale))?, None)
@@ -537,10 +747,22 @@ impl Layer {
             norm_k: if cross { Some(norm("norm2")?) } else { None },
             in_q,
             in_kv,
-            out: linear_t(&get(w, &format!("{attn}.out_proj.weight"))?, &get(w, &format!("{attn}.out_proj.bias"))?, Some(&get(w, &format!("{name}.gamma_1.scale"))?))?,
+            out: linear_t(
+                &get(w, &format!("{attn}.out_proj.weight"))?,
+                &get(w, &format!("{attn}.out_proj.bias"))?,
+                Some(&get(w, &format!("{name}.gamma_1.scale"))?),
+            )?,
             norm_ff: norm(if cross { "norm3" } else { "norm2" })?,
-            lin1: linear_t(&get(w, &format!("{name}.linear1.weight"))?, &get(w, &format!("{name}.linear1.bias"))?, None)?,
-            lin2: linear_t(&get(w, &format!("{name}.linear2.weight"))?, &get(w, &format!("{name}.linear2.bias"))?, Some(&get(w, &format!("{name}.gamma_2.scale"))?))?,
+            lin1: linear_t(
+                &get(w, &format!("{name}.linear1.weight"))?,
+                &get(w, &format!("{name}.linear1.bias"))?,
+                None,
+            )?,
+            lin2: linear_t(
+                &get(w, &format!("{name}.linear2.weight"))?,
+                &get(w, &format!("{name}.linear2.bias"))?,
+                Some(&get(w, &format!("{name}.gamma_2.scale"))?),
+            )?,
             norm_out: norm("norm_out")?,
         })
     }
@@ -553,27 +775,73 @@ impl Layer {
             (Some(k), Some(norm_k), Some(in_kv)) => {
                 let qp = mm(&nq, &self.in_q)?;
                 let kv = mm(&ln_rows(k, norm_k, true)?, in_kv)?;
-                (split_heads(&qp, 0, c)?, split_heads(&kv, 0, c)?, split_heads(&kv, c, c)?)
+                (
+                    split_heads(&qp, 0, c)?,
+                    split_heads(&kv, 0, c)?,
+                    split_heads(&kv, c, c)?,
+                )
             }
             _ => {
                 let p = mm(&nq, &self.in_q)?;
-                (split_heads(&p, 0, c)?, split_heads(&p, c, c)?, split_heads(&p, 2 * c, c)?)
+                (
+                    split_heads(&p, 0, c)?,
+                    split_heads(&p, c, c)?,
+                    split_heads(&p, 2 * c, c)?,
+                )
             }
         };
         // Candle's fused attention kernel (scores, softmax and the weighted sum in one pass,
         // without storing the L × S score matrix); the 1/sqrt(d) scale is already in `in_q`.
         let attn = candle_nn::ops::sdpa(&qh, &kh, &vh, None, false, 1.0, 1.0)?;
         let d = c / HEADS;
-        let merged = run("merge_heads", &attn, &[], [l, HEADS, d].map(|v| v as u32).to_vec(), &[l, c + 1], (c + 1, l, 1))?;
+        let merged = run(
+            "merge_heads",
+            &attn,
+            &[],
+            [l, HEADS, d].map(|v| v as u32).to_vec(),
+            &[l, c + 1],
+            (c + 1, l, 1),
+        )?;
         let x = add(q, &mm(&merged, &self.out)?)?;
         let y = mm(&ln_rows(&x, &self.norm_ff, true)?, &self.lin1)?;
         let h = y.dim(1)?;
-        let y = mm(&run("row_gelu", &y, &[], vec![h as u32], &[l, h + 1], (h + 1, l, 1))?, &self.lin2)?;
+        let y = mm(
+            &run(
+                "row_gelu",
+                &y,
+                &[],
+                vec![h as u32],
+                &[l, h + 1],
+                (h + 1, l, 1),
+            )?,
+            &self.lin2,
+        )?;
         let x = add(&x, &y)?;
         // norm_out: group norm with one group over all tokens and channels.
-        let st = run("row_stats", &x, &[], [l, 1, c, c, 1].map(|v| v as u32).to_vec(), &[2, l], (1, l, 1))?.sum_keepdim(1)?.flatten_all()?;
-        let params = vec![c as u32, ones as u32, ((l * c) as f32).to_bits(), 1e-5f32.to_bits()];
-        run("row_norm", &x, &[&st, &self.norm_out], params, &[l, c + ones as usize], (c + ones as usize, l, 1))
+        let st = run(
+            "row_stats",
+            &x,
+            &[],
+            [l, 1, c, c, 1].map(|v| v as u32).to_vec(),
+            &[2, l],
+            (1, l, 1),
+        )?
+        .sum_keepdim(1)?
+        .flatten_all()?;
+        let params = vec![
+            c as u32,
+            ones as u32,
+            ((l * c) as f32).to_bits(),
+            1e-5f32.to_bits(),
+        ];
+        run(
+            "row_norm",
+            &x,
+            &[&st, &self.norm_out],
+            params,
+            &[l, c + ones as usize],
+            (c + ones as usize, l, 1),
+        )
     }
 }
 
@@ -602,14 +870,23 @@ pub struct Fast {
 type Weights = HashMap<String, Tensor>;
 
 fn get(w: &Weights, name: &str) -> Result<Tensor> {
-    w.get(name).cloned().ok_or_else(|| candle_core::Error::Msg(format!("missing weight {name}")))
+    w.get(name)
+        .cloned()
+        .ok_or_else(|| candle_core::Error::Msg(format!("missing weight {name}")))
 }
 
 /// Convolution weight (Co, C, k..) and bias as one matrix (Co, C*k + 1).
 fn conv_matrix(w: &Weights, name: &str) -> Result<Tensor> {
     let weight = get(w, &format!("{name}.weight"))?;
     let co = weight.dim(0)?;
-    Tensor::cat(&[weight.reshape((co, ()))?, get(w, &format!("{name}.bias"))?.reshape((co, 1))?], 1)?.contiguous()
+    Tensor::cat(
+        &[
+            weight.reshape((co, ()))?,
+            get(w, &format!("{name}.bias"))?.reshape((co, 1))?,
+        ],
+        1,
+    )?
+    .contiguous()
 }
 
 fn dconv(w: &Weights, name: &str) -> Result<Dconv> {
@@ -618,9 +895,22 @@ fn dconv(w: &Weights, name: &str) -> Result<Dconv> {
         let p = format!("{name}.layers.{i}");
         layers.push(DconvLayer {
             conv: conv_matrix(w, &format!("{p}.0"))?,
-            norm1: Tensor::cat(&[get(w, &format!("{p}.1.weight"))?, get(w, &format!("{p}.1.bias"))?], 0)?,
+            norm1: Tensor::cat(
+                &[
+                    get(w, &format!("{p}.1.weight"))?,
+                    get(w, &format!("{p}.1.bias"))?,
+                ],
+                0,
+            )?,
             expand: conv_matrix(w, &format!("{p}.3"))?,
-            norm2: Tensor::cat(&[get(w, &format!("{p}.4.weight"))?, get(w, &format!("{p}.4.bias"))?, get(w, &format!("{p}.6.scale"))?], 0)?,
+            norm2: Tensor::cat(
+                &[
+                    get(w, &format!("{p}.4.weight"))?,
+                    get(w, &format!("{p}.4.bias"))?,
+                    get(w, &format!("{p}.6.scale"))?,
+                ],
+                0,
+            )?,
             dilation: 1 << i,
         });
     }
@@ -630,29 +920,62 @@ fn dconv(w: &Weights, name: &str) -> Result<Dconv> {
 impl Fast {
     pub fn new(w: &Weights) -> Result<Self> {
         let encoder = |name: String| -> Result<Encoder> {
-            Ok(Encoder { conv: conv_matrix(w, &format!("{name}.conv"))?, dconv: dconv(w, &format!("{name}.dconv"))?, rewrite: conv_matrix(w, &format!("{name}.rewrite"))? })
+            Ok(Encoder {
+                conv: conv_matrix(w, &format!("{name}.conv"))?,
+                dconv: dconv(w, &format!("{name}.dconv"))?,
+                rewrite: conv_matrix(w, &format!("{name}.rewrite"))?,
+            })
         };
         let decoder = |name: String| -> Result<Decoder> {
             // (C, Co, 8[, 1]) -> (Co*8, C)
             let tr = get(w, &format!("{name}.conv_tr.weight"))?;
             let (c, co) = (tr.dim(0)?, tr.dim(1)?);
             let tr = tr.reshape((c, co * 8))?.t()?.contiguous()?;
-            Ok(Decoder { rewrite: conv_matrix(w, &format!("{name}.rewrite"))?, dconv: dconv(w, &format!("{name}.dconv"))?, tr, tr_bias: get(w, &format!("{name}.conv_tr.bias"))? })
+            Ok(Decoder {
+                rewrite: conv_matrix(w, &format!("{name}.rewrite"))?,
+                dconv: dconv(w, &format!("{name}.dconv"))?,
+                tr,
+                tr_bias: get(w, &format!("{name}.conv_tr.bias"))?,
+            })
         };
         Ok(Self {
-            enc: (0..4).map(|i| encoder(format!("encoder.{i}"))).collect::<Result<_>>()?,
-            tenc: (0..4).map(|i| encoder(format!("tencoder.{i}"))).collect::<Result<_>>()?,
-            dec: (0..4).map(|i| decoder(format!("decoder.{i}"))).collect::<Result<_>>()?,
-            tdec: (0..4).map(|i| decoder(format!("tdecoder.{i}"))).collect::<Result<_>>()?,
+            enc: (0..4)
+                .map(|i| encoder(format!("encoder.{i}")))
+                .collect::<Result<_>>()?,
+            tenc: (0..4)
+                .map(|i| encoder(format!("tencoder.{i}")))
+                .collect::<Result<_>>()?,
+            dec: (0..4)
+                .map(|i| decoder(format!("decoder.{i}")))
+                .collect::<Result<_>>()?,
+            tdec: (0..4)
+                .map(|i| decoder(format!("tdecoder.{i}")))
+                .collect::<Result<_>>()?,
             freq_emb: (get(w, "freq_emb.embedding.weight")?.t()? * 2.0)?.contiguous()?,
             up: conv_matrix(w, "channel_upsampler")?.t()?.contiguous()?,
             up_t: conv_matrix(w, "channel_upsampler_t")?.t()?.contiguous()?,
             down: conv_matrix(w, "channel_downsampler")?,
             down_t: conv_matrix(w, "channel_downsampler_t")?,
-            norm_in: Tensor::cat(&[get(w, "crosstransformer.norm_in.weight")?, get(w, "crosstransformer.norm_in.bias")?], 0)?,
-            norm_in_t: Tensor::cat(&[get(w, "crosstransformer.norm_in_t.weight")?, get(w, "crosstransformer.norm_in_t.bias")?], 0)?,
-            layers: (0..5).map(|i| Layer::new(w, &format!("crosstransformer.layers.{i}"), i % 2 == 1)).collect::<Result<_>>()?,
-            layers_t: (0..5).map(|i| Layer::new(w, &format!("crosstransformer.layers_t.{i}"), i % 2 == 1)).collect::<Result<_>>()?,
+            norm_in: Tensor::cat(
+                &[
+                    get(w, "crosstransformer.norm_in.weight")?,
+                    get(w, "crosstransformer.norm_in.bias")?,
+                ],
+                0,
+            )?,
+            norm_in_t: Tensor::cat(
+                &[
+                    get(w, "crosstransformer.norm_in_t.weight")?,
+                    get(w, "crosstransformer.norm_in_t.bias")?,
+                ],
+                0,
+            )?,
+            layers: (0..5)
+                .map(|i| Layer::new(w, &format!("crosstransformer.layers.{i}"), i % 2 == 1))
+                .collect::<Result<_>>()?,
+            layers_t: (0..5)
+                .map(|i| Layer::new(w, &format!("crosstransformer.layers_t.{i}"), i % 2 == 1))
+                .collect::<Result<_>>()?,
             pos: std::sync::OnceLock::new(),
             pos_t: std::sync::OnceLock::new(),
         })
@@ -662,7 +985,27 @@ impl Fast {
     /// The result carries a channel of ones when `ones`.
     fn encode(&self, e: &Encoder, x: &Tensor, freq: bool, ones: bool) -> Result<Tensor> {
         let (_, f, t) = x.dims3()?;
-        let (geo, out) = if freq { (Geo { k: (8, 1), s: (4, 1), p: (2, 0), d: (1, 1) }, (f / 4, t)) } else { (Geo { k: (1, 8), s: (1, 4), p: (0, 2), d: (1, 1) }, (1, t.div_ceil(4))) };
+        let (geo, out) = if freq {
+            (
+                Geo {
+                    k: (8, 1),
+                    s: (4, 1),
+                    p: (2, 0),
+                    d: (1, 1),
+                },
+                (f / 4, t),
+            )
+        } else {
+            (
+                Geo {
+                    k: (1, 8),
+                    s: (1, 4),
+                    p: (0, 2),
+                    d: (1, 1),
+                },
+                (1, t.div_ceil(4)),
+            )
+        };
         let y = mm(&e.conv, &im2col(x, geo, out)?)?;
         let c = y.dim(0)?;
         let y = norm_act(&y.reshape((c, out.0, out.1))?, None, 1, None, false)?;
@@ -672,18 +1015,57 @@ impl Fast {
     }
 
     /// Decoder layer; `length` is the output size along the stride axis.
-    fn decode(&self, d: &Decoder, x: &Tensor, skip: &Tensor, freq: bool, length: usize, last: bool) -> Result<Tensor> {
+    fn decode(
+        &self,
+        d: &Decoder,
+        x: &Tensor,
+        skip: &Tensor,
+        freq: bool,
+        length: usize,
+        last: bool,
+    ) -> Result<Tensor> {
         let (c, f, t) = x.dims3()?;
         let y = add(x, skip)?;
-        let geo = if freq { Geo { k: (3, 3), s: (1, 1), p: (1, 1), d: (1, 1) } } else { Geo { k: (1, 3), s: (1, 1), p: (0, 1), d: (1, 1) } };
+        let geo = if freq {
+            Geo {
+                k: (3, 3),
+                s: (1, 1),
+                p: (1, 1),
+                d: (1, 1),
+            }
+        } else {
+            Geo {
+                k: (1, 3),
+                s: (1, 1),
+                p: (0, 1),
+                d: (1, 1),
+            }
+        };
         let z = mm(&d.rewrite, &im2col(&y, geo, (f, t))?)?;
         let z = norm_act(&z.reshape((2 * c, f, t))?, None, 2, None, false)?;
         let z = d.dconv.forward(&z, freq, false)?;
         let cols = mm(&d.tr, &z.reshape((c, f * t))?)?;
         let co = cols.dim(0)? / 8;
         let (fo, to) = if freq { (length, t) } else { (1, length) };
-        let params = [co, f, t, if freq { 0 } else { 1 }, fo, to, if last { 0 } else { 1 }].map(|v| v as u32).to_vec();
-        run("tr_col2im", &cols, &[&d.tr_bias], params, &[co, fo, to], (to, fo, co))
+        let params = [
+            co,
+            f,
+            t,
+            if freq { 0 } else { 1 },
+            fo,
+            to,
+            if last { 0 } else { 1 },
+        ]
+        .map(|v| v as u32)
+        .to_vec();
+        run(
+            "tr_col2im",
+            &cols,
+            &[&d.tr_bias],
+            params,
+            &[co, fo, to],
+            (to, fo, co),
+        )
     }
 
     /// The whole network between the transforms: x is the normalised spectrogram
@@ -708,7 +1090,10 @@ impl Fast {
         let pos = match self.pos.get() {
             Some(p) if p.dim(0)? == f * t => p.clone(),
             _ => {
-                let p = Tensor::from_vec(super::pos2(f, t, c), (t, f, c), dev)?.transpose(0, 1)?.contiguous()?.reshape((f * t, c))?;
+                let p = Tensor::from_vec(super::pos2(f, t, c), (t, f, c), dev)?
+                    .transpose(0, 1)?
+                    .contiguous()?
+                    .reshape((f * t, c))?;
                 let _ = self.pos.set(p.clone());
                 p
             }
@@ -740,7 +1125,11 @@ impl Fast {
     /// Both encoders. Returns the transformer inputs as tokens (F*T, 512) and (T', 512), the
     /// skips and the time-branch lengths.
     #[allow(clippy::type_complexity)]
-    fn encoders(&self, x: &Tensor, xt: &Tensor) -> Result<(Tensor, Tensor, Vec<Tensor>, Vec<Tensor>, Vec<usize>)> {
+    fn encoders(
+        &self,
+        x: &Tensor,
+        xt: &Tensor,
+    ) -> Result<(Tensor, Tensor, Vec<Tensor>, Vec<Tensor>, Vec<usize>)> {
         let (mut x, mut xt) = (x.clone(), xt.clone());
         let (mut saved, mut saved_t, mut lengths) = (vec![], vec![], vec![]);
         for i in 0..4 {
@@ -749,7 +1138,14 @@ impl Fast {
             x = self.encode(&self.enc[i], &x, true, i == 3)?;
             if i == 0 {
                 let (c, f, t) = x.dims3()?;
-                x = run("add_cf", &x, &[&self.freq_emb], [c, f, t].map(|v| v as u32).to_vec(), &[c, f, t], (t, f, c))?;
+                x = run(
+                    "add_cf",
+                    &x,
+                    &[&self.freq_emb],
+                    [c, f, t].map(|v| v as u32).to_vec(),
+                    &[c, f, t],
+                    (t, f, c),
+                )?;
             }
             // The deepest layer carries a channel of ones for the upsampler's bias.
             let c = x.dim(0)? - (i == 3) as usize;
@@ -764,12 +1160,26 @@ impl Fast {
 
     /// Both decoders from the downsampled transformer outputs x (384, 8, 336), xt (384, 1, T').
     /// Returns the spectrogram branch (16, 2048, 336) and the time branch (8, 1, L).
-    fn decoders(&self, x: &Tensor, xt: &Tensor, mut saved: Vec<Tensor>, mut saved_t: Vec<Tensor>, mut lengths: Vec<usize>) -> Result<(Tensor, Tensor)> {
+    fn decoders(
+        &self,
+        x: &Tensor,
+        xt: &Tensor,
+        mut saved: Vec<Tensor>,
+        mut saved_t: Vec<Tensor>,
+        mut lengths: Vec<usize>,
+    ) -> Result<(Tensor, Tensor)> {
         let (mut x, mut xt) = (x.clone(), xt.clone());
         for i in 0..4 {
             let f = x.dim(1)?;
             x = self.decode(&self.dec[i], &x, &saved.pop().unwrap(), true, f * 4, i == 3)?;
-            xt = self.decode(&self.tdec[i], &xt, &saved_t.pop().unwrap(), false, lengths.pop().unwrap(), i == 3)?;
+            xt = self.decode(
+                &self.tdec[i],
+                &xt,
+                &saved_t.pop().unwrap(),
+                false,
+                lengths.pop().unwrap(),
+                i == 3,
+            )?;
         }
         Ok((x, xt))
     }

@@ -28,9 +28,12 @@ pub struct Field {
 /// rekordbox 7.2.19's default payloads (MySettingData::setDefaultContent and
 /// DeviceSettingData::setDefaultContent, rekordbox-rea US-04). MYSETTING.DAT is identical to a
 /// real rekordbox export; MYSETTING2/DEVSETTING carry the fields added since rekordbox 6.
-pub const DEFAULT_MY: [u8; 40] = hex40(b"78563412020000008183818881018281810101018280808180818000008100008181818081800000");
-pub const DEFAULT_MY2: [u8; 40] = hex40(b"81808383818080000000808185000000000000000000000000000000000000000000000000000000");
-pub const DEFAULT_DEV: [u8; 32] = hex32(b"7856341201000000010101010101010101000000000000000000000000000000");
+pub const DEFAULT_MY: [u8; 40] =
+    hex40(b"78563412020000008183818881018281810101018280808180818000008100008181818081800000");
+pub const DEFAULT_MY2: [u8; 40] =
+    hex40(b"81808383818080000000808185000000000000000000000000000000000000000000000000000000");
+pub const DEFAULT_DEV: [u8; 32] =
+    hex32(b"7856341201000000010101010101010101000000000000000000000000000000");
 /// DJM mixer settings as rekordbox writes them by default (rekordcrate demo export).
 pub const DEFAULT_DJM: [u8; 52] = hex52(b"7856341201000000200000008182808081818081808085828000000000000000000000000000000000000000000000000000000000");
 
@@ -64,7 +67,11 @@ pub fn crc16_xmodem(data: &[u8]) -> u16 {
     for &b in data {
         crc ^= (b as u16) << 8;
         for _ in 0..8 {
-            crc = if crc & 0x8000 != 0 { (crc << 1) ^ 0x1021 } else { crc << 1 };
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x1021
+            } else {
+                crc << 1
+            };
         }
     }
     crc
@@ -89,7 +96,12 @@ pub struct UsbSettings {
 
 impl Default for UsbSettings {
     fn default() -> Self {
-        UsbSettings { my: DEFAULT_MY.to_vec(), my2: DEFAULT_MY2.to_vec(), dev: DEFAULT_DEV.to_vec(), djm: DEFAULT_DJM.to_vec() }
+        UsbSettings {
+            my: DEFAULT_MY.to_vec(),
+            my2: DEFAULT_MY2.to_vec(),
+            dev: DEFAULT_DEV.to_vec(),
+            djm: DEFAULT_DJM.to_vec(),
+        }
     }
 }
 
@@ -150,21 +162,37 @@ impl UsbSettings {
         let mut out = self.clone().normalized();
         let read = |name: &str, len: usize, whole: bool| -> Option<Vec<u8>> {
             let b = std::fs::read(pioneer_dir.join(name)).ok()?;
-            if b.len() != 108 + len || u32::from_le_bytes(b.get(100..104)?.try_into().ok()?) as usize != len {
+            if b.len() != 108 + len
+                || u32::from_le_bytes(b.get(100..104)?.try_into().ok()?) as usize != len
+            {
                 return None;
             }
             let crc = u32::from_le_bytes(b[104 + len..108 + len].try_into().ok()?) as u16;
-            let covered = if whole { &b[..104 + len] } else { &b[104..104 + len] };
+            let covered = if whole {
+                &b[..104 + len]
+            } else {
+                &b[104..104 + len]
+            };
             (crc == crc16_xmodem(covered)).then(|| b[104..104 + len].to_vec())
         };
         let managed = |f: SettingFile| -> Vec<usize> {
-            let mut v: Vec<usize> = crate::export::settings_fields::MY_SETTINGS.iter().chain(crate::export::settings_fields::DJM_SETTINGS).filter(|x| x.file == f).map(|x| x.offset).collect();
+            let mut v: Vec<usize> = crate::export::settings_fields::MY_SETTINGS
+                .iter()
+                .chain(crate::export::settings_fields::DJM_SETTINGS)
+                .filter(|x| x.file == f)
+                .map(|x| x.offset)
+                .collect();
             if f == SettingFile::Dev {
                 v.extend([DEV_OVERVIEW_TYPE, DEV_WAVEFORM_COLOR, DEV_WAVEFORM_POSITION]);
             }
             v
         };
-        for (f, name, len, whole) in [(SettingFile::My, "MYSETTING.DAT", 40, false), (SettingFile::My2, "MYSETTING2.DAT", 40, false), (SettingFile::Dev, "DEVSETTING.DAT", 32, false), (SettingFile::Djm, "DJMMYSETTING.DAT", 52, true)] {
+        for (f, name, len, whole) in [
+            (SettingFile::My, "MYSETTING.DAT", 40, false),
+            (SettingFile::My2, "MYSETTING2.DAT", 40, false),
+            (SettingFile::Dev, "DEVSETTING.DAT", 32, false),
+            (SettingFile::Djm, "DJMMYSETTING.DAT", 52, true),
+        ] {
             if let Some(mut base) = read(name, len, whole) {
                 let mine = out.payload_mut(f).clone();
                 for o in managed(f) {
@@ -182,10 +210,22 @@ impl UsbSettings {
     pub fn files(&self) -> Vec<(&'static str, Vec<u8>)> {
         let s = self.clone().normalized();
         vec![
-            ("MYSETTING.DAT", build("PIONEER", "rekordbox", "0.001", &s.my)),
-            ("MYSETTING2.DAT", build("PIONEER", "rekordbox", "0.001", &s.my2)),
-            ("DEVSETTING.DAT", build("PIONEER DJ", "rekordbox", "7.2.19", &s.dev)),
-            ("DJMMYSETTING.DAT", build_whole_crc("PioneerDJ", "rekordbox", "1.000", &s.djm)),
+            (
+                "MYSETTING.DAT",
+                build("PIONEER", "rekordbox", "0.001", &s.my),
+            ),
+            (
+                "MYSETTING2.DAT",
+                build("PIONEER", "rekordbox", "0.001", &s.my2),
+            ),
+            (
+                "DEVSETTING.DAT",
+                build("PIONEER DJ", "rekordbox", "7.2.19", &s.dev),
+            ),
+            (
+                "DJMMYSETTING.DAT",
+                build_whole_crc("PioneerDJ", "rekordbox", "1.000", &s.djm),
+            ),
         ]
     }
 }
@@ -239,7 +279,10 @@ mod tests {
         let n = bad.len();
         bad[n - 4] ^= 0xff;
         std::fs::write(dir.join("DEVSETTING.DAT"), bad).unwrap();
-        assert_eq!(mine.merged_onto_drive(&dir).dev[20], UsbSettings::default().dev[20]);
+        assert_eq!(
+            mine.merged_onto_drive(&dir).dev[20],
+            UsbSettings::default().dev[20]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -259,12 +302,17 @@ mod tests {
             };
             assert!(seen.insert((tag, f.offset)), "{} shares its byte", f.name);
             let cur = d.get(f.file, f.offset);
-            assert!(f.options.iter().any(|o| o.1 == cur), "{}: default {cur:#x} is not an option", f.name);
+            assert!(
+                f.options.iter().any(|o| o.1 == cur),
+                "{}: default {cur:#x} is not an option",
+                f.name
+            );
         }
         assert_eq!(DJM_SETTINGS.len(), 13);
         // The overview type defaults to Half Waveform and survives a merge onto a drive.
         assert_eq!(d.get(SettingFile::Dev, DEV_OVERVIEW_TYPE), 1);
-        let dir = std::env::temp_dir().join(format!("recordbox_settings_djm_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("recordbox_settings_djm_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut drive = UsbSettings::default();
@@ -276,7 +324,14 @@ mod tests {
         mine.set(SettingFile::Djm, 13, 0x80);
         mine.set(SettingFile::Dev, DEV_OVERVIEW_TYPE, 2);
         let merged = mine.merged_onto_drive(&dir);
-        assert_eq!((merged.djm[13], merged.djm[30], merged.dev[DEV_OVERVIEW_TYPE]), (0x80, 0x33, 2));
+        assert_eq!(
+            (
+                merged.djm[13],
+                merged.djm[30],
+                merged.dev[DEV_OVERVIEW_TYPE]
+            ),
+            (0x80, 0x33, 2)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -47,7 +47,9 @@ pub fn souon_change_det(lvl: &[f64]) -> Vec<i32> {
         let mut w = 0usize;
         for i in 0..(v6.max(5) - 4) as usize {
             let v51 = v56[i + 1];
-            if !(v51 == 0.0 || v51 < 1.8) && sum_range(&v56, i as i32 + 3, i as i32 + 4) * 0.5 <= 1.11 {
+            if !(v51 == 0.0 || v51 < 1.8)
+                && sum_range(&v56, i as i32 + 3, i as i32 + 4) * 0.5 <= 1.11
+            {
                 out[w] = i as i32 + 2;
                 w += 1;
             }
@@ -69,7 +71,11 @@ pub fn vocal_in_detection_with(uta: &[f64], short_gaps: bool) -> Vec<i32> {
     let mut v6 = uta.to_vec();
     let n = v6.len() as i64;
     let mx = max_val(&v6);
-    let f = if mx == 0.0 { 333.33333333333331 } else { 1.0 / mx };
+    let f = if mx == 0.0 {
+        333.33333333333331
+    } else {
+        1.0 / mx
+    };
     for x in v6.iter_mut() {
         *x *= f;
     }
@@ -85,7 +91,11 @@ pub fn vocal_in_detection_with(uta: &[f64], short_gaps: bool) -> Vec<i32> {
         }
         if n >= 12 {
             for k in 1..v25.max(2) as usize {
-                v23[k] = if v22[k - 1] != 0.0 { v22[k] / v22[k - 1] } else { 0.0 };
+                v23[k] = if v22[k - 1] != 0.0 {
+                    v22[k] / v22[k - 1]
+                } else {
+                    0.0
+                };
             }
         }
     }
@@ -135,7 +145,12 @@ pub fn vocal_in_detection_with(uta: &[f64], short_gaps: bool) -> Vec<i32> {
                 cnt += 1;
             } else {
                 let b = (i as u32 >> 2) as usize;
-                if armed && isum_range(&v20, i, i + 2) >= 3 && v6[i as usize] >= 0.7 && (v23.get(b).copied().unwrap_or(0.0) >= 1.8 || v23.get(b + 1).copied().unwrap_or(0.0) >= 3.0) {
+                if armed
+                    && isum_range(&v20, i, i + 2) >= 3
+                    && v6[i as usize] >= 0.7
+                    && (v23.get(b).copied().unwrap_or(0.0) >= 1.8
+                        || v23.get(b + 1).copied().unwrap_or(0.0) >= 3.0)
+                {
                     out[w] = i as i32 + 1;
                     w += 1;
                 }
@@ -187,7 +202,9 @@ pub fn candidates_adjustment(beats: &[i32], bars: &[i32], bar: i32, nbars: i32) 
         }
         out.pop();
     }
-    out.iter().map(|x| (bar - 4).wrapping_add(x.wrapping_mul(4))).collect()
+    out.iter()
+        .map(|x| (bar - 4).wrapping_add(x.wrapping_mul(4)))
+        .collect()
 }
 
 /// Number of values left after an ascending sort that drops the leading zeros
@@ -200,7 +217,13 @@ fn count_sorted_nonzero(x: &[f64]) -> i32 {
 
 /// The extra boundary bars `VerseHookAdd_genre23` collects (sorted, distinct, no zeros) and the
 /// bar count it works with.
-pub fn genre23_bars(s3960: &[f64], s3832: &[f64], hp: &[f64], uta: &[f64], lvl: &[f64]) -> (Vec<i32>, i32) {
+pub fn genre23_bars(
+    s3960: &[f64],
+    s3832: &[f64],
+    hp: &[f64],
+    uta: &[f64],
+    lvl: &[f64],
+) -> (Vec<i32>, i32) {
     let v18 = count_sorted_nonzero(s3832);
     let v19 = v18 / 4;
     let mut bars = short_break_detection(s3960, s3832, v18, v19);
@@ -215,7 +238,15 @@ pub fn genre23_bars(s3960: &[f64], s3832: &[f64], hp: &[f64], uta: &[f64], lvl: 
 
 /// `VerseHookAdd_genre23` → boundary beats: `VerseHookJudge23`'s boundaries (`cands`) with short
 /// breaks, level changes, snare fills and vocal entries added (`CandidatesAdjustment`).
-pub fn verse_hook_add_genre23(s3960: &[f64], s3832: &[f64], hp: &[f64], uta: &[f64], lvl: &[f64], cands: &[i32], bar: i32) -> Vec<i32> {
+pub fn verse_hook_add_genre23(
+    s3960: &[f64],
+    s3832: &[f64],
+    hp: &[f64],
+    uta: &[f64],
+    lvl: &[f64],
+    cands: &[i32],
+    bar: i32,
+) -> Vec<i32> {
     let (bars, nbars) = genre23_bars(s3960, s3832, hp, uta, lvl);
     candidates_adjustment(cands, &bars, bar, nbars)
 }
@@ -234,7 +265,10 @@ mod tests {
         let mut uta = vec![0.0; 10];
         uta.extend(vec![1.0; 6]);
         assert_eq!(vocal_in_detection(&uta), vec![3]);
-        assert_eq!(candidates_adjustment(&[1, 33, 65], &[3, 5, 6, 12], 1, 20), vec![1, 9, 21, 33, 45]);
+        assert_eq!(
+            candidates_adjustment(&[1, 33, 65], &[3, 5, 6, 12], 1, 20),
+            vec![1, 9, 21, 33, 45]
+        );
         // Nothing to add: boundaries after bar nbars − 4 go (beat 65 is bar 17 of 20).
         assert_eq!(candidates_adjustment(&[1, 65, 129], &[], 1, 20), vec![1]);
     }

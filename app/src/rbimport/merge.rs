@@ -235,9 +235,14 @@ fn apply_with_reader(
                     // Keep a rating explicitly reviewed from the audio file. Do not
                     // claim it matches a changed native rating or move the native
                     // baseline: the existing write-back review shows that conflict.
-                    rating: if cur.rating != r.rating && crate::file_ratings::is_reviewed_local_rating(
-                        &db.conn, id, &cur.path, cur.rating,
-                    )? { cur.rating } else { r.rating },
+                    rating: if cur.rating != r.rating
+                        && crate::file_ratings::is_reviewed_local_rating(
+                            &db.conn, id, &cur.path, cur.rating,
+                        )? {
+                        cur.rating
+                    } else {
+                        r.rating
+                    },
                     artwork: if r.artwork.is_empty() {
                         cur.artwork.clone()
                     } else {
@@ -470,7 +475,8 @@ mod tests {
     }
 
     #[test]
-    fn desktop_sync_reads_new_audio_before_transaction_and_never_rereads_existing_rows() -> Result<()> {
+    fn desktop_sync_reads_new_audio_before_transaction_and_never_rereads_existing_rows(
+    ) -> Result<()> {
         let db = Db::open(Path::new(":memory:"))?;
         let mut backup = library("first", "Missing dimensions");
         let path = backup.tracks[0].xt.track.path.clone();
@@ -481,13 +487,29 @@ mod tests {
             assert!(db.conn.is_autocommit());
             assert_eq!(read_path, Path::new(&path));
             calls += 1;
-            Track { sample_rate: 48_000, bit_depth: 24, duration: 5.0, ..Default::default() }
+            Track {
+                sample_rate: 48_000,
+                bit_depth: 24,
+                duration: 5.0,
+                ..Default::default()
+            }
         })?;
         assert_eq!(calls, 1);
         assert_eq!(outcome.added, 1);
-        let track = db.track(outcome.added_ids[0]).expect("the fallback track is saved");
-        assert_eq!((track.sample_rate, track.bit_depth, track.duration), (48_000, 24, 5.0));
-        assert_eq!(apply_with_reader(&db, &backup, |_| panic!("existing audio must not be reread"))?.added, 0);
+        let track = db
+            .track(outcome.added_ids[0])
+            .expect("the fallback track is saved");
+        assert_eq!(
+            (track.sample_rate, track.bit_depth, track.duration),
+            (48_000, 24, 5.0)
+        );
+        assert_eq!(
+            apply_with_reader(&db, &backup, |_| panic!(
+                "existing audio must not be reread"
+            ))?
+            .added,
+            0
+        );
         Ok(())
     }
 
@@ -662,12 +684,18 @@ mod tests {
         db.set_rb_analysis_base("unrelated.mp3", Some(Path::new("elsewhere/ANLZ0000")))?;
         snapshot.tracks[0].anlz_base = Some("first/ANLZ0000".into());
         apply(&db, &snapshot)?;
-        assert_eq!(db.rb_analysis_base(&track).as_deref(), Some(Path::new("first/ANLZ0000")));
+        assert_eq!(
+            db.rb_analysis_base(&track).as_deref(),
+            Some(Path::new("first/ANLZ0000"))
+        );
 
         snapshot.tracks[0].anlz_base = None;
         apply(&db, &snapshot)?;
         assert!(db.rb_analysis_base(&track).is_none());
-        assert_eq!(db.rb_analysis_base("unrelated.mp3").as_deref(), Some(Path::new("elsewhere/ANLZ0000")));
+        assert_eq!(
+            db.rb_analysis_base("unrelated.mp3").as_deref(),
+            Some(Path::new("elsewhere/ANLZ0000"))
+        );
         Ok(())
     }
 
@@ -718,7 +746,10 @@ mod tests {
                 .expect("zero eligible tracks must stop before merging");
             assert!(error.to_string().contains(diagnostic), "{error}");
             assert_eq!(markers(), before);
-            assert_eq!(db.rb_analysis_base("existing").as_deref(), Some(Path::new("analysis")));
+            assert_eq!(
+                db.rb_analysis_base("existing").as_deref(),
+                Some(Path::new("analysis"))
+            );
             assert!(db
                 .playlists()?
                 .iter()

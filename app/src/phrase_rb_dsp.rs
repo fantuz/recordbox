@@ -108,7 +108,12 @@ pub struct Decimator {
     pub factor: i32,
 }
 
-const BUTTER8: [f64; 4] = [1.9615705608064609, 1.6629392246050905, 1.1111404660392046, 0.39018064403225666];
+const BUTTER8: [f64; 4] = [
+    1.9615705608064609,
+    1.6629392246050905,
+    1.1111404660392046,
+    0.39018064403225666,
+];
 
 impl Decimator {
     pub fn init_lowpass(&mut self, fc: f64, sr: f64, factor: i32) -> bool {
@@ -192,7 +197,11 @@ mod decimator_tests {
                 for f in &mut reference.f {
                     f.filter2_inplace(&mut block);
                 }
-                expected.extend(block.chunks_exact(factor as usize).map(|g| *g.last().unwrap()));
+                expected.extend(
+                    block
+                        .chunks_exact(factor as usize)
+                        .map(|g| *g.last().unwrap()),
+                );
                 assert_eq!(actual.append(&data[..n], &mut out), n / factor as usize);
                 assert_eq!(expected, out);
                 for (a, b) in reference.f.iter().zip(&actual.f) {

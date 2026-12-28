@@ -24,14 +24,20 @@ struct Knobs {
 }
 
 impl Knobs {
-    const START: Self = Self { level: 0.65, beats: 0.125 };
+    const START: Self = Self {
+        level: 0.65,
+        beats: 0.125,
+    };
 
     fn pack(self) -> u64 {
         u64::from(self.level.to_bits()) << 32 | u64::from(self.beats.to_bits())
     }
 
     fn unpack(bits: u64) -> Self {
-        Self { level: f32::from_bits((bits >> 32) as u32), beats: f32::from_bits(bits as u32) }
+        Self {
+            level: f32::from_bits((bits >> 32) as u32),
+            beats: f32::from_bits(bits as u32),
+        }
     }
 }
 
@@ -94,7 +100,11 @@ impl State {
     fn reconcile(persistent: u64) -> Self {
         // A lost press must not be resurrected, and any lost release must
         // disarm the momentary gate. The next fresh press can arm it again.
-        Self { assigned: persistent & ASSIGNED != 0, enabled: persistent & ENABLED != 0, held: false }
+        Self {
+            assigned: persistent & ASSIGNED != 0,
+            enabled: persistent & ENABLED != 0,
+            held: false,
+        }
     }
 }
 
@@ -162,7 +172,14 @@ impl<'a> Publisher<'a> {
         // Creating one pair requires exclusive access. Publisher is not Clone
         // and Renderer requires the same unique constructor below.
         let wire: &'a Mailbox = wire;
-        (Self { wire, revision: 0, state: State::default() }, wire)
+        (
+            Self {
+                wire,
+                revision: 0,
+                state: State::default(),
+            },
+            wire,
+        )
     }
 
     fn begin(&mut self) -> u64 {
@@ -222,9 +239,19 @@ fn prepare(rate: u32) -> Box<Rack> {
     p.one = SlotParams::new(Kind::Echo);
     {
         let mut rack = lock_prepared_at(
-            &shared, units, [false; 4], [PadSet::NONE; 4], false, false, rate,
+            &shared,
+            units,
+            [false; 4],
+            [PadSet::NONE; 4],
+            false,
+            false,
+            rate,
         );
-        assert_eq!(rack.limited_capacity(), None, "insufficient prepared capacity");
+        assert_eq!(
+            rack.limited_capacity(),
+            None,
+            "insufficient prepared capacity"
+        );
         rack.enabled = true;
         rack.units[0].params = units[0];
     }
@@ -308,7 +335,11 @@ fn render_block(rack: &mut Rack, rate: u32, state: State, knobs: Knobs, stereo: 
 
 const RATES: [u32; 3] = [48_000, 96_000, 192_000];
 const BLOCKS: [usize; 2] = [64, 512];
-const ON: State = State { assigned: true, enabled: true, held: false };
+const ON: State = State {
+    assigned: true,
+    enabled: true,
+    held: false,
+};
 
 fn input(block: &mut [f32], frame: usize, rate: u32) {
     for (i, pair) in block.chunks_exact_mut(2).enumerate() {
@@ -339,8 +370,20 @@ fn held_legacy_control_lock_bypasses_audible_echo_but_incomplete_snapshot_keeps_
                 voice.copy_from_slice(&dry);
                 reference_buf.copy_from_slice(&dry);
                 render.render(&mut voice[..frames * 2]);
-                render_block(&mut reference, rate, ON, Knobs::START, &mut reference_buf[..frames * 2]);
-                render_block(&mut shared.lock(), rate, ON, Knobs::START, &mut dry[..frames * 2]);
+                render_block(
+                    &mut reference,
+                    rate,
+                    ON,
+                    Knobs::START,
+                    &mut reference_buf[..frames * 2],
+                );
+                render_block(
+                    &mut shared.lock(),
+                    rate,
+                    ON,
+                    Knobs::START,
+                    &mut dry[..frames * 2],
+                );
                 assert_eq!(voice, reference_buf);
                 assert_eq!(voice, dry, "uncontended legacy reference");
             }
@@ -350,7 +393,14 @@ fn held_legacy_control_lock_bypasses_audible_echo_but_incomplete_snapshot_keeps_
             reference_buf.copy_from_slice(&dry);
             legacy.copy_from_slice(&dry);
             let epoch = ui.begin();
-            ui.wire.knobs.store(Knobs { level: 0.05, beats: 0.125 }.pack(), SeqCst);
+            ui.wire.knobs.store(
+                Knobs {
+                    level: 0.05,
+                    beats: 0.125,
+                }
+                .pack(),
+                SeqCst,
+            );
             let timeouts = AtomicU64::new(0);
             // Hold the shared legacy rack while running a callback with no
             // remaining wait budget. The alternate publisher is also stalled
@@ -358,7 +408,8 @@ fn held_legacy_control_lock_bypasses_audible_echo_but_incomplete_snapshot_keeps_
             {
                 let _ui_has_the_rack = shared.lock();
                 let mut wait = std::time::Duration::ZERO;
-                if let Some(mut rack) = crate::audio::lock_for_audio(&shared, &timeouts, &mut wait) {
+                if let Some(mut rack) = crate::audio::lock_for_audio(&shared, &timeouts, &mut wait)
+                {
                     render_block(&mut rack, rate, ON, Knobs::START, &mut legacy[..frames * 2]);
                 }
                 let ((), heap) =
@@ -368,14 +419,29 @@ fn held_legacy_control_lock_bypasses_audible_echo_but_incomplete_snapshot_keeps_
             // Finish the simulated publication without introducing a knob change.
             ui.wire.knobs.store(Knobs::START.pack(), SeqCst);
             ui.wire.epoch.store(epoch, SeqCst);
-            render_block(&mut reference, rate, ON, Knobs::START, &mut reference_buf[..frames * 2]);
+            render_block(
+                &mut reference,
+                rate,
+                ON,
+                Knobs::START,
+                &mut reference_buf[..frames * 2],
+            );
             assert_eq!(timeouts.load(Relaxed), 1);
             assert_eq!(legacy, dry, "the dropped legacy FX buffer was dry");
             assert_eq!(voice, reference_buf);
-            assert!(voice[..frames * 2].iter().zip(&dry).any(|(wet, dry)| (wet - dry).abs() > 1e-4));
+            assert!(voice[..frames * 2]
+                .iter()
+                .zip(&dry)
+                .any(|(wet, dry)| (wet - dry).abs() > 1e-4));
             // Advance the held legacy reference past the simulated miss so
             // the next iteration again starts from matching histories.
-            render_block(&mut shared.lock(), rate, ON, Knobs::START, &mut dry[..frames * 2]);
+            render_block(
+                &mut shared.lock(),
+                rate,
+                ON,
+                Knobs::START,
+                &mut dry[..frames * 2],
+            );
         }
     }
 }
@@ -392,9 +458,15 @@ fn latest_knob_pair_and_ordered_edges_match_existing_rack_with_no_heap_traffic()
     let mut frames = 0;
     for block in 0..48 {
         // Flood coalescible settings without consuming event-ring entries.
-        let knobs = Knobs { level: if block < 24 { 0.75 } else { 0.2 }, beats: 0.125 };
+        let knobs = Knobs {
+            level: if block < 24 { 0.75 } else { 0.2 },
+            beats: 0.125,
+        };
         for update in 0..20 {
-            ui.set_knobs(Knobs { level: update as f32 * 0.025, beats: 0.25 });
+            ui.set_knobs(Knobs {
+                level: update as f32 * 0.025,
+                beats: 0.25,
+            });
         }
         ui.set_knobs(knobs);
         if block == 12 {
@@ -407,7 +479,11 @@ fn latest_knob_pair_and_ordered_edges_match_existing_rack_with_no_heap_traffic()
             assert!(ui.push(Edge::Assign(false)));
             assert!(ui.push(Edge::Assign(true)));
         }
-        let expected = State { assigned: true, enabled: (12..24).contains(&block), held: block < 12 };
+        let expected = State {
+            assigned: true,
+            enabled: (12..24).contains(&block),
+            held: block < 12,
+        };
         let mut actual = [0.0; 128];
         input(&mut actual, frames, rate);
         frames += actual.len() / 2;
@@ -447,7 +523,10 @@ fn queue_saturation_reports_loss_disarms_release_and_keeps_new_route_and_enable(
     assert!(ui.push(Edge::Enable(false)));
     assert!(ui.push(Edge::Momentary(true)));
     render.render(&mut stereo);
-    assert!(render.state.held && !render.state.enabled, "fresh presses work after recovery");
+    assert!(
+        render.state.held && !render.state.enabled,
+        "fresh presses work after recovery"
+    );
     assert!(ui.push(Edge::Momentary(false)));
     render.render(&mut stereo);
     assert!(!render.state.held);
@@ -497,7 +576,10 @@ fn beat_fx_handoff_render_timing_matrix() {
             for (index, elapsed) in samples_ns.iter_mut().enumerate() {
                 // Include a steady stream of versioned settings updates in
                 // the render path without timing producer-side synthesis.
-                ui.set_knobs(Knobs { level: if index % 2 == 0 { 0.55 } else { 0.6 }, beats: 0.125 });
+                ui.set_knobs(Knobs {
+                    level: if index % 2 == 0 { 0.55 } else { 0.6 },
+                    beats: 0.125,
+                });
                 input(&mut stereo[..frames * 2], index * frames, rate);
                 let start = Instant::now();
                 render.render(std::hint::black_box(&mut stereo[..frames * 2]));

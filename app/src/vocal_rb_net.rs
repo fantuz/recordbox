@@ -58,18 +58,24 @@ fn fields(b: &[u8]) -> Result<Vec<(u32, Field<'_>)>> {
         let f = match wire {
             0 => Field::Varint(varint(b, &mut o)?),
             1 => {
-                let s = b.get(o..o + 8).ok_or_else(|| anyhow!("truncated fixed64"))?;
+                let s = b
+                    .get(o..o + 8)
+                    .ok_or_else(|| anyhow!("truncated fixed64"))?;
                 o += 8;
                 Field::Fixed64(u64::from_le_bytes(s.try_into()?))
             }
             2 => {
                 let n = varint(b, &mut o)? as usize;
-                let s = b.get(o..o.checked_add(n).ok_or_else(|| anyhow!("length overflow"))?).ok_or_else(|| anyhow!("truncated field"))?;
+                let s = b
+                    .get(o..o.checked_add(n).ok_or_else(|| anyhow!("length overflow"))?)
+                    .ok_or_else(|| anyhow!("truncated field"))?;
                 o += n;
                 Field::Bytes(s)
             }
             5 => {
-                let s = b.get(o..o + 4).ok_or_else(|| anyhow!("truncated fixed32"))?;
+                let s = b
+                    .get(o..o + 4)
+                    .ok_or_else(|| anyhow!("truncated fixed32"))?;
                 o += 4;
                 Field::Fixed32(u32::from_le_bytes(s.try_into()?))
             }
@@ -125,7 +131,10 @@ fn tensor_proto(b: &[u8], remaining_values: &mut usize) -> Result<Tensor> {
             (1, Field::Varint(v)) => dtype = v,
             (2, Field::Bytes(s)) => shape = shape_proto(s)?,
             (4, Field::Bytes(s)) => content = s,
-            (5, Field::Bytes(s)) => f32s.extend(s.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))),
+            (5, Field::Bytes(s)) => f32s.extend(
+                s.chunks_exact(4)
+                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])),
+            ),
             (5, Field::Fixed32(v)) => f32s.push(f32::from_bits(v)),
             (7, Field::Bytes(s)) => {
                 let mut o = 0;
@@ -138,21 +147,47 @@ fn tensor_proto(b: &[u8], remaining_values: &mut usize) -> Result<Tensor> {
         }
     }
     match dtype {
-        1 if !content.is_empty() => f32s = content.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
-        3 if !content.is_empty() => i32s = content.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
+        1 if !content.is_empty() => {
+            f32s = content
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect()
+        }
+        3 if !content.is_empty() => {
+            i32s = content
+                .chunks_exact(4)
+                .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect()
+        }
         1 | 3 => {}
         _ => {}
     }
     // A scalar or splat stored as one value fills the declared shape.
-    let count = shape.iter().try_fold(1usize, |size, &dim| {
-        size.checked_mul(usize::try_from(dim).ok()?)
-    }).ok_or_else(|| anyhow!("invalid tensor dimensions"))?;
+    let count = shape
+        .iter()
+        .try_fold(1usize, |size, &dim| {
+            size.checked_mul(usize::try_from(dim).ok()?)
+        })
+        .ok_or_else(|| anyhow!("invalid tensor dimensions"))?;
     let represented = match dtype {
-        1 => if f32s.len() == 1 { count.max(1) } else { f32s.len() },
-        3 => if i32s.len() == 1 { count.max(1) } else { i32s.len() },
+        1 => {
+            if f32s.len() == 1 {
+                count.max(1)
+            } else {
+                f32s.len()
+            }
+        }
+        3 => {
+            if i32s.len() == 1 {
+                count.max(1)
+            } else {
+                i32s.len()
+            }
+        }
         _ => 0,
     };
-    *remaining_values = remaining_values.checked_sub(represented)
+    *remaining_values = remaining_values
+        .checked_sub(represented)
         .ok_or_else(|| anyhow!("vocal graph constants exceed supported size"))?;
     if dtype == 1 && f32s.len() == 1 && count > 1 {
         f32s = vec![f32s[0]; count];
@@ -168,7 +203,9 @@ pub fn parse_graph(b: &[u8]) -> Result<Vec<Node>> {
     let mut remaining_values = MAX_GRAPH_VALUES;
     let mut nodes = Vec::new();
     for (n, f) in fields(b)? {
-        let (1, Field::Bytes(nb)) = (n, f) else { continue };
+        let (1, Field::Bytes(nb)) = (n, f) else {
+            continue;
+        };
         let mut node = Node::default();
         for (m, g) in fields(nb)? {
             match (m, g) {
@@ -187,7 +224,9 @@ pub fn parse_graph(b: &[u8]) -> Result<Vec<Node>> {
                     }
                     for (k, h) in fields(val)? {
                         match (key.as_str(), k, h) {
-                            ("value", 8, Field::Bytes(t)) => node.value = Some(tensor_proto(t, &mut remaining_values)?),
+                            ("value", 8, Field::Bytes(t)) => {
+                                node.value = Some(tensor_proto(t, &mut remaining_values)?)
+                            }
                             ("shape", 7, Field::Bytes(s)) => node.shape = Some(shape_proto(s)?),
                             _ => {}
                         }
@@ -230,7 +269,12 @@ pub struct Model {
 impl Model {
     pub fn from_nodes(nodes: &[Node]) -> Result<Model> {
         let by: HashMap<&str, &Node> = nodes.iter().map(|n| (n.name.as_str(), n)).collect();
-        let konst = |name: &str| -> Result<&Tensor> { by.get(name).filter(|n| n.op == "Const").and_then(|n| n.value.as_ref()).ok_or_else(|| anyhow!("graph has no constant {name}")) };
+        let konst = |name: &str| -> Result<&Tensor> {
+            by.get(name)
+                .filter(|n| n.op == "Const")
+                .and_then(|n| n.value.as_ref())
+                .ok_or_else(|| anyhow!("graph has no constant {name}"))
+        };
         // The structure this implementation assumes.
         for (name, op) in [
             ("InputBatch", "Placeholder"),
@@ -245,7 +289,12 @@ impl Model {
                 bail!("graph node {name} is not a {op}");
             }
         }
-        let features = by["InputBatch"].shape.as_ref().and_then(|s| s.get(1).copied()).and_then(|n| usize::try_from(n).ok()).filter(|n| (1..=29).contains(n))
+        let features = by["InputBatch"]
+            .shape
+            .as_ref()
+            .and_then(|s| s.get(1).copied())
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| (1..=29).contains(n))
             .ok_or_else(|| anyhow!("unsupported InputBatch feature count"))?;
         let perm = &konst("transpose/perm")?.i32s;
         if perm != &[0, 2, 1] {
@@ -257,10 +306,28 @@ impl Model {
             let b = konst(&format!("{p}/bias"))?;
             let fb = konst(&format!("bidirectional_rnn/{dir}/{dir}/while/{dir}/multi_rnn_cell/cell_{cell}/basic_lstm_cell/Const_2"))?;
             let hidden = b.f32s.len() / 4;
-            if hidden == 0 || hidden > 256 || k.shape != [(input + hidden) as i64, (4 * hidden) as i64] || k.f32s.len() != (input + hidden) * 4 * hidden || b.f32s.len() != 4 * hidden {
-                bail!("{p}: kernel {:?} does not fit input {input}, bias {}", k.shape, b.f32s.len());
+            if hidden == 0
+                || hidden > 256
+                || k.shape != [(input + hidden) as i64, (4 * hidden) as i64]
+                || k.f32s.len() != (input + hidden) * 4 * hidden
+                || b.f32s.len() != 4 * hidden
+            {
+                bail!(
+                    "{p}: kernel {:?} does not fit input {input}, bias {}",
+                    k.shape,
+                    b.f32s.len()
+                );
             }
-            Ok(Lstm { kernel: k.f32s.clone(), bias: b.f32s.clone(), input, hidden, forget_bias: *fb.f32s.first().ok_or_else(|| anyhow!("{p}: no forget bias"))? })
+            Ok(Lstm {
+                kernel: k.f32s.clone(),
+                bias: b.f32s.clone(),
+                input,
+                hidden,
+                forget_bias: *fb
+                    .f32s
+                    .first()
+                    .ok_or_else(|| anyhow!("{p}: no forget bias"))?,
+            })
         };
         let fw0 = lstm("fw", 0, features)?;
         let h = fw0.hidden;
@@ -271,10 +338,26 @@ impl Model {
         let fc1 = konst("bilstm/fc_out/layer1/W")?;
         let fc1_b = konst("bilstm/fc_out/layer1/Variable")?;
         let mid = fc0_b.f32s.len();
-        if fw[1].hidden != h || bw[0].hidden != h || bw[1].hidden != h || mid == 0 || mid > 64 || fc0.f32s.len() != 2 * h * mid || fc1.f32s.len() != 2 * mid || fc1_b.f32s.len() != 2 {
+        if fw[1].hidden != h
+            || bw[0].hidden != h
+            || bw[1].hidden != h
+            || mid == 0
+            || mid > 64
+            || fc0.f32s.len() != 2 * h * mid
+            || fc1.f32s.len() != 2 * mid
+            || fc1_b.f32s.len() != 2
+        {
             bail!("dense layers do not fit: {:?} {:?}", fc0.shape, fc1.shape);
         }
-        Ok(Model { fw, bw, fc0: fc0.f32s.clone(), fc0_b: fc0_b.f32s.clone(), fc1: fc1.f32s.clone(), fc1_b: fc1_b.f32s.clone(), features })
+        Ok(Model {
+            fw,
+            bw,
+            fc0: fc0.f32s.clone(),
+            fc0_b: fc0_b.f32s.clone(),
+            fc1: fc1.f32s.clone(),
+            fc1_b: fc1_b.f32s.clone(),
+            features,
+        })
     }
 
     pub fn load(path: &str) -> Result<Model> {
@@ -282,7 +365,10 @@ impl Model {
         let file = std::fs::File::open(path)?;
         let mut b = Vec::new();
         file.take(MAX_GRAPH_BYTES as u64 + 1).read_to_end(&mut b)?;
-        anyhow::ensure!(b.len() <= MAX_GRAPH_BYTES, "vocal graph exceeds supported size");
+        anyhow::ensure!(
+            b.len() <= MAX_GRAPH_BYTES,
+            "vocal graph exceeds supported size"
+        );
         Model::from_nodes(&parse_graph(&b)?)
     }
 
@@ -299,7 +385,11 @@ impl Model {
         let wins: Vec<(usize, usize)> = (0..nb)
             .filter_map(|b| {
                 let s = STEP as i64 * b;
-                let len = if s + WINDOW as i64 <= n as i64 { WINDOW as i64 } else { n as i64 - s };
+                let len = if s + WINDOW as i64 <= n as i64 {
+                    WINDOW as i64
+                } else {
+                    n as i64 - s
+                };
                 (len >= 1).then_some((s as usize, len as usize))
             })
             .collect();
@@ -357,13 +447,22 @@ impl Model {
     }
 
     /// Top-layer outputs of one direction for each window position (window × 360 × hidden).
-    fn direction(&self, cells: &[Lstm; 2], x: &[f32], wins: &[(usize, usize)], reverse: bool) -> Vec<f32> {
+    fn direction(
+        &self,
+        cells: &[Lstm; 2],
+        x: &[f32],
+        wins: &[(usize, usize)],
+        reverse: bool,
+    ) -> Vec<f32> {
         let nf = self.features;
         let h = cells[0].hidden;
         let g = 4 * h;
         let nw = wins.len();
         let mut out = vec![0f32; nw * WINDOW * h];
-        let mut st = [(vec![0f32; nw * h], vec![0f32; nw * h]), (vec![0f32; nw * h], vec![0f32; nw * h])];
+        let mut st = [
+            (vec![0f32; nw * h], vec![0f32; nw * h]),
+            (vec![0f32; nw * h], vec![0f32; nw * h]),
+        ];
         let mut inp0 = vec![0f32; nw * (nf + h)];
         let mut inp1 = vec![0f32; nw * 2 * h];
         let mut gates = vec![0f32; nw * g];
@@ -377,16 +476,31 @@ impl Model {
                 row[..nf].copy_from_slice(&x[(s + pos) * nf..(s + pos + 1) * nf]);
                 row[nf..].copy_from_slice(&st[0].1[w * h..(w + 1) * h]);
             }
-            cell_step(&cells[0], &inp0[..k * (nf + h)], k, &mut gates, &mut st[0].0, &mut st[0].1);
+            cell_step(
+                &cells[0],
+                &inp0[..k * (nf + h)],
+                k,
+                &mut gates,
+                &mut st[0].0,
+                &mut st[0].1,
+            );
             for w in 0..k {
                 let row = &mut inp1[w * 2 * h..(w + 1) * 2 * h];
                 row[..h].copy_from_slice(&st[0].1[w * h..(w + 1) * h]);
                 row[h..].copy_from_slice(&st[1].1[w * h..(w + 1) * h]);
             }
-            cell_step(&cells[1], &inp1[..k * 2 * h], k, &mut gates, &mut st[1].0, &mut st[1].1);
+            cell_step(
+                &cells[1],
+                &inp1[..k * 2 * h],
+                k,
+                &mut gates,
+                &mut st[1].0,
+                &mut st[1].1,
+            );
             for (w, (_, len)) in wins.iter().take(k).enumerate() {
                 let pos = if reverse { len - 1 - t } else { t };
-                out[(w * WINDOW + pos) * h..(w * WINDOW + pos + 1) * h].copy_from_slice(&st[1].1[w * h..(w + 1) * h]);
+                out[(w * WINDOW + pos) * h..(w * WINDOW + pos + 1) * h]
+                    .copy_from_slice(&st[1].1[w * h..(w + 1) * h]);
             }
         }
         out
@@ -425,7 +539,22 @@ fn cell_step(c: &Lstm, inp: &[f32], k: usize, gates: &mut [f32], cs: &mut [f32],
 #[cfg(target_os = "macos")]
 #[link(name = "Accelerate", kind = "framework")]
 extern "C" {
-    fn cblas_sgemm(order: i32, ta: i32, tb: i32, m: i32, n: i32, k: i32, alpha: f32, a: *const f32, lda: i32, b: *const f32, ldb: i32, beta: f32, c: *mut f32, ldc: i32);
+    fn cblas_sgemm(
+        order: i32,
+        ta: i32,
+        tb: i32,
+        m: i32,
+        n: i32,
+        k: i32,
+        alpha: f32,
+        a: *const f32,
+        lda: i32,
+        b: *const f32,
+        ldb: i32,
+        beta: f32,
+        c: *mut f32,
+        ldc: i32,
+    );
 }
 
 pub fn sgemm(m: usize, n: usize, k: usize, a: &[f32], b: &[f32], c: &mut [f32], beta: f32) {
@@ -436,7 +565,22 @@ pub fn sgemm(m: usize, n: usize, k: usize, a: &[f32], b: &[f32], c: &mut [f32], 
     #[cfg(target_os = "macos")]
     unsafe {
         // 101 = row major, 111 = no transpose.
-        cblas_sgemm(101, 111, 111, m as i32, n as i32, k as i32, 1.0, a.as_ptr(), k as i32, b.as_ptr(), n as i32, beta, c.as_mut_ptr(), n as i32);
+        cblas_sgemm(
+            101,
+            111,
+            111,
+            m as i32,
+            n as i32,
+            k as i32,
+            1.0,
+            a.as_ptr(),
+            k as i32,
+            b.as_ptr(),
+            n as i32,
+            beta,
+            c.as_mut_ptr(),
+            n as i32,
+        );
     }
     #[cfg(not(target_os = "macos"))]
     sgemm_plain(m, n, k, a, b, c, beta);
@@ -481,7 +625,8 @@ pub fn configured() -> Option<&'static Model> {
                 None
             }
         }
-    }).as_ref()
+    })
+    .as_ref()
 }
 
 #[cfg(test)]
@@ -563,7 +708,9 @@ mod tests {
     fn rnd(seed: &mut u64, n: usize, scale: f32) -> Vec<f32> {
         (0..n)
             .map(|_| {
-                *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                *seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
                 ((*seed >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * scale
             })
             .collect()
@@ -580,10 +727,26 @@ mod tests {
         let (nf, h, mid) = (3usize, 4usize, 5usize);
         let mut s = seed;
         let mut g = Vec::new();
-        g.extend(node("InputBatch", "Placeholder", &[], Some(("shape", 7, shape(&[-1, nf as i64, -1])))));
-        g.extend(node("LengthBatch", "PlaceholderWithDefault", &["mul"], None));
+        g.extend(node(
+            "InputBatch",
+            "Placeholder",
+            &[],
+            Some(("shape", 7, shape(&[-1, nf as i64, -1]))),
+        ));
+        g.extend(node(
+            "LengthBatch",
+            "PlaceholderWithDefault",
+            &["mul"],
+            None,
+        ));
         g.extend(const_i32("transpose/perm", &[3], &[0, 2, 1]));
-        for name in ["transpose", "bidirectional_rnn/bw/ReverseSequence", "concat", "Relu", "Softmax"] {
+        for name in [
+            "transpose",
+            "bidirectional_rnn/bw/ReverseSequence",
+            "concat",
+            "Relu",
+            "Softmax",
+        ] {
             let op = match name {
                 "transpose" => "Transpose",
                 "concat" => "ConcatV2",
@@ -595,16 +758,47 @@ mod tests {
         }
         for dir in ["fw", "bw"] {
             for (cell, inp) in [(0usize, nf), (1, h)] {
-                let p = format!("bidirectional_rnn/{dir}/multi_rnn_cell/cell_{cell}/basic_lstm_cell");
-                g.extend(const_f32(&format!("{p}/kernel"), &[(inp + h) as i64, (4 * h) as i64], &rnd(&mut s, (inp + h) * 4 * h, 1.6), true));
-                g.extend(const_f32(&format!("{p}/bias"), &[(4 * h) as i64], &rnd(&mut s, 4 * h, 0.4), true));
+                let p =
+                    format!("bidirectional_rnn/{dir}/multi_rnn_cell/cell_{cell}/basic_lstm_cell");
+                g.extend(const_f32(
+                    &format!("{p}/kernel"),
+                    &[(inp + h) as i64, (4 * h) as i64],
+                    &rnd(&mut s, (inp + h) * 4 * h, 1.6),
+                    true,
+                ));
+                g.extend(const_f32(
+                    &format!("{p}/bias"),
+                    &[(4 * h) as i64],
+                    &rnd(&mut s, 4 * h, 0.4),
+                    true,
+                ));
                 g.extend(const_f32(&format!("bidirectional_rnn/{dir}/{dir}/while/{dir}/multi_rnn_cell/cell_{cell}/basic_lstm_cell/Const_2"), &[], &[1.0], false));
             }
         }
-        g.extend(const_f32("bilstm/fc_out/layer0/W", &[(2 * h) as i64, mid as i64], &rnd(&mut s, 2 * h * mid, 1.5), true));
-        g.extend(const_f32("bilstm/fc_out/layer0/Variable", &[1, mid as i64], &rnd(&mut s, mid, 0.3), true));
-        g.extend(const_f32("bilstm/fc_out/layer1/W", &[mid as i64, 2], &rnd(&mut s, 2 * mid, 1.5), true));
-        g.extend(const_f32("bilstm/fc_out/layer1/Variable", &[1, 2], &[0.1, -0.1], false));
+        g.extend(const_f32(
+            "bilstm/fc_out/layer0/W",
+            &[(2 * h) as i64, mid as i64],
+            &rnd(&mut s, 2 * h * mid, 1.5),
+            true,
+        ));
+        g.extend(const_f32(
+            "bilstm/fc_out/layer0/Variable",
+            &[1, mid as i64],
+            &rnd(&mut s, mid, 0.3),
+            true,
+        ));
+        g.extend(const_f32(
+            "bilstm/fc_out/layer1/W",
+            &[mid as i64, 2],
+            &rnd(&mut s, 2 * mid, 1.5),
+            true,
+        ));
+        g.extend(const_f32(
+            "bilstm/fc_out/layer1/Variable",
+            &[1, 2],
+            &[0.1, -0.1],
+            false,
+        ));
         g
     }
 
@@ -612,17 +806,29 @@ mod tests {
     fn reads_graph_constants() {
         let b = tiny_graph(7);
         let nodes = parse_graph(&b).unwrap();
-        let k = nodes.iter().find(|n| n.name == "bidirectional_rnn/fw/multi_rnn_cell/cell_0/basic_lstm_cell/kernel").unwrap();
+        let k = nodes
+            .iter()
+            .find(|n| n.name == "bidirectional_rnn/fw/multi_rnn_cell/cell_0/basic_lstm_cell/kernel")
+            .unwrap();
         let t = k.value.as_ref().unwrap();
         assert_eq!(t.shape, vec![7, 16]);
         assert_eq!(t.f32s.len(), 112);
         let p = nodes.iter().find(|n| n.name == "transpose/perm").unwrap();
         assert_eq!(p.value.as_ref().unwrap().i32s, vec![0, 2, 1]);
-        let fb = nodes.iter().find(|n| n.name.ends_with("cell_1/basic_lstm_cell/Const_2")).unwrap();
+        let fb = nodes
+            .iter()
+            .find(|n| n.name.ends_with("cell_1/basic_lstm_cell/Const_2"))
+            .unwrap();
         assert_eq!(fb.value.as_ref().unwrap().f32s, vec![1.0]);
-        assert_eq!(nodes.iter().find(|n| n.name == "InputBatch").unwrap().shape, Some(vec![-1, 3, -1]));
+        assert_eq!(
+            nodes.iter().find(|n| n.name == "InputBatch").unwrap().shape,
+            Some(vec![-1, 3, -1])
+        );
         let m = Model::from_nodes(&nodes).unwrap();
-        assert_eq!((m.features, m.fw[0].hidden, m.fw[1].input, m.fc0_b.len()), (3, 4, 4, 5));
+        assert_eq!(
+            (m.features, m.fw[0].hidden, m.fw[1].input, m.fc0_b.len()),
+            (3, 4, 4, 5)
+        );
         // A truncated file is refused, not misread.
         assert!(parse_graph(&b[..b.len() - 3]).is_err());
         // A graph without the expected structure is refused.
@@ -641,9 +847,19 @@ mod tests {
                 let mut inp: Vec<f32> = x[(s + pos) * nf..(s + pos + 1) * nf].to_vec();
                 for (l, c) in cells.iter().enumerate() {
                     inp.extend_from_slice(&state[l].1);
-                    let g: Vec<f32> = (0..4 * h).map(|j| c.bias[j] + inp.iter().enumerate().map(|(r, v)| v * c.kernel[r * 4 * h + j]).sum::<f32>()).collect();
+                    let g: Vec<f32> = (0..4 * h)
+                        .map(|j| {
+                            c.bias[j]
+                                + inp
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(r, v)| v * c.kernel[r * 4 * h + j])
+                                    .sum::<f32>()
+                        })
+                        .collect();
                     for u in 0..h {
-                        let nc = state[l].0[u] * sigmoid(g[2 * h + u] + c.forget_bias) + sigmoid(g[u]) * g[h + u].tanh();
+                        let nc = state[l].0[u] * sigmoid(g[2 * h + u] + c.forget_bias)
+                            + sigmoid(g[u]) * g[h + u].tanh();
                         state[l].0[u] = nc;
                         state[l].1[u] = nc.tanh() * sigmoid(g[3 * h + u]);
                     }
@@ -659,9 +875,27 @@ mod tests {
             .map(|t| {
                 let cat: Vec<f32> = f[t].iter().chain(&b[t]).copied().collect();
                 let mid = m.fc0_b.len();
-                let z: Vec<f32> = (0..mid).map(|j| (m.fc0_b[j] + cat.iter().enumerate().map(|(r, v)| v * m.fc0[r * mid + j]).sum::<f32>()).max(0.0)).collect();
-                let a = m.fc1_b[0] + z.iter().enumerate().map(|(k, v)| v * m.fc1[2 * k]).sum::<f32>();
-                let bb = m.fc1_b[1] + z.iter().enumerate().map(|(k, v)| v * m.fc1[2 * k + 1]).sum::<f32>();
+                let z: Vec<f32> = (0..mid)
+                    .map(|j| {
+                        (m.fc0_b[j]
+                            + cat
+                                .iter()
+                                .enumerate()
+                                .map(|(r, v)| v * m.fc0[r * mid + j])
+                                .sum::<f32>())
+                        .max(0.0)
+                    })
+                    .collect();
+                let a = m.fc1_b[0]
+                    + z.iter()
+                        .enumerate()
+                        .map(|(k, v)| v * m.fc1[2 * k])
+                        .sum::<f32>();
+                let bb = m.fc1_b[1]
+                    + z.iter()
+                        .enumerate()
+                        .map(|(k, v)| v * m.fc1[2 * k + 1])
+                        .sum::<f32>();
                 1.0 / (1.0 + (a - bb).exp())
             })
             .collect()
@@ -673,19 +907,32 @@ mod tests {
         // 500 frames: windows (0,360) (180,320) (360,140); frames covered once or twice.
         let n = 500;
         let mut s = 3u64;
-        let feat: Vec<f64> = rnd(&mut s, n * 3, 4.0).into_iter().map(|v| v as f64).collect();
+        let feat: Vec<f64> = rnd(&mut s, n * 3, 4.0)
+            .into_iter()
+            .map(|v| v as f64)
+            .collect();
         let got = m.run(&feat).unwrap();
         let x: Vec<f32> = feat.iter().map(|v| *v as f32).collect();
-        let w: Vec<Vec<f32>> = [(0, 360), (180, 320), (360, 140)].iter().map(|(s, l)| reference(&m, &x, *s, *l)).collect();
+        let w: Vec<Vec<f32>> = [(0, 360), (180, 320), (360, 140)]
+            .iter()
+            .map(|(s, l)| reference(&m, &x, *s, *l))
+            .collect();
         for t in 0..n {
             let mut acc = Vec::new();
-            for (k, (s, l)) in [(0usize, 360usize), (180, 320), (360, 140)].iter().enumerate() {
+            for (k, (s, l)) in [(0usize, 360usize), (180, 320), (360, 140)]
+                .iter()
+                .enumerate()
+            {
                 if t >= *s && t < s + l {
                     acc.push(w[k][t - s]);
                 }
             }
             let want = acc.iter().sum::<f32>() / acc.len() as f32;
-            assert!((got[t] - want).abs() < 2e-5, "frame {t}: {} vs {want}", got[t]);
+            assert!(
+                (got[t] - want).abs() < 2e-5,
+                "frame {t}: {} vs {want}",
+                got[t]
+            );
         }
     }
 

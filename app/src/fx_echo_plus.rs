@@ -57,12 +57,22 @@ pub struct PlusPar {
 /// `Filter::make_hpf2(fc, dB, prewarp)` 0x102aad3bc in doubles (Q = 10^(dB / 20)).
 pub fn make_hpf2_db(fc: f64, db: f64, prewarp: bool, rate: f64) -> [f64; 5] {
     let t = 1.0 / rate;
-    let w = if prewarp { rate * (2.0 * (fc * 3.14159265 * t).tan()) } else { fc * 6.28318531 };
+    let w = if prewarp {
+        rate * (2.0 * (fc * 3.14159265 * t).tan())
+    } else {
+        fc * 6.28318531
+    };
     let q = 10f64.powf(db * 0.05);
     let v10 = w * w * (t * t);
     let v11 = w * (t + t) / q;
     let n = 1.0 / (v10 + 4.0 + v11);
-    [4.0 * n, -8.0 * n, 4.0 * n, (v10 + v10 - 8.0) * n, n * (v10 + 4.0 - v11)]
+    [
+        4.0 * n,
+        -8.0 * n,
+        4.0 * n,
+        (v10 + v10 - 8.0) * n,
+        n * (v10 + 4.0 - v11),
+    ]
 }
 
 /// `Filter` as `make_hpf21` / `make_lpf21` set it and `filter21_classic` runs it: a
@@ -82,7 +92,11 @@ impl F21 {
     /// `make_hpf21` (`hp`) / `make_lpf21`: cutoff `fc`, feedback `res`, pre-warped or not.
     pub fn make(&mut self, hp: bool, fc: f64, res: f64, prewarp: bool, rate: f64) {
         let t = 1.0 / rate;
-        let w = if prewarp { rate * (2.0 * (fc * 3.14159265 * t).tan()) } else { fc * 6.28318531 };
+        let w = if prewarp {
+            rate * (2.0 * (fc * 3.14159265 * t).tan())
+        } else {
+            fc * 6.28318531
+        };
         let v10 = w * (w * (t * t));
         let v11 = t * w;
         let n = 1.0 / (v11 * 2.82842712 + 4.0 + v10);
@@ -90,9 +104,27 @@ impl F21 {
         let a2 = n * (4.0 - v11 * 2.82842712 + v10);
         let m = 1.0 / (v11 + 2.0);
         self.c = if hp {
-            [4.0 * n, -8.0 * n, a1, 4.0 * n, a2, m * v11, m * v11, m * (v11 - 2.0)]
+            [
+                4.0 * n,
+                -8.0 * n,
+                a1,
+                4.0 * n,
+                a2,
+                m * v11,
+                m * v11,
+                m * (v11 - 2.0),
+            ]
         } else {
-            [n * v10, (v10 + v10) * n, a1, n * v10, a2, 2.0 * m, -2.0 * m, m * (v11 - 2.0)]
+            [
+                n * v10,
+                (v10 + v10) * n,
+                a1,
+                n * v10,
+                a2,
+                2.0 * m,
+                -2.0 * m,
+                m * (v11 - 2.0),
+            ]
         };
         self.res = res;
     }
@@ -138,7 +170,19 @@ impl IirBpf {
     /// `IirFilter::IirFilter(rate, 2)`: cutoff rate / 4 + 2.5, Q 0.70711, no feedback.
     pub fn new(rate: i32) -> IirBpf {
         let r = rate.max(10);
-        let mut f = IirBpf { rate: r, nyq: r as f32 * 0.5, fc: r as f32 * 0.25 + 2.5, q: f64::from_bits(0x3FE6A09E667F3BCD), fb: 0.0, c: [0.0; 5], x1: [0.0; 2], x2: [0.0; 2], y1: [0.0; 2], y2: [0.0; 2], last: [0.0; 2] };
+        let mut f = IirBpf {
+            rate: r,
+            nyq: r as f32 * 0.5,
+            fc: r as f32 * 0.25 + 2.5,
+            q: f64::from_bits(0x3FE6A09E667F3BCD),
+            fb: 0.0,
+            c: [0.0; 5],
+            x1: [0.0; 2],
+            x2: [0.0; 2],
+            y1: [0.0; 2],
+            y2: [0.0; 2],
+            last: [0.0; 2],
+        };
         f.calc();
         f
     }
@@ -172,7 +216,13 @@ impl IirBpf {
         let v11 = v7 * 39.4784176 * v9;
         let n = 1.0 / (v10 + 1.0 + v11);
         let b0 = (n * v10) as f32;
-        self.c = [b0, 0.0, ((v11 + v11 - 2.0) * n) as f32, -b0, (n * (1.0 - v10 + v11)) as f32];
+        self.c = [
+            b0,
+            0.0,
+            ((v11 + v11 - 2.0) * n) as f32,
+            -b0,
+            (n * (1.0 - v10 + v11)) as f32,
+        ];
     }
 
     /// Set the cutoff as `FxPlusBpfEcho::updateFilterCoef` does: under Nyquist, at least 5 Hz.
@@ -186,7 +236,9 @@ impl IirBpf {
     pub fn run(&mut self, ch: usize, x: f32) -> f32 {
         let c = &self.c;
         let u = x + self.last[ch] * self.fb;
-        let y = ((self.x1[ch] * c[1]) + (self.x2[ch] * c[3]) - ((self.y1[ch] * c[2]) + (self.y2[ch] * c[4]))) + u * c[0];
+        let y = ((self.x1[ch] * c[1]) + (self.x2[ch] * c[3])
+            - ((self.y1[ch] * c[2]) + (self.y2[ch] * c[4])))
+            + u * c[0];
         self.x2[ch] = self.x1[ch];
         self.x1[ch] = u;
         self.y2[ch] = self.y1[ch];
@@ -211,7 +263,14 @@ pub struct Crush {
 
 impl Crush {
     pub fn new(rate: i32) -> Crush {
-        Crush { rate, param: 0.0, ms: 0.0, frames: 0.0, acc: 0.0, held: [0.0; 2] }
+        Crush {
+            rate,
+            param: 0.0,
+            ms: 0.0,
+            frames: 0.0,
+            acc: 0.0,
+            held: [0.0; 2],
+        }
     }
 
     /// `EffectBase::setParameter(0, ms)` (`LinearParameter`: held to 0 .. 10).
@@ -282,7 +341,9 @@ pub struct Rmx4 {
 
 impl Rmx4 {
     #[cfg(test)]
-    pub fn new(four: bool) -> Rmx4 { Self::try_new_at(four, 48_000).expect("FX storage") }
+    pub fn new(four: bool) -> Rmx4 {
+        Self::try_new_at(four, 48_000).expect("FX storage")
+    }
 
     fn try_new_at(four: bool, rate: usize) -> Option<Rmx4> {
         let n = if four { 4 } else { 1 };
@@ -299,8 +360,12 @@ impl Rmx4 {
             g_in: new_gate(48000.0),
             g_fwd: new_gate(48000.0),
             g_rev: new_gate(48000.0),
-            fwd: (0..n).map(|_| EchoCore::try_new_at(rate)).collect::<Option<_>>()?,
-            rev_c: (0..if four { 4 } else { 0 }).map(|_| RevFx::try_new_at(rate)).collect::<Option<_>>()?,
+            fwd: (0..n)
+                .map(|_| EchoCore::try_new_at(rate))
+                .collect::<Option<_>>()?,
+            rev_c: (0..if four { 4 } else { 0 })
+                .map(|_| RevFx::try_new_at(rate))
+                .collect::<Option<_>>()?,
             w: [0.0; 4],
             mix_steps: None,
             mix_ramp: Sf::new(48000.0),
@@ -314,7 +379,12 @@ impl Rmx4 {
     /// Each core's time (`fmaxf(fminf(beat x k, 4000), 10)`).
     fn times(&self) -> [f32; 4] {
         let b = self.beat_ms;
-        [(b * 0.25).min(4000.0).max(10.0), (b * 0.5).min(4000.0).max(10.0), (b * 0.75).min(4000.0).max(10.0), b.min(4000.0).max(10.0)]
+        [
+            (b * 0.25).min(4000.0).max(10.0),
+            (b * 0.5).min(4000.0).max(10.0),
+            (b * 0.75).min(4000.0).max(10.0),
+            b.min(4000.0).max(10.0),
+        ]
     }
 
     /// `samplingRateChanged` 0x1029ec334 (the cores made at the rate).
@@ -434,7 +504,11 @@ impl Rmx4 {
         };
         if self.four {
             for (c, ms) in self.fwd.iter_mut().zip(t) {
-                if live { c.set_live([ms; 2], [fb; 2]); } else { c.set([ms; 2], [fb; 2]); }
+                if live {
+                    c.set_live([ms; 2], [fb; 2]);
+                } else {
+                    c.set([ms; 2], [fb; 2]);
+                }
                 c.call(len);
             }
             for (c, ms) in self.rev_c.iter_mut().zip(t) {
@@ -535,7 +609,11 @@ fn step_of(v: f32) -> i32 {
 /// The dry and filtered shares for the main knob's step `v` (`updateFilterCoef` /
 /// `updateCrushCoef`: f720, f724), with the fused multiply-adds the binary uses.
 pub fn plus_gains(kind: PlusKind, v: i32) -> (f32, f32) {
-    let g = if v < 4 { 1.0 } else { (v as f32).mul_add(-0.0039841, 1.0159) };
+    let g = if v < 4 {
+        1.0
+    } else {
+        (v as f32).mul_add(-0.0039841, 1.0159)
+    };
     let g3 = (g * g) * g;
     match kind {
         PlusKind::Bpf => (1.0, (-(g * g)).mul_add(g, 1.0)),
@@ -549,7 +627,14 @@ pub fn plus_gains(kind: PlusKind, v: i32) -> (f32, f32) {
         PlusKind::Lpf => {
             let (d, v7) = if v > 3 {
                 if v > 31 {
-                    (0.0, if v >= 224 { ((255 - v) as f32).mul_add(0.015625, 0.5) } else { 1.0 })
+                    (
+                        0.0,
+                        if v >= 224 {
+                            ((255 - v) as f32).mul_add(0.015625, 0.5)
+                        } else {
+                            1.0
+                        },
+                    )
                 } else {
                     let s = (v - 4) as f32 * 0.035714;
                     (1.0 - s, s)
@@ -568,7 +653,11 @@ pub fn plus_gains(kind: PlusKind, v: i32) -> (f32, f32) {
 fn mod_depth(m: i32) -> f32 {
     let v = m as f32 * 0.0039216;
     if v >= 0.015625 {
-        if v >= 0.15625 { 50.0 } else { (m as f32).mul_add(1.3943, -5.5556) }
+        if v >= 0.15625 {
+            50.0
+        } else {
+            (m as f32).mul_add(1.3943, -5.5556)
+        }
     } else {
         0.0
     }
@@ -596,16 +685,32 @@ fn res_lp(v: i32) -> f32 {
 pub fn plus_fc(kind: PlusKind, v: i32) -> f32 {
     match kind {
         PlusKind::Bpf => {
-            if v >= 4 { BPF_DEF_STEP.powf(((v - 4) as f32 * 0.0039841).powf(1.1) * 251.0) * 150.0 } else { 150.0 }
+            if v >= 4 {
+                BPF_DEF_STEP.powf(((v - 4) as f32 * 0.0039841).powf(1.1) * 251.0) * 150.0
+            } else {
+                150.0
+            }
         }
         PlusKind::Hpf => {
-            if v >= 4 { HPF_DEF_STEP.powi(v - 4) * 60.0 } else { 60.0 }
+            if v >= 4 {
+                HPF_DEF_STEP.powi(v - 4) * 60.0
+            } else {
+                60.0
+            }
         }
         PlusKind::Lpf => {
-            if v >= 4 { LPF_DEF_STEP.powf(((v - 4) as f32 * 0.0039841).powf(0.78) * 251.0) * 20000.0 } else { 20000.0 }
+            if v >= 4 {
+                LPF_DEF_STEP.powf(((v - 4) as f32 * 0.0039841).powf(0.78) * 251.0) * 20000.0
+            } else {
+                20000.0
+            }
         }
         PlusKind::Crush => {
-            if v >= 4 { CRUSH_HPF_DEF_STEP.powi(v - 4) * 60.0 } else { 60.0 }
+            if v >= 4 {
+                CRUSH_HPF_DEF_STEP.powi(v - 4) * 60.0
+            } else {
+                60.0
+            }
         }
     }
 }
@@ -641,7 +746,9 @@ pub struct FxPlusEcho {
 impl FxPlusEcho {
     /// Made for single mode (`single`: the LFO and all eight cores) or multi mode.
     #[cfg(test)]
-    pub fn new(single: bool) -> Box<FxPlusEcho> { Self::try_new_at(single, 48_000).expect("FX storage") }
+    pub fn new(single: bool) -> Box<FxPlusEcho> {
+        Self::try_new_at(single, 48_000).expect("FX storage")
+    }
 
     pub fn try_new_at(single: bool, rate: usize) -> Option<Box<FxPlusEcho>> {
         let mut f = Box::new(FxPlusEcho {
@@ -728,7 +835,11 @@ impl FxPlusEcho {
         }
         self.sh[0].set(step_of(p.main));
         // (CRUSH ECHO's `updateAndSetParameter` 0x1029db684 takes ECHO MIX's step in double.)
-        self.sh[1].set(if self.kind == PlusKind::Crush { (p.echo as f64 * 255.9) as i32 } else { step_of(p.echo) });
+        self.sh[1].set(if self.kind == PlusKind::Crush {
+            (p.echo as f64 * 255.9) as i32
+        } else {
+            step_of(p.echo)
+        });
         self.sh[2].set(step_of(p.modu));
         self.rmx.beat_ms = p.beat_ms;
         self.rmx.freeze = p.freeze && p.on;
@@ -777,7 +888,8 @@ impl FxPlusEcho {
         let mut first = 0.0f32;
         let mut have = false;
         if self.single {
-            self.lfo.set_period_time((v5 as f32).mul_add(-0.70588, 200.0), true);
+            self.lfo
+                .set_period_time((v5 as f32).mul_add(-0.70588, 200.0), true);
             if n >= 1 {
                 let mut buf = [0.0f32; 64];
                 let k = n.min(64);
@@ -802,20 +914,42 @@ impl FxPlusEcho {
                 let mut off = 0.0;
                 if have {
                     let m = v5 as f32 * 0.0039216;
-                    let reach = if m >= 0.015625 { if m < 0.15625 { (v5 as f32).mul_add(0.0058097, -0.023148) } else { 0.20833 } } else { 0.0 };
+                    let reach = if m >= 0.015625 {
+                        if m < 0.15625 {
+                            (v5 as f32).mul_add(0.0058097, -0.023148)
+                        } else {
+                            0.20833
+                        }
+                    } else {
+                        0.0
+                    };
                     off = reach * first;
                 }
                 self.crush.set((v3 as f32).mul_add(0.0019608, off));
                 let v = v3.clamp(0, 255);
                 if v >= 4 {
-                    self.f21.make(true, plus_fc(PlusKind::Crush, v) as f64, res_hp(v) as f64, false, rd);
+                    self.f21.make(
+                        true,
+                        plus_fc(PlusKind::Crush, v) as f64,
+                        res_hp(v) as f64,
+                        false,
+                        rd,
+                    );
                 } else {
                     self.f21.make(true, 60.0, 0.0, false, rd);
                 }
             }
             k => {
-                let off = if have { (mod_depth(v5) * first) as i32 } else { 0 };
-                let s = if k == PlusKind::Lpf { v3 - off } else { v3 + off };
+                let off = if have {
+                    (mod_depth(v5) * first) as i32
+                } else {
+                    0
+                };
+                let s = if k == PlusKind::Lpf {
+                    v3 - off
+                } else {
+                    v3 + off
+                };
                 let v = ((s as i16) as i32).clamp(0, 255);
                 match k {
                     PlusKind::Bpf => {
@@ -825,14 +959,16 @@ impl FxPlusEcho {
                     }
                     PlusKind::Hpf => {
                         if v >= 4 {
-                            self.f21.make(true, plus_fc(k, v) as f64, res_hp(v) as f64, false, rd);
+                            self.f21
+                                .make(true, plus_fc(k, v) as f64, res_hp(v) as f64, false, rd);
                         } else {
                             self.f21.make(true, 60.0, 0.0, false, rd);
                         }
                     }
                     _ => {
                         if v >= 4 {
-                            self.f21.make(false, plus_fc(k, v) as f64, res_lp(v) as f64, false, rd);
+                            self.f21
+                                .make(false, plus_fc(k, v) as f64, res_lp(v) as f64, false, rd);
                         } else {
                             self.f21.make(false, 20000.0, 1.5, false, rd);
                         }
@@ -853,7 +989,11 @@ impl FxPlusEcho {
             // the range we may have to keep awake during a live sweep.
             let mut s = self.sh[1];
             s.advance(len as i32);
-            self.rmx.mix = if p.live { Rmx4::live_mix(s.cur) } else { s.cur as f32 * 0.0039216 };
+            self.rmx.mix = if p.live {
+                Rmx4::live_mix(s.cur)
+            } else {
+                s.cur as f32 * 0.0039216
+            };
         }
         let steps = (self.single && p.live).then_some(self.sh[1]);
         self.rmx.call_with_mix(len, p.live, steps);
@@ -883,7 +1023,11 @@ impl FxPlusEcho {
             }
         }
         let t = self.restore.take();
-        let dry = if t > 0.0 { self.dry + (1.0 - self.dry) * (t * t * (3.0 - 2.0 * t)) } else { self.dry };
+        let dry = if t > 0.0 {
+            self.dry + (1.0 - self.dry) * (t * t * (3.0 - 2.0 * t))
+        } else {
+            self.dry
+        };
         let ol = (l * dry) + (wl * self.wet);
         let or = (r * dry) + (wr * self.wet);
         wl *= self.wet;
@@ -897,9 +1041,16 @@ impl FxPlusEcho {
             self.update(n);
             self.left = self.left.saturating_sub(n);
             self.pos = 0;
-            self.plen = if self.left == 0 { self.piece } else { self.piece.min(self.left) };
+            self.plen = if self.left == 0 {
+                self.piece
+            } else {
+                self.piece.min(self.left)
+            };
         }
-        let (al, ar) = (self.hp[0].run(0, wl as f64) as f32, self.hp[0].run(1, wr as f64) as f32);
+        let (al, ar) = (
+            self.hp[0].run(0, wl as f64) as f32,
+            self.hp[0].run(1, wr as f64) as f32,
+        );
         let hl = self.hp[1].run(0, al as f64) as f32;
         let hr = self.hp[1].run(1, ar as f64) as f32;
         let (el, er) = self.rmx.next(hl, hr);
@@ -914,7 +1065,16 @@ mod tests {
     const R: f32 = 48000.0;
 
     fn par(main: f32, echo: f32, modu: f32) -> PlusPar {
-        PlusPar { live: false, on: true, main, echo, modu, rev: false, freeze: false, beat_ms: 500.0 }
+        PlusPar {
+            live: false,
+            on: true,
+            main,
+            echo,
+            modu,
+            rev: false,
+            freeze: false,
+            beat_ms: 500.0,
+        }
     }
 
     /// Run `f` over `x` (stereo interleaved) in 480-frame calls.
@@ -938,18 +1098,26 @@ mod tests {
         assert_eq!(plus_gains(PlusKind::Bpf, 2), (1.0, 0.0));
         let (d, w) = plus_gains(PlusKind::Hpf, 240);
         let g = 240.0f32.mul_add(-0.0039841, 1.0159);
-        assert!((d - g * g * g).abs() < 1e-6 && (w - (1.0 - g * g * g) * (15.0 * 0.012 + 0.7)).abs() < 1e-6);
+        assert!(
+            (d - g * g * g).abs() < 1e-6
+                && (w - (1.0 - g * g * g) * (15.0 * 0.012 + 0.7)).abs() < 1e-6
+        );
         assert_eq!(plus_gains(PlusKind::Lpf, 3), (1.0, 0.0));
         let (d, w) = plus_gains(PlusKind::Lpf, 18);
         assert!((d - (1.0 - 14.0 * 0.035714)).abs() < 1e-6 && (w - 28.0 * 0.035714).abs() < 1e-6);
         assert_eq!(plus_gains(PlusKind::Lpf, 100), (0.0, 2.0));
         assert!((plus_gains(PlusKind::Lpf, 255).1 - 1.0).abs() < 1e-6);
         // Cutoffs: BPF 150 Hz .. 8.7 kHz, HPF 60 Hz .. 9 kHz, LPF 20 kHz .. 96 Hz, CRUSH 60 Hz .. 4 kHz.
-        assert!((plus_fc(PlusKind::Bpf, 255) - 8700.0).abs() < 30.0 && plus_fc(PlusKind::Bpf, 3) == 150.0);
+        assert!(
+            (plus_fc(PlusKind::Bpf, 255) - 8700.0).abs() < 30.0
+                && plus_fc(PlusKind::Bpf, 3) == 150.0
+        );
         assert!((plus_fc(PlusKind::Hpf, 255) - 9000.0).abs() < 30.0);
         assert!((plus_fc(PlusKind::Lpf, 255) - 96.0).abs() < 1.0);
         assert!((plus_fc(PlusKind::Crush, 255) - 4000.0).abs() < 20.0);
-        assert!((res_hp(255) - 1.4).abs() < 1e-6 && res_hp(4) < 0.1 && (res_lp(3) - 1.5).abs() < 1e-6);
+        assert!(
+            (res_hp(255) - 1.4).abs() < 1e-6 && res_hp(4) < 0.1 && (res_lp(3) - 1.5).abs() < 1e-6
+        );
     }
 
     #[test]
@@ -973,17 +1141,24 @@ mod tests {
                 let p = par(0.0, 0.5, 0.0);
                 f.make_selected(&p);
                 f.turn_on();
-                let mut x: Vec<f32> = (0..48000).map(|t| ((t as f32) * 0.013).sin() * 0.5).collect();
+                let mut x: Vec<f32> = (0..48000)
+                    .map(|t| ((t as f32) * 0.013).sin() * 0.5)
+                    .collect();
                 let y0 = x.clone();
                 run(&mut f, &p, &mut x);
-                assert!(x.iter().zip(&y0).all(|(a, b)| a == b), "{k:?} single {single}");
+                assert!(
+                    x.iter().zip(&y0).all(|(a, b)| a == b),
+                    "{k:?} single {single}"
+                );
             }
         }
     }
 
     #[test]
     fn fx_plus_idle_lane_latency_report() {
-        let Some(dir) = std::env::var_os("RECORDBOX_FX_RENDER_REPORT_DIR") else { return };
+        let Some(dir) = std::env::var_os("RECORDBOX_FX_RENDER_REPORT_DIR") else {
+            return;
+        };
         use std::time::Instant;
         let _fp = crate::rt_fp::DenormalsFlushed::enter();
         const BLOCK: usize = 256;
@@ -991,11 +1166,13 @@ mod tests {
         // Nonmusical test data. Keep input generation and the exact sample
         // comparison outside the measured interval.
         let mut seed = 0xb9d3_5817_u32;
-        let input: Vec<_> = (0..FRAMES).map(|_| {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            let x = (seed >> 16) as f32 / 131072.0 - 0.25;
-            (x, -x * 0.75)
-        }).collect();
+        let input: Vec<_> = (0..FRAMES)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let x = (seed >> 16) as f32 / 131072.0 - 0.25;
+                (x, -x * 0.75)
+            })
+            .collect();
         let mut rows = Vec::new();
         for (mix, sleeping) in [(0.375, 2), (1.0, 3)] {
             let mut p = par(0.5, mix, 0.0);
@@ -1014,7 +1191,10 @@ mod tests {
                 for lane in [pass % 2, 1 - pass % 2] {
                     let f = &mut fx[lane];
                     let start = Instant::now();
-                    for (src, dst) in input.chunks_exact(BLOCK).zip(out[lane].chunks_exact_mut(BLOCK)) {
+                    for (src, dst) in input
+                        .chunks_exact(BLOCK)
+                        .zip(out[lane].chunks_exact_mut(BLOCK))
+                    {
                         f.call(BLOCK, &p);
                         for (&(l, r), sample) in src.iter().zip(dst) {
                             let (a, b) = f.next(l, r);
@@ -1022,13 +1202,23 @@ mod tests {
                         }
                     }
                     let ns = start.elapsed().as_nanos() as f64 / FRAMES as f64;
-                    if pass > 0 { times[lane][pass - 1] = ns; }
-                    assert_eq!(f.rmx.idle.iter().filter(|&&idle| idle).count(), lane * sleeping);
+                    if pass > 0 {
+                        times[lane][pass - 1] = ns;
+                    }
+                    assert_eq!(
+                        f.rmx.idle.iter().filter(|&&idle| idle).count(),
+                        lane * sleeping
+                    );
                 }
-                assert!(out[0] == out[1], "idle lanes changed the output at MIX {mix}, pass {pass}");
+                assert!(
+                    out[0] == out[1],
+                    "idle lanes changed the output at MIX {mix}, pass {pass}"
+                );
             }
             // One warm-up and seven alternating pairs. Only correctness is a gate.
-            for v in &mut times { v.sort_by(f64::total_cmp); }
+            for v in &mut times {
+                v.sort_by(f64::total_cmp);
+            }
             rows.push(serde_json::json!({
                 "mix": mix, "sleeping_lanes": sleeping,
                 "full_ns_per_frame": times[0][3], "idle_ns_per_frame": times[1][3],
@@ -1041,7 +1231,11 @@ mod tests {
             "rate": R, "frames_per_call": BLOCK, "frames_per_pass": FRAMES, "median_of": 7,
             "debug_assertions": cfg!(debug_assertions), "cases": rows,
         });
-        std::fs::write(dir.join("fx-plus-idle.json"), serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+        std::fs::write(
+            dir.join("fx-plus-idle.json"),
+            serde_json::to_vec_pretty(&report).unwrap(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -1070,8 +1264,12 @@ mod tests {
 
     #[test]
     fn live_echo_mix_sweep_tracks_samples_across_buffers_and_reversals() {
-        for (kind, rate) in [(PlusKind::Bpf, 44_100), (PlusKind::Hpf, 48_000),
-                             (PlusKind::Lpf, 96_000), (PlusKind::Crush, 192_000)] {
+        for (kind, rate) in [
+            (PlusKind::Bpf, 44_100),
+            (PlusKind::Hpf, 48_000),
+            (PlusKind::Lpf, 96_000),
+            (PlusKind::Crush, 192_000),
+        ] {
             let render = |block: usize| {
                 let mut f = FxPlusEcho::new(true);
                 f.setup(kind, rate as f32);
@@ -1084,7 +1282,12 @@ mod tests {
                 let mut prev = [0.0; 4];
                 let mut seen = [false; 4];
                 let ((), events) = crate::rt_guard::forbid_alloc(|| {
-                    for (mix, frames) in [(1.0, span), (0.0, span / 4 + 3), (1.0, span / 8), (0.0, span)] {
+                    for (mix, frames) in [
+                        (1.0, span),
+                        (0.0, span / 4 + 3),
+                        (1.0, span / 8),
+                        (0.0, span),
+                    ] {
                         p.echo = mix;
                         for at in (0..frames).step_by(block) {
                             let n = block.min(frames - at);
@@ -1094,8 +1297,14 @@ mod tests {
                                 let w = f.rmx.w;
                                 for i in 0..4 {
                                     assert!((0.0..=1.0).contains(&w[i]), "{kind:?} weight {w:?}");
-                                    assert!((w[i] - prev[i]).abs() <= 0.0012, "{kind:?} step {prev:?} -> {w:?}");
-                                    assert!(w[i] == 0.0 || !f.rmx.idle[i], "{kind:?} sleeping lane {i}");
+                                    assert!(
+                                        (w[i] - prev[i]).abs() <= 0.0012,
+                                        "{kind:?} step {prev:?} -> {w:?}"
+                                    );
+                                    assert!(
+                                        w[i] == 0.0 || !f.rmx.idle[i],
+                                        "{kind:?} sleeping lane {i}"
+                                    );
                                     seen[i] |= w[i] > 0.95;
                                 }
                                 prev = w;
@@ -1112,8 +1321,11 @@ mod tests {
             let reference = render(37);
             for block in [511, 4096] {
                 let actual = render(block);
-                assert!(actual == reference, "{kind:?} block {block} first difference {:?}",
-                    reference.iter().zip(actual).position(|(a, b)| *a != b));
+                assert!(
+                    actual == reference,
+                    "{kind:?} block {block} first difference {:?}",
+                    reference.iter().zip(actual).position(|(a, b)| *a != b)
+                );
             }
         }
     }
@@ -1124,22 +1336,44 @@ mod tests {
         let mut p = par(0.5, 0.0, 0.0);
         p.beat_ms = 64.0;
         p.live = true;
-        for f in [&mut fast, &mut full] { f.make_selected(&p); }
+        for f in [&mut fast, &mut full] {
+            f.make_selected(&p);
+        }
         let ((), events) = crate::rt_guard::forbid_alloc(|| {
-            for (block, (mix, n)) in [(1.0, 4096), (0.0, 4096), (0.0, 511),
-                                      (1.0, 4096), (0.0, 4096), (0.0, 2048)].into_iter().enumerate() {
+            for (block, (mix, n)) in [
+                (1.0, 4096),
+                (0.0, 4096),
+                (0.0, 511),
+                (1.0, 4096),
+                (0.0, 4096),
+                (0.0, 2048),
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 p.echo = mix;
                 p.rev = block == 5;
                 full.rmx.tail = [usize::MAX; 4];
                 fast.call(n, &p);
                 full.call(n, &p);
-                if block == 2 { assert_eq!(fast.rmx.idle, [true; 4]); }
-                if block == 5 { assert_eq!(fast.rmx.idle, [false; 4]); }
+                if block == 2 {
+                    assert_eq!(fast.rmx.idle, [true; 4]);
+                }
+                if block == 5 {
+                    assert_eq!(fast.rmx.idle, [false; 4]);
+                }
                 for i in 0..n {
-                    let x = if block == 3 { (i % 101) as f32 / 128.0 - 0.4 } else { 0.0 };
+                    let x = if block == 3 {
+                        (i % 101) as f32 / 128.0 - 0.4
+                    } else {
+                        0.0
+                    };
                     let a = fast.next(x, -x);
                     let b = full.next(x, -x);
-                    assert_eq!([a.0.to_bits(), a.1.to_bits()], [b.0.to_bits(), b.1.to_bits()]);
+                    assert_eq!(
+                        [a.0.to_bits(), a.1.to_bits()],
+                        [b.0.to_bits(), b.1.to_bits()]
+                    );
                 }
             }
         });
@@ -1154,7 +1388,9 @@ mod tests {
         p.echo = 1.0;
         p.live = true;
         f.call(23, &p);
-        for _ in 0..23 { f.next(0.0, 0.0); }
+        for _ in 0..23 {
+            f.next(0.0, 0.0);
+        }
         assert!(f.rmx.mix_ramp.on);
         p.live = false;
         f.call(511, &p);
@@ -1198,7 +1434,11 @@ mod tests {
             };
             let a = render(64);
             let b = render(511);
-            assert!(a == b, "four={four}, first difference: {:?}", a.iter().zip(&b).position(|(x, y)| x != y));
+            assert!(
+                a == b,
+                "four={four}, first difference: {:?}",
+                a.iter().zip(&b).position(|(x, y)| x != y)
+            );
         }
     }
 
@@ -1232,7 +1472,11 @@ mod tests {
                         let x = ((i * 13 + block + pass) % 131) as f32 / 256.0 - 0.25;
                         let a = fast.next(x, -x * 0.7);
                         let b = full.next(x, -x * 0.7);
-                        assert_eq!([a.0.to_bits(), a.1.to_bits()], [b.0.to_bits(), b.1.to_bits()], "{pass}/{block}/{i}");
+                        assert_eq!(
+                            [a.0.to_bits(), a.1.to_bits()],
+                            [b.0.to_bits(), b.1.to_bits()],
+                            "{pass}/{block}/{i}"
+                        );
                     }
                 }
             });
@@ -1246,14 +1490,18 @@ mod tests {
         m.reset();
         m.mix = 0.25;
         m.call(64);
-        for _ in 0..64 { m.next(0.0, 0.0); }
+        for _ in 0..64 {
+            m.next(0.0, 0.0);
+        }
         m.mix = 0.0;
         let mut left = m.rev_c[0].history_frames();
         while left > 0 {
             let n = left.min(512);
             m.call(n);
             assert!(!m.idle[0]);
-            for _ in 0..n { m.next(0.0, 0.0); }
+            for _ in 0..n {
+                m.next(0.0, 0.0);
+            }
             left -= n;
         }
         m.call(512);
@@ -1282,8 +1530,16 @@ mod tests {
         }
         let at = |t: usize| y[t];
         assert!((at(1000 + 6000) - 0.7 * 0.8).abs() < 1e-5, "{}", at(7000));
-        assert!((at(1000 + 12000) - (0.7 * 0.8 * 0.75 + 0.7 * 0.2)).abs() < 1e-5, "{}", at(13000));
-        assert!((at(1000 + 18000) - 0.7 * 0.8 * 0.75 * 0.75).abs() < 1e-5, "{}", at(19000));
+        assert!(
+            (at(1000 + 12000) - (0.7 * 0.8 * 0.75 + 0.7 * 0.2)).abs() < 1e-5,
+            "{}",
+            at(13000)
+        );
+        assert!(
+            (at(1000 + 18000) - 0.7 * 0.8 * 0.75 * 0.75).abs() < 1e-5,
+            "{}",
+            at(19000)
+        );
         assert!(at(1000 + 3000).abs() < 1e-9);
     }
 
@@ -1308,8 +1564,16 @@ mod tests {
             }
         }
         assert!((y[13000] - 0.7).abs() < 1e-5);
-        assert!((y[25000] - 0.7 * 0.75).abs() < 1e-5, "before it holds: {}", y[25000]);
-        assert!((y[37000] - 0.7 * 0.75).abs() < 1e-5, "held at feedback 1: {}", y[37000]);
+        assert!(
+            (y[25000] - 0.7 * 0.75).abs() < 1e-5,
+            "before it holds: {}",
+            y[25000]
+        );
+        assert!(
+            (y[37000] - 0.7 * 0.75).abs() < 1e-5,
+            "held at feedback 1: {}",
+            y[37000]
+        );
         assert!((y[85000] - 0.7 * 0.75).abs() < 1e-5);
         assert!(y[42000].abs() < 1e-5, "new input shut out: {}", y[42000]);
     }
@@ -1355,6 +1619,9 @@ mod tests {
             f.setup(PlusKind::Bpf, R);
             f.make_selected(&p);
         }
-        println!("fx plus select: {:.0} us each (setup + make_selected, single mode)", t.elapsed().as_secs_f64() / 20.0 * 1e6);
+        println!(
+            "fx plus select: {:.0} us each (setup + make_selected, single mode)",
+            t.elapsed().as_secs_f64() / 20.0 * 1e6
+        );
     }
 }

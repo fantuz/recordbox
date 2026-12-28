@@ -44,25 +44,41 @@ pub struct MplPrefs {
 
 impl Default for MplPrefs {
     fn default() -> Self {
-        MplPrefs { enable: true, default_type: 2, auto_change: true, show_time_scale: true, show_grid: true, grid_when_enlarged: true, bpm_sync_auto: false, zoom_out_limit: true }
+        MplPrefs {
+            enable: true,
+            default_type: 2,
+            auto_change: true,
+            show_time_scale: true,
+            show_grid: true,
+            grid_when_enlarged: true,
+            bpm_sync_auto: false,
+            zoom_out_limit: true,
+        }
     }
 }
 
 // ---------------------------------------------------------------- messages
 
-pub const MSG_NO_GRID: &str = "MIX POINT LINK function is not available because the track has no beat grid information.";
+pub const MSG_NO_GRID: &str =
+    "MIX POINT LINK function is not available because the track has no beat grid information.";
 pub const MSG_CLEAR_MIX_IN: &str = "Invalid operation. When changing the deck for a MIX POINT, first clear the current MIX POINT (MIX IN).";
 pub const MSG_CLEAR_MIX_OUT: &str = "Invalid operation. When changing the deck for a MIX POINT, first clear the current MIX POINT (MIX OUT).";
-pub const MSG_NEED_PAUSED: &str = "Invalid operation. Specify a deck that is currently being paused.";
-pub const MSG_IN_ON_OUT_DECK: &str = "Invalid operation. MIX POINT (MIX IN) cannot be set on a deck with a MIX POINT (MIX OUT).";
-pub const MSG_NEED_PLAYING: &str = "Invalid operation. Specify a deck currently being played or a deck with MIX POINT (MIX IN).";
-pub const MSG_OUT_AFTER_IN: &str = "Invalid operation. Set MIX POINT (MIX OUT) after MIX POINT (MIX IN).";
+pub const MSG_NEED_PAUSED: &str =
+    "Invalid operation. Specify a deck that is currently being paused.";
+pub const MSG_IN_ON_OUT_DECK: &str =
+    "Invalid operation. MIX POINT (MIX IN) cannot be set on a deck with a MIX POINT (MIX OUT).";
+pub const MSG_NEED_PLAYING: &str =
+    "Invalid operation. Specify a deck currently being played or a deck with MIX POINT (MIX IN).";
+pub const MSG_OUT_AFTER_IN: &str =
+    "Invalid operation. Set MIX POINT (MIX OUT) after MIX POINT (MIX IN).";
 pub const MSG_ALREADY_SET: &str = "Invalid operation. Cannot operate since MIX POINT is set.";
 pub const MSG_NOT_MOVED: &str = "Invalid operation. MIX POINT was not moved. MIX POINT can be moved by clicking a Cue marker/waveform/MIX POINT SELECT button.";
 pub const MSG_SILENT_NEEDS_IN: &str = "Invalid operation. Specify a deck with MIX POINT (MIX IN).";
 pub const MSG_SILENT_EDIT_OFF: &str = "Invalid operation. Cannot turn on SILENT EDIT because the track is set to start playing automatically.";
-pub const MSG_PANEL_AUTOMIX: &str = "Invalid operation. MIX POINT LINK panel cannot be displayed while Automix is operating.";
-pub const MSG_FN_AUTOMIX: &str = "Invalid operation. MIX POINT LINK function is not available while Automix is operating.";
+pub const MSG_PANEL_AUTOMIX: &str =
+    "Invalid operation. MIX POINT LINK panel cannot be displayed while Automix is operating.";
+pub const MSG_FN_AUTOMIX: &str =
+    "Invalid operation. MIX POINT LINK function is not available while Automix is operating.";
 pub const MSG_DISABLED: &str = "MIX POINT LINK setting has been disabled.";
 
 /// The guidance line under the waveforms (rekordbox's six texts; 0 = none).
@@ -234,12 +250,20 @@ pub fn zoom_span(step: u8) -> f64 {
 impl MplState {
     /// The deck's link as the MIX OUT deck: (status, the MIX IN partner).
     pub fn as_out(&self, d: usize) -> (u8, Option<usize>) {
-        (0..4).filter(|i| *i != d).find(|i| self.pair[d][*i] != PAIR_NONE).map(|i| (self.pair[d][i], Some(i))).unwrap_or((PAIR_NONE, None))
+        (0..4)
+            .filter(|i| *i != d)
+            .find(|i| self.pair[d][*i] != PAIR_NONE)
+            .map(|i| (self.pair[d][i], Some(i)))
+            .unwrap_or((PAIR_NONE, None))
     }
 
     /// The deck's link as the MIX IN deck: (status, the MIX OUT partner).
     pub fn as_in(&self, d: usize) -> (u8, Option<usize>) {
-        (0..4).filter(|o| *o != d).find(|o| self.pair[*o][d] != PAIR_NONE).map(|o| (self.pair[o][d], Some(o))).unwrap_or((PAIR_NONE, None))
+        (0..4)
+            .filter(|o| *o != d)
+            .find(|o| self.pair[*o][d] != PAIR_NONE)
+            .map(|o| (self.pair[o][d], Some(o)))
+            .unwrap_or((PAIR_NONE, None))
     }
 
     pub fn any_ready(&self) -> bool {
@@ -265,7 +289,11 @@ impl MplState {
         self.mode = mode.min(2);
         self.selected = None;
         self.cue_sel = None;
-        self.guidance = if self.any_ready() { 5 } else { self.base_guidance() };
+        self.guidance = if self.any_ready() {
+            5
+        } else {
+            self.base_guidance()
+        };
     }
 
     /// `updateSelectableDeckStatus`: which decks the current mode can take.
@@ -286,7 +314,10 @@ impl MplState {
                 // OUT deck of a pair whose MIX IN deck is not link-set yet; or a deck that was
                 // itself brought in by a link (its own MIX IN point set and linked).
                 if self.mode == MODE_OUT
-                    && ((decks[d].playing && self.mix_in[d] == -1 && as_out != PAIR_LINKED && as_in != PAIR_LINKED)
+                    && ((decks[d].playing
+                        && self.mix_in[d] == -1
+                        && as_out != PAIR_LINKED
+                        && as_in != PAIR_LINKED)
                         || partner.is_some_and(|p| !self.link_set[p])
                         || (self.mix_in[d] != -1 && as_in == PAIR_LINKED && as_out != PAIR_LINKED))
                 {
@@ -319,11 +350,17 @@ impl MplState {
                     return Err(MSG_ALREADY_SET);
                 }
                 if !sel[d] {
-                    return Err(if self.mix_out[d] == -1 { MSG_NEED_PAUSED } else { MSG_IN_ON_OUT_DECK });
+                    return Err(if self.mix_out[d] == -1 {
+                        MSG_NEED_PAUSED
+                    } else {
+                        MSG_IN_ON_OUT_DECK
+                    });
                 }
                 // Another deck has the MIX IN point and it is in no link yet.
                 let linked_as_in = self.as_in(d).0 == PAIR_LINKED;
-                if let Some(i) = self.in_deck.filter(|i| *i != d && self.mix_in[*i] != -1 && !linked_as_in && !self.link_set[*i]) {
+                if let Some(i) = self.in_deck.filter(|i| {
+                    *i != d && self.mix_in[*i] != -1 && !linked_as_in && !self.link_set[*i]
+                }) {
                     let _ = i;
                     return Err(MSG_CLEAR_MIX_IN);
                 }
@@ -335,7 +372,9 @@ impl MplState {
                 if !sel[d] {
                     return Err(MSG_NEED_PLAYING);
                 }
-                if self.out_deck.is_some_and(|o| o != d && self.mix_out[o] != -1 && self.as_out(o).0 != PAIR_LINKED) {
+                if self.out_deck.is_some_and(|o| {
+                    o != d && self.mix_out[o] != -1 && self.as_out(o).0 != PAIR_LINKED
+                }) {
                     return Err(MSG_CLEAR_MIX_OUT);
                 }
             }
@@ -343,17 +382,30 @@ impl MplState {
         }
         self.selected = Some(d);
         self.cue_sel = None;
-        self.guidance = if self.silent_edit[d] { 6 } else { self.base_guidance() };
+        self.guidance = if self.silent_edit[d] {
+            6
+        } else {
+            self.base_guidance()
+        };
         Ok(())
     }
 
     /// `getMixPointTimeByNonCue`: a plain click on the waveform at `t_ms` (`quantized_ms`:
     /// the same time moved to the grid when the deck's quantize is on).
-    pub fn click_time(&self, d: usize, t_ms: i64, quantized_ms: Option<i64>, decks: &[DeckInfo; 4]) -> Result<i64, &'static str> {
+    pub fn click_time(
+        &self,
+        d: usize,
+        t_ms: i64,
+        quantized_ms: Option<i64>,
+        decks: &[DeckInfo; 4],
+    ) -> Result<i64, &'static str> {
         if t_ms < 0 || t_ms > decks[d].total_ms {
             return Err("");
         }
-        if !self.silent_edit[d] && self.mode != MODE_IN && (self.mode != MODE_OUT || (self.mix_in[d] != -1 && self.mix_in[d] >= t_ms)) {
+        if !self.silent_edit[d]
+            && self.mode != MODE_IN
+            && (self.mode != MODE_OUT || (self.mix_in[d] != -1 && self.mix_in[d] >= t_ms))
+        {
             return Err(MSG_OUT_AFTER_IN);
         }
         Ok(quantized_ms.unwrap_or(t_ms))
@@ -370,7 +422,14 @@ impl MplState {
     /// Set the point of the current mode on the selected deck (`setMixPointTime`,
     /// `isMixPointSetEnabled`). `by_select`: it came from MIX POINT SELECT, which does not
     /// switch the mode afterwards.
-    pub fn set_point(&mut self, d: usize, t_ms: i64, by_select: bool, decks: &[DeckInfo; 4], prefs: &MplPrefs) -> Result<(), &'static str> {
+    pub fn set_point(
+        &mut self,
+        d: usize,
+        t_ms: i64,
+        by_select: bool,
+        decks: &[DeckInfo; 4],
+        prefs: &MplPrefs,
+    ) -> Result<(), &'static str> {
         if !decks[d].has_grid {
             return Err(MSG_NO_GRID);
         }
@@ -378,7 +437,11 @@ impl MplState {
         match self.mode {
             MODE_IN => {
                 if self.link_set[d] {
-                    return Err(if self.auto_started[d] { MSG_NOT_MOVED } else { MSG_ALREADY_SET });
+                    return Err(if self.auto_started[d] {
+                        MSG_NOT_MOVED
+                    } else {
+                        MSG_ALREADY_SET
+                    });
                 }
                 if self.mix_out[d] != -1 {
                     return Err(MSG_IN_ON_OUT_DECK);
@@ -400,7 +463,11 @@ impl MplState {
             _ => return Ok(()),
         }
         if let (Some(o), Some(i)) = (self.out_deck, self.in_deck) {
-            if o != i && self.mix_out[o] != -1 && self.mix_in[i] != -1 && self.pair[o][i] != PAIR_LINKED {
+            if o != i
+                && self.mix_out[o] != -1
+                && self.mix_in[i] != -1
+                && self.pair[o][i] != PAIR_LINKED
+            {
                 self.pair[o][i] = PAIR_READY;
             }
         }
@@ -408,26 +475,48 @@ impl MplState {
             self.guidance = 5;
         } else if !by_select && prefs.auto_change {
             // "Automatically switches between MIX IN/MIX OUT".
-            self.set_mode(if self.mode == MODE_IN { MODE_OUT } else { MODE_IN });
+            self.set_mode(if self.mode == MODE_IN {
+                MODE_OUT
+            } else {
+                MODE_IN
+            });
         }
         Ok(())
     }
 
     /// SILENT on/off for the selected deck.
     pub fn toggle_silent(&mut self, decks: &[DeckInfo; 4]) -> Result<bool, &'static str> {
-        let Some(d) = self.selected.or(self.in_deck).filter(|d| decks[*d].loaded && self.mix_in[*d] != -1) else { return Err(MSG_SILENT_NEEDS_IN) };
+        let Some(d) = self
+            .selected
+            .or(self.in_deck)
+            .filter(|d| decks[*d].loaded && self.mix_in[*d] != -1)
+        else {
+            return Err(MSG_SILENT_NEEDS_IN);
+        };
         self.silent_on[d] = !self.silent_on[d];
         Ok(self.silent_on[d])
     }
 
     /// SILENT EDIT on/off: not once the deck is set to start by itself.
     pub fn toggle_silent_edit(&mut self) -> Result<bool, &'static str> {
-        let Some(d) = self.selected.or(self.in_deck).filter(|d| self.mix_in[*d] != -1) else { return Err(MSG_SILENT_NEEDS_IN) };
+        let Some(d) = self
+            .selected
+            .or(self.in_deck)
+            .filter(|d| self.mix_in[*d] != -1)
+        else {
+            return Err(MSG_SILENT_NEEDS_IN);
+        };
         if self.link_set[d] {
             return Err(MSG_SILENT_EDIT_OFF);
         }
         self.silent_edit[d] = !self.silent_edit[d];
-        self.guidance = if self.silent_edit[d] { 6 } else if self.any_ready() { 5 } else { self.base_guidance() };
+        self.guidance = if self.silent_edit[d] {
+            6
+        } else if self.any_ready() {
+            5
+        } else {
+            self.base_guidance()
+        };
         Ok(self.silent_edit[d])
     }
 
@@ -497,7 +586,11 @@ impl MplState {
         if self.selected == Some(d) {
             self.selected = None;
         }
-        self.guidance = if self.any_ready() { 5 } else { self.base_guidance() };
+        self.guidance = if self.any_ready() {
+            5
+        } else {
+            self.base_guidance()
+        };
         ended
     }
 
@@ -510,9 +603,26 @@ impl MplState {
 
     /// Everything off (Automix started, the function was disabled, PERFORMANCE mode left).
     pub fn cancel_all(&mut self) -> bool {
-        let had = self.any_linked() || self.any_ready() || self.mix_in.iter().chain(self.mix_out.iter()).any(|t| *t != -1);
-        let (shown, zoom, view, ui) = (self.shown, self.zoom, self.view_start, std::mem::take(&mut self.ui));
-        *self = MplState { shown, zoom, view_start: view, ui, ..Default::default() };
+        let had = self.any_linked()
+            || self.any_ready()
+            || self
+                .mix_in
+                .iter()
+                .chain(self.mix_out.iter())
+                .any(|t| *t != -1);
+        let (shown, zoom, view, ui) = (
+            self.shown,
+            self.zoom,
+            self.view_start,
+            std::mem::take(&mut self.ui),
+        );
+        *self = MplState {
+            shown,
+            zoom,
+            view_start: view,
+            ui,
+            ..Default::default()
+        };
         had
     }
 
@@ -533,7 +643,11 @@ impl MplState {
         if self.out_deck == Some(out) {
             self.out_deck = None;
         }
-        self.guidance = if self.any_ready() { 5 } else { self.base_guidance() };
+        self.guidance = if self.any_ready() {
+            5
+        } else {
+            self.base_guidance()
+        };
     }
 
     /// `isMixPointLinkOffNeeded`: deck `d` changed how it plays (`started`: it began to
@@ -546,7 +660,9 @@ impl MplState {
         if started {
             // A linked MIX OUT deck that had stopped, a pair whose MIX IN deck already runs,
             // or the MIX IN deck started by hand before its time.
-            return (as_out == PAIR_LINKED && self.mix_in[d] == -1) || partner_started || as_in == PAIR_LINKED;
+            return (as_out == PAIR_LINKED && self.mix_in[d] == -1)
+                || partner_started
+                || as_in == PAIR_LINKED;
         }
         if (as_out != PAIR_NONE && self.mix_in[d] == -1) || partner_started {
             return true;
@@ -568,24 +684,48 @@ impl MplState {
 /// `getRealMixPointTime`: the time `t_ms` of a track counted in beats of even length (the
 /// grid's own BPM in the beat that holds it), then divided by the deck's speed.
 pub fn real_time_ms(beats: &[Beat], t_ms: f64, tempo_pct: f64) -> f64 {
-    let speed = if tempo_pct == -100.0 { 0.00010002 } else { 1.0 + tempo_pct * 0.01 };
+    let speed = if tempo_pct == -100.0 {
+        0.00010002
+    } else {
+        1.0 + tempo_pct * 0.01
+    };
     if beats.len() < 2 {
         return t_ms / speed;
     }
     // The beat interval that holds `t` (the first one for a time before the grid; the last
     // for a time after it, where rekordbox has no rule and returns 0).
-    let i = beats.partition_point(|b| b.time * 1000.0 <= t_ms).saturating_sub(1).min(beats.len() - 2);
+    let i = beats
+        .partition_point(|b| b.time * 1000.0 <= t_ms)
+        .saturating_sub(1)
+        .min(beats.len() - 2);
     let (b0, b1) = (beats[i].time * 1000.0, beats[i + 1].time * 1000.0);
-    let nominal = if beats[i].bpm > 0.0 { 60000.0 / beats[i].bpm } else { b1 - b0 };
+    let nominal = if beats[i].bpm > 0.0 {
+        60000.0 / beats[i].bpm
+    } else {
+        b1 - b0
+    };
     let span = if b1 == b0 { nominal } else { b1 - b0 };
     ((t_ms - b0) * nominal / span + b0) / speed
 }
 
 /// `getMixPointLinkPlayStartTime`: where the MIX OUT deck is when the MIX IN deck has to
 /// start from the top of its track for the two points to pass together.
-pub fn start_out_ms(out_beats: &[Beat], mix_out_ms: f64, tempo_out: f64, in_beats: &[Beat], mix_in_ms: f64, tempo_in: f64) -> f64 {
-    let k = if tempo_out == -100.0 { 0.010002 } else { tempo_out + 100.0 };
-    (real_time_ms(out_beats, mix_out_ms, tempo_out) - real_time_ms(in_beats, mix_in_ms, tempo_in)) * 0.01 * k
+pub fn start_out_ms(
+    out_beats: &[Beat],
+    mix_out_ms: f64,
+    tempo_out: f64,
+    in_beats: &[Beat],
+    mix_in_ms: f64,
+    tempo_in: f64,
+) -> f64 {
+    let k = if tempo_out == -100.0 {
+        0.010002
+    } else {
+        tempo_out + 100.0
+    };
+    (real_time_ms(out_beats, mix_out_ms, tempo_out) - real_time_ms(in_beats, mix_in_ms, tempo_in))
+        * 0.01
+        * k
 }
 
 // ---------------------------------------------------------------- the engine
@@ -615,7 +755,22 @@ pub struct Link {
 }
 
 impl Link {
-    pub const OFF: Link = Link { active: false, out_deck: 0, start_out_ms: 0.0, mix_out_ms: 0.0, mix_in_ms: 0.0, silent_on: false, silent_end_ms: 0.0, waiting: false, pending_start: false, started: false, unmuted: false, done: false, last_out_ms: 0.0, started_at_ms: -1.0 };
+    pub const OFF: Link = Link {
+        active: false,
+        out_deck: 0,
+        start_out_ms: 0.0,
+        mix_out_ms: 0.0,
+        mix_in_ms: 0.0,
+        silent_on: false,
+        silent_end_ms: 0.0,
+        waiting: false,
+        pending_start: false,
+        started: false,
+        unmuted: false,
+        done: false,
+        last_out_ms: 0.0,
+        started_at_ms: -1.0,
+    };
 }
 
 /// Notes from the audio thread to the interface, read and cleared by `MplState`'s poll.
@@ -636,14 +791,18 @@ struct LinkRuntime {
 impl LinkRuntime {
     const fn new() -> Self {
         Self {
-            engine: parking_lot::Mutex::new(LinkEngine { links: [Link::OFF; 4], events: [0; 4] }),
+            engine: parking_lot::Mutex::new(LinkEngine {
+                links: [Link::OFF; 4],
+                events: [0; 4],
+            }),
             silent: std::sync::atomic::AtomicU8::new(0),
         }
     }
 
     fn publish(&self, engine: &LinkEngine) -> u8 {
         let mask = engine.silent_mask();
-        self.silent.store(mask, std::sync::atomic::Ordering::Release);
+        self.silent
+            .store(mask, std::sync::atomic::Ordering::Release);
         mask
     }
 
@@ -678,7 +837,8 @@ impl LinkEngine {
     /// Set or update the link whose MIX IN deck is `info.in_deck` (`updateMixPointLinkInfo`).
     /// `out_pos_ms`: where the MIX OUT deck is now.
     pub fn set(&mut self, info: &LinkInfo, out_pos_ms: f64) {
-        if info.in_deck >= self.links.len() || info.out_deck >= self.links.len()
+        if info.in_deck >= self.links.len()
+            || info.out_deck >= self.links.len()
             || info.in_deck == info.out_deck
         {
             return;
@@ -733,10 +893,15 @@ impl LinkEngine {
             // Unmute based on the incoming deck's own position even if the
             // source lock misses this callback. Never overwrite the master mute.
             if l.silent_on && l.started && !l.unmuted {
-                l.unmuted = decks[i].as_deref().and_then(pos_ms)
+                l.unmuted = decks[i]
+                    .as_deref()
+                    .and_then(pos_ms)
                     .is_some_and(|at| at >= l.silent_end_ms);
             }
-            let Some((out_ms, out_playing)) = decks[o].as_deref().and_then(|s| pos_ms(s).map(|p| (p, s.playing && s.search == 0.0))) else {
+            let Some((out_ms, out_playing)) = decks[o]
+                .as_deref()
+                .and_then(|s| pos_ms(s).map(|p| (p, s.playing && s.search == 0.0)))
+            else {
                 self.links[i] = l;
                 continue;
             };
@@ -756,7 +921,9 @@ impl LinkEngine {
                 } else if let Some(target) = decks[i].as_deref_mut() {
                     l.waiting = false;
                     l.pending_start = false;
-                    if let (false, Some(rate)) = (target.playing, target.audio.as_ref().map(|a| a.sr as f64)) {
+                    if let (false, Some(rate)) =
+                        (target.playing, target.audio.as_ref().map(|a| a.sr as f64))
+                    {
                         let over = out_ms - l.start_out_ms;
                         let start = if l.mix_out_ms != l.start_out_ms && l.mix_in_ms != 0.0 {
                             over * l.mix_in_ms / (l.mix_out_ms - l.start_out_ms)
@@ -785,7 +952,10 @@ impl LinkEngine {
             if l.waiting {
                 l.last_out_ms = out_ms;
             }
-            if !l.waiting && l.started && !l.done && out_ms >= l.mix_out_ms
+            if !l.waiting
+                && l.started
+                && !l.done
+                && out_ms >= l.mix_out_ms
                 && (!l.silent_on || l.unmuted)
             {
                 l.done = true;
@@ -813,7 +983,12 @@ pub fn deck_infos(app: &App) -> [DeckInfo; 4] {
     for d in 0..app.deck_count().min(4) as usize {
         let dk = app.deck_of(d as u8);
         let playing = app.player.decks[d].lock().playing;
-        out[d] = DeckInfo { loaded: dk.track.is_some() && dk.audio.is_some(), has_grid: dk.beats.len() >= 2, playing, total_ms: (dk.duration * 1000.0) as i64 };
+        out[d] = DeckInfo {
+            loaded: dk.track.is_some() && dk.audio.is_some(),
+            has_grid: dk.beats.len() >= 2,
+            playing,
+            total_ms: (dk.duration * 1000.0) as i64,
+        };
     }
     out
 }
@@ -831,8 +1006,23 @@ fn deck_tempo_pct(app: &App, d: usize) -> f64 {
 pub fn link_info(app: &App, out: usize, inn: usize) -> LinkInfo {
     let m = &app.mixx.mpl;
     let (mo, mi) = (m.mix_out[out] as f64, m.mix_in[inn] as f64);
-    let s = start_out_ms(&app.deck_of(out as u8).beats, mo, deck_tempo_pct(app, out), &app.deck_of(inn as u8).beats, mi, deck_tempo_pct(app, inn));
-    LinkInfo { out_deck: out, in_deck: inn, start_out_ms: s, mix_out_ms: mo, mix_in_ms: mi, silent_on: m.silent_on[inn], silent_end_ms: m.silent_end[inn].max(0) as f64 }
+    let s = start_out_ms(
+        &app.deck_of(out as u8).beats,
+        mo,
+        deck_tempo_pct(app, out),
+        &app.deck_of(inn as u8).beats,
+        mi,
+        deck_tempo_pct(app, inn),
+    );
+    LinkInfo {
+        out_deck: out,
+        in_deck: inn,
+        start_out_ms: s,
+        mix_out_ms: mo,
+        mix_in_ms: mi,
+        silent_on: m.silent_on[inn],
+        silent_end_ms: m.silent_end[inn].max(0) as f64,
+    }
 }
 
 /// End links without taking deck locks or touching the master mute.
@@ -926,7 +1116,13 @@ impl App {
             t_ms
         } else {
             // Quantize of that deck: the point goes to the grid.
-            let q = self.with_deck(d as u8, |a| if a.prefs.quantize { Some((a.quantized(t) * 1000.0).round() as i64) } else { None });
+            let q = self.with_deck(d as u8, |a| {
+                if a.prefs.quantize {
+                    Some((a.quantized(t) * 1000.0).round() as i64)
+                } else {
+                    None
+                }
+            });
             match self.mixx.mpl.click_time(d, t_ms, q, &decks) {
                 Ok(v) => v,
                 Err(m) => {
@@ -998,7 +1194,9 @@ impl App {
             return self.toast_err("Select Internal mixer mode before starting Mix Point Link.");
         }
         if self.deck_options.disable_play {
-            return self.toast_err("Mix Point Link playback is disabled for this session (--disable-play).");
+            return self.toast_err(
+                "Mix Point Link playback is disabled for this session (--disable-play).",
+            );
         }
         if self.automix_processing() {
             self.toast_err(MSG_FN_AUTOMIX);
@@ -1023,9 +1221,19 @@ impl App {
             // or, with "Automatically changes the BEAT/BPM SYNC setting" on, also when the
             // MIX OUT deck's grid has more than one BPM.
             if was_sync {
-                let on_beat = |app: &App, d: usize, ms: i64| app.deck_of(d as u8).beats.iter().any(|b| (b.time * 1000.0 - ms as f64).abs() < 1.0);
-                let both = on_beat(self, o, self.mixx.mpl.mix_out[o]) && on_beat(self, i, self.mixx.mpl.mix_in[i]);
-                if needs_bpm_sync(both, variable_bpm(&self.deck_of(o as u8).beats), prefs.bpm_sync_auto) {
+                let on_beat = |app: &App, d: usize, ms: i64| {
+                    app.deck_of(d as u8)
+                        .beats
+                        .iter()
+                        .any(|b| (b.time * 1000.0 - ms as f64).abs() < 1.0)
+                };
+                let both = on_beat(self, o, self.mixx.mpl.mix_out[o])
+                    && on_beat(self, i, self.mixx.mpl.mix_in[i]);
+                if needs_bpm_sync(
+                    both,
+                    variable_bpm(&self.deck_of(o as u8).beats),
+                    prefs.bpm_sync_auto,
+                ) {
                     self.px.master = o as u8;
                     self.mixx.mpl.bpm_sync[i] = true;
                     self.push_deck_controls();
@@ -1061,11 +1269,22 @@ impl App {
     pub fn mpl_poll(&mut self) {
         // BPM SYNC from a link lasts until the deck's sync is turned off.
         for d in 0..4 {
-            if self.mixx.mpl.bpm_sync[d] && (d >= self.deck_count() as usize || !self.deck_of(d as u8).x.beat_sync) {
+            if self.mixx.mpl.bpm_sync[d]
+                && (d >= self.deck_count() as usize || !self.deck_of(d as u8).x.beat_sync)
+            {
                 self.mixx.mpl.bpm_sync[d] = false;
             }
         }
-        let active = self.mixx.mpl.shown || self.mixx.mpl.any_linked() || self.mixx.mpl.any_ready() || self.mixx.mpl.mix_in.iter().chain(self.mixx.mpl.mix_out.iter()).any(|t| *t != -1);
+        let active = self.mixx.mpl.shown
+            || self.mixx.mpl.any_linked()
+            || self.mixx.mpl.any_ready()
+            || self
+                .mixx
+                .mpl
+                .mix_in
+                .iter()
+                .chain(self.mixx.mpl.mix_out.iter())
+                .any(|t| *t != -1);
         if !active {
             self.mixx.mpl.seen_at = None;
             return;
@@ -1090,14 +1309,21 @@ impl App {
         // A delayed start and its completion can be published in the same block.
         for d in 0..4 {
             if ev[d] & EV_REACHED != 0 {
-                let ins: Vec<usize> = (0..4).filter(|i| self.mixx.mpl.pair[d][*i] == PAIR_LINKED).collect();
+                let ins: Vec<usize> = (0..4)
+                    .filter(|i| self.mixx.mpl.pair[d][*i] == PAIR_LINKED)
+                    .collect();
                 self.mixx.mpl.on_reached(d);
                 engine_clear(&ins);
             }
         }
         // Loads, starts and stops, jumps and tempo changes since the last frame.
         let now = std::time::Instant::now();
-        let dt = self.mixx.mpl.seen_at.map(|t| now.duration_since(t).as_secs_f64()).unwrap_or(0.0);
+        let dt = self
+            .mixx
+            .mpl
+            .seen_at
+            .map(|t| now.duration_since(t).as_secs_f64())
+            .unwrap_or(0.0);
         let first = self.mixx.mpl.seen_at.is_none();
         self.mixx.mpl.seen_at = Some(now);
         let mut resend = false;
@@ -1105,10 +1331,20 @@ impl App {
             let track = self.deck_of(d as u8).track;
             let (pos, playing, tempo, looping) = {
                 let s = self.player.decks[d].lock();
-                (pos_ms(&s).unwrap_or(0.0), s.playing, s.tempo, s.loop_range.is_some())
+                (
+                    pos_ms(&s).unwrap_or(0.0),
+                    s.playing,
+                    s.tempo,
+                    s.loop_range.is_some(),
+                )
             };
             let m = &self.mixx.mpl;
-            let (seen_track, seen_pos, seen_playing, seen_tempo) = (m.seen_track[d], m.seen_pos[d], m.seen_playing[d], m.seen_tempo[d]);
+            let (seen_track, seen_pos, seen_playing, seen_tempo) = (
+                m.seen_track[d],
+                m.seen_pos[d],
+                m.seen_playing[d],
+                m.seen_tempo[d],
+            );
             let in_link = m.as_out(d).0 != PAIR_NONE || m.as_in(d).0 != PAIR_NONE;
             let mut off = false;
             if !first {
@@ -1126,7 +1362,11 @@ impl App {
                         if (pos - expect).abs() > 250.0 + dt * 200.0 {
                             off = m.off_needed(d, false, false, looping);
                         }
-                    } else if !playing && (pos - seen_pos).abs() > 1.0 && m.as_in(d).0 == PAIR_LINKED && !m.auto_started[d] {
+                    } else if !playing
+                        && (pos - seen_pos).abs() > 1.0
+                        && m.as_in(d).0 == PAIR_LINKED
+                        && !m.auto_started[d]
+                    {
                         // The waiting MIX IN deck was moved off its point.
                         off = (pos - m.mix_in[d] as f64).abs() > 1.0;
                     }
@@ -1134,7 +1374,11 @@ impl App {
                         // A tempo moved by hand: the link goes when the MIX IN deck already
                         // runs; otherwise the start position is worked out again.
                         let m = &self.mixx.mpl;
-                        let inn = if m.as_in(d).0 == PAIR_LINKED { Some(d) } else { m.as_out(d).1.filter(|_| m.as_out(d).0 == PAIR_LINKED) };
+                        let inn = if m.as_in(d).0 == PAIR_LINKED {
+                            Some(d)
+                        } else {
+                            m.as_out(d).1.filter(|_| m.as_out(d).0 == PAIR_LINKED)
+                        };
                         if inn.is_some_and(|i| m.auto_started[i]) {
                             off = true;
                         } else {
@@ -1144,7 +1388,11 @@ impl App {
                 }
             }
             if off {
-                let which = if self.mixx.mpl.as_in(d).0 != PAIR_NONE { MODE_IN } else { MODE_OUT };
+                let which = if self.mixx.mpl.as_in(d).0 != PAIR_NONE {
+                    MODE_IN
+                } else {
+                    MODE_OUT
+                };
                 self.mpl_cancel(d, which);
             }
             let m = &mut self.mixx.mpl;
@@ -1157,7 +1405,8 @@ impl App {
             self.mpl_resend();
         }
         if self.mixx.mpl.any_linked() {
-            self.ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            self.ctx
+                .request_repaint_after(std::time::Duration::from_millis(50));
         }
     }
 }
@@ -1174,14 +1423,26 @@ mod tests {
         // A grid with more than one BPM: only with "Automatically changes ..." on.
         assert!(!needs_bpm_sync(true, true, false));
         assert!(needs_bpm_sync(true, true, true));
-        let b = |t: f64, bpm: f64| Beat { time: t, bpm, beat: 1, index: 0 };
+        let b = |t: f64, bpm: f64| Beat {
+            time: t,
+            bpm,
+            beat: 1,
+            index: 0,
+        };
         assert!(!variable_bpm(&[b(0.0, 128.0), b(0.47, 128.0)]));
         assert!(variable_bpm(&[b(0.0, 128.0), b(0.47, 127.5)]));
     }
 
     #[test]
     fn bar_count_runs_from_the_mix_in_point() {
-        let beats: Vec<Beat> = (0..40).map(|i| Beat { time: i as f64 * 0.5, bpm: 120.0, beat: (i % 4 + 1) as u8, index: i }).collect();
+        let beats: Vec<Beat> = (0..40)
+            .map(|i| Beat {
+                time: i as f64 * 0.5,
+                bpm: 120.0,
+                beat: (i % 4 + 1) as u8,
+                index: i,
+            })
+            .collect();
         // MIX IN on beat 8 (4.0 s): there it is 1.1, three beats before -1.2, one bar on 2.1.
         assert_eq!(mix_point_bars(&beats, 4.0, 4.0), "1.1Bars");
         assert_eq!(mix_point_bars(&beats, 4.0, 2.5), "-1.2Bars");
@@ -1196,11 +1457,23 @@ mod tests {
 
     fn grid(bpm: f64, secs: f64, offset: f64) -> Vec<Beat> {
         let n = (secs * bpm / 60.0) as usize;
-        (0..n).map(|i| Beat { time: offset + i as f64 * 60.0 / bpm, bpm, beat: (i % 4) as u8 + 1, index: i }).collect()
+        (0..n)
+            .map(|i| Beat {
+                time: offset + i as f64 * 60.0 / bpm,
+                bpm,
+                beat: (i % 4) as u8 + 1,
+                index: i,
+            })
+            .collect()
     }
 
     fn decks(playing: [bool; 4]) -> [DeckInfo; 4] {
-        std::array::from_fn(|d| DeckInfo { loaded: d < 2, has_grid: d < 2, playing: playing[d], total_ms: 300_000 })
+        std::array::from_fn(|d| DeckInfo {
+            loaded: d < 2,
+            has_grid: d < 2,
+            playing: playing[d],
+            total_ms: 300_000,
+        })
     }
 
     #[test]
@@ -1208,17 +1481,31 @@ mod tests {
         let mut m = MplState::default();
         let dk = decks([true, false, false, false]);
         m.set_mode(MODE_OUT);
-        assert_eq!(m.selectable(&dk), [true, false, false, false], "MIX OUT: the playing deck");
+        assert_eq!(
+            m.selectable(&dk),
+            [true, false, false, false],
+            "MIX OUT: the playing deck"
+        );
         m.set_mode(MODE_IN);
-        assert_eq!(m.selectable(&dk), [false, true, false, false], "MIX IN: the paused deck");
+        assert_eq!(
+            m.selectable(&dk),
+            [false, true, false, false],
+            "MIX IN: the paused deck"
+        );
         // A deck with a MIX OUT point cannot take the MIX IN point, paused or not.
         m.mix_out[1] = 5000;
-        assert_eq!(m.selectable(&decks([false; 4])), [true, false, false, false]);
+        assert_eq!(
+            m.selectable(&decks([false; 4])),
+            [true, false, false, false]
+        );
     }
 
     #[test]
     fn every_refusal_of_deck_and_point() {
-        let prefs = MplPrefs { auto_change: false, ..Default::default() };
+        let prefs = MplPrefs {
+            auto_change: false,
+            ..Default::default()
+        };
         let dk = decks([true, false, false, false]);
         // No beat grid.
         let mut m = MplState::default();
@@ -1237,24 +1524,39 @@ mod tests {
         assert_eq!(m.set_point(0, 120_000, false, &dk, &prefs), Ok(()));
         // MIX IN on the deck that has the MIX OUT point.
         m.set_mode(MODE_IN);
-        assert_eq!(m.select_deck(0, &decks([false; 4])), Err(MSG_IN_ON_OUT_DECK));
+        assert_eq!(
+            m.select_deck(0, &decks([false; 4])),
+            Err(MSG_IN_ON_OUT_DECK)
+        );
         assert_eq!(m.select_deck(1, &dk), Ok(()));
         assert_eq!(m.guidance, 3);
         assert_eq!(m.set_point(1, 16_000, false, &dk, &prefs), Ok(()));
         assert_eq!(m.pair[0][1], PAIR_READY);
         assert_eq!(m.guidance, 5, "both points: press MIX POINT LINK");
         // A second MIX OUT deck while deck 1 holds the point; a second MIX IN deck likewise.
-        let three: [DeckInfo; 4] = std::array::from_fn(|d| DeckInfo { loaded: d < 3, has_grid: d < 3, playing: d == 0 || d == 2, total_ms: 300_000 });
+        let three: [DeckInfo; 4] = std::array::from_fn(|d| DeckInfo {
+            loaded: d < 3,
+            has_grid: d < 3,
+            playing: d == 0 || d == 2,
+            total_ms: 300_000,
+        });
         m.set_mode(MODE_OUT);
         assert_eq!(m.select_deck(2, &three), Err(MSG_CLEAR_MIX_OUT));
-        let three_paused: [DeckInfo; 4] = std::array::from_fn(|d| DeckInfo { loaded: d < 3, has_grid: d < 3, playing: d == 0, total_ms: 300_000 });
+        let three_paused: [DeckInfo; 4] = std::array::from_fn(|d| DeckInfo {
+            loaded: d < 3,
+            has_grid: d < 3,
+            playing: d == 0,
+            total_ms: 300_000,
+        });
         // (With a pair ready, later decks are not offered for MIX IN at all.)
         m.set_mode(MODE_IN);
         assert_eq!(m.select_deck(2, &three_paused), Err(MSG_NEED_PAUSED));
         let mut two_in = MplState::default();
         two_in.set_mode(MODE_IN);
         two_in.select_deck(1, &three_paused).unwrap();
-        two_in.set_point(1, 16_000, false, &three_paused, &prefs).unwrap();
+        two_in
+            .set_point(1, 16_000, false, &three_paused, &prefs)
+            .unwrap();
         assert_eq!(two_in.select_deck(2, &three_paused), Err(MSG_CLEAR_MIX_IN));
         // A click in MIX OUT mode before the deck's own MIX IN point.
         let mut c = MplState::default();
@@ -1263,19 +1565,35 @@ mod tests {
         assert_eq!(c.click_time(0, 20_000, None, &dk), Err(MSG_OUT_AFTER_IN));
         assert_eq!(c.click_time(0, 30_000, None, &dk), Err(MSG_OUT_AFTER_IN));
         assert_eq!(c.click_time(0, 40_000, None, &dk), Ok(40_000));
-        assert_eq!(c.click_time(0, 40_000, Some(40_250), &dk), Ok(40_250), "quantize moves the point to the grid");
-        assert_eq!(c.set_point(0, 20_000, false, &dk, &prefs), Err(MSG_OUT_AFTER_IN));
+        assert_eq!(
+            c.click_time(0, 40_000, Some(40_250), &dk),
+            Ok(40_250),
+            "quantize moves the point to the grid"
+        );
+        assert_eq!(
+            c.set_point(0, 20_000, false, &dk, &prefs),
+            Err(MSG_OUT_AFTER_IN)
+        );
         // Linked: neither point moves any more.
         assert_eq!(m.link(&prefs), vec![(0, 1)]);
         assert_eq!(m.pair[0][1], PAIR_LINKED);
         assert!(m.link_set[1]);
-        assert_eq!(m.mode, MODE_OUT, "after the link the mode is the default one");
+        assert_eq!(
+            m.mode, MODE_OUT,
+            "after the link the mode is the default one"
+        );
         assert_eq!(m.select_deck(0, &dk), Err(MSG_ALREADY_SET));
         m.set_mode(MODE_IN);
         assert_eq!(m.select_deck(1, &dk), Err(MSG_ALREADY_SET));
-        assert_eq!(m.set_point(1, 10_000, false, &dk, &prefs), Err(MSG_ALREADY_SET));
+        assert_eq!(
+            m.set_point(1, 10_000, false, &dk, &prefs),
+            Err(MSG_ALREADY_SET)
+        );
         m.auto_started[1] = true;
-        assert_eq!(m.set_point(1, 10_000, false, &dk, &prefs), Err(MSG_NOT_MOVED));
+        assert_eq!(
+            m.set_point(1, 10_000, false, &dk, &prefs),
+            Err(MSG_NOT_MOVED)
+        );
         // SILENT and EDIT.
         let mut s = MplState::default();
         s.set_mode(MODE_IN);
@@ -1284,7 +1602,10 @@ mod tests {
         s.select_deck(1, &dk).unwrap();
         s.set_point(1, 16_000, false, &dk, &prefs).unwrap();
         assert_eq!(s.toggle_silent(&dk), Ok(true));
-        assert_eq!(s.silent_end[1], 16_000, "muting ends on the MIX IN point by default");
+        assert_eq!(
+            s.silent_end[1], 16_000,
+            "muting ends on the MIX IN point by default"
+        );
         assert_eq!(s.toggle_silent_edit(), Ok(true));
         assert_eq!(s.guidance, 6);
         s.set_silent_end(1, 8000);
@@ -1305,7 +1626,11 @@ mod tests {
         m.select_deck(0, &dk).unwrap();
         m.set_point(0, 999_000, false, &dk, &prefs).unwrap();
         assert_eq!(m.mix_out[0], 300_000, "clamped to the track");
-        assert_eq!((m.mode, m.selected, m.guidance), (MODE_IN, None, 1), "the mode went to MIX IN");
+        assert_eq!(
+            (m.mode, m.selected, m.guidance),
+            (MODE_IN, None, 1),
+            "the mode went to MIX IN"
+        );
         m.select_deck(1, &dk).unwrap();
         // MIX POINT SELECT does not switch.
         m.set_point(1, 8000, true, &dk, &prefs).unwrap();
@@ -1315,7 +1640,10 @@ mod tests {
 
     #[test]
     fn cancel_rules() {
-        let prefs = MplPrefs { auto_change: false, ..Default::default() };
+        let prefs = MplPrefs {
+            auto_change: false,
+            ..Default::default()
+        };
         let dk = decks([true, false, false, false]);
         let linked = || {
             let mut m = MplState::default();
@@ -1344,10 +1672,16 @@ mod tests {
         // A lit marker clicked: the point and the link go, the other point stays.
         let mut c = linked();
         assert_eq!(c.cancel(1, MODE_IN), vec![1]);
-        assert_eq!((c.mix_in[1], c.mix_out[0], c.pair[0][1], c.link_set[1]), (-1, 120_000, PAIR_NONE, false));
+        assert_eq!(
+            (c.mix_in[1], c.mix_out[0], c.pair[0][1], c.link_set[1]),
+            (-1, 120_000, PAIR_NONE, false)
+        );
         let mut c = linked();
         assert_eq!(c.cancel(0, MODE_OUT), vec![1]);
-        assert_eq!((c.mix_in[1], c.mix_out[0], c.pair[0][1], c.link_set[1]), (16_000, -1, PAIR_NONE, false));
+        assert_eq!(
+            (c.mix_in[1], c.mix_out[0], c.pair[0][1], c.link_set[1]),
+            (16_000, -1, PAIR_NONE, false)
+        );
         // Another track on a deck clears what it had.
         let mut c = linked();
         assert_eq!(c.on_load(0), vec![1]);
@@ -1355,7 +1689,10 @@ mod tests {
         // The MIX OUT point passed: the link is over and both points are free.
         let mut c = linked();
         c.on_reached(0);
-        assert_eq!((c.mix_in[1], c.mix_out[0], c.any_linked(), c.reached[0]), (-1, -1, false, true));
+        assert_eq!(
+            (c.mix_in[1], c.mix_out[0], c.any_linked(), c.reached[0]),
+            (-1, -1, false, true)
+        );
         // Automix: everything off.
         let mut c = linked();
         assert!(c.cancel_all());
@@ -1370,12 +1707,18 @@ mod tests {
         assert!((start_out_ms(&out, 120_000.0, 0.0, &inn, 16_000.0, 0.0) - 104_000.0).abs() < 1e-6);
         // Decks at other speeds: mixOut - mixIn * r_out / r_in.
         let s = start_out_ms(&out, 120_000.0, 4.0, &inn, 16_000.0, -2.0);
-        assert!((s - (120_000.0 - 16_000.0 * 1.04 / 0.98)).abs() < 1e-6, "{s}");
+        assert!(
+            (s - (120_000.0 - 16_000.0 * 1.04 / 0.98)).abs() < 1e-6,
+            "{s}"
+        );
         // Decks of different BPM, the MIX IN deck synced to the other's tempo (128 on 125).
         let inn2 = grid(128.0, 300.0, 0.1);
         let pct = (125.0 / 128.0 - 1.0) * 100.0;
         let s = start_out_ms(&out, 96_000.0, 0.0, &inn2, 15_100.0, pct);
-        assert!((s - (96_000.0 - 15_100.0 * 128.0 / 125.0)).abs() < 1e-6, "{s}");
+        assert!(
+            (s - (96_000.0 - 15_100.0 * 128.0 / 125.0)).abs() < 1e-6,
+            "{s}"
+        );
         // A beat that is longer than its BPM says counts as one beat of the BPM's length.
         let mut warped = grid(120.0, 10.0, 0.0);
         for b in warped.iter_mut().skip(5) {
@@ -1390,7 +1733,13 @@ mod tests {
     }
 
     fn silence(secs: f64, sr: u32) -> Arc<crate::audio::Decoded> {
-        Arc::new(crate::audio::Decoded { sr, samples: vec![0.0; (secs * sr as f64) as usize * 2], raw_frames: (secs * sr as f64) as usize, damaged: 0, truncated: false })
+        Arc::new(crate::audio::Decoded {
+            sr,
+            samples: vec![0.0; (secs * sr as f64) as usize * 2],
+            raw_frames: (secs * sr as f64) as usize,
+            damaged: 0,
+            truncated: false,
+        })
     }
 
     fn deck(sr: u32, playing: bool, tempo_pct: f64) -> PlayState {
@@ -1405,7 +1754,15 @@ mod tests {
     /// link engine at the top of each block, until the MIX OUT deck passes its point.
     /// Returns (the MIX IN deck's position in ms when the MIX OUT deck stands exactly on
     /// its point, worked back from the end of the run; the engine's link; events).
-    fn run_link(block: usize, rate: u32, tempo_out: f64, tempo_in: f64, mix_out: f64, mix_in: f64, silent: Option<f64>) -> (f64, Link, [u8; 4], bool) {
+    fn run_link(
+        block: usize,
+        rate: u32,
+        tempo_out: f64,
+        tempo_in: f64,
+        mix_out: f64,
+        mix_in: f64,
+        silent: Option<f64>,
+    ) -> (f64, Link, [u8; 4], bool) {
         let (sr_out, sr_in) = (44100u32, 48000u32);
         let mut out = deck(sr_out, true, tempo_out);
         let mut inn = deck(sr_in, false, tempo_in);
@@ -1413,14 +1770,29 @@ mod tests {
         let ob = grid(120.0, 20.0, 0.0);
         let ib = grid(120.0, 20.0, 0.0);
         let start = start_out_ms(&ob, mix_out, tempo_out, &ib, mix_in, tempo_in);
-        let mut e = LinkEngine { links: [Link::OFF; 4], events: [0; 4] };
-        e.set(&LinkInfo { out_deck: 0, in_deck: 1, start_out_ms: start, mix_out_ms: mix_out, mix_in_ms: mix_in, silent_on: silent.is_some(), silent_end_ms: silent.unwrap_or(0.0) }, 0.0);
+        let mut e = LinkEngine {
+            links: [Link::OFF; 4],
+            events: [0; 4],
+        };
+        e.set(
+            &LinkInfo {
+                out_deck: 0,
+                in_deck: 1,
+                start_out_ms: start,
+                mix_out_ms: mix_out,
+                mix_in_ms: mix_in,
+                silent_on: silent.is_some(),
+                silent_end_ms: silent.unwrap_or(0.0),
+            },
+            0.0,
+        );
         let mut buf = vec![0.0f32; block * 2];
         let mut muted_at_start = false;
         let mut seen_start = false;
         for _ in 0..(20 * rate as usize / block) {
             {
-                let mut d: [Option<&mut PlayState>; 4] = [Some(&mut out), Some(&mut inn), None, None];
+                let mut d: [Option<&mut PlayState>; 4] =
+                    [Some(&mut out), Some(&mut inn), None, None];
                 e.run(&mut d);
             }
             if !seen_start && inn.playing {
@@ -1440,7 +1812,12 @@ mod tests {
         let in_ms = inn.pos / sr_in as f64 * 1000.0;
         // Both decks ran on from the MIX OUT point by the same stretch of output time.
         let past = (out_ms - mix_out) / (1.0 + tempo_out / 100.0);
-        (in_ms - past * (1.0 + tempo_in / 100.0), e.links[1], e.events, muted_at_start)
+        (
+            in_ms - past * (1.0 + tempo_in / 100.0),
+            e.links[1],
+            e.events,
+            muted_at_start,
+        )
     }
 
     #[test]
@@ -1456,7 +1833,11 @@ mod tests {
                     assert!((at - 4000.0).abs() <= frame, "block {block} at {rate} Hz, tempos {to} / {ti}: MIX IN deck at {at:.4} ms on the MIX OUT point (start {:.3} ms in)", link.started_at_ms);
                     // The start is late by less than one block, and made up for.
                     let block_ms = block as f64 / rate as f64 * 1000.0 * (1.0 + ti / 100.0);
-                    assert!(link.started_at_ms <= block_ms + 1e-6, "{} <= {block_ms}", link.started_at_ms);
+                    assert!(
+                        link.started_at_ms <= block_ms + 1e-6,
+                        "{} <= {block_ms}",
+                        link.started_at_ms
+                    );
                 }
             }
         }
@@ -1468,37 +1849,69 @@ mod tests {
         let mut source = deck(48_000, true, 0.0);
         let mut incoming = deck(48_000, false, 0.0);
         incoming.muted = true; // Master mute belongs to the mixer, not the link.
-        runtime.set(&LinkInfo {
-            out_deck: 0, in_deck: 1, start_out_ms: 1000.0, mix_out_ms: 1100.0,
-            mix_in_ms: 100.0, silent_on: true, silent_end_ms: 250.0,
-        }, 995.0);
+        runtime.set(
+            &LinkInfo {
+                out_deck: 0,
+                in_deck: 1,
+                start_out_ms: 1000.0,
+                mix_out_ms: 1100.0,
+                mix_in_ms: 100.0,
+                silent_on: true,
+                silent_end_ms: 250.0,
+            },
+            995.0,
+        );
         source.pos = 48_000.0;
         let lock = runtime.engine.lock();
-        assert_eq!(runtime.pre_render(&mut [Some(&mut source), Some(&mut incoming), None, None]), 2);
+        assert_eq!(
+            runtime.pre_render(&mut [Some(&mut source), Some(&mut incoming), None, None]),
+            2
+        );
         drop(lock);
-        assert_eq!(runtime.pre_render(&mut [Some(&mut source), None, None, None]), 2);
+        assert_eq!(
+            runtime.pre_render(&mut [Some(&mut source), None, None, None]),
+            2
+        );
         for ms in [1050.0, 1100.0, 1150.0, 1200.0] {
             source.pos = ms / 1000.0 * 48_000.0;
-            assert_eq!(runtime.pre_render(&mut [Some(&mut source), None, None, None]), 2);
+            assert_eq!(
+                runtime.pre_render(&mut [Some(&mut source), None, None, None]),
+                2
+            );
         }
         assert_eq!(runtime.engine.lock().events, [0; 4]);
         assert!(!incoming.playing);
 
-        assert_eq!(runtime.pre_render(&mut [None, Some(&mut incoming), None, None]), 2);
-        assert_eq!(runtime.pre_render(&mut [Some(&mut source), Some(&mut incoming), None, None]), 2);
+        assert_eq!(
+            runtime.pre_render(&mut [None, Some(&mut incoming), None, None]),
+            2
+        );
+        assert_eq!(
+            runtime.pre_render(&mut [Some(&mut source), Some(&mut incoming), None, None]),
+            2
+        );
         assert!(incoming.playing);
         assert!((incoming.pos / 48.0 - 200.0).abs() < 1e-9);
         assert_eq!(runtime.engine.lock().events, [0, EV_STARTED, 0, 0]);
         incoming.pos = 0.25 * 48_000.0;
-        assert_eq!(runtime.pre_render(&mut [None, Some(&mut incoming), None, None]), 0);
+        assert_eq!(
+            runtime.pre_render(&mut [None, Some(&mut incoming), None, None]),
+            0
+        );
         assert!(incoming.muted);
-        assert_eq!(runtime.pre_render(&mut [Some(&mut source), Some(&mut incoming), None, None]), 0);
+        assert_eq!(
+            runtime.pre_render(&mut [Some(&mut source), Some(&mut incoming), None, None]),
+            0
+        );
         assert_eq!(runtime.engine.lock().events, [EV_REACHED, EV_STARTED, 0, 0]);
 
         let mut locked = runtime.engine.lock();
         locked.clear(1);
         runtime.publish(&locked);
-        assert_eq!(runtime.pre_render(&mut [None, Some(&mut incoming), None, None]), 0);
+        assert_eq!(
+            runtime.pre_render(&mut [None, Some(&mut incoming), None, None]),
+            0
+        );
     }
 
     #[test]
@@ -1507,12 +1920,20 @@ mod tests {
         let mut source = deck(48_000, true, 0.0);
         let mut incoming = deck(48_000, false, 0.0);
         let mut info = LinkInfo {
-            out_deck: 0, in_deck: 0, start_out_ms: 1000.0, mix_out_ms: 1100.0,
-            mix_in_ms: 100.0, silent_on: true, silent_end_ms: 250.0,
+            out_deck: 0,
+            in_deck: 0,
+            start_out_ms: 1000.0,
+            mix_out_ms: 1100.0,
+            mix_in_ms: 100.0,
+            silent_on: true,
+            silent_end_ms: 250.0,
         };
         runtime.set(&info, 995.0);
         let lock = runtime.engine.lock();
-        assert_eq!(runtime.pre_render(&mut [Some(&mut source), None, None, None]), 0);
+        assert_eq!(
+            runtime.pre_render(&mut [Some(&mut source), None, None, None]),
+            0
+        );
         assert!(!lock.links[0].active);
         drop(lock);
 
@@ -1530,14 +1951,29 @@ mod tests {
     #[test]
     fn silent_mutes_until_the_end_point_and_a_jump_cancels_the_start() {
         // SILENT: muted from the start of the track to the end point (here the MIX IN point).
-        let (_, link, _, muted_at_start) = run_link(512, 48000, 0.0, 0.0, 9000.0, 4000.0, Some(4000.0));
+        let (_, link, _, muted_at_start) =
+            run_link(512, 48000, 0.0, 0.0, 9000.0, 4000.0, Some(4000.0));
         assert!(muted_at_start, "muted when it starts");
         assert!(link.unmuted, "audible from the end point on");
         // A MIX OUT deck that jumps over the start position: the other deck is not started.
         let mut out = deck(44100, true, 0.0);
         let mut inn = deck(44100, false, 0.0);
-        let mut e = LinkEngine { links: [Link::OFF; 4], events: [0; 4] };
-        e.set(&LinkInfo { out_deck: 0, in_deck: 1, start_out_ms: 5000.0, mix_out_ms: 9000.0, mix_in_ms: 4000.0, silent_on: false, silent_end_ms: 0.0 }, 0.0);
+        let mut e = LinkEngine {
+            links: [Link::OFF; 4],
+            events: [0; 4],
+        };
+        e.set(
+            &LinkInfo {
+                out_deck: 0,
+                in_deck: 1,
+                start_out_ms: 5000.0,
+                mix_out_ms: 9000.0,
+                mix_in_ms: 4000.0,
+                silent_on: false,
+                silent_end_ms: 0.0,
+            },
+            0.0,
+        );
         out.pos = 1.0 * 44100.0;
         e.run(&mut [Some(&mut out), Some(&mut inn), None, None]);
         out.pos = 7.0 * 44100.0;
@@ -1548,18 +1984,50 @@ mod tests {
         let mut out = deck(44100, true, 0.0);
         let mut inn = deck(44100, false, 0.0);
         out.pos = 6.0 * 44100.0;
-        let mut e = LinkEngine { links: [Link::OFF; 4], events: [0; 4] };
-        e.set(&LinkInfo { out_deck: 0, in_deck: 1, start_out_ms: 5000.0, mix_out_ms: 9000.0, mix_in_ms: 4000.0, silent_on: false, silent_end_ms: 0.0 }, 6000.0);
+        let mut e = LinkEngine {
+            links: [Link::OFF; 4],
+            events: [0; 4],
+        };
+        e.set(
+            &LinkInfo {
+                out_deck: 0,
+                in_deck: 1,
+                start_out_ms: 5000.0,
+                mix_out_ms: 9000.0,
+                mix_in_ms: 4000.0,
+                silent_on: false,
+                silent_end_ms: 0.0,
+            },
+            6000.0,
+        );
         e.run(&mut [Some(&mut out), Some(&mut inn), None, None]);
         assert!(inn.playing);
-        assert!((inn.pos / 44.1 - 1000.0).abs() < 1e-6, "1 s late: 1 s in ({})", inn.pos / 44.1);
+        assert!(
+            (inn.pos / 44.1 - 1000.0).abs() < 1e-6,
+            "1 s late: 1 s in ({})",
+            inn.pos / 44.1
+        );
         // A MIX IN deck started by hand is left alone.
         let mut out = deck(44100, true, 0.0);
         let mut inn = deck(44100, true, 0.0);
         inn.pos = 123.0;
         out.pos = 5.0 * 44100.0;
-        let mut e = LinkEngine { links: [Link::OFF; 4], events: [0; 4] };
-        e.set(&LinkInfo { out_deck: 0, in_deck: 1, start_out_ms: 5000.0, mix_out_ms: 9000.0, mix_in_ms: 4000.0, silent_on: false, silent_end_ms: 0.0 }, 4990.0);
+        let mut e = LinkEngine {
+            links: [Link::OFF; 4],
+            events: [0; 4],
+        };
+        e.set(
+            &LinkInfo {
+                out_deck: 0,
+                in_deck: 1,
+                start_out_ms: 5000.0,
+                mix_out_ms: 9000.0,
+                mix_in_ms: 4000.0,
+                silent_on: false,
+                silent_end_ms: 0.0,
+            },
+            4990.0,
+        );
         e.run(&mut [Some(&mut out), Some(&mut inn), None, None]);
         assert_eq!(inn.pos, 123.0);
     }

@@ -62,7 +62,9 @@ fn gate(rate: f32, open: bool) -> Sf {
 
 impl NoiseFx {
     #[cfg(test)]
-    pub fn new(rate: f32) -> NoiseFx { Self::try_new(rate).expect("FX storage") }
+    pub fn new(rate: f32) -> NoiseFx {
+        Self::try_new(rate).expect("FX storage")
+    }
 
     pub fn try_new(rate: f32) -> Option<NoiseFx> {
         let mut n = NoiseFx::empty();
@@ -74,7 +76,33 @@ impl NoiseFx {
     /// Without its echo line, for a slot that never runs.
     pub fn empty() -> NoiseFx {
         let rate = 48000.0;
-        NoiseFx { rate: 0.0, v7: 0x6745_2301, v5: 0xEFCD_AB89, gain: GainSm::new(0.0), hold: 0.0, crush: false, cc: 0.0, held: [0.0; 2], bp: [0.0; 5], bh: [[0.0; 4]; 2], piece: 16, left: 0, knob: ShiftInt::new(127, 0.33333, rate), modk: ShiftInt::new(127, 0.33333, rate), lfo: Lfo::new(rate, Wave::TRI), lv: [0.0; 64], g_noise: gate(rate, false), g_in: gate(rate, false), g_part: gate(rate, false), g_frz: gate(rate, false), filled: false, count: 0, count_max: 1, echo: None, delay_ms: 250.0 }
+        NoiseFx {
+            rate: 0.0,
+            v7: 0x6745_2301,
+            v5: 0xEFCD_AB89,
+            gain: GainSm::new(0.0),
+            hold: 0.0,
+            crush: false,
+            cc: 0.0,
+            held: [0.0; 2],
+            bp: [0.0; 5],
+            bh: [[0.0; 4]; 2],
+            piece: 16,
+            left: 0,
+            knob: ShiftInt::new(127, 0.33333, rate),
+            modk: ShiftInt::new(127, 0.33333, rate),
+            lfo: Lfo::new(rate, Wave::TRI),
+            lv: [0.0; 64],
+            g_noise: gate(rate, false),
+            g_in: gate(rate, false),
+            g_part: gate(rate, false),
+            g_frz: gate(rate, false),
+            filled: false,
+            count: 0,
+            count_max: 1,
+            echo: None,
+            delay_ms: 250.0,
+        }
     }
 
     pub fn rate(&self) -> f32 {
@@ -140,10 +168,22 @@ impl NoiseFx {
         let v5 = self.modk.cur as f32;
         self.lfo.set_period_time(v5 * -0.70588 + 200.0, true);
         let m = v5 * 0.0039216;
-        let depth = if m >= 0.015625 { if m < 0.15625 { v5 * 0.027887 - 0.11111 } else { 1.0 } } else { 0.0 };
+        let depth = if m >= 0.015625 {
+            if m < 0.15625 {
+                v5 * 0.027887 - 0.11111
+            } else {
+                1.0
+            }
+        } else {
+            0.0
+        };
         let mut add = 0;
         if n >= 1 {
-            let k = if v4 <= 230 { 1.0 } else { (255 - v4) as f32 * 0.04 };
+            let k = if v4 <= 230 {
+                1.0
+            } else {
+                (255 - v4) as f32 * 0.04
+            };
             let len = (n as usize).min(self.lv.len());
             let mut lv = [0.0f32; 64];
             self.lfo.get_values(&mut lv[..len]);
@@ -157,7 +197,16 @@ impl NoiseFx {
 
     /// `updateAndSetParameter` at a block's start: main knob (0 .. 1), VOL, MOD, CRUSH (single
     /// mode only), FREEZE, on, the beat (ms).
-    pub fn begin(&mut self, level: f32, vol: f32, modk: f32, crush: Option<bool>, freeze: bool, on: bool, beat_ms: f32) {
+    pub fn begin(
+        &mut self,
+        level: f32,
+        vol: f32,
+        modk: f32,
+        crush: Option<bool>,
+        freeze: bool,
+        on: bool,
+        beat_ms: f32,
+    ) {
         self.knob.set(((level * 255.9) as i32).clamp(0, 255));
         self.modk.set(((modk * 255.9) as i32).clamp(0, 255));
         let mut g = crate::fx::noise_gain(self.knob.cur) * vol * GAIN_UP;
@@ -166,7 +215,15 @@ impl NoiseFx {
         }
         self.gain.set(g, self.rate, 3.3);
         let half = beat_ms * 0.5;
-        let ms = if half >= 10.0 { if half <= 4000.0 { half } else { 4000.0 } } else { 10.0 };
+        let ms = if half >= 10.0 {
+            if half <= 4000.0 {
+                half
+            } else {
+                4000.0
+            }
+        } else {
+            10.0
+        };
         let frozen = on && freeze && self.filled;
         self.delay_ms = ms;
         if let Some(e) = self.echo.as_deref_mut() {
@@ -228,7 +285,8 @@ impl NoiseFx {
         for c in 0..2 {
             let h = &mut self.bh[c];
             let xin = x[c] + h[2] * 0.7;
-            let o = xin * self.bp[0] + h[0] * self.bp[1] + h[1] * self.bp[2] - (h[2] * self.bp[3] + h[3] * self.bp[4]);
+            let o = xin * self.bp[0] + h[0] * self.bp[1] + h[1] * self.bp[2]
+                - (h[2] * self.bp[3] + h[3] * self.bp[4]);
             h[1] = h[0];
             h[0] = xin;
             h[3] = h[2];
@@ -249,7 +307,10 @@ impl NoiseFx {
             None => (0.0, 0.0),
         };
         let (gp, gf) = (self.g_part.take(), self.g_frz.take());
-        [n[0] + el * 0.35 * gp + el * gf, n[1] + er * 0.35 * gp + er * gf]
+        [
+            n[0] + el * 0.35 * gp + el * gf,
+            n[1] + er * 0.35 * gp + er * gf,
+        ]
     }
 }
 
@@ -287,7 +348,11 @@ mod tests {
         n.knob.reset(255);
         n.modk.reset(0);
         n.coef(16);
-        let want = iir_bpf2(crate::fx::noise_fc(255).min(0.49 * 48000.0) as f64, 0.6499999761581421, 48000.0);
+        let want = iir_bpf2(
+            crate::fx::noise_fc(255).min(0.49 * 48000.0) as f64,
+            0.6499999761581421,
+            48000.0,
+        );
         assert_eq!(n.bp, want);
     }
 }

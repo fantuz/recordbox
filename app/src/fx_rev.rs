@@ -69,7 +69,11 @@ pub enum Gs {
 #[inline]
 pub fn gate_state(g: &Sf) -> Gs {
     if g.on {
-        if g.target.abs() < EPS { Gs::Closing } else { Gs::Opening }
+        if g.target.abs() < EPS {
+            Gs::Closing
+        } else {
+            Gs::Opening
+        }
     } else if g.cur.abs() < EPS {
         Gs::Closed
     } else {
@@ -120,12 +124,33 @@ pub struct RevLine {
 
 impl RevLine {
     #[cfg(test)]
-    fn new() -> RevLine { Self::try_new_at(48_000).expect("FX storage") }
+    fn new() -> RevLine {
+        Self::try_new_at(48_000).expect("FX storage")
+    }
 
     fn try_new_at(rate: usize) -> Option<RevLine> {
         let capacity = 8 * rate + 5000;
-        Some(RevLine { buf: crate::fx::try_fx_buffer(capacity)?, valid: 0, size: capacity as i64, w: 0, rd: 0, rate: 48000.0, ms: 50.0, frames: 2400, pend: false, p_ms: 50.0, p_frames: 2400, jump: false, gate: new_gate(48000.0), ready: false, full: false, written: 0, count: 0,
-            retime: None, requested: None })
+        Some(RevLine {
+            buf: crate::fx::try_fx_buffer(capacity)?,
+            valid: 0,
+            size: capacity as i64,
+            w: 0,
+            rd: 0,
+            rate: 48000.0,
+            ms: 50.0,
+            frames: 2400,
+            pend: false,
+            p_ms: 50.0,
+            p_frames: 2400,
+            jump: false,
+            gate: new_gate(48000.0),
+            ready: false,
+            full: false,
+            written: 0,
+            count: 0,
+            retime: None,
+            requested: None,
+        })
     }
 
     /// The constructor's state at `rate` (`ReverseDelayModule(rate, block, 4000)`), then `reset`.
@@ -177,7 +202,10 @@ impl RevLine {
         if lo >= ms {
             return;
         }
-        let v = ms.max(lo).min(max_line_ms(self.rate, (self.size as usize).saturating_sub(5000) / 2));
+        let v = ms.max(lo).min(max_line_ms(
+            self.rate,
+            (self.size as usize).saturating_sub(5000) / 2,
+        ));
         if smooth {
             let cur = if self.pend { self.p_ms } else { self.ms };
             if (v - cur).abs() >= EPS {
@@ -209,7 +237,10 @@ impl RevLine {
         if !(ms > 2.0 * self.gate_ms() && ms <= MAX_MS) {
             return;
         }
-        let ms = ms.min(max_line_ms(self.rate, (self.size as usize).saturating_sub(5000) / 2));
+        let ms = ms.min(max_line_ms(
+            self.rate,
+            (self.size as usize).saturating_sub(5000) / 2,
+        ));
         let frames = frames_of(ms, self.rate);
         self.requested = (frames != self.frames).then_some((ms, frames));
     }
@@ -217,11 +248,19 @@ impl RevLine {
     /// A reverse repeat starts at the newest frame. Start the second head
     /// only at a piece boundary, after the previous input has been written.
     fn start_retime(&mut self) -> bool {
-        let Some((ms, frames)) = self.requested else { return false };
-        if self.retime.is_some() || self.valid < frames as usize || gate_state(&self.gate) != Gs::Open {
+        let Some((ms, frames)) = self.requested else {
+            return false;
+        };
+        if self.retime.is_some()
+            || self.valid < frames as usize
+            || gate_state(&self.gate) != Gs::Open
+        {
             return false;
         }
-        self.retime = Some(ReverseRetime { old_rd: self.rd, step: 0 });
+        self.retime = Some(ReverseRetime {
+            old_rd: self.rd,
+            step: 0,
+        });
         self.requested = None;
         self.ms = ms;
         self.frames = frames;
@@ -257,7 +296,11 @@ impl RevLine {
 
     /// `getMaxAudioCallbackBlockSize` 0x102991e58.
     fn max_block(&self) -> i32 {
-        let mut n = if self.pend { self.frames.min(self.p_frames) } else { self.frames };
+        let mut n = if self.pend {
+            self.frames.min(self.p_frames)
+        } else {
+            self.frames
+        };
         if let Some(fade) = &self.retime {
             n = n.min(self.gate.n - fade.step);
         } else if let Some((_, frames)) = self.requested {
@@ -285,7 +328,10 @@ impl RevLine {
     }
 
     fn read_block<const SILENT: bool>(&mut self, out: &mut [f32], block: i32) {
-        let full_frames = frames_of(max_line_ms(self.rate, (self.size as usize).saturating_sub(5000) / 2), self.rate);
+        let full_frames = frames_of(
+            max_line_ms(self.rate, (self.size as usize).saturating_sub(5000) / 2),
+            self.rate,
+        );
         let mut o = 0usize;
         let mut left = out.len() as i32;
         while left > 0 {
@@ -301,7 +347,11 @@ impl RevLine {
                     let k = self.rd as usize;
                     let sample = if k < self.valid { self.buf[k] } else { 0.0 };
                     *out = sample * self.gate.take();
-                    self.rd = if self.rd == 0 { self.size - 1 } else { self.rd - 1 };
+                    self.rd = if self.rd == 0 {
+                        self.size - 1
+                    } else {
+                        self.rd - 1
+                    };
                 }
             }
             self.count += c;
@@ -310,7 +360,9 @@ impl RevLine {
                 self.ready = self.written >= self.frames;
                 self.full = self.written >= full_frames;
             }
-            if self.size - (block as i64) < 2 * self.count as i64 && gate_state(&self.gate) != Gs::Closed {
+            if self.size - (block as i64) < 2 * self.count as i64
+                && gate_state(&self.gate) != Gs::Closed
+            {
                 self.gate.set_target(0.0);
                 self.jump = true;
             }
@@ -343,7 +395,11 @@ impl RevLine {
                     let i = fade.old_rd as usize;
                     let old = if i < self.valid { self.buf[i] } else { 0.0 };
                     *sample = old + (*sample - old) * (fade.step as f32 / self.gate.n as f32);
-                    fade.old_rd = if fade.old_rd == 0 { self.size - 1 } else { fade.old_rd - 1 };
+                    fade.old_rd = if fade.old_rd == 0 {
+                        self.size - 1
+                    } else {
+                        fade.old_rd - 1
+                    };
                     fade.step += 1;
                 }
             }
@@ -358,7 +414,9 @@ impl RevLine {
         self.buf[self.w as usize] = crate::fx::finite_feedback(x);
         self.valid = (self.valid + 1).min(self.size as usize);
         self.w += 1;
-        if self.w == self.size { self.w = 0; }
+        if self.w == self.size {
+            self.w = 0;
+        }
     }
 }
 
@@ -395,12 +453,33 @@ pub struct DLine {
 
 impl DLine {
     #[cfg(test)]
-    pub(crate) fn new() -> DLine { Self::try_new_at(48_000).expect("FX storage") }
+    pub(crate) fn new() -> DLine {
+        Self::try_new_at(48_000).expect("FX storage")
+    }
 
     pub(crate) fn try_new_at(rate: usize) -> Option<DLine> {
         let capacity = 4 * rate + 2500;
-        Some(DLine { buf: crate::fx::try_fx_buffer(capacity)?, valid: 0, size: capacity as i64, w: 0, rd: 0, rate: 48000.0, ms: 50.0, frames: 2400, pend: false, p_ms: 50.0, p_frames: 2400, gate: new_gate(48000.0), ready: false, full: false, written: 0,
-            retime: None, request: None, steps: 160, step_gain: 1.0 / 160.0 })
+        Some(DLine {
+            buf: crate::fx::try_fx_buffer(capacity)?,
+            valid: 0,
+            size: capacity as i64,
+            w: 0,
+            rd: 0,
+            rate: 48000.0,
+            ms: 50.0,
+            frames: 2400,
+            pend: false,
+            p_ms: 50.0,
+            p_frames: 2400,
+            gate: new_gate(48000.0),
+            ready: false,
+            full: false,
+            written: 0,
+            retime: None,
+            request: None,
+            steps: 160,
+            step_gain: 1.0 / 160.0,
+        })
     }
 
     pub(crate) fn setup(&mut self, rate: f32) {
@@ -456,7 +535,10 @@ impl DLine {
         // live time can take over later, even when returning to the old time.
         self.retime = None;
         self.request = None;
-        let v = ms.max(0.0).min(max_line_ms(self.rate, (self.size as usize).saturating_sub(2500)));
+        let v = ms.max(0.0).min(max_line_ms(
+            self.rate,
+            (self.size as usize).saturating_sub(2500),
+        ));
         if smooth {
             let cur = if self.pend { self.p_ms } else { self.ms };
             if (v - cur).abs() >= EPS {
@@ -487,7 +569,10 @@ impl DLine {
             self.set_delay(ms, true);
             return;
         }
-        let ms = ms.min(max_line_ms(self.rate, (self.size as usize).saturating_sub(2500)));
+        let ms = ms.min(max_line_ms(
+            self.rate,
+            (self.size as usize).saturating_sub(2500),
+        ));
         let frames = frames_of(ms, self.rate).max(1);
         let target = self.retime.as_ref().map_or(self.frames, |t| t.frames);
         self.request = (frames != target).then_some((ms, frames));
@@ -495,7 +580,11 @@ impl DLine {
 
     /// `getMaxAudioCallbackBlockSize` 0x10298ff24.
     pub(crate) fn max_block(&self) -> i32 {
-        let mut n = if self.pend { self.frames.min(self.p_frames) } else { self.frames };
+        let mut n = if self.pend {
+            self.frames.min(self.p_frames)
+        } else {
+            self.frames
+        };
         if let Some(t) = &self.retime {
             n = n.min(t.frames);
         }
@@ -513,12 +602,20 @@ impl DLine {
     /// For a known-empty FX+ line, keep the gate, tap and write position warm.
     pub(crate) fn advance_silent(&mut self, scratch: &mut [f32]) {
         self.read_block::<true>(scratch);
-        write_silence(&mut self.buf[..self.size as usize], &mut self.w, &mut self.valid, scratch.len());
+        write_silence(
+            &mut self.buf[..self.size as usize],
+            &mut self.w,
+            &mut self.valid,
+            scratch.len(),
+        );
     }
 
     fn read_block<const SILENT: bool>(&mut self, out: &mut [f32]) {
         let a3 = out.len() as i32;
-        let full_frames = frames_of(max_line_ms(self.rate, (self.size as usize).saturating_sub(2500)), self.rate);
+        let full_frames = frames_of(
+            max_line_ms(self.rate, (self.size as usize).saturating_sub(2500)),
+            self.rate,
+        );
         let mut left = a3;
         let mut o = 0usize;
         while left > 0 {
@@ -538,7 +635,9 @@ impl DLine {
                         let sample = if k < self.valid { self.buf[k] } else { 0.0 };
                         *out = sample * self.gate.take();
                         self.rd += 1;
-                        if self.rd == self.size { self.rd = 0; }
+                        if self.rd == self.size {
+                            self.rd = 0;
+                        }
                     }
                 }
             } else {
@@ -556,32 +655,51 @@ impl DLine {
                             // must already exist when the new tap first becomes audible.
                             if self.valid as i64 + at >= i64::from(frames) {
                                 self.request = None;
-                                self.retime = Some(DelayRetime { ms, frames, step: 0 });
+                                self.retime = Some(DelayRetime {
+                                    ms,
+                                    frames,
+                                    step: 0,
+                                });
                             }
                         }
                     }
                     let k = self.rd as usize;
-                    let mut sample = if !SILENT && k < self.valid { self.buf[k] } else { 0.0 };
+                    let mut sample = if !SILENT && k < self.valid {
+                        self.buf[k]
+                    } else {
+                        0.0
+                    };
                     if let Some(t) = &mut self.retime {
                         let mut k = self.w + at - i64::from(t.frames);
-                        if k < 0 { k += self.size; }
-                        if k >= self.size { k -= self.size; }
+                        if k < 0 {
+                            k += self.size;
+                        }
+                        if k >= self.size {
+                            k -= self.size;
+                        }
                         if t.step == self.steps {
-                            if !SILENT { sample = self.buf[k as usize]; }
+                            if !SILENT {
+                                sample = self.buf[k as usize];
+                            }
                             self.rd = k;
                             self.ms = t.ms;
                             self.frames = t.frames;
                             self.retime = None;
                         } else {
                             if !SILENT && t.step > 0 {
-                                sample += (self.buf[k as usize] - sample) * (t.step as f32 * self.step_gain);
+                                sample += (self.buf[k as usize] - sample)
+                                    * (t.step as f32 * self.step_gain);
                             }
                             t.step += 1;
                         }
                     }
-                    if !SILENT { *out = sample * self.gate.take(); }
+                    if !SILENT {
+                        *out = sample * self.gate.take();
+                    }
                     self.rd += 1;
-                    if self.rd == self.size { self.rd = 0; }
+                    if self.rd == self.size {
+                        self.rd = 0;
+                    }
                 }
             }
             if !self.full {
@@ -616,12 +734,15 @@ impl DLine {
             let end = (self.size as usize - self.w as usize).min(xs.len());
             let (part, rest) = xs.split_at(end);
             for (target, &sample) in self.buf[self.w as usize..self.w as usize + end]
-                .iter_mut().zip(part)
+                .iter_mut()
+                .zip(part)
             {
                 *target = crate::fx::finite_feedback(sample);
             }
             self.w += end as i64;
-            if self.w == self.size { self.w = 0; }
+            if self.w == self.size {
+                self.w = 0;
+            }
             xs = rest;
         }
     }
@@ -681,7 +802,9 @@ pub struct RevFx {
 
 impl RevFx {
     #[cfg(test)]
-    pub fn new() -> Box<RevFx> { Self::try_new_at(48_000).expect("FX storage") }
+    pub fn new() -> Box<RevFx> {
+        Self::try_new_at(48_000).expect("FX storage")
+    }
 
     pub fn try_new_at(rate: usize) -> Option<Box<RevFx>> {
         let mut f = Box::new(RevFx {
@@ -773,7 +896,15 @@ impl RevFx {
     }
 
     #[cfg(test)]
-    pub fn begin_call(&mut self, len: usize, block: usize, ms: [f32; 2], fb: [f32; 2], run_self: [bool; 2], shift: f32) {
+    pub fn begin_call(
+        &mut self,
+        len: usize,
+        block: usize,
+        ms: [f32; 2],
+        fb: [f32; 2],
+        run_self: [bool; 2],
+        shift: f32,
+    ) {
         self.begin_call_mode(len, block, ms, fb, run_self, shift, false);
     }
 
@@ -782,7 +913,16 @@ impl RevFx {
     /// (PITCH) the shift (ratio - 1); then the call's restarts are laid out as rekordbox's
     /// order gives them (the left side's whole call first, then the right's).
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn begin_call_mode(&mut self, len: usize, block: usize, ms: [f32; 2], fb: [f32; 2], run_self: [bool; 2], shift: f32, live: bool) {
+    pub(crate) fn begin_call_mode(
+        &mut self,
+        len: usize,
+        block: usize,
+        ms: [f32; 2],
+        fb: [f32; 2],
+        run_self: [bool; 2],
+        shift: f32,
+        live: bool,
+    ) {
         self.block = block as i32;
         let len = len.min(BLOCK_CAP * 64) as i32;
         // (A call cut short leaves nothing behind.)
@@ -808,13 +948,21 @@ impl RevFx {
                     }
                 }
                 self.fb[0].set_target(fb[0]);
-                if live { self.ps.set_live_shift(shift); } else { self.ps.set_shift(shift); }
+                if live {
+                    self.ps.set_live_shift(shift);
+                } else {
+                    self.ps.set_shift(shift);
+                }
                 // `processEffect` 0x1029b9a04: running itself, a restart every delay time
                 // (the echo line's).
                 let (mut at, mut left, mut n) = (0i32, len, 0usize);
                 if self.run_self[0] {
                     while left > 0 {
-                        let per = if live { self.rev[0].frames } else { frames_of(self.echo[0].ms, self.rate) };
+                        let per = if live {
+                            self.rev[0].frames
+                        } else {
+                            frames_of(self.echo[0].ms, self.rate)
+                        };
                         let c = left.min(per - self.count[0]);
                         if c >= 1 {
                             self.push(0, &mut n, at, c);
@@ -880,7 +1028,9 @@ impl RevFx {
                             self.play[c] = true;
                             // Both live channels can end a period at this same
                             // callback boundary. Keep the other restart queued.
-                            if !live { self.play[1 - c] = false; }
+                            if !live {
+                                self.play[1 - c] = false;
+                            }
                         }
                     } else if left > 0 {
                         self.push(c, &mut n, 0, left);
@@ -892,15 +1042,21 @@ impl RevFx {
     }
 
     fn needs_gated_time(&self, c: usize, ms: f32) -> bool {
-        (ms - self.echo[c].ms).abs() >= EPS || self.echo[c].has_live_taps()
-            || self.rev[c].requested.is_some() || self.rev[c].retime.is_some()
+        (ms - self.echo[c].ms).abs() >= EPS
+            || self.echo[c].has_live_taps()
+            || self.rev[c].requested.is_some()
+            || self.rev[c].retime.is_some()
     }
 
     /// One `processEffectInternal` call in the plan: it takes the restart asked for so far.
     fn push(&mut self, c: usize, n: &mut usize, at: i32, len: i32) {
         let jump = std::mem::replace(&mut self.play[c], false);
         if *n < CHUNKS {
-            self.plan[c][*n] = Chunk { at: at as u32, len: len as u32, jump };
+            self.plan[c][*n] = Chunk {
+                at: at as u32,
+                len: len as u32,
+                jump,
+            };
             *n += 1;
         } else {
             // (More restarts than a call can hold: the last stretch runs on.)
@@ -970,7 +1126,9 @@ impl RevFx {
         let no_feedback = !self.fb[c].on && self.fb[c].cur == 0.0;
         let skip = muted && no_feedback;
         #[cfg(test)]
-        if skip && c == 0 { self.skipped_reads += n; }
+        if skip && c == 0 {
+            self.skipped_reads += n;
+        }
         match self.mode {
             RevMode::Plain => {
                 self.rev[c].read(&mut self.out[c][..n], block);
@@ -982,7 +1140,12 @@ impl RevFx {
                 if SILENT {
                     // A muted single echo instead writes the real input in frame().
                     let line = &mut self.rev[c];
-                    write_silence(&mut line.buf[..line.size as usize], &mut line.w, &mut line.valid, n);
+                    write_silence(
+                        &mut line.buf[..line.size as usize],
+                        &mut line.w,
+                        &mut line.valid,
+                        n,
+                    );
                 }
             }
             RevMode::Echo if no_feedback => {
@@ -992,7 +1155,12 @@ impl RevFx {
                 for (a, b) in self.out[c][..n].iter_mut().zip(&self.tmp[c][..n]) {
                     *a += *b;
                 }
-                write_silence(&mut line.buf[..line.size as usize], &mut line.w, &mut line.valid, n);
+                write_silence(
+                    &mut line.buf[..line.size as usize],
+                    &mut line.w,
+                    &mut line.valid,
+                    n,
+                );
             }
             RevMode::Echo => {
                 // `ReverseEchoCore::processEffectInternal` 0x1029bbe24.
@@ -1033,7 +1201,8 @@ impl RevFx {
                     self.ps.begin_block((s..e).map(|i| (a[i], b[i])));
                     if skip {
                         for i in s..e {
-                            self.ps.process_mode::<false>(self.out[0][i], self.out[1][i]);
+                            self.ps
+                                .process_mode::<false>(self.out[0][i], self.out[1][i]);
                         }
                     } else {
                         for i in s..e {
@@ -1046,7 +1215,12 @@ impl RevFx {
                 }
                 if no_feedback {
                     for line in &mut self.echo {
-                        write_silence(&mut line.buf[..line.size as usize], &mut line.w, &mut line.valid, n);
+                        write_silence(
+                            &mut line.buf[..line.size as usize],
+                            &mut line.w,
+                            &mut line.valid,
+                            n,
+                        );
                     }
                 } else {
                     for i in 0..n {
@@ -1183,7 +1357,9 @@ mod tests {
                 let ((), allocations) = crate::rt_guard::forbid_alloc(|| {
                     while at < 100_000 {
                         let offset = at % period;
-                        if !automatic && offset == 0 && at < 96_000 { fx.play_head_both(); }
+                        if !automatic && offset == 0 && at < 96_000 {
+                            fx.play_head_both();
+                        }
                         let len = block.min(period - offset);
                         let ms = if at < 13_440 { 80.0 } else { 2_000.0 };
                         fx.begin_call_mode(len, len, [ms; 2], [0.0; 2], [automatic; 2], 0.0, true);
@@ -1191,17 +1367,25 @@ mod tests {
                             let (l, r) = fx.next(0.5, -0.5);
                             // Between restart ramps the old repeat must keep playing.
                             if at >= 15_360 && at % period == period / 2 {
-                                assert!(l > 0.45 && r < -0.45, "block {block}, auto {automatic}, frame {at}: ({l}, {r})");
+                                assert!(
+                                    l > 0.45 && r < -0.45,
+                                    "block {block}, auto {automatic}, frame {at}: ({l}, {r})"
+                                );
                             }
                             at += 1;
                         }
                         if (16_000..96_000).contains(&at) {
-                            assert!(fx.rev.iter().all(|line| line.ms == 80.0 && line.requested.is_some()));
+                            assert!(fx
+                                .rev
+                                .iter()
+                                .all(|line| line.ms == 80.0 && line.requested.is_some()));
                         }
                     }
                 });
                 assert_eq!(allocations, 0);
-                assert!(fx.rev.iter().all(|line| line.ms == 2_000.0 && line.retime.is_none() && line.requested.is_none()));
+                assert!(fx.rev.iter().all(|line| line.ms == 2_000.0
+                    && line.retime.is_none()
+                    && line.requested.is_none()));
             }
         }
     }
@@ -1219,11 +1403,15 @@ mod tests {
                     // before a TIME change. Both new delays already fit.
                     for _ in 0..96 {
                         fx.begin_call_mode(128, 128, [50.0; 2], [0.0; 2], [false; 2], 0.0, true);
-                        for i in 0..128 { fx.next(0.25 + i as f32 / 512.0, -0.5); }
+                        for i in 0..128 {
+                            fx.next(0.25 + i as f32 / 512.0, -0.5);
+                        }
                     }
                     fx.play_head_both();
                     fx.begin_call_mode(17, 17, [50.0; 2], [0.0; 2], [false; 2], 0.0, true);
-                    for _ in 0..17 { fx.next(0.375, -0.5); }
+                    for _ in 0..17 {
+                        fx.next(0.375, -0.5);
+                    }
                     assert_eq!(gate_state(&fx.rev[0].gate), Gs::Closing);
                     while out.len() < 4 * gate {
                         let n = block.min(4 * gate - out.len());
@@ -1236,14 +1424,19 @@ mod tests {
                 });
                 assert_eq!(events, 0);
                 assert_eq!([fx.rev[0].ms, fx.rev[1].ms], [20.0, 30.0]);
-                assert!(out[2 * gate - 17..].iter().all(|&(l, r)| l >= 0.25 && r == -0.5));
+                assert!(out[2 * gate - 17..]
+                    .iter()
+                    .all(|&(l, r)| l >= 0.25 && r == -0.5));
                 out
             };
             let reference = render(1);
             for block in [64, 511] {
                 let actual = render(block);
-                assert!(reference == actual, "rate={rate} block={block} first difference {:?}",
-                    reference.iter().zip(actual).position(|(a, b)| *a != b));
+                assert!(
+                    reference == actual,
+                    "rate={rate} block={block} first difference {:?}",
+                    reference.iter().zip(actual).position(|(a, b)| *a != b)
+                );
             }
         }
     }
@@ -1255,20 +1448,28 @@ mod tests {
             fx.setup(RevMode::Plain, 48_000.0);
             for _ in 0..247 {
                 fx.begin_call_mode(64, 64, [50.0; 2], [0.0; 2], [false, true], 0.0, true);
-                for _ in 0..64 { fx.next(0.5, -0.5); }
+                for _ in 0..64 {
+                    fx.next(0.5, -0.5);
+                }
             }
             let mut out = Vec::new();
             // The old phase (1408 frames) exceeds the whole new period (960).
             for at in (0..900).step_by(block) {
                 let len = block.min(900 - at);
                 fx.begin_call_mode(len, len, [20.0; 2], [0.0; 2], [false, true], 0.0, true);
-                for _ in 0..len { out.push(fx.next(0.5, -0.5).1); }
+                for _ in 0..len {
+                    out.push(fx.next(0.5, -0.5).1);
+                }
             }
             out
         };
         let small = render(64);
         let large = render(511);
-        assert!(small == large, "unexpected restart at {:?}", small.iter().zip(&large).position(|(a,b)| a != b));
+        assert!(
+            small == large,
+            "unexpected restart at {:?}",
+            small.iter().zip(&large).position(|(a, b)| a != b)
+        );
         assert!(small.into_iter().all(|v| v < -0.45));
     }
 
@@ -1279,20 +1480,32 @@ mod tests {
             f.setup(mode, 48_000.0);
             for _ in 0..48 {
                 f.begin_call_mode(128, 128, [50.0; 2], [0.0; 2], [false; 2], 0.0, true);
-                for _ in 0..128 { f.next(0.5, -0.25); }
+                for _ in 0..128 {
+                    f.next(0.5, -0.25);
+                }
             }
             // A live request for more history than exists must not take
             // effect after the caller returns to the original gated time.
             f.begin_call_mode(128, 128, [200.0; 2], [0.0; 2], [false; 2], 0.0, true);
-            for _ in 0..128 { f.next(0.5, -0.25); }
+            for _ in 0..128 {
+                f.next(0.5, -0.25);
+            }
             assert!(f.echo.iter().all(DLine::has_live_taps));
             assert!(f.rev.iter().all(|line| line.requested.is_some()));
             for _ in 0..64 {
                 f.begin_call(128, 128, [50.0; 2], [0.0; 2], [false; 2], 0.0);
-                for _ in 0..128 { f.next(0.5, -0.25); }
+                for _ in 0..128 {
+                    f.next(0.5, -0.25);
+                }
             }
-            assert!(f.echo.iter().all(|line| !line.has_live_taps() && line.ms == 50.0));
-            assert!(f.rev.iter().all(|line| line.requested.is_none() && line.ms == 50.0));
+            assert!(f
+                .echo
+                .iter()
+                .all(|line| !line.has_live_taps() && line.ms == 50.0));
+            assert!(f
+                .rev
+                .iter()
+                .all(|line| line.requested.is_none() && line.ms == 50.0));
         }
     }
 
@@ -1306,7 +1519,9 @@ mod tests {
                 let mut at = 0;
                 let ((), allocations) = crate::rt_guard::forbid_alloc(|| {
                     for k in 0..100 {
-                        if k % 15 == 0 { f.play_head_both(); }
+                        if k % 15 == 0 {
+                            f.play_head_both();
+                        }
                         f.begin_call_mode(128, 128, [30.0; 2], [0.25; 2], [false; 2], 0.0, true);
                         for _ in 0..128 {
                             let x = 0.9 + 0.1 * (at as f32 * 0.01).sin();
@@ -1338,7 +1553,11 @@ mod tests {
             };
             let a = render(64);
             let b = render(511);
-            assert!(a == b, "{mode:?} first difference: {:?}", a.iter().zip(&b).position(|(x, y)| x != y));
+            assert!(
+                a == b,
+                "{mode:?} first difference: {:?}",
+                a.iter().zip(&b).position(|(x, y)| x != y)
+            );
         }
     }
 
@@ -1352,7 +1571,9 @@ mod tests {
             for block in 0..300 {
                 let n = [64, 257, 512][block % 3];
                 for core in [&mut muted, &mut full] {
-                    if block % 13 == 0 { core.play_head_both(); }
+                    if block % 13 == 0 {
+                        core.play_head_both();
+                    }
                     core.begin_call(n, n, [22.0, 36.0], [0.63; 2], [false; 2], 0.08);
                 }
                 for i in 0..n {
@@ -1363,12 +1584,18 @@ mod tests {
                     } else {
                         let a = muted.next(x, -x);
                         heard |= a != (0.0, 0.0);
-                        assert_eq!([a.0.to_bits(), a.1.to_bits()], [b.0.to_bits(), b.1.to_bits()]);
+                        assert_eq!(
+                            [a.0.to_bits(), a.1.to_bits()],
+                            [b.0.to_bits(), b.1.to_bits()]
+                        );
                     }
                 }
             }
             assert!(heard, "{mode:?}");
-            assert_eq!(muted.skipped_reads, 0, "must keep the feedback loop running");
+            assert_eq!(
+                muted.skipped_reads, 0,
+                "must keep the feedback loop running"
+            );
         }
     }
 
@@ -1388,11 +1615,29 @@ mod tests {
                         let n = [64, 257, 512][block % 3];
                         // Start with a tail, take feedback to zero while
                         // muted, retime, then bring feedback and REV back.
-                        let feedback = if (35..110).contains(&block) { 0.0 } else { 0.61 };
-                        let ms = if (49..98).contains(&block) { 31.0 } else { 22.0 };
+                        let feedback = if (35..110).contains(&block) {
+                            0.0
+                        } else {
+                            0.61
+                        };
+                        let ms = if (49..98).contains(&block) {
+                            31.0
+                        } else {
+                            22.0
+                        };
                         for core in [&mut muted, &mut full] {
-                            if block % 13 == 0 { core.play_head_both(); }
-                            core.begin_call_mode(n, n, [ms, ms + 6.0], [feedback; 2], [false; 2], 0.08, true);
+                            if block % 13 == 0 {
+                                core.play_head_both();
+                            }
+                            core.begin_call_mode(
+                                n,
+                                n,
+                                [ms, ms + 6.0],
+                                [feedback; 2],
+                                [false; 2],
+                                0.08,
+                                true,
+                            );
                         }
                         for i in 0..n {
                             let x = ((i + block) % 97) as f32 / 128.0 - 0.4;
@@ -1402,8 +1647,11 @@ mod tests {
                             } else {
                                 let a = muted.next(x, -x);
                                 heard |= (86..101).contains(&block) && a != (0.0, 0.0);
-                                assert_eq!([a.0.to_bits(), a.1.to_bits()], [b.0.to_bits(), b.1.to_bits()],
-                                    "{mode:?} at {rate}, block {block}, frame {i}");
+                                assert_eq!(
+                                    [a.0.to_bits(), a.1.to_bits()],
+                                    [b.0.to_bits(), b.1.to_bits()],
+                                    "{mode:?} at {rate}, block {block}, frame {i}"
+                                );
                             }
                         }
                     }
@@ -1419,7 +1667,13 @@ mod tests {
     const R: f32 = 48000.0;
 
     /// Runs `frames` of a ramp input (1, 2, 3, ...) through calls of `call` frames.
-    fn run(f: &mut RevFx, frames: usize, call: usize, ms: f32, play_every: Option<usize>) -> Vec<f32> {
+    fn run(
+        f: &mut RevFx,
+        frames: usize,
+        call: usize,
+        ms: f32,
+        play_every: Option<usize>,
+    ) -> Vec<f32> {
         let mut out = Vec::new();
         let mut t = 0usize;
         while t < frames {
@@ -1479,9 +1733,18 @@ mod tests {
                     forward.read(&mut audio);
                     forward.rd
                 };
-                let index = |i| (if backwards { start - i as i64 } else { start + i as i64 }).rem_euclid(capacity);
+                let index = |i| {
+                    (if backwards {
+                        start - i as i64
+                    } else {
+                        start + i as i64
+                    })
+                    .rem_euclid(capacity)
+                };
                 assert_eq!(end, index(n));
-                for (i, &sample) in audio.iter().enumerate() { assert_eq!(sample, written[index(i) as usize]); }
+                for (i, &sample) in audio.iter().enumerate() {
+                    assert_eq!(sample, written[index(i) as usize]);
+                }
             }
         }
     }
@@ -1575,7 +1838,12 @@ mod tests {
         let j = 19200 + gn;
         for k in [gn + 5, 1000, 3000] {
             let i = j + k;
-            assert!((out[i] - (19200 - k) as f32).abs() < 1e-3, "frame {i}: {} vs {}", out[i], 19200 - k);
+            assert!(
+                (out[i] - (19200 - k) as f32).abs() < 1e-3,
+                "frame {i}: {} vs {}",
+                out[i],
+                19200 - k
+            );
         }
         // Over the shut: the gate's line down to 0 at the jump.
         assert!(out[j - 1].abs() < (j as f32) * 0.01);
@@ -1617,10 +1885,18 @@ mod tests {
                 out.push(f.next(x, x).0);
             }
         }
-        let peaks: Vec<(usize, f32)> = out.iter().enumerate().filter(|(_, v)| v.abs() > 0.01).map(|(i, v)| (i, *v)).collect();
+        let peaks: Vec<(usize, f32)> = out
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.abs() > 0.01)
+            .map(|(i, v)| (i, *v))
+            .collect();
         assert_eq!(peaks.len(), 3, "{peaks:?}");
         assert_eq!(peaks[0], (6758, 1.0));
         assert_eq!(peaks[1].0, 6758 + 4800);
-        assert!((peaks[1].1 - 0.5).abs() < 1e-6 && (peaks[2].1 - 0.25).abs() < 1e-6, "{peaks:?}");
+        assert!(
+            (peaks[1].1 - 0.5).abs() < 1e-6 && (peaks[2].1 - 0.25).abs() < 1e-6,
+            "{peaks:?}"
+        );
     }
 }

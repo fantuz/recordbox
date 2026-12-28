@@ -21,10 +21,13 @@ static MEDIA_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub(crate) struct AudioBridge {
     role: Role,
-    prime_samples: usize,
-    target_frames: usize,
+    buffer: ReceiveBuffer,
+    // Set by the network worker from its adaptive target.
+    prime_samples: AtomicU32,
     callback_floor: AtomicU32,
     underruns: AtomicU32,
+    // The fewest samples left after a playing host callback since the worker last asked.
+    low_water: AtomicU32,
     // Host: worker writes, callback reads. Guest: callback writes, worker reads.
     ring: Ring,
     // Separate producer and consumer guards uphold Ring's single-reader/single-writer
@@ -66,10 +69,11 @@ impl AudioBridge {
     pub(super) fn with_buffer(role: Role, buffer: ReceiveBuffer) -> Arc<Self> {
         Arc::new(Self {
             role,
-            prime_samples: RATE as usize * buffer.prime_ms() / 1_000 * 2,
-            target_frames: RATE as usize * buffer.target_ms() / 1_000,
+            buffer,
+            prime_samples: AtomicU32::new((buffer.start_frames() * 2) as u32),
             callback_floor: AtomicU32::new(0),
             underruns: AtomicU32::new(0),
+            low_water: AtomicU32::new(u32::MAX),
             ring: Ring::new(QUEUE_SAMPLES),
             worker: Mutex::new(()),
             playback: Mutex::new(Playback::default()),
@@ -168,19 +172,40 @@ impl AudioBridge {
         }
     }
 
-    pub(super) fn target_frames(&self) -> usize {
-        let callback = self.callback_floor.load(Relaxed) as usize / 2;
-        self.target_frames
-            .max((callback + PACKET_FRAMES).min(MAX_CALLBACK_FLOOR / 2))
+    pub(super) fn receive_buffer(&self) -> ReceiveBuffer {
+        self.buffer
+    }
+
+    /// The longest host callback seen, in frames.
+    pub(super) fn callback_frames(&self) -> usize {
+        self.callback_floor.load(Relaxed) as usize / 2
     }
 
     pub(super) fn underruns(&self) -> u32 {
         self.underruns.load(Relaxed)
     }
 
-    fn priming_samples(&self) -> usize {
-        self.prime_samples
-            .max(self.callback_floor.load(Relaxed) as usize)
+    /// The network worker's start threshold for the strip (samples), from its target.
+    pub(super) fn set_prime_samples(&self, samples: usize) {
+        let samples = samples.clamp(2, MAX_CALLBACK_FLOOR) & !1;
+        self.prime_samples.store(samples as u32, Relaxed);
+    }
+
+    /// What the strip needs queued to start or resume: the worker's threshold, and at least
+    /// one whole callback of the longest period the route has delivered.
+    pub(super) fn priming_samples(&self) -> usize {
+        (self.prime_samples.load(Relaxed) as usize).max(self.callback_floor.load(Relaxed) as usize)
+    }
+
+    /// The fewest samples left after a playing host callback since the last call (worker).
+    pub(super) fn take_low_water(&self) -> Option<usize> {
+        let low = self.low_water.swap(u32::MAX, Relaxed);
+        (low != u32::MAX).then_some(low as usize)
+    }
+
+    /// The strip is playing or fading (worker).
+    pub(super) fn is_playing(&self) -> bool {
+        self.playing_or_fading.load(Relaxed)
     }
 
     /// A network worker asks the actual consumer to clear its ring. New samples are
@@ -253,6 +278,7 @@ impl AudioBridge {
             playback.primed = true;
             playback.envelope.set(1.0, FADE_FRAMES);
         }
+        let was_primed = playback.primed;
         if playback.primed || playback.envelope.cur > 0.0 {
             let level = if self.muted.load(Relaxed) {
                 0.0
@@ -295,6 +321,12 @@ impl AudioBridge {
                     break;
                 }
             }
+        }
+        // What the worker adapts the buffer to: atomics only, no waiting. A dry callback
+        // counts as an underrun above.
+        if was_primed && playback.primed {
+            self.low_water
+                .fetch_min(self.received_samples() as u32, Relaxed);
         }
         self.playing_or_fading
             .store(playback.primed || playback.envelope.cur > 0.0, Relaxed);
@@ -356,7 +388,11 @@ pub(crate) fn try_audio_port() -> Option<AudioPort> {
 mod tests {
     use super::*;
 
-    const PRIME_SAMPLES: usize = RATE as usize * 15 / 1_000 * 2;
+    const PRIME_SAMPLES: usize = ReceiveBuffer::Balanced.start_frames() * 2;
+    // Whole 480-sample callbacks that reach the start threshold.
+    const REFILL: usize = PRIME_SAMPLES.div_ceil(480) * 480;
+    // The muted test needs two whole callbacks queued.
+    const _: () = assert!(REFILL >= 960);
 
     #[test]
     fn lan_mix_callback_gate_stays_closed_until_primed_and_sleeps_after_a_fade() {
@@ -430,13 +466,13 @@ mod tests {
         assert_eq!(mix[479], 0.25);
         assert_eq!(host.received_samples(), 0);
 
-        assert!(host.push_received(&[-0.5; PRIME_SAMPLES]));
+        assert!(host.push_received(&[-0.5; REFILL]));
         mix.fill(0.25);
         host.mix_received(&mut mix);
         assert!(mix[0] < 0.25 && mix[0] > 0.24);
         assert_eq!(mix[479], -0.25);
 
-        for _ in 0..2 {
+        for _ in 1..REFILL / 480 {
             mix.fill(0.25);
             host.mix_received(&mut mix);
             assert_eq!(mix, [-0.25; 480]);
@@ -451,7 +487,7 @@ mod tests {
     fn a_host_muted_before_priming_never_leaks_guest_audio() {
         let host = AudioBridge::new(Role::Host);
         host.set_muted(true);
-        assert!(host.push_received(&[0.5; PRIME_SAMPLES]));
+        assert!(host.push_received(&[0.5; REFILL]));
         let mut mix = [0.25; 480];
         host.mix_received(&mut mix);
         assert_eq!(mix, [0.25; 480]);
@@ -465,14 +501,18 @@ mod tests {
     #[test]
     fn long_host_callbacks_raise_priming_and_count_only_one_underrun_per_gap() {
         let host = AudioBridge::with_buffer(Role::Host, ReceiveBuffer::LowLatency);
-        assert_eq!(host.target_frames(), 720);
+        assert_eq!(
+            host.priming_samples(),
+            ReceiveBuffer::LowLatency.start_frames() * 2
+        );
         assert!(host.push_received(&[0.5; 960]));
         let mut mix = [0.25; 1_056 * 2];
         let (_, allocations) = crate::rt_guard::forbid_alloc(|| host.mix_received(&mut mix));
         assert_eq!(allocations, 0);
         assert_eq!(mix, [0.25; 1_056 * 2]);
         assert_eq!(host.underruns(), 0);
-        assert_eq!(host.target_frames(), 1_056 + PACKET_FRAMES);
+        assert_eq!(host.priming_samples(), 1_056 * 2);
+        assert_eq!(host.callback_frames(), 1_056);
 
         assert!(host.push_received(&[0.5; 1_056 * 2 - 960]));
         host.mix_received(&mut mix);
@@ -485,7 +525,7 @@ mod tests {
         assert_eq!(host.underruns(), 1);
 
         host.mix_received(&mut [0.0; QUEUE_SAMPLES * 2]);
-        assert_eq!(host.target_frames() * 2, MAX_CALLBACK_FLOOR);
+        assert_eq!(host.priming_samples(), MAX_CALLBACK_FLOOR);
         assert!(host.push_received(&[0.5; MAX_CALLBACK_FLOOR]));
         mix.fill(0.25);
         host.mix_received(&mut mix);

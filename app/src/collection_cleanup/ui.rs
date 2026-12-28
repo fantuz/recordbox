@@ -167,7 +167,10 @@ impl Review {
                 Phase::Done(backup)
             }
             Ok(Outcome::Merged(backup, changes)) => {
-                let removed: BTreeSet<i64> = changes.iter().flat_map(|c| c.removed.iter().copied()).collect();
+                let removed: BTreeSet<i64> = changes
+                    .iter()
+                    .flat_map(|c| c.removed.iter().copied())
+                    .collect();
                 // A pre-merge Undo could overwrite the transferred cues or
                 // put a keeper back at its old, invalid XML spelling.
                 let mut affected: BTreeSet<i64> = changes.iter().map(|c| c.track.id).collect();
@@ -176,7 +179,12 @@ impl Review {
                 retain_unaffected(&mut app.redo, &affected);
                 for change in changes {
                     let id = change.track.id;
-                    retarget_tags(&mut app.ext.tag_list, &mut app.ext.tag_set, &change.removed, id);
+                    retarget_tags(
+                        &mut app.ext.tag_list,
+                        &mut app.ext.tag_set,
+                        &change.removed,
+                        id,
+                    );
                     if let Some(t) = app.track_mut(id) {
                         *t = change.track;
                     }
@@ -196,24 +204,26 @@ impl Review {
     }
 
     fn remove_references(app: &mut App, removed: &BTreeSet<i64>) {
-                // Reloading the entire library here would stat every file and could start
-                // unrelated analyses on changed audio. Only these references moved.
-                app.tracks.retain(|t| !removed.contains(&t.id));
-                app.index = app
-                    .tracks
-                    .iter()
-                    .enumerate()
-                    .map(|(i, t)| (t.id, i))
-                    .collect();
-                app.invalidate_track_metadata();
-                app.selected.retain(|id| !removed.contains(id));
-                app.sub_sel.retain(|id| !removed.contains(id));
-                app.previews.retain(|id, _| !removed.contains(id));
-                app.match_audio.get_mut().retain(|id, _| !removed.contains(id));
-                app.cue_counts.retain(|id, _| !removed.contains(id));
-                app.hot_positions.retain(|id, _| !removed.contains(id));
-                app.track_tags.retain(|id, _| !removed.contains(id));
-                app.list_dirty = true;
+        // Reloading the entire library here would stat every file and could start
+        // unrelated analyses on changed audio. Only these references moved.
+        app.tracks.retain(|t| !removed.contains(&t.id));
+        app.index = app
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.id, i))
+            .collect();
+        app.invalidate_track_metadata();
+        app.selected.retain(|id| !removed.contains(id));
+        app.sub_sel.retain(|id| !removed.contains(id));
+        app.previews.retain(|id, _| !removed.contains(id));
+        app.match_audio
+            .get_mut()
+            .retain(|id, _| !removed.contains(id));
+        app.cue_counts.retain(|id, _| !removed.contains(id));
+        app.hot_positions.retain(|id, _| !removed.contains(id));
+        app.track_tags.retain(|id, _| !removed.contains(id));
+        app.list_dirty = true;
     }
 
     fn refilter(&mut self) {
@@ -550,7 +560,9 @@ pub(super) fn retain_unaffected(edits: &mut Vec<crate::app::Edit>, affected: &BT
     use crate::app::Edit;
     edits.retain(|edit| {
         let id = match edit {
-            Edit::Cues { track, .. } | Edit::Grid { track, .. } | Edit::Phrases { track, .. } => *track,
+            Edit::Cues { track, .. } | Edit::Grid { track, .. } | Edit::Phrases { track, .. } => {
+                *track
+            }
             Edit::Track { before } => before.id,
         };
         !affected.contains(&id)
@@ -589,7 +601,10 @@ fn busy_ids(app: &App, selected: impl Fn(i64) -> bool) -> bool {
 }
 
 pub(crate) fn applying(app: &App) -> bool {
-    matches!(app.ext.cleanup.as_ref().map(|review| &review.phase), Some(Phase::Working { applying: true, .. }))
+    matches!(
+        app.ext.cleanup.as_ref().map(|review| &review.phase),
+        Some(Phase::Working { applying: true, .. })
+    )
 }
 
 pub fn show(app: &mut App, ctx: &Context) {
@@ -664,41 +679,74 @@ pub fn show(app: &mut App, ctx: &Context) {
 // selection and always includes the keeper when checking loaded decks.
 impl Review {
     fn alias_list(&mut self, ui: &mut Ui) {
-        let Some(report) = self.aliases.as_ref() else { return };
-        let mut count: usize = self.selected.iter().map(|i| report.groups[*i].paths.len()).sum();
+        let Some(report) = self.aliases.as_ref() else {
+            return;
+        };
+        let mut count: usize = self
+            .selected
+            .iter()
+            .map(|i| report.groups[*i].paths.len())
+            .sum();
         ui.heading("Merge path spellings");
         ui.label("Select complete groups of paths that resolve to one verified local file. Review the retained track and prepare a backup before making changes.");
-        ui.label(format!("{} eligible groups · {} protected groups", report.groups.len(), report.blocked.len()));
+        ui.label(format!(
+            "{} eligible groups · {} protected groups",
+            report.groups.len(),
+            report.blocked.len()
+        ));
         const PAGE: usize = 12;
-        let pages = (report.groups.len() + report.blocked.len()).div_ceil(PAGE).max(1);
+        let pages = (report.groups.len() + report.blocked.len())
+            .div_ceil(PAGE)
+            .max(1);
         if pages > 1 {
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(self.page > 0, btn("Previous")).clicked() { self.page -= 1; }
+                if ui.add_enabled(self.page > 0, btn("Previous")).clicked() {
+                    self.page -= 1;
+                }
                 ui.label(format!("{} / {pages}", self.page + 1));
-                if ui.add_enabled(self.page + 1 < pages, btn("Next")).clicked() { self.page += 1; }
+                if ui.add_enabled(self.page + 1 < pages, btn("Next")).clicked() {
+                    self.page += 1;
+                }
             });
         }
         let start = self.page * PAGE;
-        for i in start..(start + PAGE).min(report.groups.len()+report.blocked.len()) {
+        for i in start..(start + PAGE).min(report.groups.len() + report.blocked.len()) {
             if let Some(g) = report.groups.get(i) {
                 let n = g.paths.len();
                 let mut yes = self.selected.contains(&i);
                 let label = format!("Keep #{} · {n} entries · {}", g.keeper, g.destination);
-                if ui.add_enabled(yes || count+n <= store::MAX_SELECTION, egui::Checkbox::new(&mut yes, label)).changed() {
-                    if yes { self.selected.insert(i); count += n; }
-                    else { self.selected.remove(&i); count -= n; }
+                if ui
+                    .add_enabled(
+                        yes || count + n <= store::MAX_SELECTION,
+                        egui::Checkbox::new(&mut yes, label),
+                    )
+                    .changed()
+                {
+                    if yes {
+                        self.selected.insert(i);
+                        count += n;
+                    } else {
+                        self.selected.remove(&i);
+                        count -= n;
+                    }
                 }
             } else {
-                ui.label(format!("Protected · {}", report.blocked[i-report.groups.len()]));
+                ui.label(format!(
+                    "Protected · {}",
+                    report.blocked[i - report.groups.len()]
+                ));
             }
         }
-        ui.label(format!("Selected {count} of up to {} entries, including keepers.",store::MAX_SELECTION));
+        ui.label(format!(
+            "Selected {count} of up to {} entries, including keepers.",
+            store::MAX_SELECTION
+        ));
         ui.horizontal_wrapped(|ui| {
             if ui.add(btn("Back to cleanup")).clicked() {
                 self.aliases = None;
                 self.selected.clear();
                 self.phase = Phase::Browse;
-            } else if ui.add_enabled(count>0, btn("Review merge…")).clicked() {
+            } else if ui.add_enabled(count > 0, btn("Review merge…")).clicked() {
                 self.clear_confirmation();
                 self.phase = Phase::MergeConfirm;
             }
@@ -706,19 +754,34 @@ impl Review {
     }
 
     fn confirm_merge(&mut self, app: &App, ui: &mut Ui) {
-        let Some(report) = self.aliases.as_ref() else { return };
+        let Some(report) = self.aliases.as_ref() else {
+            return;
+        };
         let mut ids = BTreeSet::new();
         ui.heading("Review spelling migration");
         for i in &self.selected {
             let group = &report.groups[*i];
             ui.separator();
-            ui.strong(format!("Keep #{} · {}",group.keeper,group.destination));
-            ui.label(format!("{} cues · {} plays · {} history entries · {} playlist entries{}",
-                group.cues, group.plays, group.history, group.playlists,
-                if group.locked {" · Grid stays locked"} else {""}));
-            for (id,path) in &group.paths {
+            ui.strong(format!("Keep #{} · {}", group.keeper, group.destination));
+            ui.label(format!(
+                "{} cues · {} plays · {} history entries · {} playlist entries{}",
+                group.cues,
+                group.plays,
+                group.history,
+                group.playlists,
+                if group.locked {
+                    " · Grid stays locked"
+                } else {
+                    ""
+                }
+            ));
+            for (id, path) in &group.paths {
                 ids.insert(*id);
-                ui.add(egui::Label::new(format!("#{id} · {path}")).selectable(true).wrap());
+                ui.add(
+                    egui::Label::new(format!("#{id} · {path}"))
+                        .selectable(true)
+                        .wrap(),
+                );
             }
         }
         let count = ids.len();
@@ -730,20 +793,39 @@ impl Review {
         ui.text_edit_singleline(&mut self.confirmation);
         let busy = app.db.conn.path().map(std::path::Path::new) != Some(self.library.as_path())
             || busy_ids(app, |id| ids.contains(&id));
-        if busy { ui.label("Finish pending library edits and unload every affected track, then review again."); }
-        if app.prefs.rb.library_protection { ui.label("Library Protection is enabled."); }
+        if busy {
+            ui.label(
+                "Finish pending library edits and unload every affected track, then review again.",
+            );
+        }
+        if app.prefs.rb.library_protection {
+            ui.label("Library Protection is enabled.");
+        }
         if ui.add(btn("Back to path spellings")).clicked() {
             self.clear_confirmation();
-            self.phase=Phase::Aliases;
-        } else if ui.add_enabled(!busy && !app.prefs.rb.library_protection && count>0
-            && self.confirmed_local && self.confirmation==phrase,
-            btn("Back up and merge reviewed entries")).clicked() {
-            let Some(report) = self.aliases.take() else { return };
+            self.phase = Phase::Aliases;
+        } else if ui
+            .add_enabled(
+                !busy
+                    && !app.prefs.rb.library_protection
+                    && count > 0
+                    && self.confirmed_local
+                    && self.confirmation == phrase,
+                btn("Back up and merge reviewed entries"),
+            )
+            .clicked()
+        {
+            let Some(report) = self.aliases.take() else {
+                return;
+            };
             let selected = self.selected.clone();
             let confirmation = self.confirmation.clone();
             let confirmed = self.confirmed_local;
-            self.work(ui.ctx(), true, move || report.apply(selected, confirmed, &confirmation)
-                .map(|(backup,changes)| Outcome::Merged(backup,changes)));
+            self.work(ui.ctx(), true, move || {
+                report
+                    .apply(selected, confirmed, &confirmation)
+                    .map(|(backup, changes)| Outcome::Merged(backup, changes))
+            });
         }
     }
 }

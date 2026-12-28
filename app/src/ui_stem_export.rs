@@ -19,7 +19,10 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
 pub fn shown_dir(p: &std::path::Path) -> String {
     if let Some(home) = dirs::home_dir() {
         if let Ok(relative) = p.strip_prefix(home) {
-            return std::path::Path::new("~").join(relative).display().to_string();
+            return std::path::Path::new("~")
+                .join(relative)
+                .display()
+                .to_string();
         }
     }
     p.display().to_string()
@@ -29,7 +32,9 @@ pub fn shown_dir(p: &std::path::Path) -> String {
 /// go), the playlist choice when the export was started in a playlist, "Don't show this
 /// again", OK / Cancel. Cancel starts nothing.
 fn explanation(app: &mut App, ctx: &egui::Context) {
-    let Some(mut ask) = app.stemx.ask.take() else { return };
+    let Some(mut ask) = app.stemx.ask.take() else {
+        return;
+    };
     let dir = shown_dir(&sx::export_dir(&app.prefs.stemx));
     let mut answer = None;
     kit::dialog(ctx, "Export Stems").id(egui::Id::new("stem_export_explain")).resizable(true).scroll([true, true]).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).order(egui::Order::Foreground).show(ctx, |ui| {
@@ -62,12 +67,19 @@ fn explanation(app: &mut App, ctx: &egui::Context) {
 pub fn strip_control(app: &mut App, ui: &mut Ui, r: Rect) {
     let loaded = app.deck.track.is_some();
     let resp = crate::ui_player::bold_button(ui, r, "stem_export", "EXPORT");
-    let resp = crate::ui_player::tip(resp, app, "Export the vocals or the instrumental of this track as a new track");
+    let resp = crate::ui_player::tip(
+        resp,
+        app,
+        "Export the vocals or the instrumental of this track as a new track",
+    );
     if !loaded {
         return;
     }
     crate::ui_browser::dropdown(ui, &resp, "stem_export_pop", |ui: &mut Ui| {
-        for (part, label) in [(Part::Vocals, "Vocals"), (Part::Instrumental, "Instrumental")] {
+        for (part, label) in [
+            (Part::Vocals, "Vocals"),
+            (Part::Instrumental, "Instrumental"),
+        ] {
             let b = ui.button(label);
             if b.clicked() {
                 ui.memory_mut(|m| m.close_popup());
@@ -90,13 +102,17 @@ pub fn track_menu(app: &mut App, ui: &mut Ui, sel: &[i64]) {
         return;
     }
     ui.menu_button("Export Stems", |ui| {
-        for (part, label) in [(Part::Vocals, "Vocals"), (Part::Instrumental, "Instrumental")] {
+        for (part, label) in [
+            (Part::Vocals, "Vocals"),
+            (Part::Instrumental, "Instrumental"),
+        ] {
             if ui.button(label).clicked() {
                 ui.close_menu();
                 sx::request(app, sel, part, false);
                 // The main window owns the confirmation, including when the library is detached.
                 if app.stemx.ask.is_some() && ui.ctx().viewport_id() != egui::ViewportId::ROOT {
-                    ui.ctx().send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+                    ui.ctx()
+                        .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
                     ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
                 }
             }
@@ -114,11 +130,21 @@ pub fn track_menu(app: &mut App, ui: &mut Ui, sel: &[i64]) {
 /// The footer's progress line while exports run, with "Stop Exporting" as the analysis line
 /// has "Stop Analyzing". True when it drew.
 pub fn footer(app: &mut App, ui: &mut Ui, mid: Rect) -> bool {
-    let Some(text) = sx::footer_text(app) else { return false };
-    if crate::ui_browser::footer_operation(ui, mid, &text, "Stop Exporting", "stop_stem_export", app.prefs.tooltips) {
+    let Some(text) = sx::footer_text(app) else {
+        return false;
+    };
+    if crate::ui_browser::footer_operation(
+        ui,
+        mid,
+        &text,
+        "Stop Exporting",
+        "stop_stem_export",
+        app.prefs.tooltips,
+    ) {
         sx::stop(app);
     }
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(250));
     true
 }
 
@@ -132,7 +158,12 @@ pub fn prefs_group(app: &mut App, ui: &mut Ui) {
     item(ui, "RecordboxStemExport", 332.0, |it| {
         it.title_tip("Stem Export", "EXPORT in the deck's STEMS strip, or Track > Export Stems, saves the vocals or the instrumental of a track as a new audio file and adds it to the collection with the original's beat grid, cues and track information.");
         let p = &mut app.prefs.stemx;
-        it.pill(52.0, 56.0, &mut p.to_playlist, "Add exported stem tracks to the playlist they are exported from");
+        it.pill(
+            52.0,
+            56.0,
+            &mut p.to_playlist,
+            "Add exported stem tracks to the playlist they are exported from",
+        );
         it.sep(96.0);
         it.sub_tip(52.0, 112.0, "File Format", "Same as the original: an MP3 stays an MP3 at its bitrate, FLAC, WAV and AIFF keep their bit depth, an AAC file stays M4A (AAC). Other lossless formats use FLAC. Other lossy formats use AAC on macOS and FLAC elsewhere. AAC encoding requires macOS.\nA lossy original exported to a lossy format is encoded once more.");
         let mut sel = (p.format as usize).min(sx::FORMAT_NAMES.len() - 1);
@@ -147,10 +178,19 @@ pub fn prefs_group(app: &mut App, ui: &mut Ui) {
         reset = it.button(512.0, 236.0, 96.0, 22.0, "Default").clicked();
         it.en = true;
         it.sep(276.0);
-        it.pill(52.0, 292.0, &mut p.explain, "Show the explanation at the next export");
+        it.pill(
+            52.0,
+            292.0,
+            &mut p.explain,
+            "Show the explanation at the next export",
+        );
     });
     if browse {
-        if let Some(d) = rfd::FileDialog::new().set_title("Location of Files").set_directory(&dir).pick_folder() {
+        if let Some(d) = rfd::FileDialog::new()
+            .set_title("Location of Files")
+            .set_directory(&dir)
+            .pick_folder()
+        {
             app.prefs.stemx.dir = d.to_string_lossy().to_string();
         }
     }

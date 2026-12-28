@@ -13,9 +13,13 @@ extern "C" {
 #[inline]
 pub fn exp10(x: f64) -> f64 {
     #[cfg(target_os = "macos")]
-    unsafe { __exp10(x) }
+    unsafe {
+        __exp10(x)
+    }
     #[cfg(not(target_os = "macos"))]
-    { 10.0f64.powf(x) }
+    {
+        10.0f64.powf(x)
+    }
 }
 
 /// `MatArrayFloat::sum(a, b)`: inclusive range, 0 when out of range.
@@ -27,7 +31,12 @@ pub fn sum_range(x: &[f64], a: i32, b: i32) -> f64 {
 }
 
 /// `IntroEndFind_b` → (flags1, flags2, per-beat level). Normalises `chroma` in place.
-pub fn intro_end_find_b(chroma: &mut Mat2, frames: i32, first: i32, nbeats: i32) -> (Vec<u8>, Vec<u8>, Vec<f64>) {
+pub fn intro_end_find_b(
+    chroma: &mut Mat2,
+    frames: i32,
+    first: i32,
+    nbeats: i32,
+) -> (Vec<u8>, Vec<u8>, Vec<f64>) {
     let mx = max_val(&chroma.d);
     if !(mx > 0.0) {
         return (vec![0], vec![0], vec![0.0]);
@@ -93,7 +102,8 @@ pub fn intro_end_find_b(chroma: &mut Mat2, frames: i32, first: i32, nbeats: i32)
         let mut v12 = first as i64;
         let mut v55 = 0i64;
         for v54 in 0..v51 {
-            let v57 = ((p3 as f64 * 4.0 * (v54 + 1) as f64).mul_add(1.0 / v118 as f64, 0.5)) as i32 as i64;
+            let v57 = ((p3 as f64 * 4.0 * (v54 + 1) as f64).mul_add(1.0 / v118 as f64, 0.5)) as i32
+                as i64;
             if v55 < v57 {
                 let mut s = v124[v54];
                 for _ in 0..(v57 - v55) {
@@ -119,7 +129,11 @@ pub fn intro_end_find_b(chroma: &mut Mat2, frames: i32, first: i32, nbeats: i32)
             if v127[k] > 0.36 {
                 f1[k] = 1;
             }
-            let set = if f1[k - 1] >= f1[k] { !(v127[k] <= 0.2 || v127[k] / v127[k - 1] <= 1.8) } else { !(v127[k - 1] * 1.2 >= v127[k]) };
+            let set = if f1[k - 1] >= f1[k] {
+                !(v127[k] <= 0.2 || v127[k] / v127[k - 1] <= 1.8)
+            } else {
+                !(v127[k - 1] * 1.2 >= v127[k])
+            };
             if set {
                 f2[k] = 1;
             }
@@ -155,8 +169,15 @@ pub fn low_level_b(x: &[f64], bar: i32) -> (Vec<f64>, Vec<u8>) {
     if v11 >= 12 {
         let v21 = v13.max(3);
         for k in 1..v21 - 1 {
-            let (v28, v27) = (s.get(k - 1).copied().unwrap_or(0.0), s.get(k).copied().unwrap_or(0.0));
-            let set = if v27 > v28 { v27 > v28 * 1.2 } else { !(v27 >= v28 || v28 <= v27 * 1.2) };
+            let (v28, v27) = (
+                s.get(k - 1).copied().unwrap_or(0.0),
+                s.get(k).copied().unwrap_or(0.0),
+            );
+            let set = if v27 > v28 {
+                v27 > v28 * 1.2
+            } else {
+                !(v27 >= v28 || v28 <= v27 * 1.2)
+            };
             if set {
                 if let Some(d) = f.get_mut(k) {
                     *d = 1;
@@ -203,7 +224,11 @@ pub fn middle_level_b(x: &[f64], bar: i32) -> (Vec<u8>, Vec<f64>) {
             if prev == 0.0 {
                 prev = 0.003;
             }
-            let set = if cur > prev { cur / prev > 1.2 } else { !(cur >= prev || prev / cur <= 1.21) };
+            let set = if cur > prev {
+                cur / prev > 1.2
+            } else {
+                !(cur >= prev || prev / cur <= 1.21)
+            };
             if set {
                 if let Some(d) = f.get_mut(k) {
                     *d = 1;
@@ -217,7 +242,11 @@ pub fn middle_level_b(x: &[f64], bar: i32) -> (Vec<u8>, Vec<f64>) {
 /// `MiddlePeakAnalyze_b`: normalises the first nbeats−1 values of `x` in place, bar means.
 pub fn middle_peak_b(x: &mut [f64], nbeats: i32, bar: i32) -> Vec<f64> {
     let mx = max_val(x);
-    let v13 = if mx == 0.0 { 333.33333333333331 } else { 1.0 / mx };
+    let v13 = if mx == 0.0 {
+        333.33333333333331
+    } else {
+        1.0 / mx
+    };
     if nbeats >= 2 {
         for v in x.iter_mut().take((nbeats - 1) as usize) {
             *v *= v13;
@@ -338,7 +367,9 @@ pub fn hihat_b(x: &[u8], bar: i32) -> Vec<u8> {
                     let mut k = 1;
                     while k < v33 {
                         let a = g(&lv, k - 1);
-                        if !(a != g(&lv, k + 3) || g(&lv, k) == a || g(&lv, k + 1) == a) && g(&lv, k + 2) != a {
+                        if !(a != g(&lv, k + 3) || g(&lv, k) == a || g(&lv, k + 1) == a)
+                            && g(&lv, k + 2) != a
+                        {
                             lv[k] = a;
                             lv[k + 1] = a;
                             lv[k + 2] = a;
@@ -376,7 +407,11 @@ pub fn high_peak32_b(x: &[f64], bar: i32) -> Option<(Vec<f64>, i32)> {
         return None;
     }
     let v15 = max_val(&p2[v12 as usize..]);
-    let v18 = if v15 == 0.0 { 333.33333333333331 } else { 1.0 / v15 };
+    let v18 = if v15 == 0.0 {
+        333.33333333333331
+    } else {
+        1.0 / v15
+    };
     if v13 >= 25 {
         for i in 0..(v13 - 24) as usize {
             p2[i] = p2[i + v12 as usize] * v18;
@@ -504,7 +539,9 @@ pub fn findpeaks(x: &[f64]) -> (Vec<f64>, Vec<i32>, Vec<f64>, Vec<f64>) {
                 v26 = v44;
             }
         }
-        wid[p] = (xs(v27 - 1) - v43) / (xs(v27) - xs(v27 - 1)) - v27 as f64 + (v26 - 1) as f64 + (v43 - xs(v26 - 2)) / (xs(v26 - 1) - xs(v26 - 2));
+        wid[p] = (xs(v27 - 1) - v43) / (xs(v27) - xs(v27 - 1)) - v27 as f64
+            + (v26 - 1) as f64
+            + (v43 - xs(v26 - 2)) / (xs(v26 - 1) - xs(v26 - 2));
     }
     (val, loc, wid, prom)
 }

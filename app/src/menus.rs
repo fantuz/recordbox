@@ -68,14 +68,26 @@ pub const COMMANDS: &[(&str, &str, bool)] = &[
     ("missing", "Display All Missing Files", false),
     ("collection_cleanup", "Review collection cleanup…", false),
     ("dupes", "Display All Duplicated Files", false),
-    ("device_backup_mgmt", "Backed up device library management", false),
-    ("import_v5", "Import your library from ver. 5 (or earlier)", false),
+    (
+        "device_backup_mgmt",
+        "Backed up device library management",
+        false,
+    ),
+    (
+        "import_v5",
+        "Import your library from ver. 5 (or earlier)",
+        false,
+    ),
     ("pack_sample_dl", "Download", false),
     ("pack_sample_import", "Import", false),
     ("pack_gc_dl", "Download", false),
     ("pack_gc_import", "Import", false),
     ("export_xml", "Export Collection in xml format", false),
-    ("export_playlists_info", "Export Playlists Information", false),
+    (
+        "export_playlists_info",
+        "Export Playlists Information",
+        false,
+    ),
     ("sync_rekordbox", "Review desktop library sync…", false),
     ("import_xml", "Import Collection from rekordbox xml…", false),
     ("relocate_missing", "Relocate Missing Files…", false),
@@ -145,8 +157,16 @@ pub const COMMANDS: &[(&str, &str, bool)] = &[
     ("sort_items", "Sort Items", false),
     ("renumber", "Renumber Track Order", false),
     ("save_playlist_info", "Save Playlist Info", false),
-    ("save_info_txt", "Export a playlist to a file (*.txt)", false),
-    ("save_info_m3u8", "Export a playlist to a file for music apps (*.m3u8)", false),
+    (
+        "save_info_txt",
+        "Export a playlist to a file (*.txt)",
+        false,
+    ),
+    (
+        "save_info_m3u8",
+        "Export a playlist to a file for music apps (*.m3u8)",
+        false,
+    ),
     ("export_device", "Export to USB Device…", false),
     ("manual", "User's Manual", false),
     ("shortcuts", "Keyboard Shortcuts", false),
@@ -211,17 +231,60 @@ fn layout(mode: u8) -> Vec<(&'static str, Vec<It>)> {
     if perf {
         file.extend([Sep, Sub("additional")]);
     }
-    file.extend([Sep, C("missing"), C("dupes"), Sep, Sub("library"), Sep, C("export_xml"), C("export_playlists_info")]);
+    file.extend([
+        Sep,
+        C("missing"),
+        C("dupes"),
+        Sep,
+        Sub("library"),
+        Sep,
+        C("export_xml"),
+        C("export_playlists_info"),
+    ]);
     // recordbox's own.
-    file.extend([Sep, C("collection_cleanup"), C("sync_rekordbox"), C("import_xml"), C("relocate_missing"), C("library_folder")]);
+    file.extend([
+        Sep,
+        C("collection_cleanup"),
+        C("sync_rekordbox"),
+        C("import_xml"),
+        C("relocate_missing"),
+        C("library_folder"),
+    ]);
 
     let mut view = vec![C("fullscreen"), Sep, Sub("appearance"), Sep];
     match mode {
-        0 => view.extend([C("layout_player"), C("layout_2players"), C("layout_dual"), C("layout_simple"), C("layout_browser"), Sep, C("split_screen"), Sep]),
-        1 => view.extend([C("perf_2h"), C("perf_2v"), C("perf_4h"), C("perf_4v"), C("perf_browse"), Sep, C("pad_platter"), Sep, C("split_screen"), Sep]),
+        0 => view.extend([
+            C("layout_player"),
+            C("layout_2players"),
+            C("layout_dual"),
+            C("layout_simple"),
+            C("layout_browser"),
+            Sep,
+            C("split_screen"),
+            Sep,
+        ]),
+        1 => view.extend([
+            C("perf_2h"),
+            C("perf_2v"),
+            C("perf_4h"),
+            C("perf_4v"),
+            C("perf_browse"),
+            Sep,
+            C("pad_platter"),
+            Sep,
+            C("split_screen"),
+            Sep,
+        ]),
         _ => view.extend([C("split_screen"), Sep]),
     }
-    view.extend([C("mytag_window"), C("related_subpanel"), C("suggest_subpanel"), C("info_window"), C("sub_browser"), C("sub_browser_h")]);
+    view.extend([
+        C("mytag_window"),
+        C("related_subpanel"),
+        C("suggest_subpanel"),
+        C("info_window"),
+        C("sub_browser"),
+        C("sub_browser_h"),
+    ]);
     if perf {
         view.push(C("automix"));
     }
@@ -273,20 +336,66 @@ fn layout(mode: u8) -> Vec<(&'static str, Vec<It>)> {
     ];
     vec![
         ("file", file),
-        ("import", vec![C("import_track"), C("import_folder"), C("import_playlist"), Sep, C("watch_folders")]),
+        (
+            "import",
+            vec![
+                C("import_track"),
+                C("import_folder"),
+                C("import_playlist"),
+                Sep,
+                C("watch_folders"),
+            ],
+        ),
         ("additional", vec![Sub("sample_pack"), Sub("gc_pack")]),
-        ("sample_pack", vec![C("pack_sample_dl"), C("pack_sample_import")]),
+        (
+            "sample_pack",
+            vec![C("pack_sample_dl"), C("pack_sample_import")],
+        ),
         ("gc_pack", vec![C("pack_gc_dl"), C("pack_gc_import")]),
-        ("library", vec![C("backup"), C("restore"), C("device_backup_mgmt"), C("import_v5")]),
-        ("edit", vec![C("undo"), C("redo"), Sep, C("edit_cut"), C("edit_copy"), C("edit_paste"), C("edit_select_all")]),
+        (
+            "library",
+            vec![
+                C("backup"),
+                C("restore"),
+                C("device_backup_mgmt"),
+                C("import_v5"),
+            ],
+        ),
+        (
+            "edit",
+            vec![
+                C("undo"),
+                C("redo"),
+                Sep,
+                C("edit_cut"),
+                C("edit_copy"),
+                C("edit_paste"),
+                C("edit_select_all"),
+            ],
+        ),
         ("view", view),
-        ("appearance", vec![C("appearance_dark"), C("appearance_light")]),
+        (
+            "appearance",
+            vec![C("appearance_dark"), C("appearance_light")],
+        ),
         ("track", track),
-        ("export_stems", vec![C("stem_vocals"), C("stem_inst"), Sep, C("stem_stop")]),
+        (
+            "export_stems",
+            vec![C("stem_vocals"), C("stem_inst"), Sep, C("stem_stop")],
+        ),
         ("analysis_lock", vec![C("lock_on"), C("lock_off")]),
         ("playlist", playlist),
         ("save_info", vec![C("save_info_txt"), C("save_info_m3u8")]),
-        ("help", vec![C("manual"), C("shortcuts"), C("open_logs"), Sep, C("h_about")]),
+        (
+            "help",
+            vec![
+                C("manual"),
+                C("shortcuts"),
+                C("open_logs"),
+                Sep,
+                C("h_about"),
+            ],
+        ),
     ]
 }
 
@@ -318,8 +427,14 @@ fn fixed_accelerator(id: &str) -> Option<Accelerator> {
 }
 
 /// Menu choices travel through this channel; see `wake_on_menu`.
-fn menu_channel() -> &'static (crossbeam_channel::Sender<MenuEvent>, crossbeam_channel::Receiver<MenuEvent>) {
-    static CH: std::sync::OnceLock<(crossbeam_channel::Sender<MenuEvent>, crossbeam_channel::Receiver<MenuEvent>)> = std::sync::OnceLock::new();
+fn menu_channel() -> &'static (
+    crossbeam_channel::Sender<MenuEvent>,
+    crossbeam_channel::Receiver<MenuEvent>,
+) {
+    static CH: std::sync::OnceLock<(
+        crossbeam_channel::Sender<MenuEvent>,
+        crossbeam_channel::Receiver<MenuEvent>,
+    )> = std::sync::OnceLock::new();
     CH.get_or_init(crossbeam_channel::unbounded)
 }
 
@@ -366,9 +481,23 @@ fn fill(menu: &Menu, h: &Handles, mode: u8) {
 }
 
 pub fn build() -> Option<Menu> {
-    let mut h = Handles { mode: MODE_NONE, remove_label: "Remove from Collection", ..Handles::default() };
+    let mut h = Handles {
+        mode: MODE_NONE,
+        remove_label: "Remove from Collection",
+        ..Handles::default()
+    };
     for &(id, label, check) in COMMANDS {
-        let e = if check { Entry::Check(CheckMenuItem::with_id(id, label, true, false, fixed_accelerator(id))) } else { Entry::Plain(MenuItem::with_id(id, label, true, fixed_accelerator(id))) };
+        let e = if check {
+            Entry::Check(CheckMenuItem::with_id(
+                id,
+                label,
+                true,
+                false,
+                fixed_accelerator(id),
+            ))
+        } else {
+            Entry::Plain(MenuItem::with_id(id, label, true, fixed_accelerator(id)))
+        };
         h.items.insert(id, e);
     }
     for (key, title) in SUBMENUS.iter().chain(std::iter::once(&HELP)) {
@@ -378,7 +507,17 @@ pub fn build() -> Option<Menu> {
     let menu = Menu::new();
     let app_menu = Submenu::new("recordbox", true);
     app_menu
-        .append_items(&[it(&h, "about"), &sep(), it(&h, "prefs"), &sep(), &PredefinedMenuItem::hide(None), &PredefinedMenuItem::hide_others(None), &PredefinedMenuItem::show_all(None), &sep(), &PredefinedMenuItem::quit(None)])
+        .append_items(&[
+            it(&h, "about"),
+            &sep(),
+            it(&h, "prefs"),
+            &sep(),
+            &PredefinedMenuItem::hide(None),
+            &PredefinedMenuItem::hide_others(None),
+            &PredefinedMenuItem::show_all(None),
+            &sep(),
+            &PredefinedMenuItem::quit(None),
+        ])
         .ok()?;
     menu.append(&app_menu).ok()?;
     fill(&menu, &h, 0);
@@ -396,13 +535,22 @@ fn fill_playlists(h: &Handles, app: &App) {
         if depth > 32 {
             return;
         }
-        for n in app.nodes.iter().filter(|n| n.parent == parent && n.kind != NodeKind::Smart) {
+        for n in app
+            .nodes
+            .iter()
+            .filter(|n| n.parent == parent && n.kind != NodeKind::Smart)
+        {
             if n.kind == NodeKind::Folder {
                 let s = Submenu::new(&n.name, true);
                 level(&s, app, n.id, depth + 1);
                 let _ = sub.append(&s);
             } else {
-                let _ = sub.append(&MenuItem::with_id(format!("addpl:{}", n.id), &n.name, true, None));
+                let _ = sub.append(&MenuItem::with_id(
+                    format!("addpl:{}", n.id),
+                    &n.name,
+                    true,
+                    None,
+                ));
             }
         }
     }
@@ -418,7 +566,12 @@ fn fill_devices(h: &Handles, app: &App) {
         if let Some(sub) = h.subs.get(key) {
             clear(sub);
             for (i, d) in app.devices.iter().enumerate() {
-                let _ = sub.append(&MenuItem::with_id(format!("{prefix}:{i}"), &d.name, true, None));
+                let _ = sub.append(&MenuItem::with_id(
+                    format!("{prefix}:{i}"),
+                    &d.name,
+                    true,
+                    None,
+                ));
             }
         }
     }
@@ -435,7 +588,15 @@ fn menu_signature<T: std::hash::Hash>(items: impl ExactSizeIterator<Item = T>) -
 }
 
 pub(crate) fn playlist_signature(nodes: &[PlaylistNode]) -> u64 {
-    menu_signature(nodes.iter().map(|n| (n.id, n.parent, &n.name, n.kind == NodeKind::Folder, n.kind == NodeKind::Smart)))
+    menu_signature(nodes.iter().map(|n| {
+        (
+            n.id,
+            n.parent,
+            &n.name,
+            n.kind == NodeKind::Folder,
+            n.kind == NodeKind::Smart,
+        )
+    }))
 }
 
 pub(crate) fn device_signature(devices: &[crate::app::DeviceInfo]) -> u64 {
@@ -461,7 +622,11 @@ fn selected(app: &App) -> Vec<i64> {
     if app.selected.is_empty() {
         return Vec::new();
     }
-    app.list.iter().copied().filter(|t| app.selected.contains(t)).collect()
+    app.list
+        .iter()
+        .copied()
+        .filter(|t| app.selected.contains(t))
+        .collect()
 }
 
 /// The playlist, intelligent playlist or folder the tree has selected.
@@ -475,7 +640,15 @@ fn current_node(app: &App) -> Option<&PlaylistNode> {
 /// Whether the menu bar holds this keyboard action's shortcut as an accelerator (then the
 /// key loop leaves it alone).
 pub fn owns_shortcut(app: &App, action: &str) -> bool {
-    app.menu.is_some() && crate::prefs_ext::MENU_ACTIONS.iter().any(|(a, _)| *a == action) && app.prefs.shortcut_for(action).map(|s| crate::prefs_ext::accelerator(&s).is_some()).unwrap_or(false)
+    app.menu.is_some()
+        && crate::prefs_ext::MENU_ACTIONS
+            .iter()
+            .any(|(a, _)| *a == action)
+        && app
+            .prefs
+            .shortcut_for(action)
+            .map(|s| crate::prefs_ext::accelerator(&s).is_some())
+            .unwrap_or(false)
 }
 
 /// The macOS menu bar is shared by all windows, including the detached library.
@@ -484,7 +657,10 @@ fn fullscreen_viewport(ctx: &egui::Context) -> Option<(egui::ViewportId, bool)> 
         let (&id, window) = if i.focused {
             (&i.raw.viewport_id, i.viewport())
         } else {
-            i.raw.viewports.iter().find(|(_, v)| v.focused == Some(true))?
+            i.raw
+                .viewports
+                .iter()
+                .find(|(_, v)| v.focused == Some(true))?
         };
         Some((id, window.fullscreen.unwrap_or(false)))
     })
@@ -493,13 +669,23 @@ fn fullscreen_viewport(ctx: &egui::Context) -> Option<(egui::ViewportId, bool)> 
 /// The list shows collection tracks gathered by something other than a playlist (a history,
 /// the Tag List, related tracks ...), which "Copy to Playlists category" can turn into one.
 fn copyable_list(app: &App) -> bool {
-    matches!(app.view, View::History(_) | View::TagList | View::Related | View::Matching | View::Suggest(_) | View::Category { .. }) && !app.list.is_empty()
+    matches!(
+        app.view,
+        View::History(_)
+            | View::TagList
+            | View::Related
+            | View::Matching
+            | View::Suggest(_)
+            | View::Category { .. }
+    ) && !app.list.is_empty()
 }
 
 // The Selection hash can also contain rows from another view. Derive menu state
 // from the visible list without allocating or materializing it as a second selection.
 fn selection_summary(app: &App) -> (bool, bool, bool, bool) {
-    if app.selected.is_empty() { return (false, false, false, false); }
+    if app.selected.is_empty() {
+        return (false, false, false, false);
+    }
     let mut count = 0usize;
     let (mut locked, mut unlocked) = (true, true);
     for id in app.list.iter().filter(|id| app.selected.contains(*id)) {
@@ -507,9 +693,16 @@ fn selection_summary(app: &App) -> (bool, bool, bool, bool) {
         let grid = app.track(*id).map(|track| track.grid_locked);
         locked &= grid == Some(true);
         unlocked &= grid == Some(false);
-        if count > 1 && !locked && !unlocked { break; }
+        if count > 1 && !locked && !unlocked {
+            break;
+        }
     }
-    (count != 0, count == 1, count != 0 && locked, count != 0 && unlocked)
+    (
+        count != 0,
+        count == 1,
+        count != 0 && locked,
+        count != 0 && unlocked,
+    )
 }
 
 /// (enabled, ticked) of every command for the app's present state.
@@ -527,22 +720,41 @@ pub fn state(app: &App) -> HashMap<&'static str, (bool, bool)> {
     for &(id, _, _) in COMMANDS {
         let v = match id {
             "backup" => (!busy, false),
-            "restore" => (!busy && app.dialogs.library_sync_review.is_none() && app.rb_job.is_none(), false),
+            "restore" => (
+                !busy && app.dialogs.library_sync_review.is_none() && app.rb_job.is_none(),
+                false,
+            ),
             "relocate_missing" | "auto_relocate" => (any_missing, false),
             "dupes" => (app.tracks.len() > 1 && !app.dupes.open, false),
             // Not in recordbox: backups of device libraries made by rekordbox, a rekordbox 5
             // library to bring over, and AlphaTheta's download servers.
             "device_backup_mgmt" | "import_v5" | "pack_sample_dl" | "pack_gc_dl" => (false, false),
-            "pack_sample_import" | "pack_gc_import" => (perf && crate::app_hooks::pack_import_available(id), false),
+            "pack_sample_import" | "pack_gc_import" => {
+                (perf && crate::app_hooks::pack_import_available(id), false)
+            }
             "export_xml" => (!app.tracks.is_empty(), false),
-            "export_playlists_info" => (app.nodes.iter().any(|n| n.kind != NodeKind::Folder), false),
+            "export_playlists_info" => {
+                (app.nodes.iter().any(|n| n.kind != NodeKind::Folder), false)
+            }
             "sync_rekordbox" => (app.can_review_library_sync(), false),
             "undo" => (!app.undo.is_empty(), false),
             "redo" => (!app.redo.is_empty(), false),
-            "fullscreen" => (true, fullscreen_viewport(&app.ctx).is_some_and(|(_, fullscreen)| fullscreen)),
-            "appearance_dark" => (!crate::ui_edit::is_edit(app), crate::ui_edit::is_edit(app) || app.prefs.rb.color_theme != 2),
-            "appearance_light" => (!crate::ui_edit::is_edit(app), !crate::ui_edit::is_edit(app) && app.prefs.rb.color_theme == 2),
-            "stem_vocals" | "stem_inst" => (has_sel && app.prefs.show_stems && !app.prefs.rb.library_protection, false),
+            "fullscreen" => (
+                true,
+                fullscreen_viewport(&app.ctx).is_some_and(|(_, fullscreen)| fullscreen),
+            ),
+            "appearance_dark" => (
+                !crate::ui_edit::is_edit(app),
+                crate::ui_edit::is_edit(app) || app.prefs.rb.color_theme != 2,
+            ),
+            "appearance_light" => (
+                !crate::ui_edit::is_edit(app),
+                !crate::ui_edit::is_edit(app) && app.prefs.rb.color_theme == 2,
+            ),
+            "stem_vocals" | "stem_inst" => (
+                has_sel && app.prefs.show_stems && !app.prefs.rb.library_protection,
+                false,
+            ),
             "stem_stop" => (crate::stem_export::busy(app), false),
             "layout_player" => (true, layout == 0),
             "layout_2players" => (true, layout == 1),
@@ -550,8 +762,14 @@ pub fn state(app: &App) -> HashMap<&'static str, (bool, bool)> {
             "layout_simple" => (true, layout == 3),
             "layout_browser" => (app.library_window.is_none(), layout == 4),
             "perf_2h" | "perf_2v" | "perf_4h" | "perf_4v" | "perf_browse" => {
-                let k = ["perf_2h", "perf_2v", "perf_4h", "perf_4v", "perf_browse"].iter().position(|x| *x == id).unwrap_or(0) as u8;
-                (perf && crate::app_hooks::perf_layout_available(&app.prefs, usize::from(k)), perf && crate::app_hooks::perf_layout(app) == k)
+                let k = ["perf_2h", "perf_2v", "perf_4h", "perf_4v", "perf_browse"]
+                    .iter()
+                    .position(|x| *x == id)
+                    .unwrap_or(0) as u8;
+                (
+                    perf && crate::app_hooks::perf_layout_available(&app.prefs, usize::from(k)),
+                    perf && crate::app_hooks::perf_layout(app) == k,
+                )
             }
             "pad_platter" => (perf && crate::app_hooks::pad_platter_available(app), false),
             "split_screen" => (true, app.library_window.is_some()),
@@ -561,7 +779,10 @@ pub fn state(app: &App) -> HashMap<&'static str, (bool, bool)> {
             "info_window" => (true, panel == 4),
             "sub_browser" => (true, panel == 5),
             "sub_browser_h" => (true, app.prefs.bx.sub_horizontal),
-            "automix" => (perf && crate::app_hooks::automix_available(), perf && crate::app_hooks::automix_shown(app)),
+            "automix" => (
+                perf && crate::app_hooks::automix_available(),
+                perf && crate::app_hooks::automix_shown(app),
+            ),
             "related_window" => (true, app.view == View::Related),
             "filter" => (true, app.filter_open),
             "wave_blue" => (true, app.prefs.wave_color == 0),
@@ -570,7 +791,8 @@ pub fn state(app: &App) -> HashMap<&'static str, (bool, bool)> {
             "import_to_collection" => (device_sel, false),
             "write_tags" => (has_sel && !app.ext.tag_writer.busy(), false),
             "write_tags_auto" => (true, app.prefs.write_tags_to_files),
-            "analyze" | "analyze_missing" | "analyze_key" | "export_tracks" | "reload_tags" | "remove_collection" => (has_sel, false),
+            "analyze" | "analyze_missing" | "analyze_key" | "export_tracks" | "reload_tags"
+            | "remove_collection" => (has_sel, false),
             "review_file_ratings" => (has_sel, false),
             "look_up_match_tags" => (has_sel || !app.match_enrichment_status().is_empty(), false),
             "analysis_lock" => (has_sel, locked),
@@ -578,11 +800,18 @@ pub fn state(app: &App) -> HashMap<&'static str, (bool, bool)> {
             "lock_off" => (has_sel && !unlocked, false),
             "auto_on" => (true, app.prefs.auto_analysis),
             "auto_off" => (true, !app.prefs.auto_analysis),
-            "stop_analysis" => (app.analysis_progress().is_some_and(|(done, total)| done < total), false),
+            "stop_analysis" => (
+                app.analysis_progress()
+                    .is_some_and(|(done, total)| done < total),
+                false,
+            ),
             "load" => (one && !app.deck_options.disable_load, false),
             "relocate" | "show_finder" | "property" => (one, false),
             "delete_playlist" | "rename_playlist" => (node.is_some(), false),
-            "export_playlist" | "save_playlist_info" | "save_info_txt" | "save_info_m3u8" => (node.map(|n| n.kind != NodeKind::Folder).unwrap_or(false), false),
+            "export_playlist" | "save_playlist_info" | "save_info_txt" | "save_info_m3u8" => (
+                node.map(|n| n.kind != NodeKind::Folder).unwrap_or(false),
+                false,
+            ),
             "copy_to_playlists" => (copyable_list(app), false),
             "sort_items" => (!app.nodes.is_empty(), false),
             "renumber" => (manual, false),
@@ -596,9 +825,16 @@ pub fn state(app: &App) -> HashMap<&'static str, (bool, bool)> {
 
 /// Whether a submenu can be opened in the app's present state.
 fn sub_state(app: &App, has_sel: bool) -> [(&'static str, bool); 4] {
-    let node = current_node(app).map(|n| n.kind != NodeKind::Folder).unwrap_or(false);
+    let node = current_node(app)
+        .map(|n| n.kind != NodeKind::Folder)
+        .unwrap_or(false);
     let playlists = app.nodes.iter().any(|n| n.kind == NodeKind::Playlist);
-    [("analysis_lock", has_sel), ("add_to_playlist", has_sel && playlists), ("export_track", has_sel && !app.devices.is_empty()), ("export_playlist", node && !app.devices.is_empty())]
+    [
+        ("analysis_lock", has_sel),
+        ("add_to_playlist", has_sel && playlists),
+        ("export_track", has_sel && !app.devices.is_empty()),
+        ("export_playlist", node && !app.devices.is_empty()),
+    ]
 }
 
 /// Bring the menu bar in line with the app: enabled, ticks and accelerators. Cheap when
@@ -640,7 +876,11 @@ pub fn sync(app: &App) {
             }
         }
         // "Remove from Collection" in the collection, "Remove from Playlist" in a playlist.
-        let label = if app.is_manual_playlist().is_some() { "Remove from Playlist" } else { "Remove from Collection" };
+        let label = if app.is_manual_playlist().is_some() {
+            "Remove from Playlist"
+        } else {
+            "Remove from Collection"
+        };
         if h.remove_label != label {
             if let Some(Entry::Plain(i)) = h.items.get("remove_collection") {
                 i.set_text(label);
@@ -671,7 +911,10 @@ pub fn sync(app: &App) {
         }
         if h.keys.as_ref() != Some(keys) {
             for (action, item) in crate::prefs_ext::MENU_ACTIONS {
-                let acc = app.prefs.shortcut_for(action).and_then(|s| crate::prefs_ext::accelerator(&s));
+                let acc = app
+                    .prefs
+                    .shortcut_for(action)
+                    .and_then(|s| crate::prefs_ext::accelerator(&s));
                 match h.items.get(item) {
                     Some(Entry::Plain(i)) => {
                         let _ = i.set_accelerator(acc);
@@ -687,17 +930,26 @@ pub fn sync(app: &App) {
     });
 }
 
-const AUDIO_EXT: [&str; 9] = ["mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "alac", "mp4"];
+const AUDIO_EXT: [&str; 9] = [
+    "mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "alac", "mp4",
+];
 
 pub fn handle(app: &mut App, id: &str) {
-    if app.ext.cleanup.is_some() && !matches!(id, "edit_cut" | "edit_copy" | "edit_paste" | "edit_select_all") {
+    if app.ext.cleanup.is_some()
+        && !matches!(
+            id,
+            "edit_cut" | "edit_copy" | "edit_paste" | "edit_select_all"
+        )
+    {
         return;
     }
     if id == "lan_mix" {
         app.lan_mix.open();
         return;
     }
-    if crate::ui_edit::menu_command(app, id) { return; }
+    if crate::ui_edit::menu_command(app, id) {
+        return;
+    }
     let sel = selected(app);
     // Items of the filled-in submenus: "addpl:<playlist>", "exptrk:<device>", "exppl:<device>".
     if let Some((kind, n)) = id.split_once(':') {
@@ -709,7 +961,9 @@ pub fn handle(app: &mut App, id: &str) {
                 }
             }
             "exptrk" | "exppl" => {
-                let Some(root) = app.devices.get(n as usize).map(|d| d.root.clone()) else { return };
+                let Some(root) = app.devices.get(n as usize).map(|d| d.root.clone()) else {
+                    return;
+                };
                 if kind == "exptrk" {
                     crate::ui_browser::open_export(app, vec![], sel);
                 } else if let Some(node) = current_node(app).cloned() {
@@ -727,7 +981,10 @@ pub fn handle(app: &mut App, id: &str) {
         "dupes" => app.dupes_search(),
         "pack_sample_import" | "pack_gc_import" => crate::app_hooks::pack_import(app, id),
         "perf_2h" | "perf_2v" | "perf_4h" | "perf_4v" | "perf_browse" => {
-            let k = ["perf_2h", "perf_2v", "perf_4h", "perf_4v", "perf_browse"].iter().position(|x| *x == id).unwrap_or(0) as u8;
+            let k = ["perf_2h", "perf_2v", "perf_4h", "perf_4v", "perf_browse"]
+                .iter()
+                .position(|x| *x == id)
+                .unwrap_or(0) as u8;
             crate::app_hooks::set_perf_layout(app, k);
         }
         "pad_platter" => crate::app_hooks::toggle_pad_platter(app),
@@ -764,8 +1021,17 @@ pub fn handle(app: &mut App, id: &str) {
         }
         "save_info_txt" | "save_info_m3u8" => {
             if let Some(n) = current_node(app).cloned() {
-                let (ext, kind) = if id == "save_info_txt" { ("txt", "Text") } else { ("m3u8", "M3U8 playlist") };
-                if let Some(f) = rfd::FileDialog::new().set_title("Save Playlist Info").set_file_name(format!("{}.{ext}", n.name)).add_filter(kind, &[ext]).save_file() {
+                let (ext, kind) = if id == "save_info_txt" {
+                    ("txt", "Text")
+                } else {
+                    ("m3u8", "M3U8 playlist")
+                };
+                if let Some(f) = rfd::FileDialog::new()
+                    .set_title("Save Playlist Info")
+                    .set_file_name(format!("{}.{ext}", n.name))
+                    .add_filter(kind, &[ext])
+                    .save_file()
+                {
                     app.export_playlist_file(n.id, &f);
                 }
             }
@@ -777,8 +1043,15 @@ pub fn handle(app: &mut App, id: &str) {
                 }
                 let ids = app.list.clone();
                 let name = crate::ui_browser::view_title(app);
-                let name = name.split(" (").next().unwrap_or("Playlist").trim().to_string();
-                if let Some(pl) = app.save_new_playlist(0, if name.is_empty() { "Playlist" } else { &name }, &ids) {
+                let name = name
+                    .split(" (")
+                    .next()
+                    .unwrap_or("Playlist")
+                    .trim()
+                    .to_string();
+                if let Some(pl) =
+                    app.save_new_playlist(0, if name.is_empty() { "Playlist" } else { &name }, &ids)
+                {
                     app.side = SideMode::Playlists;
                     app.set_view(View::Playlist(pl));
                 }
@@ -788,14 +1061,27 @@ pub fn handle(app: &mut App, id: &str) {
         "edit_cut" => app.edit_events.push(egui::Event::Cut),
         "edit_copy" => app.edit_events.push(egui::Event::Copy),
         "edit_paste" => {
-            if let Some(text) = arboard::Clipboard::new().ok().and_then(|mut cb| cb.get_text().ok()) {
+            if let Some(text) = arboard::Clipboard::new()
+                .ok()
+                .and_then(|mut cb| cb.get_text().ok())
+            {
                 app.edit_events.push(egui::Event::Paste(text));
             }
         }
         "edit_select_all" => {
-            let modifiers = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
+            let modifiers = egui::Modifiers {
+                command: true,
+                mac_cmd: true,
+                ..Default::default()
+            };
             for pressed in [true, false] {
-                app.edit_events.push(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed, repeat: false, modifiers });
+                app.edit_events.push(egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                });
             }
         }
         "undo" => app.undo_edit(),
@@ -810,25 +1096,41 @@ pub fn handle(app: &mut App, id: &str) {
         // The app log (#94) for bug reports: logs/recordbox.log in the data folder.
         "open_logs" => {
             let dir = crate::db::data_dir().join("logs");
-            if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| crate::ui_browser::open_directory(&dir)) {
-                app.toast_err(format!("The log folder {} could not be opened: {e}", dir.display()));
+            if let Err(e) =
+                std::fs::create_dir_all(&dir).and_then(|_| crate::ui_browser::open_directory(&dir))
+            {
+                app.toast_err(format!(
+                    "The log folder {} could not be opened: {e}",
+                    dir.display()
+                ));
             }
         }
         "import_track" | "t_import_track" => {
-            if let Some(files) = rfd::FileDialog::new().set_title("Import Track").add_filter("Audio", &AUDIO_EXT).pick_files() {
+            if let Some(files) = rfd::FileDialog::new()
+                .set_title("Import Track")
+                .add_filter("Audio", &AUDIO_EXT)
+                .pick_files()
+            {
                 let pl = app.is_manual_playlist();
                 app.import_paths(files, pl);
             }
         }
         "import_folder" => {
-            if let Some(d) = rfd::FileDialog::new().set_title("Import Folder").pick_folder() {
+            if let Some(d) = rfd::FileDialog::new()
+                .set_title("Import Folder")
+                .pick_folder()
+            {
                 let pl = app.is_manual_playlist();
                 app.import_paths(vec![d], pl);
             }
         }
         "watch_folders" => app.ext.watch.open = true,
         "import_playlist" | "p_import_playlist" => {
-            if let Some(f) = rfd::FileDialog::new().set_title("Import Playlist").add_filter("Playlist", &["m3u", "m3u8", "pls", "txt"]).pick_file() {
+            if let Some(f) = rfd::FileDialog::new()
+                .set_title("Import Playlist")
+                .add_filter("Playlist", &["m3u", "m3u8", "pls", "txt"])
+                .pick_file()
+            {
                 let parent = crate::prefs_ext::current_parent(app);
                 if let Some(id) = app.import_playlist_file(&f, parent) {
                     app.side = SideMode::Playlists;
@@ -842,11 +1144,23 @@ pub fn handle(app: &mut App, id: &str) {
             }
         }
         "restore" => {
-            if app.dialogs.ext.backup_job.is_none() && app.dialogs.library_sync_review.is_none() && app.rb_job.is_none() {
-                if let Some(f) = rfd::FileDialog::new().set_title("Open backup file").add_filter("recordbox library backup", &["zip"]).pick_file() {
+            if app.dialogs.ext.backup_job.is_none()
+                && app.dialogs.library_sync_review.is_none()
+                && app.rb_job.is_none()
+            {
+                if let Some(f) = rfd::FileDialog::new()
+                    .set_title("Open backup file")
+                    .add_filter("recordbox library backup", &["zip"])
+                    .pick_file()
+                {
                     match crate::backup::read_manifest(&f) {
                         Ok(_) => app.dialogs.ext.restore_ask = Some(f),
-                        Err(e) => app.dialogs.ext.backup_done = Some(("Library Restoration".into(), format!("Unable to restore the collection.\n{e}"))),
+                        Err(e) => {
+                            app.dialogs.ext.backup_done = Some((
+                                "Library Restoration".into(),
+                                format!("Unable to restore the collection.\n{e}"),
+                            ))
+                        }
                     }
                 }
             }
@@ -854,19 +1168,35 @@ pub fn handle(app: &mut App, id: &str) {
         "missing" => app.open_missing_file_manager(),
         "collection_cleanup" => crate::collection_cleanup::ui::open(app, None),
         "relocate_missing" => {
-            if let Some(d) = rfd::FileDialog::new().set_title("Folder to search for the missing files").pick_folder() {
+            if let Some(d) = rfd::FileDialog::new()
+                .set_title("Folder to search for the missing files")
+                .pick_folder()
+            {
                 app.relocate_missing(&d);
             }
         }
         "auto_relocate" => {
             // The selected missing tracks, or every missing track when none is selected.
-            let picked: Vec<i64> = sel.iter().copied().filter(|id| app.track(*id).map(|t| t.missing).unwrap_or(false)).collect();
-            app.auto_relocate(if picked.is_empty() { None } else { Some(picked) });
+            let picked: Vec<i64> = sel
+                .iter()
+                .copied()
+                .filter(|id| app.track(*id).map(|t| t.missing).unwrap_or(false))
+                .collect();
+            app.auto_relocate(if picked.is_empty() {
+                None
+            } else {
+                Some(picked)
+            });
         }
         "relocate" => {
             if let Some(t) = sel.first().and_then(|t| app.track(*t)).cloned() {
-                let mut d = rfd::FileDialog::new().set_title(format!("Relocate {}", t.display_title())).add_filter("Audio", &AUDIO_EXT);
-                if let Some(p) = std::path::Path::new(&t.path).parent().filter(|p| p.is_dir()) {
+                let mut d = rfd::FileDialog::new()
+                    .set_title(format!("Relocate {}", t.display_title()))
+                    .add_filter("Audio", &AUDIO_EXT);
+                if let Some(p) = std::path::Path::new(&t.path)
+                    .parent()
+                    .filter(|p| p.is_dir())
+                {
                     d = d.set_directory(p);
                 }
                 if let Some(f) = d.pick_file() {
@@ -881,7 +1211,13 @@ pub fn handle(app: &mut App, id: &str) {
         "sync_rekordbox" => app.review_rekordbox_sync(),
         "import_xml" => {
             let mut d = rfd::FileDialog::new().add_filter("XML", &["xml"]);
-            if let Some(p) = app.prefs.rekordbox_xml_path.as_deref().and_then(|p| std::path::Path::new(p).parent()).filter(|p| p.is_dir()) {
+            if let Some(p) = app
+                .prefs
+                .rekordbox_xml_path
+                .as_deref()
+                .and_then(|p| std::path::Path::new(p).parent())
+                .filter(|p| p.is_dir())
+            {
                 d = d.set_directory(p);
             }
             if let Some(f) = d.pick_file() {
@@ -889,17 +1225,28 @@ pub fn handle(app: &mut App, id: &str) {
             }
         }
         "export_xml" => {
-            if let Some(f) = rfd::FileDialog::new().set_file_name("collection.xml").save_file() {
+            if let Some(f) = rfd::FileDialog::new()
+                .set_file_name("collection.xml")
+                .save_file()
+            {
                 app.export_collection_xml(&f);
             }
         }
         "export_playlists_info" => {
-            if let Some(d) = rfd::FileDialog::new().set_title("Export Playlists Information").pick_folder() {
+            if let Some(d) = rfd::FileDialog::new()
+                .set_title("Export Playlists Information")
+                .pick_folder()
+            {
                 app.export_all_playlists_info(&d);
             }
         }
         "library_folder" => {
-            let Some(folder) = app.db.conn.path().and_then(|path| std::path::Path::new(path).parent()) else {
+            let Some(folder) = app
+                .db
+                .conn
+                .path()
+                .and_then(|path| std::path::Path::new(path).parent())
+            else {
                 app.toast_err("The active library has no folder to show.");
                 return;
             };
@@ -909,7 +1256,12 @@ pub fn handle(app: &mut App, id: &str) {
         }
         "fullscreen" => {
             if let Some((id, fullscreen)) = fullscreen_viewport(&app.ctx) {
-                crate::set_window_fullscreen(&app.ctx, id, app.library_window.as_mut(), !fullscreen);
+                crate::set_window_fullscreen(
+                    &app.ctx,
+                    id,
+                    app.library_window.as_mut(),
+                    !fullscreen,
+                );
             }
         }
         "appearance_dark" if !crate::ui_edit::is_edit(app) => app.prefs.rb.color_theme = 1,
@@ -968,7 +1320,9 @@ pub fn handle(app: &mut App, id: &str) {
         }
         "analyze_key" => app.analyze_key_tracks(&sel),
         "analysis_lock" => {
-            let locked = sel.iter().all(|id| app.track(*id).map(|t| t.grid_locked).unwrap_or(false));
+            let locked = sel
+                .iter()
+                .all(|id| app.track(*id).map(|t| t.grid_locked).unwrap_or(false));
             for id in &sel {
                 if let Some(t) = app.track_mut(*id) {
                     t.grid_locked = !locked;
@@ -998,7 +1352,11 @@ pub fn handle(app: &mut App, id: &str) {
         "write_tags_auto" => {
             app.prefs.write_tags_to_files = !app.prefs.write_tags_to_files;
             app.save_prefs();
-            app.toast(if app.prefs.write_tags_to_files { "Tag edits are now also written to the audio files." } else { "Tag edits stay in the recordbox library." });
+            app.toast(if app.prefs.write_tags_to_files {
+                "Tag edits are now also written to the audio files."
+            } else {
+                "Tag edits stay in the recordbox library."
+            });
         }
         "show_finder" => {
             if let Some(t) = sel.first().and_then(|t| app.track(*t)) {
@@ -1024,18 +1382,22 @@ pub fn handle(app: &mut App, id: &str) {
             if parent != 0 {
                 app.expanded.insert(parent);
             }
-            app.create_node(parent, match id {
-                "new_playlist" => NodeKind::Playlist,
-                "new_smart" => NodeKind::Smart,
-                _ => NodeKind::Folder,
-            });
+            app.create_node(
+                parent,
+                match id {
+                    "new_playlist" => NodeKind::Playlist,
+                    "new_smart" => NodeKind::Smart,
+                    _ => NodeKind::Folder,
+                },
+            );
         }
         "delete_playlist" => {
             if crate::prefs_bridge::library_protected(app) {
                 return;
             }
             if let Some(n) = current_node(app).cloned() {
-                app.dialogs.confirm_delete_node = Some((n.id, n.name.clone(), n.kind == NodeKind::Folder));
+                app.dialogs.confirm_delete_node =
+                    Some((n.id, n.name.clone(), n.kind == NodeKind::Folder));
             }
         }
         "rename_playlist" => {
@@ -1075,14 +1437,25 @@ pub fn handle(app: &mut App, id: &str) {
         }
         "save_playlist_info" => {
             if let Some(n) = current_node(app).cloned() {
-                if let Some(f) = rfd::FileDialog::new().set_title("Save Playlist Info").set_file_name(format!("{}.txt", n.name)).add_filter("Text (rekordbox)", &["txt"]).add_filter("M3U8 playlist", &["m3u8"]).add_filter("PLS playlist", &["pls"]).save_file() {
+                if let Some(f) = rfd::FileDialog::new()
+                    .set_title("Save Playlist Info")
+                    .set_file_name(format!("{}.txt", n.name))
+                    .add_filter("Text (rekordbox)", &["txt"])
+                    .add_filter("M3U8 playlist", &["m3u8"])
+                    .add_filter("PLS playlist", &["pls"])
+                    .save_file()
+                {
                     app.export_playlist_file(n.id, &f);
                 }
             }
         }
         "export_device" => crate::ui_browser::open_export(app, vec![], vec![]),
-        "stem_vocals" => crate::stem_export::request(app, &sel, crate::stem_export::Part::Vocals, false),
-        "stem_inst" => crate::stem_export::request(app, &sel, crate::stem_export::Part::Instrumental, false),
+        "stem_vocals" => {
+            crate::stem_export::request(app, &sel, crate::stem_export::Part::Vocals, false)
+        }
+        "stem_inst" => {
+            crate::stem_export::request(app, &sel, crate::stem_export::Part::Instrumental, false)
+        }
         "stem_stop" => crate::stem_export::stop(app),
         _ => {}
     }
@@ -1093,12 +1466,16 @@ mod tests {
     use super::*;
 
     fn fullscreen_commands(output: egui::FullOutput) -> Vec<(egui::ViewportId, bool)> {
-        output.viewport_output.iter().flat_map(|(&id, viewport)| {
-            viewport.commands.iter().filter_map(move |cmd| match cmd {
-                egui::ViewportCommand::Fullscreen(on) => Some((id, *on)),
-                _ => None,
+        output
+            .viewport_output
+            .iter()
+            .flat_map(|(&id, viewport)| {
+                viewport.commands.iter().filter_map(move |cmd| match cmd {
+                    egui::ViewportCommand::Fullscreen(on) => Some((id, *on)),
+                    _ => None,
+                })
             })
-        }).collect()
+            .collect()
     }
 
     #[test]
@@ -1106,11 +1483,20 @@ mod tests {
         let root = egui::ViewportId::ROOT;
         let library = crate::DetachedLibrary::id();
         let preferences = egui::ViewportId::from_hash_of("recordbox_preferences");
-        for (id, detached) in [(root, false), (root, true), (library, true), (preferences, true)] {
+        for (id, detached) in [
+            (root, false),
+            (root, true),
+            (library, true),
+            (preferences, true),
+        ] {
             let ctx = egui::Context::default();
             ctx.set_embed_viewports(false);
             let frame = |prefs: &Prefs, pressed, modifiers, focused, fullscreen: bool| {
-                let mut raw = egui::RawInput { viewport_id: id, focused, ..Default::default() };
+                let mut raw = egui::RawInput {
+                    viewport_id: id,
+                    focused,
+                    ..Default::default()
+                };
                 // One window may have entered fullscreen through its native controls.
                 let peer = if id == root { library } else { root };
                 if detached {
@@ -1119,7 +1505,13 @@ mod tests {
                 let window = raw.viewports.entry(id).or_default();
                 window.fullscreen = Some(fullscreen);
                 window.focused = Some(focused);
-                raw.events.push(egui::Event::Key { key: egui::Key::F11, physical_key: None, pressed, repeat: false, modifiers });
+                raw.events.push(egui::Event::Key {
+                    key: egui::Key::F11,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                });
                 let output = ctx.run(raw, |ctx| {
                     if id == root {
                         // Keep outputs observable even for an unrelated or recently reattached window.
@@ -1127,7 +1519,9 @@ mod tests {
                             ctx.show_viewport_deferred(child, Default::default(), |_, _| {});
                         }
                     }
-                    egui::CentralPanel::default().show(ctx, |ui| ui.text_edit_singleline(&mut String::new()).request_focus());
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.text_edit_singleline(&mut String::new()).request_focus()
+                    });
                     assert!(ctx.wants_keyboard_input());
                     let mut window = detached.then(|| crate::DetachedLibrary::open(ctx, 256.0));
                     crate::window_fullscreen(prefs, ctx, window.as_mut());
@@ -1158,37 +1552,81 @@ mod tests {
             let child = crate::DetachedLibrary::id();
             let ctx = egui::Context::default();
             ctx.set_embed_viewports(false);
-            let mut raw = egui::RawInput { viewport_id: child, focused: true, ..Default::default() };
+            let mut raw = egui::RawInput {
+                viewport_id: child,
+                focused: true,
+                ..Default::default()
+            };
             raw.viewports.entry(child).or_default().focused = Some(true);
             raw.events.push(egui::Event::Key {
-                key: egui::Key::F11, physical_key: Some(egui::Key::F11), pressed: true,
-                repeat: false, modifiers: egui::Modifiers::NONE,
+                key: egui::Key::F11,
+                physical_key: Some(egui::Key::F11),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
             });
             let mut available = false;
             let output = ctx.run(raw, |ctx| {
                 crate::window_fullscreen(prefs, ctx, None);
-                available = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::F11, pressed: true, .. })));
+                available = ctx.input(|i| {
+                    i.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            egui::Event::Key {
+                                key: egui::Key::F11,
+                                pressed: true,
+                                ..
+                            }
+                        )
+                    })
+                });
             });
             (available, !fullscreen_commands(output).is_empty())
         };
         let mut prefs = Prefs::default();
         prefs.app_mode = 1;
         keys::select(&mut prefs, Mode::Performance, "Custom FX");
-        let fx = keys::commands(Mode::Performance).into_iter().find(|r| r.id == 0xe000).unwrap();
+        let fx = keys::commands(Mode::Performance)
+            .into_iter()
+            .find(|r| r.id == 0xe000)
+            .unwrap();
         keys::assign(&mut prefs, Mode::Performance, "Custom FX", &fx, "F11");
-        assert_eq!(run(&prefs), (true, false), "the performance FX command receives F11");
+        assert_eq!(
+            run(&prefs),
+            (true, false),
+            "the performance FX command receives F11"
+        );
         prefs.app_mode = 0;
-        assert_eq!(run(&prefs), (false, true), "this FX command is absent from Export");
+        assert_eq!(
+            run(&prefs),
+            (false, true),
+            "this FX command is absent from Export"
+        );
         prefs.app_mode = 2;
         keys::select(&mut prefs, Mode::Edit, "Custom EDIT");
-        let play = keys::commands(Mode::Edit).into_iter().find(|r| r.id == 0xcc15).unwrap();
+        let play = keys::commands(Mode::Edit)
+            .into_iter()
+            .find(|r| r.id == 0xcc15)
+            .unwrap();
         keys::assign(&mut prefs, Mode::Edit, "Custom EDIT", &play, "F11");
-        assert_eq!(run(&prefs), (true, false), "the editor receives its assigned key");
+        assert_eq!(
+            run(&prefs),
+            (true, false),
+            "the editor receives its assigned key"
+        );
         keys::assign(&mut prefs, Mode::Edit, "Custom EDIT", &play, "shift + F11");
-        assert_eq!(run(&prefs), (false, true), "modified keys leave plain F11 available");
+        assert_eq!(
+            run(&prefs),
+            (false, true),
+            "modified keys leave plain F11 available"
+        );
         prefs.app_mode = 1;
         keys::select(&mut prefs, Mode::Performance, keys::PRESETS[0].0);
-        assert_eq!(run(&prefs), (false, true), "an inactive custom mapping does not claim F11");
+        assert_eq!(
+            run(&prefs),
+            (false, true),
+            "an inactive custom mapping does not claim F11"
+        );
     }
 
     #[test]
@@ -1196,7 +1634,10 @@ mod tests {
         let root = egui::ViewportId::ROOT;
         let library = crate::DetachedLibrary::id();
         let inputs = |focused, closing, root_fs, library_fs| {
-            let mut raw = egui::RawInput { focused: focused == Some(root), ..Default::default() };
+            let mut raw = egui::RawInput {
+                focused: focused == Some(root),
+                ..Default::default()
+            };
             for (id, fullscreen) in [(root, root_fs), (library, library_fs)] {
                 let info = raw.viewports.entry(id).or_default();
                 info.fullscreen = Some(fullscreen);
@@ -1230,7 +1671,12 @@ mod tests {
                     let mut window = window.unwrap();
 
                     let mut next_frame = |focused, closing, minimized| {
-                        let mut raw = inputs(focused, closing, if peer == root { target } else { !target }, if peer == library { target } else { !target });
+                        let mut raw = inputs(
+                            focused,
+                            closing,
+                            if peer == root { target } else { !target },
+                            if peer == library { target } else { !target },
+                        );
                         raw.viewports.get_mut(&origin).unwrap().minimized = Some(minimized);
                         fullscreen_commands(ctx.run(raw, |ctx| {
                             ctx.show_viewport_deferred(library, Default::default(), |_, _| {});
@@ -1255,11 +1701,29 @@ mod tests {
     #[test]
     fn fullscreen_menu_uses_the_focused_childs_state() {
         let library = crate::DetachedLibrary::id();
-        let mut raw = egui::RawInput { focused: false, ..Default::default() };
-        raw.viewports.insert(library, egui::ViewportInfo { focused: Some(true), fullscreen: Some(true), ..Default::default() });
+        let mut raw = egui::RawInput {
+            focused: false,
+            ..Default::default()
+        };
+        raw.viewports.insert(
+            library,
+            egui::ViewportInfo {
+                focused: Some(true),
+                fullscreen: Some(true),
+                ..Default::default()
+            },
+        );
         let ctx = egui::Context::default();
-        let _ = ctx.run(raw, |ctx| assert_eq!(fullscreen_viewport(ctx), Some((library, true))));
-        let _ = ctx.run(egui::RawInput { focused: false, ..Default::default() }, |ctx| assert_eq!(fullscreen_viewport(ctx), None));
+        let _ = ctx.run(raw, |ctx| {
+            assert_eq!(fullscreen_viewport(ctx), Some((library, true)))
+        });
+        let _ = ctx.run(
+            egui::RawInput {
+                focused: false,
+                ..Default::default()
+            },
+            |ctx| assert_eq!(fullscreen_viewport(ctx), None),
+        );
     }
 
     #[test]
@@ -1278,7 +1742,8 @@ mod tests {
     #[test]
     fn every_mode_lays_out_known_commands_and_submenus() {
         let cmds: std::collections::HashSet<&str> = COMMANDS.iter().map(|c| c.0).collect();
-        let subs: std::collections::HashSet<&str> = SUBMENUS.iter().map(|s| s.0).chain(["help"]).collect();
+        let subs: std::collections::HashSet<&str> =
+            SUBMENUS.iter().map(|s| s.0).chain(["help"]).collect();
         for mode in 0..3u8 {
             let lay = layout(mode);
             let filled: std::collections::HashSet<&str> = lay.iter().map(|l| l.0).collect();
@@ -1295,7 +1760,10 @@ mod tests {
                         Sep => {}
                     }
                 }
-                assert!(!matches!(items.first(), Some(Sep)) && !matches!(items.last(), Some(Sep)), "{key} starts or ends with a separator");
+                assert!(
+                    !matches!(items.first(), Some(Sep)) && !matches!(items.last(), Some(Sep)),
+                    "{key} starts or ends with a separator"
+                );
             }
             for top in top_level(mode) {
                 assert!(filled.contains(top), "{top} has no layout");
@@ -1304,12 +1772,26 @@ mod tests {
         // rekordbox's menu bar: Track and Playlist are not in EDIT mode; Performance adds its
         // layouts, Split Screen, Automix and the sample packs.
         assert_eq!(top_level(2), ["file", "edit", "view", "help"]);
-        let has = |mode: u8, menu: &str, id: &str| layout(mode).iter().any(|(k, items)| *k == menu && items.iter().any(|i| matches!(i, C(x) if *x == id)));
+        let has = |mode: u8, menu: &str, id: &str| {
+            layout(mode)
+                .iter()
+                .any(|(k, items)| *k == menu && items.iter().any(|i| matches!(i, C(x) if *x == id)))
+        };
         assert!(has(0, "view", "layout_dual") && !has(1, "view", "layout_dual"));
-        assert!(has(1, "view", "perf_4v") && has(1, "view", "split_screen") && has(1, "view", "automix") && !has(0, "view", "automix"));
+        assert!(
+            has(1, "view", "perf_4v")
+                && has(1, "view", "split_screen")
+                && has(1, "view", "automix")
+                && !has(0, "view", "automix")
+        );
         for mode in 0..3 {
             assert!(has(mode, "view", "split_screen"));
-            for action in ["collection_cleanup", "sync_rekordbox", "export_playlists_info", "dupes"] {
+            for action in [
+                "collection_cleanup",
+                "sync_rekordbox",
+                "export_playlists_info",
+                "dupes",
+            ] {
                 assert!(has(mode, "file", action), "mode {mode} is missing {action}");
             }
         }
@@ -1333,7 +1815,10 @@ mod tests {
         }
         // The menu's own fixed accelerators do not collide with default keyboard shortcuts.
         for fixed in ["Cmd+N", "Cmd+E", "Cmd+I", "Cmd+R"] {
-            assert!(!crate::prefs_ext::ACTIONS.iter().any(|a| a.2 == fixed), "{fixed}");
+            assert!(
+                !crate::prefs_ext::ACTIONS.iter().any(|a| a.2 == fixed),
+                "{fixed}"
+            );
         }
     }
 }

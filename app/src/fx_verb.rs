@@ -51,7 +51,13 @@ struct Sm {
 
 impl Sm {
     fn new(v: f32, rate: f32) -> Sm {
-        Sm { cur: v, target: v, step: 0.0, left: 0, n: ((rate * 0.0033333) as i32).max(1) }
+        Sm {
+            cur: v,
+            target: v,
+            step: 0.0,
+            left: 0,
+            n: ((rate * 0.0033333) as i32).max(1),
+        }
     }
 
     #[inline]
@@ -94,7 +100,11 @@ impl Sm {
         if self.left > 0 {
             let v = self.cur;
             self.left -= 1;
-            self.cur = if self.left == 0 { self.target } else { self.cur + self.step };
+            self.cur = if self.left == 0 {
+                self.target
+            } else {
+                self.cur + self.step
+            };
             v
         } else {
             self.cur
@@ -104,7 +114,11 @@ impl Sm {
     /// The value `i` frames on.
     #[inline]
     fn at(&self, i: i32) -> f32 {
-        if i < self.left { self.cur + self.step * i as f32 } else { self.target }
+        if i < self.left {
+            self.cur + self.step * i as f32
+        } else {
+            self.target
+        }
     }
 
     fn advance(&mut self, frames: i32) {
@@ -132,7 +146,13 @@ fn first(c: &[f32; 3], z: &mut [f32; 2], x: f32) -> f32 {
 #[inline]
 fn wrap(p: f64, frames: usize) -> f64 {
     let n = frames as f64;
-    if p < 0.0 { p + n } else if p >= n { p - n } else { p }
+    if p < 0.0 {
+        p + n
+    } else if p >= n {
+        p - n
+    } else {
+        p
+    }
 }
 
 /// Whether the line reads interpolate: rekordbox's `getStaticParameter` reads whole frames
@@ -143,7 +163,11 @@ fn reads_interpolate(rate: i32, improved: bool) -> bool {
 
 #[inline]
 fn advance(i: usize, len: usize) -> usize {
-    if i + 1 == len { 0 } else { i + 1 }
+    if i + 1 == len {
+        0
+    } else {
+        i + 1
+    }
 }
 
 #[inline]
@@ -186,14 +210,37 @@ struct Comb {
 
 impl Comb {
     fn try_new(rate: f32, alloc: bool) -> Option<Comb> {
-        Some(Comb { line: if alloc { crate::fx::try_fx_buffer(2 * line_frames(rate))? } else { Vec::new() }, w: 0, rp: [0.0; 2], dly: [Sm::new(0.0, rate); 2], gain: [Sm::new(0.0, rate); 2], arr: [Sm::new(0.0, rate); 2], standby: false, sb_count: 0, lp: [[0.0; 2]; 2], smooth: false, piece: 0, call_left: 0, piece_left: 0, piece_sb: false })
+        Some(Comb {
+            line: if alloc {
+                crate::fx::try_fx_buffer(2 * line_frames(rate))?
+            } else {
+                Vec::new()
+            },
+            w: 0,
+            rp: [0.0; 2],
+            dly: [Sm::new(0.0, rate); 2],
+            gain: [Sm::new(0.0, rate); 2],
+            arr: [Sm::new(0.0, rate); 2],
+            standby: false,
+            sb_count: 0,
+            lp: [[0.0; 2]; 2],
+            smooth: false,
+            piece: 0,
+            call_left: 0,
+            piece_left: 0,
+            piece_sb: false,
+        })
     }
 
     fn begin_call(&mut self, m: i32) {
         self.smooth = self.dly[0].moving() || self.dly[1].moving();
         self.arr = self.dly;
         let (a, b) = (&self.arr[0], &self.arr[1]);
-        let p = [a.at(0), a.at(m - 1), b.at(0), b.at(m - 1)].iter().map(|&d| d as i32).min().unwrap_or(0);
+        let p = [a.at(0), a.at(m - 1), b.at(0), b.at(m - 1)]
+            .iter()
+            .map(|&d| d as i32)
+            .min()
+            .unwrap_or(0);
         self.piece = p;
         self.dly.iter_mut().for_each(|d| d.advance(m));
         self.call_left = m;
@@ -206,7 +253,14 @@ impl Comb {
     /// reads (`exact` false) do both: a REVERB ROOM SIZE turn or an FX+ reverb LEVEL move
     /// clicked when the glide ended (#173).
     #[inline]
-    fn frame(&mut self, x: [f32; 2], loop_c: &[f32; 3], lerp: bool, exact: bool, sb_frames: i32) -> [f32; 2] {
+    fn frame(
+        &mut self,
+        x: [f32; 2],
+        loop_c: &[f32; 3],
+        lerp: bool,
+        exact: bool,
+        sb_frames: i32,
+    ) -> [f32; 2] {
         let len = self.line.len() / 2;
         if self.piece < 1 || len == 0 {
             return [0.0; 2];
@@ -237,7 +291,13 @@ impl Comb {
                     self.rp[c] = wrap(self.w as f64 - d as f64, len);
                 }
                 fb[c] = read(&self.line[c * len..(c + 1) * len], self.rp[c], lerp);
-                let step = if !self.smooth { 1.0 } else if last { 0.0 } else { 1.0 + d as f64 - self.arr[c].at(0) as f64 };
+                let step = if !self.smooth {
+                    1.0
+                } else if last {
+                    0.0
+                } else {
+                    1.0 + d as f64 - self.arr[c].at(0) as f64
+                };
                 self.rp[c] = wrap(self.rp[c] + step, len);
             }
             fb[c] *= self.gain[c].take();
@@ -270,7 +330,22 @@ struct AllPass {
 
 impl AllPass {
     fn try_new(rate: f32, alloc: bool) -> Option<AllPass> {
-        Some(AllPass { line: if alloc { crate::fx::try_fx_buffer(2 * line_frames(rate))? } else { Vec::new() }, w: 0, rp: [0.0; 2], d: [1.0; 2], g: 0.7, standby: false, sb_count: 0, call_left: 0, piece_left: 0, piece_sb: false })
+        Some(AllPass {
+            line: if alloc {
+                crate::fx::try_fx_buffer(2 * line_frames(rate))?
+            } else {
+                Vec::new()
+            },
+            w: 0,
+            rp: [0.0; 2],
+            d: [1.0; 2],
+            g: 0.7,
+            standby: false,
+            sb_count: 0,
+            call_left: 0,
+            piece_left: 0,
+            piece_sb: false,
+        })
     }
 
     fn set_delay(&mut self, c: usize, frames: f32) {
@@ -282,9 +357,14 @@ impl AllPass {
     #[inline]
     fn frame(&mut self, x: [f32; 2], lerp: bool, sb_frames: i32) -> [f32; 2] {
         let len = self.line.len() / 2;
-        if len == 0 { return x; }
+        if len == 0 {
+            return x;
+        }
         if self.piece_left == 0 {
-            let len = (self.d[0] as i32).min(self.d[1] as i32).max(1).min(self.call_left.max(1));
+            let len = (self.d[0] as i32)
+                .min(self.d[1] as i32)
+                .max(1)
+                .min(self.call_left.max(1));
             self.piece_left = len;
             self.piece_sb = self.standby;
             if self.standby {
@@ -296,7 +376,11 @@ impl AllPass {
         }
         let mut y = [0.0f32; 2];
         for c in 0..2 {
-            let d = if self.piece_sb { 0.0 } else { read(&self.line[c * len..(c + 1) * len], self.rp[c], lerp) };
+            let d = if self.piece_sb {
+                0.0
+            } else {
+                read(&self.line[c * len..(c + 1) * len], self.rp[c], lerp)
+            };
             self.rp[c] = wrap(self.rp[c] + 1.0, len);
             y[c] = d - self.g * x[c];
             self.line[c * len + self.w] = crate::fx::finite_feedback(x[c] + self.g * y[c]);
@@ -326,7 +410,13 @@ pub enum VerbLaw {
 /// Single REVERB's DECAY knob as `getDynamicParameter` reads it: 1 .. 50 .. 100, unrounded.
 pub fn single_decay_percent(k: f32) -> f32 {
     let h = crate::fx::half_value(k);
-    if k < 0.48627 { h * 49.0 + 1.0 } else if k <= 0.51373 { 50.0 } else { h * 50.0 + 50.0 }
+    if k < 0.48627 {
+        h * 49.0 + 1.0
+    } else if k <= 0.51373 {
+        50.0
+    } else {
+        h * 50.0 + 50.0
+    }
 }
 
 /// The time to -60 dB (s) for single REVERB's DECAY percent (the polynomial of
@@ -384,7 +474,15 @@ pub fn rt60_secs(law: VerbLaw, p: i32) -> f32 {
     let (_, d, g) = dyn_params(law, p);
     d.iter()
         .zip(g)
-        .map(|(&ms, g)| if g >= 1.0 { f32::INFINITY } else if g <= 0.0 { 0.0 } else { -3.0 * ms * 0.001 / g.log10() })
+        .map(|(&ms, g)| {
+            if g >= 1.0 {
+                f32::INFINITY
+            } else if g <= 0.0 {
+                0.0
+            } else {
+                -3.0 * ms * 0.001 / g.log10()
+            }
+        })
         .fold(0.0, f32::max)
 }
 
@@ -400,7 +498,13 @@ pub fn fitted_gain(i: usize, p: i32) -> f32 {
 /// step's smoothing time (ms) from the last one.
 pub fn smoothing_ms(cur: i32, target: i32, prev: f32) -> f32 {
     let want = (40.0 - 0.66667 * (cur - target).abs() as f32).max(20.0);
-    let t = if want > prev { prev + 0.66667 } else if want < prev { prev - 0.66667 } else { prev };
+    let t = if want > prev {
+        prev + 0.66667
+    } else if want < prev {
+        prev - 0.66667
+    } else {
+        prev
+    };
     t.max(20.0)
 }
 
@@ -408,9 +512,24 @@ pub fn smoothing_ms(cur: i32, target: i32, prev: f32) -> f32 {
 /// `IirHpf1stOrder` 80 Hz, the loops' `IirLpf1stOrder` (18 kHz at 44.1 kHz, 21.5 kHz for the FX+
 /// reverbs; 20.5 kHz at 48 kHz, 30 kHz at 96 kHz, else 20 kHz; at least 5 Hz).
 pub fn static_filters(rate: f32, fxplus: bool) -> [[f32; 3]; 3] {
-    let loop_fc: f32 = match rate as i32 { 44100 => if fxplus { 21500.0 } else { 18000.0 }, 48000 => 20500.0, 96000 => 30000.0, _ => 20000.0 };
+    let loop_fc: f32 = match rate as i32 {
+        44100 => {
+            if fxplus {
+                21500.0
+            } else {
+                18000.0
+            }
+        }
+        48000 => 20500.0,
+        96000 => 30000.0,
+        _ => 20000.0,
+    };
     let fc = |f: f32| f.min(rate * 0.5).max(5.0) as f64;
-    [crate::fx_core::iir_1st(fc(14000.0), rate as f64, false), crate::fx_core::iir_1st(fc(80.0), rate as f64, true), crate::fx_core::iir_1st(fc(loop_fc), rate as f64, false)]
+    [
+        crate::fx_core::iir_1st(fc(14000.0), rate as f64, false),
+        crate::fx_core::iir_1st(fc(80.0), rate as f64, true),
+        crate::fx_core::iir_1st(fc(loop_fc), rate as f64, false),
+    ]
 }
 
 /// rekordbox's `ReverbCore` for one slot.
@@ -461,9 +580,13 @@ pub struct VerbCore {
 
 impl VerbCore {
     #[cfg(test)]
-    pub fn new(rate: f32) -> VerbCore { Self::try_new(rate).expect("FX storage") }
+    pub fn new(rate: f32) -> VerbCore {
+        Self::try_new(rate).expect("FX storage")
+    }
 
-    pub fn try_new(rate: f32) -> Option<VerbCore> { Self::make(rate, true) }
+    pub fn try_new(rate: f32) -> Option<VerbCore> {
+        Self::make(rate, true)
+    }
 
     /// Without lines, for a slot that is never switched on.
     pub fn empty() -> VerbCore {
@@ -471,7 +594,45 @@ impl VerbCore {
     }
 
     fn make(rate: f32, alloc: bool) -> Option<VerbCore> {
-        let mut v = VerbCore { rate, combs: (0..5).map(|_| Comb::try_new(rate, alloc)).collect::<Option<_>>()?, aps: [AllPass::try_new(rate, alloc)?, AllPass::try_new(rate, alloc)?], in_lp: [[0.0; 2]; 2], in_hp: [[0.0; 2]; 2], c_lp: [0.0; 3], c_hp: [0.0; 3], c_loop: [0.0; 3], lerp: false, always_lerp: false, fxplus: false, gin: 0.0, gin_now: 0.0, gin_k: 1.0, out: 0.70794576, cur: 50, target: 50, t_ms: 40.0, left: 0, done: true, law: VerbLaw::Multi, sb_frames: 0, ap_sb_frames: 0, pct: 50, piece: i32::MAX, buf_left: 0, call_left: 0, sub_left: 0, boundary: false, selected: true, armed: false, made: alloc };
+        let mut v = VerbCore {
+            rate,
+            combs: (0..5)
+                .map(|_| Comb::try_new(rate, alloc))
+                .collect::<Option<_>>()?,
+            aps: [
+                AllPass::try_new(rate, alloc)?,
+                AllPass::try_new(rate, alloc)?,
+            ],
+            in_lp: [[0.0; 2]; 2],
+            in_hp: [[0.0; 2]; 2],
+            c_lp: [0.0; 3],
+            c_hp: [0.0; 3],
+            c_loop: [0.0; 3],
+            lerp: false,
+            always_lerp: false,
+            fxplus: false,
+            gin: 0.0,
+            gin_now: 0.0,
+            gin_k: 1.0,
+            out: 0.70794576,
+            cur: 50,
+            target: 50,
+            t_ms: 40.0,
+            left: 0,
+            done: true,
+            law: VerbLaw::Multi,
+            sb_frames: 0,
+            ap_sb_frames: 0,
+            pct: 50,
+            piece: i32::MAX,
+            buf_left: 0,
+            call_left: 0,
+            sub_left: 0,
+            boundary: false,
+            selected: true,
+            armed: false,
+            made: alloc,
+        };
         v.set_static(rate, false);
         Some(v)
     }
@@ -567,7 +728,15 @@ impl VerbCore {
     /// The start of a call of `frames` (`ReverbCore::processEffect` 0x102a1c43c): `percent`
     /// the core's parameter (1 .. 100), `fxplus` for REVERB UP / DOWN (reset only when made
     /// selected), `starting` the slot turning on.
-    pub fn begin(&mut self, percent: i32, law: VerbLaw, fxplus: bool, starting: bool, rate: f32, frames: usize) {
+    pub fn begin(
+        &mut self,
+        percent: i32,
+        law: VerbLaw,
+        fxplus: bool,
+        starting: bool,
+        rate: f32,
+        frames: usize,
+    ) {
         if !self.made {
             return;
         }
@@ -576,7 +745,12 @@ impl VerbCore {
         if rate != self.rate || fxplus != self.fxplus {
             self.set_static(rate, fxplus);
             for cb in self.combs.iter_mut() {
-                for s in cb.dly.iter_mut().chain(cb.gain.iter_mut()).chain(cb.arr.iter_mut()) {
+                for s in cb
+                    .dly
+                    .iter_mut()
+                    .chain(cb.gain.iter_mut())
+                    .chain(cb.arr.iter_mut())
+                {
                     *s = Sm::new(s.target, rate);
                 }
             }
@@ -598,7 +772,11 @@ impl VerbCore {
         self.pct = p;
         // (`FxPlusReverbUp::processEffectConcrete` 0x1029e9908 / `Down` call the core every
         // (int)(fs x 0.00066667) frames, 32 at 48 kHz; REVERB once a buffer.)
-        self.piece = if fxplus { ((rate * 0.00066667) as i32).max(1) } else { i32::MAX };
+        self.piece = if fxplus {
+            ((rate * 0.00066667) as i32).max(1)
+        } else {
+            i32::MAX
+        };
         self.buf_left = frames as i32;
         self.call_left = 0;
     }
@@ -712,7 +890,9 @@ impl VerbCore {
             let i = if w == 0 { len - 1 } else { w - 1 };
             line[i].abs().max(line[len + i].abs())
         };
-        self.combs.iter().map(|c| peak(&c.line, c.w))
+        self.combs
+            .iter()
+            .map(|c| peak(&c.line, c.w))
             .chain(self.aps.iter().map(|a| peak(&a.line, a.w)))
             .fold(0.0_f32, f32::max)
     }
@@ -744,7 +924,14 @@ pub struct FxRevKnobs {
 impl FxRevKnobs {
     pub fn new(rate: f32) -> FxRevKnobs {
         let si = || crate::fx_core::ShiftInt::new(127, 0.66667, rate);
-        FxRevKnobs { rate, main: si(), time: si(), filt: si(), f: 127.0, k: 0 }
+        FxRevKnobs {
+            rate,
+            main: si(),
+            time: si(),
+            filt: si(),
+            f: 127.0,
+            k: 0,
+        }
     }
 
     pub fn rate(&self) -> f32 {
@@ -770,7 +957,13 @@ impl FxRevKnobs {
         self.filt.advance(n as i32);
         let v2 = self.main.cur;
         let fi = self.f as i32;
-        let (dir, d) = if v2 > fi { (1.0f32, v2 - fi) } else if v2 < fi { (-1.0, fi - v2) } else { (0.0, 0) };
+        let (dir, d) = if v2 > fi {
+            (1.0f32, v2 - fi)
+        } else if v2 < fi {
+            (-1.0, fi - v2)
+        } else {
+            (0.0, 0)
+        };
         if d >= 1 {
             let want = (15 - d.min(5)) as i16;
             let k = self.k;
@@ -787,7 +980,11 @@ impl FxRevKnobs {
     /// main knob's stepped value, 2 - v x 0.0078431 above the centre.
     pub fn down_dry(&self) -> f32 {
         let v = self.main.cur as f32;
-        if v * 0.0039216 > 0.5 { v * -0.0078431 + 2.0 } else { 1.0 }
+        if v * 0.0039216 > 0.5 {
+            v * -0.0078431 + 2.0
+        } else {
+            1.0
+        }
     }
 
     /// (main knob as the laws take it, TIME, FILTER).
@@ -803,7 +1000,10 @@ mod tests {
         use super::reads_interpolate;
         for rate in [44_100, 48_000] {
             assert!(reads_interpolate(rate, true));
-            assert!(!reads_interpolate(rate, false), "{rate}: rekordbox reads whole frames");
+            assert!(
+                !reads_interpolate(rate, false),
+                "{rate}: rekordbox reads whole frames"
+            );
         }
         for rate in [88_200, 96_000, 192_000] {
             assert!(reads_interpolate(rate, true) && reads_interpolate(rate, false));
@@ -846,7 +1046,8 @@ mod tests {
                 assert_eq!(head, i);
                 for fraction in [0.0, 0.25, 0.5, 0.875] {
                     let p = i as f64 + fraction;
-                    let expected = samples[i] + (samples[(i + 1) % len] - samples[i]) * fraction as f32;
+                    let expected =
+                        samples[i] + (samples[(i + 1) % len] - samples[i]) * fraction as f32;
                     assert_eq!(read(&samples, p, false), samples[i]);
                     assert_eq!(read(&samples, p, true).to_bits(), expected.to_bits());
                 }
@@ -855,7 +1056,13 @@ mod tests {
         }
     }
 
-    fn run(v: &mut VerbCore, p: i32, law: VerbLaw, frames: usize, x: impl Fn(usize) -> f32) -> Vec<f32> {
+    fn run(
+        v: &mut VerbCore,
+        p: i32,
+        law: VerbLaw,
+        frames: usize,
+        x: impl Fn(usize) -> f32,
+    ) -> Vec<f32> {
         let mut out = Vec::new();
         let mut i = 0;
         while i < frames {
@@ -873,15 +1080,25 @@ mod tests {
     #[test]
     fn reverb_input_filter_and_tail_recover_from_invalid_samples() {
         let valid = |i| if i == 7000 { 0.5 } else { 0.0 };
-        let expected = run(&mut VerbCore::new(48000.0), 50, VerbLaw::Multi, 24000, valid);
-        let actual = run(&mut VerbCore::new(48000.0), 50, VerbLaw::Multi, 24000, |i| {
-            match i {
+        let expected = run(
+            &mut VerbCore::new(48000.0),
+            50,
+            VerbLaw::Multi,
+            24000,
+            valid,
+        );
+        let actual = run(
+            &mut VerbCore::new(48000.0),
+            50,
+            VerbLaw::Multi,
+            24000,
+            |i| match i {
                 8000 => f32::NAN,
                 8100 => f32::INFINITY,
                 8200 => f32::NEG_INFINITY,
                 _ => valid(i),
-            }
-        });
+            },
+        );
         assert_eq!(actual, expected);
         assert!(actual[8201..].iter().any(|sample| sample.abs() > 0.00001));
     }
@@ -890,11 +1107,22 @@ mod tests {
     fn multi_gains_from_rekordboxs_table() {
         // 7.2.19's TABLE at p = 1 and 100 for the first comb's left line (table 0) and its
         // right line (table 5), when the installed rekordbox has them.
-        let Some(t) = crate::cfx::fc_tables_now().and_then(|t| t.verb.as_deref()) else { return };
-        assert!((t[0][0] - 0.92651).abs() < 1e-5 && (t[0][99] - 0.99873).abs() < 1e-5 && (t[5][0] - 0.87497).abs() < 1e-5, "{} {} {}", t[0][0], t[0][99], t[5][0]);
+        let Some(t) = crate::cfx::fc_tables_now().and_then(|t| t.verb.as_deref()) else {
+            return;
+        };
+        assert!(
+            (t[0][0] - 0.92651).abs() < 1e-5
+                && (t[0][99] - 0.99873).abs() < 1e-5
+                && (t[5][0] - 0.87497).abs() < 1e-5,
+            "{} {} {}",
+            t[0][0],
+            t[0][99],
+            t[5][0]
+        );
         let (_, _, g) = dyn_params(VerbLaw::Multi, 50);
         assert_eq!((g[0], g[1]), (t[0][49], t[5][49]));
-        assert!((0..10).all(|i| (0..100).all(|p| (fitted_gain(i, p + 1) - t[i / 2 + 5 * (i % 2)][p as usize]).abs() < 0.004)));
+        assert!((0..10).all(|i| (0..100)
+            .all(|p| (fitted_gain(i, p + 1) - t[i / 2 + 5 * (i % 2)][p as usize]).abs() < 0.004)));
     }
 
     #[test]
@@ -913,11 +1141,26 @@ mod tests {
         // An impulse on stand-by: the combs give nothing and feed nothing back (the all-passes
         // only hear the combs): nothing comes out, then or later.
         let mut v = VerbCore::new(48000.0);
-        let out = run(&mut v, 50, VerbLaw::Multi, 24000, |i| if i == 0 { 1.0 } else { 0.0 });
-        assert!(out.iter().all(|&s| s.abs() < 1e-9), "nothing rings from the stand-by");
+        let out = run(&mut v, 50, VerbLaw::Multi, 24000, |i| {
+            if i == 0 {
+                1.0
+            } else {
+                0.0
+            }
+        });
+        assert!(
+            out.iter().all(|&s| s.abs() < 1e-9),
+            "nothing rings from the stand-by"
+        );
         // An impulse after the stand-by rings.
         let mut v = VerbCore::new(48000.0);
-        let out = run(&mut v, 50, VerbLaw::Multi, 48000, |i| if i == 7000 { 1.0 } else { 0.0 });
+        let out = run(&mut v, 50, VerbLaw::Multi, 48000, |i| {
+            if i == 7000 {
+                1.0
+            } else {
+                0.0
+            }
+        });
         let tail: f32 = out[8000..].iter().map(|s| s * s).sum();
         assert!(tail > 1e-4, "{tail}");
         assert!(out.iter().all(|s| s.is_finite() && s.abs() < 4.0));
@@ -941,18 +1184,38 @@ mod tests {
     #[test]
     fn dynamic_laws_as_traced() {
         // Single: size 0.2 + 0.171 (0.02306 p + 1.01)^2, gains 10^(-0.003 ms size / T(decay)).
-        let (gin, d, g) = dyn_params(VerbLaw::Single { decay: 50.0, gin: 0.2 }, 50);
+        let (gin, d, g) = dyn_params(
+            VerbLaw::Single {
+                decay: 50.0,
+                gin: 0.2,
+            },
+            50,
+        );
         let s = 0.2 + 0.171 * (0.02306f32 * 50.0 + 1.01).powi(2);
         assert!((d[0] - 22.09375 * s).abs() < 1e-3 && gin == 0.2);
-        assert!((g[0] - 10f32.powf(-0.066281 * s / 8.7007)).abs() < 2e-4, "{}", g[0]);
+        assert!(
+            (g[0] - 10f32.powf(-0.066281 * s / 8.7007)).abs() < 2e-4,
+            "{}",
+            g[0]
+        );
         // FX+: delays at most 100 ms, gains 10^(-0.003 d / decay).
-        let (_, d, g) = dyn_params(VerbLaw::Fixed { size: 3.0, decay_s: 2.0, gin: 0.1 }, 1);
+        let (_, d, g) = dyn_params(
+            VerbLaw::Fixed {
+                size: 3.0,
+                decay_s: 2.0,
+                gin: 0.1,
+            },
+            1,
+        );
         assert_eq!(d[6], 100.0);
         assert!((g[6] - 10f32.powf(-0.003 * 100.0 / 2.0)).abs() < 1e-6);
-        assert!((single_decay_percent(0.0) - 1.0).abs() < 1e-6 && single_decay_percent(0.5) == 50.0 && (single_decay_percent(1.0) - 100.0).abs() < 1e-4);
+        assert!(
+            (single_decay_percent(0.0) - 1.0).abs() < 1e-6
+                && single_decay_percent(0.5) == 50.0
+                && (single_decay_percent(1.0) - 100.0).abs() < 1e-4
+        );
     }
 }
-
 
 #[test]
 fn reverb_lines_retain_100_ms_range_for_high_rate_output() {

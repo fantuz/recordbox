@@ -63,13 +63,17 @@ fn key(path: &str) -> String {
 }
 
 fn in_cloud_root(path: &Path, roots: &[PathBuf]) -> bool {
-    let Some(raw) = path.to_str() else { return true };
+    let Some(raw) = path.to_str() else {
+        return true;
+    };
     let candidate = key(raw);
     roots.iter().any(|root| {
         if path.starts_with(root) {
             return true;
         }
-        let Some(raw) = root.to_str() else { return true };
+        let Some(raw) = root.to_str() else {
+            return true;
+        };
         let prefix = key(raw);
         candidate == prefix
             || candidate

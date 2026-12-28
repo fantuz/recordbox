@@ -280,7 +280,14 @@ fn curvature_crest_db(x: &[f32], from: usize, to: usize) -> f64 {
     let mut worst = f64::MIN;
     for c in 0..2 {
         let d2: Vec<f64> = (0..frames)
-            .map(|i| if i < 2 { 0.0 } else { f64::from(x[i * 2 + c]) - 2.0 * f64::from(x[(i - 1) * 2 + c]) + f64::from(x[(i - 2) * 2 + c]) })
+            .map(|i| {
+                if i < 2 {
+                    0.0
+                } else {
+                    f64::from(x[i * 2 + c]) - 2.0 * f64::from(x[(i - 1) * 2 + c])
+                        + f64::from(x[(i - 2) * 2 + c])
+                }
+            })
             .collect();
         let mut energy = vec![0.0];
         for v in &d2 {
@@ -310,7 +317,11 @@ fn color_turn(from: f32, param: f32, mut route: impl FnMut(f32, f32, &mut [f32])
     let mut out = Vec::with_capacity(total * 2);
     for b in 0..total.div_ceil(block) {
         let step = (b.saturating_sub(1)).min(steps);
-        let color = if b == 0 { from } else { (first + step) as f32 / 127.0 };
+        let color = if b == 0 {
+            from
+        } else {
+            (first + step) as f32 / 127.0
+        };
         let mut buf: Vec<f32> = (b * block..(b + 1) * block)
             .flat_map(|i| {
                 let v = 0.25 * (std::f64::consts::TAU * 440.0 * i as f64 / rate).sin() as f32;
@@ -331,15 +342,29 @@ fn color_turn(from: f32, param: f32, mut route: impl FnMut(f32, f32, &mut [f32])
 fn color_turn_routes(kind: u8, from: f32, param: f32) -> Vec<(&'static str, f64)> {
     let rate = 48_000u32;
     let mut reference = crate::cfx::Cfx::new();
-    let mut figures = vec![("reference", color_turn(from, param, |color, param, b| reference.process(kind, color, param, b, rate)))];
+    let mut figures = vec![(
+        "reference",
+        color_turn(from, param, |color, param, b| {
+            reference.process(kind, color, param, b, rate)
+        }),
+    )];
     let mut deck = crate::cfx::Cfx::new();
-    figures.push(("deck", color_turn(from, param, |color, param, b| deck.process_live(kind, color, param, b, rate))));
+    figures.push((
+        "deck",
+        color_turn(from, param, |color, param, b| {
+            deck.process_live(kind, color, param, b, rate)
+        }),
+    ));
     for (bus, label) in [(MASTER, "master"), (SAMPLER, "sampler")] {
         let mut rack = Rack::new_at(rate as usize);
         rack.performance = true;
         rack.enabled = true;
         let figure = color_turn(from, param, |color, param, b| {
-            if bus == MASTER { rack.master_cfx_set = (kind, color, param) } else { rack.sampler_cfx_set = (kind, color, param) }
+            if bus == MASTER {
+                rack.master_cfx_set = (kind, color, param)
+            } else {
+                rack.sampler_cfx_set = (kind, color, param)
+            }
             let ((), heap) = crate::rt_guard::forbid_alloc(|| rack.process(bus, b, rate));
             assert_eq!(heap, 0, "kind {kind} on bus {bus} allocated");
         });
@@ -357,10 +382,20 @@ fn sampler_filter_and_every_sweep_ramp_their_coefficients() {
     // takes another path through the cutoffs, so it is only shown. SWEEP's steps show at the
     // top of PARAM, FILTER's at any.)
     let mut loud = Vec::new();
-    for (kind, name, param, routes) in [(0u8, "FILTER", 0.5, &["master", "sampler"][..]), (7u8, "SWEEP", 1.0, &["deck", "master", "sampler"][..])] {
+    for (kind, name, param, routes) in [
+        (0u8, "FILTER", 0.5, &["master", "sampler"][..]),
+        (7u8, "SWEEP", 1.0, &["deck", "master", "sampler"][..]),
+    ] {
         let figures = color_turn_routes(kind, 0.5, param);
         let stepped = figures[0].1;
-        println!("{name}: {}", figures.iter().map(|(l, v)| format!("{l} {v:+.2} dB")).collect::<Vec<_>>().join(", "));
+        println!(
+            "{name}: {}",
+            figures
+                .iter()
+                .map(|(l, v)| format!("{l} {v:+.2} dB"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         for &(label, v) in &figures[1..] {
             if routes.contains(&label) && v > stepped - 3.0 {
                 loud.push(format!("{name} on the {label}: the turn stands out {v:+.1} dB, the stepped reference {stepped:+.1} dB"));
@@ -378,7 +413,15 @@ fn step_crest_db(x: &[f32], from: usize, to: usize) -> f64 {
     let frames = x.len() / 2;
     let mut worst = f64::MIN;
     for c in 0..2 {
-        let d: Vec<f64> = (0..frames).map(|i| if i == 0 { 0.0 } else { f64::from(x[i * 2 + c]) - f64::from(x[(i - 1) * 2 + c]) }).collect();
+        let d: Vec<f64> = (0..frames)
+            .map(|i| {
+                if i == 0 {
+                    0.0
+                } else {
+                    f64::from(x[i * 2 + c]) - f64::from(x[(i - 1) * 2 + c])
+                }
+            })
+            .collect();
         let mut energy = vec![0.0];
         for v in &d {
             energy.push(energy.last().unwrap() + v * v);
@@ -405,7 +448,11 @@ fn gate_comp_notes(color: f32, param: f32, parity: bool, decay_ms: f64) -> (f64,
     let input: Vec<f32> = (0..total)
         .flat_map(|i| {
             let k = i % period;
-            let env = if k < edge { 0.25 - 0.25 * (std::f64::consts::PI * k as f64 / edge as f64).cos() } else { 0.5 * (-((k - edge) as f64) / (decay_ms * 0.001 * rate as f64)).exp() };
+            let env = if k < edge {
+                0.25 - 0.25 * (std::f64::consts::PI * k as f64 / edge as f64).cos()
+            } else {
+                0.5 * (-((k - edge) as f64) / (decay_ms * 0.001 * rate as f64)).exp()
+            };
             let v = env * (std::f64::consts::TAU * 2000.0 * i as f64 / rate as f64).sin();
             [v as f32, (0.9 * v) as f32]
         })
@@ -417,7 +464,10 @@ fn gate_comp_notes(color: f32, param: f32, parity: bool, decay_ms: f64) -> (f64,
         deck.process_live(8, color, param, block, rate as u32);
     }
     assert!(out.iter().all(|v| v.is_finite()));
-    (step_crest_db(&out, rate, total), step_crest_db(&input, rate, total))
+    (
+        step_crest_db(&out, rate, total),
+        step_crest_db(&input, rate, total),
+    )
 }
 
 #[test]
@@ -429,6 +479,12 @@ fn gate_comp_gate_opens_without_a_step_on_the_live_routes() {
     let (off, dry) = gate_comp_notes(0.0, 0.5, false, 40.0);
     let (on, _) = gate_comp_notes(0.0, 0.5, true, 40.0);
     println!("GATE COMP gate: step crest {off:.2} dB with parity off, {on:.2} dB with parity on (the notes {dry:.2} dB)");
-    assert!(on >= off + 3.0, "the measure no longer sees rekordbox's step: parity {on:.1} dB, off {off:.1} dB");
-    assert!(off <= dry + 3.0, "the gate still steps without parity: {off:.1} dB (the notes {dry:.1} dB)");
+    assert!(
+        on >= off + 3.0,
+        "the measure no longer sees rekordbox's step: parity {on:.1} dB, off {off:.1} dB"
+    );
+    assert!(
+        off <= dry + 3.0,
+        "the gate still steps without parity: {off:.1} dB (the notes {dry:.1} dB)"
+    );
 }

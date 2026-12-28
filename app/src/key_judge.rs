@@ -47,17 +47,29 @@ fn is_minor(key: i32) -> bool {
 fn relative(key: i32) -> i32 {
     if is_minor(key) {
         let k = key - 9;
-        if k > 11 { k - 12 } else { k }
+        if k > 11 {
+            k - 12
+        } else {
+            k
+        }
     } else {
         let k = key + 21;
-        if k > 23 { k - 12 } else { k }
+        if k > 23 {
+            k - 12
+        } else {
+            k
+        }
     }
 }
 
 /// Parallel key (same tonic, other mode).
 fn parallel(key: i32) -> i32 {
     let k = if is_minor(key) { key - 12 } else { key + 12 };
-    if k > 24 { k - 12 } else { k }
+    if k > 24 {
+        k - 12
+    } else {
+        k
+    }
 }
 
 /// The six keys considered harmonically close to `key`, with the weight each one
@@ -69,7 +81,11 @@ fn related_keys(key: i32) -> [(i32, i32); 6] {
     // (offset, largest valid index before wrapping down an octave); table at 0x10380CF4C.
     const FROM_MINOR: [(i32, i32); 6] = [(-12, 24), (7, 23), (5, 23), (-9, 11), (-2, 11), (-4, 11)];
     const FROM_MAJOR: [(i32, i32); 6] = [(12, 24), (7, 11), (5, 11), (21, 23), (16, 23), (14, 23)];
-    let table = if is_minor(key) { &FROM_MINOR } else { &FROM_MAJOR };
+    let table = if is_minor(key) {
+        &FROM_MINOR
+    } else {
+        &FROM_MAJOR
+    };
     let mut out = [(0, 0); 6];
     for (slot, (&(offset, limit), &weight)) in out.iter_mut().zip(table.iter().zip(&WEIGHTS)) {
         let k = key + offset;
@@ -121,12 +137,19 @@ fn rank_segment_keys(whole_key: i32, seg_keys: &[i32]) -> Ranking {
             }
         }
         ranked_keys[rank] = best as i32;
-        ranked_counts[rank] = if histogram[best] == 0 { EMPTY_RANK_COUNT } else { histogram[best] };
+        ranked_counts[rank] = if histogram[best] == 0 {
+            EMPTY_RANK_COUNT
+        } else {
+            histogram[best]
+        };
         histogram[best] = 0;
     }
 
     if whole_key == ranked_keys[0] {
-        let mut ranking = Ranking { keys: [0; 5], counts: [0; 5] };
+        let mut ranking = Ranking {
+            keys: [0; 5],
+            counts: [0; 5],
+        };
         ranking.keys.copy_from_slice(&ranked_keys[..5]);
         ranking.counts.copy_from_slice(&ranked_counts[..5]);
         return ranking;
@@ -160,7 +183,13 @@ fn rank_segment_keys(whole_key: i32, seg_keys: &[i32]) -> Ranking {
     };
     Ranking {
         keys: [first.0, second.0, rest_keys[1], rest_keys[2], rest_keys[3]],
-        counts: [first.1, second.1, rest_counts[1], rest_counts[2], rest_counts[3]],
+        counts: [
+            first.1,
+            second.1,
+            rest_counts[1],
+            rest_counts[2],
+            rest_counts[3],
+        ],
     }
 }
 
@@ -328,7 +357,11 @@ impl Judge {
         let excursions = nonzero(visits_into_1 + visits_into_2 + visits_into_3);
         let runs_per_excursion = ratio_i(runs, excursions);
 
-        let count_ratio_12 = if count2 != 0 { ratio_i(count1, count2) } else { 0.0 };
+        let count_ratio_12 = if count2 != 0 {
+            ratio_i(count1, count2)
+        } else {
+            0.0
+        };
         let (count_ratio_13, count_ratio_23) = if count3 != 0 {
             (ratio_i(count1, count3), ratio_i(count2, count3))
         } else {
@@ -345,7 +378,11 @@ impl Judge {
         let (t1, t2, t3) = (total1 as f32, total2 as f32, total3 as f32);
         // A zero denominator leaves the plain numerator in place.
         let over = |num: f32, den_total: i32, den: f32| {
-            if den_total != 0 { ratio(num, den) } else { f64::from(num) }
+            if den_total != 0 {
+                ratio(num, den)
+            } else {
+                f64::from(num)
+            }
         };
         let support_ratio_21 = over(t2, total1, t1);
         let support_ratio_31 = over(t3, total1, t1);
@@ -411,7 +448,11 @@ impl Judge {
                         let into_1 = nonzero(visits_into_1);
                         // Integer division in the original.
                         let few_visits_to_2 = f64::from((visits_into_2 / into_1) as f32) < 1.1;
-                        if runner_up_is_key1 && support_ratio_21 < 1.2 && few_visits_to_2 && into_1 > 5 {
+                        if runner_up_is_key1
+                            && support_ratio_21 < 1.2
+                            && few_visits_to_2
+                            && into_1 > 5
+                        {
                             (Lean::Key1, 111)
                         } else {
                             (Lean::Key2, 112)
@@ -447,7 +488,11 @@ impl Judge {
         // key2 has the best support by a margin and nearly as many segments as key1.
         let key2_could_reclaim =
             lean == Lean::Key1 || (lean == Lean::WholeTrack && whole_key == key1);
-        if strongest == 2 && key2_could_reclaim && lead_over_runner_up >= 1.2 && count_ratio_12 < 1.1 {
+        if strongest == 2
+            && key2_could_reclaim
+            && lead_over_runner_up >= 1.2
+            && count_ratio_12 < 1.1
+        {
             lean = Lean::Key2;
             lean_rule += 2000;
         }
@@ -525,13 +570,21 @@ impl Judge {
     /// key1 has at least as much harmonic support as key2 on all three measures, and a
     /// solid amount of it.
     fn key1_well_supported(&self) -> bool {
-        let measures = [&self.support_top3, &self.support_top5, &self.support_with_whole];
+        let measures = [
+            &self.support_top3,
+            &self.support_top5,
+            &self.support_with_whole,
+        ];
         measures.iter().all(|m| m[0] >= m[1] && m[0] >= 5)
     }
 
     /// key2 beats key1 on all three support measures and is not beaten by key3 on any.
     fn key2_best_supported(&self) -> bool {
-        let measures = [&self.support_top3, &self.support_top5, &self.support_with_whole];
+        let measures = [
+            &self.support_top3,
+            &self.support_top5,
+            &self.support_with_whole,
+        ];
         measures.iter().all(|m| m[1] > m[0] && m[1] >= m[2])
     }
 
@@ -637,7 +690,8 @@ impl Judge {
             if rdp < 1.6 && c12 > 1.2 && self.most_visited == 1 && self.support_ratio_12 >= 0.5 {
                 return (key1, 83);
             }
-            if rdp < 2.7 && c12 > 1.3 && self.support_ratio_12 > 0.7 && self.support_ratio_13 > 1.0 {
+            if rdp < 2.7 && c12 > 1.3 && self.support_ratio_12 > 0.7 && self.support_ratio_13 > 1.0
+            {
                 return (key1, 84);
             }
             return (key2, 82);
@@ -675,7 +729,10 @@ impl Judge {
         // candidates than any of them (counting it as their partner), the segment vote is
         // not clear-cut, and the tempo is outside 121..=128 BPM.
         let whole_key_fits_best = self.ranking.keys.contains(&self.whole_key)
-            && self.support_with_whole.iter().all(|&s| self.whole_key_support > s)
+            && self
+                .support_with_whole
+                .iter()
+                .all(|&s| self.whole_key_support > s)
             && rdp <= 3.8
             && c12 <= 1.47
             && lead_over_fifth <= 22
@@ -718,7 +775,11 @@ pub fn judge(whole: (i32, i32), segs: &[(i32, i32)], segmented: bool, bpm: f32) 
 #[allow(dead_code)]
 pub fn judge_traced(whole: (i32, i32), segs: &[(i32, i32)], segmented: bool, bpm: f32) -> Verdict {
     let whole_key = whole.0;
-    let no_vote = Verdict { key: whole_key, rule: 0, overridden: false };
+    let no_vote = Verdict {
+        key: whole_key,
+        rule: 0,
+        overridden: false,
+    };
     // Without a beat grid, or with too few segments, the whole-track key is the answer.
     if !segmented || segs.len() < MIN_SEGMENTS {
         return no_vote;
@@ -732,5 +793,9 @@ pub fn judge_traced(whole: (i32, i32), segs: &[(i32, i32)], segmented: bool, bpm
     let judge = Judge::new(whole_key, &seg_keys, bpm);
     let (key, rule) = judge.decide();
     let overridden = judge.whole_track_override(rule);
-    Verdict { key: if overridden { whole_key } else { key }, rule, overridden }
+    Verdict {
+        key: if overridden { whole_key } else { key },
+        rule,
+        overridden,
+    }
 }

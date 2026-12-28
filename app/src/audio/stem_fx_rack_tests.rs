@@ -74,7 +74,15 @@ fn capture(route: Route, selected: [bool; 4]) -> Vec<f32> {
             pads[DECK] = true;
             sets[DECK].beat = Some(trans);
         }
-        let mut rack = lock_prepared_at(&RACK, [unit, UnitParams::new()], pads, sets, false, false, RATE);
+        let mut rack = lock_prepared_at(
+            &RACK,
+            [unit, UnitParams::new()],
+            pads,
+            sets,
+            false,
+            false,
+            RATE,
+        );
         rack.units[0].params = unit;
         rack.performance = true;
         rack.enabled = matches!(route, Route::Beat(_));
@@ -91,7 +99,10 @@ fn capture(route: Route, selected: [bool; 4]) -> Vec<f32> {
             render(&states, block, 2, RATE);
         }
     });
-    assert_eq!(events, 0, "{route:?} {selected:?} allocated during playback");
+    assert_eq!(
+        events, 0,
+        "{route:?} {selected:?} allocated during playback"
+    );
     assert!(out.iter().all(|v| v.is_finite()), "{route:?}");
     out
 }
@@ -122,7 +133,12 @@ fn flx10_part_routing_isolates_beat_and_pad_fx() {
     let dry = capture(Route::Dry, [true; 4]);
     let vocals = [false, false, false, true];
     let drums = [true, false, false, false];
-    for route in [Route::Beat(DECK), Route::Pad, Route::Beat(MASTER), Route::Beat(0)] {
+    for route in [
+        Route::Beat(DECK),
+        Route::Pad,
+        Route::Beat(MASTER),
+        Route::Beat(0),
+    ] {
         let all = capture(route, [true; 4]);
         // Allow the selector and the effect to settle, then check over a
         // complete gate period, across many callback boundaries.

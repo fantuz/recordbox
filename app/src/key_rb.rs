@@ -37,7 +37,9 @@ pub struct Trace {
 /// Hann window without the zero end points: w[i] = 0.5 − 0.5·cos(2π(i+1)/(n+1)).
 fn hann(n: usize) -> Vec<f32> {
     let d = (n + 1) as f64;
-    (1..=n).map(|i| (0.5 - (i as f64 * 6.28318531 / d).cos() * 0.5) as f32).collect()
+    (1..=n)
+        .map(|i| (0.5 - (i as f64 * 6.28318531 / d).cos() * 0.5) as f32)
+        .collect()
 }
 
 /// Dot product of `x` with the cosine and sine parts of a kernel.
@@ -80,9 +82,19 @@ struct Fft {
 
 impl Fft {
     fn new(n: usize) -> Fft {
-        let sin = (0..n + n / 4).map(|i| (2.0 * std::f64::consts::PI * i as f64 / n as f64).sin() as f32).collect();
+        let sin = (0..n + n / 4)
+            .map(|i| (2.0 * std::f64::consts::PI * i as f64 / n as f64).sin() as f32)
+            .collect();
         let bits = n.trailing_zeros();
-        let rev = (0..n).map(|i| if bits == 0 { 0 } else { i.reverse_bits() >> (usize::BITS - bits) }).collect();
+        let rev = (0..n)
+            .map(|i| {
+                if bits == 0 {
+                    0
+                } else {
+                    i.reverse_bits() >> (usize::BITS - bits)
+                }
+            })
+            .collect();
         Fft { n, sin, rev }
     }
 
@@ -106,7 +118,11 @@ impl Fft {
                 let mut i = k;
                 while i < n {
                     let (xr, xi) = (re[i + half], im[i + half]);
-                    let (tr, ti) = if inverse { (xr * c - xi * s, xi * c + xr * s) } else { (xr * c + xi * s, xi * c - xr * s) };
+                    let (tr, ti) = if inverse {
+                        (xr * c - xi * s, xi * c + xr * s)
+                    } else {
+                        (xr * c + xi * s, xi * c - xr * s)
+                    };
                     re[i + half] = re[i] - tr;
                     re[i] += tr;
                     im[i + half] = im[i] - ti;
@@ -122,7 +138,11 @@ impl Fft {
 /// Indices of `v` ordered by descending value; equal values keep ascending index order.
 fn rank_desc(v: &[f32]) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..v.len()).collect();
-    idx.sort_by(|&a, &b| v[b].partial_cmp(&v[a]).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(&b)));
+    idx.sort_by(|&a, &b| {
+        v[b].partial_cmp(&v[a])
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.cmp(&b))
+    });
     idx
 }
 
@@ -130,8 +150,23 @@ fn rank_desc(v: &[f32]) -> Vec<usize> {
 // Stage 1: mono mix, low-pass and decimation by 8
 // ------------------------------------------------------------------------------------------
 
-const LP_A: [f32; 8] = [6.3903646, -18.000338, 29.171099, -29.731375, 19.505632, -8.0409956, 1.9036689, -0.19810002];
-const LP_B: [f32; 5] = [1.7625537e-7, 1.4100430e-6, 4.9351506e-6, 9.8703013e-6, 1.2337876e-5];
+const LP_A: [f32; 8] = [
+    6.3903646,
+    -18.000338,
+    29.171099,
+    -29.731375,
+    19.505632,
+    -8.0409956,
+    1.9036689,
+    -0.19810002,
+];
+const LP_B: [f32; 5] = [
+    1.7625537e-7,
+    1.4100430e-6,
+    4.9351506e-6,
+    9.8703013e-6,
+    1.2337876e-5,
+];
 
 /// 8th-order low-pass over one block (state starts at rest), keeping every 8th output sample.
 /// The recursion is badly conditioned, so the order of operations follows the original.
@@ -183,7 +218,11 @@ fn decimate_blocks(mut input: impl ExactSizeIterator<Item = f32>, sr: u32) -> Ve
 }
 
 fn decimate_pairs(frames: impl ExactSizeIterator<Item = (f32, f32)>, sr: u32) -> Vec<f32> {
-    let (wl, wr) = if frames.len() < 30 * sr as usize { (0.999f32, 0.00099999f32) } else { (0.99f32, 0.01f32) };
+    let (wl, wr) = if frames.len() < 30 * sr as usize {
+        (0.999f32, 0.00099999f32)
+    } else {
+        (0.99f32, 0.01f32)
+    };
     decimate_blocks(frames.map(|(left, right)| right.mul_add(wr, left * wl)), sr)
 }
 
@@ -195,7 +234,10 @@ pub fn decimate(left: &[f32], right: Option<&[f32]>, sr: u32) -> Vec<f32> {
 }
 
 pub(super) fn decimate_stereo(samples: &[f32], sr: u32) -> Vec<f32> {
-    decimate_pairs(samples.chunks_exact(2).map(|frame| (frame[0], frame[1])), sr)
+    decimate_pairs(
+        samples.chunks_exact(2).map(|frame| (frame[0], frame[1])),
+        sr,
+    )
 }
 
 // ------------------------------------------------------------------------------------------
@@ -208,7 +250,11 @@ pub fn cut_beats(x: &[f32], rate: f32) -> Vec<f32> {
     let n = x.len();
     let nfft = 512usize;
     let half = nfft / 2;
-    let hop = if rate * 30.0 <= n as f32 { 128usize } else { 64 };
+    let hop = if rate * 30.0 <= n as f32 {
+        128usize
+    } else {
+        64
+    };
     let mut out = vec![0f32; n];
     if n <= nfft {
         return out;
@@ -339,9 +385,19 @@ fn kernels(freqs: &[f32], rate: f32) -> Kernels {
     let l0 = l0f as usize;
     let inv = 1.0 / rate;
     let t: Vec<f32> = (0..l0).map(|i| (i as f32 + 1.0) * inv).collect();
-    let mut k = Kernels { stride: l0, len: vec![0; bins], norm: vec![0.0; bins], cos: vec![0.0; bins * l0], sin: vec![0.0; bins * l0] };
+    let mut k = Kernels {
+        stride: l0,
+        len: vec![0; bins],
+        norm: vec![0.0; bins],
+        cos: vec![0.0; bins * l0],
+        sin: vec![0.0; bins * l0],
+    };
     for b in 0..bins {
-        let lf = if b == 0 { l0f } else { (two / (freqs[b + 1] - freqs[b])).trunc() };
+        let lf = if b == 0 {
+            l0f
+        } else {
+            (two / (freqs[b + 1] - freqs[b])).trunc()
+        };
         let l = (lf as usize).min(l0);
         let w = hann(l);
         let ang = freqs[b] * 6.2832f32;
@@ -357,8 +413,9 @@ fn kernels(freqs: &[f32], rate: f32) -> Kernels {
 }
 
 const SEMITONE: [f32; 24] = [
-    1.0594631, 1.122462, 1.1892071, 1.2599211, 1.3348398, 1.4142135, 1.4983071, 1.587401, 1.6817929, 1.7817974, 1.8877486, 2.0, 2.1189263, 2.244924,
-    2.3784142, 2.5198421, 2.6696796, 2.828427, 2.9966142, 3.174802, 3.3635857, 3.5635948, 3.7754972, 4.0,
+    1.0594631, 1.122462, 1.1892071, 1.2599211, 1.3348398, 1.4142135, 1.4983071, 1.587401,
+    1.6817929, 1.7817974, 1.8877486, 2.0, 2.1189263, 2.244924, 2.3784142, 2.5198421, 2.6696796,
+    2.828427, 2.9966142, 3.174802, 3.3635857, 3.5635948, 3.7754972, 4.0,
 ];
 
 /// Score of one reference pitch: the strongest of 24 semitone bins is added up over all frames
@@ -422,9 +479,19 @@ fn kernels_with_first(freqs: &[f32], rate: f32, l0: usize, f1: f32, f0: f32) -> 
     let two = rate + rate;
     let inv = 1.0 / rate;
     let t: Vec<f32> = (0..l0).map(|i| (i as f32 + 1.0) * inv).collect();
-    let mut k = Kernels { stride: l0, len: vec![0; bins], norm: vec![0.0; bins], cos: vec![0.0; bins * l0], sin: vec![0.0; bins * l0] };
+    let mut k = Kernels {
+        stride: l0,
+        len: vec![0; bins],
+        norm: vec![0.0; bins],
+        cos: vec![0.0; bins * l0],
+        sin: vec![0.0; bins * l0],
+    };
     for b in 0..bins {
-        let l = if b == 0 { l0 } else { ((two / (fr[b + 1] - fr[b])) as usize).min(l0) };
+        let l = if b == 0 {
+            l0
+        } else {
+            ((two / (fr[b + 1] - fr[b])) as usize).min(l0)
+        };
         let w = hann(l);
         let ang = if b == 0 { f0 } else { fr[b] } * 6.2832f32;
         for i in 0..l {
@@ -492,9 +559,14 @@ pub const CQ_HOP: usize = 2048;
 impl Bank {
     pub fn new(rate: f32, reference: f32) -> Bank {
         let base = reference * 0.0625;
-        let mut freqs: Vec<f32> = (0..72).map(|i| (i as f32 * 0.083333336f32).exp2() * base).collect();
+        let mut freqs: Vec<f32> = (0..72)
+            .map(|i| (i as f32 * 0.083333336f32).exp2() * base)
+            .collect();
         freqs.push(reference * 4.0);
-        Bank { k: kernels(&freqs, rate), rate }
+        Bank {
+            k: kernels(&freqs, rate),
+            rate,
+        }
     }
 
     /// Constant-Q analysis of `x`: squared weighted pitch-class energies (index 0 = A) and,
@@ -521,7 +593,11 @@ impl Bank {
                 let h = (l as f32 * 0.5) as usize;
                 let o = b * l0;
                 let v = if mid >= h && mid - h + l <= n {
-                    let (rc, rs) = dot2(&x[mid - h..mid - h + l], &self.k.cos[o..o + l], &self.k.sin[o..o + l]);
+                    let (rc, rs) = dot2(
+                        &x[mid - h..mid - h + l],
+                        &self.k.cos[o..o + l],
+                        &self.k.sin[o..o + l],
+                    );
                     (rs * rs + rc * rc).sqrt() * self.k.norm[b]
                 } else {
                     0.0
@@ -553,16 +629,29 @@ impl Bank {
             oct[b / 12][b % 12] = sum;
         }
         let chroma = rules::fold_octaves(|o, pc| oct[o][pc]);
-        Some(ConstantQ { chroma, raw, frames })
+        Some(ConstantQ {
+            chroma,
+            raw,
+            frames,
+        })
     }
 
     /// Best and second-best key of `x` (`short` = shorter than 30 s), or None when too short.
     /// `whole_track` selects the frame step: a whole track shorter than 30 s is analysed
     /// with an eighth of the usual step, everything else with `CQ_HOP`.
     pub fn keys(&self, x: &[f32], short: bool, whole_track: bool) -> Option<(i32, i32)> {
-        let hop = if whole_track && short { CQ_HOP / 8 } else { CQ_HOP };
+        let hop = if whole_track && short {
+            CQ_HOP / 8
+        } else {
+            CQ_HOP
+        };
         let cq = self.chroma(x, hop, !short)?;
-        let raw = cq.raw.as_deref().map(|data| rules::RawMatrix { data, frames: cq.frames, rate: self.rate, hop });
+        let raw = cq.raw.as_deref().map(|data| rules::RawMatrix {
+            data,
+            frames: cq.frames,
+            rate: self.rate,
+            hop,
+        });
         Some(rules::keys(&cq.chroma, short, raw))
     }
 }
@@ -608,13 +697,28 @@ fn segment_step(bpm: f32, dur: f32) -> usize {
     }
 }
 
-pub fn analyze(left: &[f32], right: Option<&[f32]>, sr: u32, bpm: f32, beats: &[GridBeat]) -> Trace {
+pub fn analyze(
+    left: &[f32],
+    right: Option<&[f32]>,
+    sr: u32,
+    bpm: f32,
+    beats: &[GridBeat],
+) -> Trace {
     let dec = decimate(left, right, sr);
     analyze_decimated(&dec, left.len(), sr, bpm, beats)
 }
 
-pub fn analyze_decimated(dec: &[f32], total: usize, sr: u32, bpm: f32, beats: &[GridBeat]) -> Trace {
-    let mut tr = Trace { key: -1, ..Default::default() };
+pub fn analyze_decimated(
+    dec: &[f32],
+    total: usize,
+    sr: u32,
+    bpm: f32,
+    beats: &[GridBeat],
+) -> Trace {
+    let mut tr = Trace {
+        key: -1,
+        ..Default::default()
+    };
     let fsr = sr as f32;
     let rate = fsr * 0.125;
     let n = dec.len();
@@ -626,7 +730,11 @@ pub fn analyze_decimated(dec: &[f32], total: usize, sr: u32, bpm: f32, beats: &[
     tr.step = step;
     let mut pos: Vec<i64> = vec![];
     if let Some(b0) = beats.first() {
-        let start = if (2..=4).contains(&b0.num) { 5 - b0.num as usize } else { 0 };
+        let start = if (2..=4).contains(&b0.num) {
+            5 - b0.num as usize
+        } else {
+            0
+        };
         let per_ms = (sr / 1000) as i64;
         let mut k = start;
         while k < beats.len() {

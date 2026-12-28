@@ -18,9 +18,13 @@ static PENDING: parking_lot::Mutex<Option<u8>> = parking_lot::Mutex::new(None);
 /// rekordbox's question when a switch away from Performance would stop playback.
 pub fn question(to: Mode) -> Option<&'static str> {
     match to {
-        Mode::Export => Some("Are you sure you want to stop playing and switch to the Export mode?"),
+        Mode::Export => {
+            Some("Are you sure you want to stop playing and switch to the Export mode?")
+        }
         Mode::Edit => Some("Are you sure you want to stop playing and switch to Edit mode?"),
-        Mode::Lighting => Some("Are you sure you want to stop playing and switch to Lighting mode?"),
+        Mode::Lighting => {
+            Some("Are you sure you want to stop playing and switch to Lighting mode?")
+        }
         Mode::Performance => None,
     }
 }
@@ -44,7 +48,14 @@ pub fn request_mode(app: &mut App, mode: u8) {
 
 /// What the header shows now, to be put back when this mode is entered again.
 pub fn snapshot(p: &Prefs) -> ModeShell {
-    ModeShell { saved: true, fx: p.perf_fx, sampler: p.perf_sampler, four_decks: p.perf_four, player_layout: p.player_layout, browser_only: p.browser_only }
+    ModeShell {
+        saved: true,
+        fx: p.perf_fx,
+        sampler: p.perf_sampler,
+        four_decks: p.perf_four,
+        player_layout: p.player_layout,
+        browser_only: p.browser_only,
+    }
 }
 
 /// Puts a mode's saved header state back (nothing is changed for a mode never left).
@@ -91,12 +102,16 @@ pub fn confirm_window(app: &mut App, ctx: &egui::Context) {
         return;
     };
     let mut answer = None;
-    crate::ui_kit::dialog(ctx, "recordbox").resizable(true).scroll([true, true]).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
-        crate::ui_kit::apply_style(ui);
-        ui.set_width(420.0);
-        crate::ui_kit::message(ui, text);
-        answer = crate::ui_kit::dialog_buttons(ui, &["OK", "Cancel"]);
-    });
+    crate::ui_kit::dialog(ctx, "recordbox")
+        .resizable(true)
+        .scroll([true, true])
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            crate::ui_kit::apply_style(ui);
+            ui.set_width(420.0);
+            crate::ui_kit::message(ui, text);
+            answer = crate::ui_kit::dialog_buttons(ui, &["OK", "Cancel"]);
+        });
     if let Some(a) = answer {
         *PENDING.lock() = None;
         if a == 0 {
@@ -137,8 +152,13 @@ mod tests {
         restore(&mut p, Mode::Export);
         assert_eq!(p.player_layout, 1);
         // The questions are rekordbox's, and Performance itself never asks.
-        assert_eq!(question(Mode::Export), Some("Are you sure you want to stop playing and switch to the Export mode?"));
-        assert!(question(Mode::Edit).unwrap().ends_with("switch to Edit mode?"));
+        assert_eq!(
+            question(Mode::Export),
+            Some("Are you sure you want to stop playing and switch to the Export mode?")
+        );
+        assert!(question(Mode::Edit)
+            .unwrap()
+            .ends_with("switch to Edit mode?"));
         assert!(question(Mode::Performance).is_none());
         // The state survives a save.
         let q: Prefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();

@@ -15,13 +15,21 @@ impl VirtualPort {
         let seq = Seq::open(None, None, true).context("Opening the ALSA sequencer")?;
         seq.set_client_name(c"recordbox virtual controller")?;
         let caps = PortCap::READ | PortCap::SUBS_READ | PortCap::WRITE | PortCap::SUBS_WRITE;
-        let port =
-            seq.create_simple_port(&CString::new(name)?, caps, PortType::MIDI_GENERIC | PortType::APPLICATION)?;
+        let port = seq.create_simple_port(
+            &CString::new(name)?,
+            caps,
+            PortType::MIDI_GENERIC | PortType::APPLICATION,
+        )?;
         Ok(Self { seq, port })
     }
 
     fn send_note(&self, velocity: u8) -> Result<()> {
-        let data = EvNote { channel: 0, note: 0x0b, velocity, ..Default::default() };
+        let data = EvNote {
+            channel: 0,
+            note: 0x0b,
+            velocity,
+            ..Default::default()
+        };
         let mut event = Event::new(EventType::Noteon, &data);
         event.set_source(self.port);
         event.set_subs();
@@ -41,7 +49,14 @@ impl VirtualPort {
                     // ALSA also reports connections and disconnections on this port.
                     if matches!(
                         event.get_type(),
-                        Noteon | Noteoff | Keypress | Controller | Control14 | Pgmchange | Chanpress | Pitchbend
+                        Noteon
+                            | Noteoff
+                            | Keypress
+                            | Controller
+                            | Control14
+                            | Pgmchange
+                            | Chanpress
+                            | Pitchbend
                     ) {
                         count += 1;
                     }
@@ -94,9 +109,16 @@ mod tests {
         let id = format!("{}:{}", ctl.seq.client_id()?, ctl.port);
         let input = midir::MidiInput::new("recordbox duplex test reader")?;
         let output = midir::MidiOutput::new("recordbox duplex test writer")?;
-        let source = input.ports().into_iter().find(|p| p.id() == id).context("virtual input missing")?;
+        let source = input
+            .ports()
+            .into_iter()
+            .find(|p| p.id() == id)
+            .context("virtual input missing")?;
         let destinations = output.ports();
-        let output_names: Vec<_> = destinations.iter().map(|p| output.port_name(p)).collect::<Result<_, _>>()?;
+        let output_names: Vec<_> = destinations
+            .iter()
+            .map(|p| output.port_name(p))
+            .collect::<Result<_, _>>()?;
         let index = crate::midi_csv::paired_output(&input.port_name(&source)?, &output_names)
             .context("virtual feedback destination missing")?;
         assert_eq!(destinations[index].id(), id);
@@ -111,11 +133,16 @@ mod tests {
                 (),
             )
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let mut writer = output.connect(&destinations[index], "test-led").map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut writer = output
+            .connect(&destinations[index], "test-led")
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         ctl.send_note(127)?;
         assert_eq!(rx.recv_timeout(Duration::from_secs(2))?, [0x90, 0x0b, 127]);
         writer.send(&[0x90, 0x0c, 127])?;
-        assert_eq!(ctl.feedback_until(Instant::now() + Duration::from_millis(250))?, 1);
+        assert_eq!(
+            ctl.feedback_until(Instant::now() + Duration::from_millis(250))?,
+            1
+        );
         Ok(())
     }
 }

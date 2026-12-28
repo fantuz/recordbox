@@ -76,7 +76,13 @@ impl<'a> Network<'a> {
     fn weight(&self, prefix: &str, field: &str) -> &'a str {
         self.names.alloc_str(&format!("{prefix}.{field}"))
     }
-    fn node(&self, op: &'static str, inputs: &[&'a str], outputs: &[&'a str], attrs: Vec<Attribute<'a>>) {
+    fn node(
+        &self,
+        op: &'static str,
+        inputs: &[&'a str],
+        outputs: &[&'a str],
+        attrs: Vec<Attribute<'a>>,
+    ) {
         self.graph.borrow_mut().node.push(Node {
             name: outputs[0],
             op_type: op.into(),
@@ -96,11 +102,14 @@ impl<'a> Network<'a> {
     }
     fn shape(&self, values: &[i64]) -> &'a str {
         let id = self.id();
-        self.graph.borrow_mut().initializer.push(TensorProto::from_i64(
-            id,
-            vec![values.len() as i64],
-            values.to_vec(),
-        ));
+        self.graph
+            .borrow_mut()
+            .initializer
+            .push(TensorProto::from_i64(
+                id,
+                vec![values.len() as i64],
+                values.to_vec(),
+            ));
         id
     }
     fn floats(&self, name: &'a str, dims: &[i64], values: Vec<f32>) {
@@ -118,14 +127,22 @@ impl<'a> Network<'a> {
     fn slice(&self, x: &'a str, axis: i64, start: i64, end: i64) -> &'a str {
         self.math(
             "Slice",
-            &[x, self.shape(&[start]), self.shape(&[end]), self.shape(&[axis])],
+            &[
+                x,
+                self.shape(&[start]),
+                self.shape(&[end]),
+                self.shape(&[axis]),
+            ],
         )
     }
     fn gelu(&self, x: &'a str) -> &'a str {
         let erf = self.math("Erf", &[self.math("Mul", &[x, "inv_sqrt2"])]);
         self.math(
             "Mul",
-            &[self.math("Mul", &[x, "half"]), self.math("Add", &[erf, "one"])],
+            &[
+                self.math("Mul", &[x, "half"]),
+                self.math("Add", &[erf, "one"]),
+            ],
         )
     }
     fn glu(&self, x: &'a str) -> &'a str {
@@ -155,7 +172,10 @@ impl<'a> Network<'a> {
         self.math(
             "Add",
             &[
-                self.math("Mul", &[self.math("Div", &[centered, std]), affine("weight")]),
+                self.math(
+                    "Mul",
+                    &[self.math("Div", &[centered, std]), affine("weight")],
+                ),
                 affine("bias"),
             ],
         )
@@ -179,7 +199,14 @@ impl<'a> Network<'a> {
             ],
         )
     }
-    fn dconv(&self, mut x: &'a str, p: &str, channels: i64, freq: Option<i64>, frames: i64) -> &'a str {
+    fn dconv(
+        &self,
+        mut x: &'a str,
+        p: &str,
+        channels: i64,
+        freq: Option<i64>,
+        frames: i64,
+    ) -> &'a str {
         if let Some(f) = freq {
             x = self.reshape(self.transpose(x, &[0, 2, 1, 3]), &[f, channels, frames]);
         }
@@ -205,7 +232,10 @@ impl<'a> Network<'a> {
         }
     }
     fn linear(&self, x: &'a str, w: &'a str, b: &'a str) -> &'a str {
-        self.math("Add", &[self.math("MatMul", &[x, self.transpose(w, &[1, 0])]), b])
+        self.math(
+            "Add",
+            &[self.math("MatMul", &[x, self.transpose(w, &[1, 0])]), b],
+        )
     }
     fn linear_layer(&self, x: &'a str, p: &str) -> &'a str {
         self.linear(x, self.weight(p, "weight"), self.weight(p, "bias"))
@@ -296,8 +326,22 @@ impl<'a> Network<'a> {
             let (p, pt) = (format!("encoder.{i}"), format!("tencoder.{i}"));
             let extra = (4 - len % 4) % 4;
             freq /= 4;
-            x = self.gelu(self.conv("Conv", x, &format!("{p}.conv"), &[2, 0, 2, 0], &[4, 1], &[1, 1]));
-            t = self.gelu(self.conv("Conv", t, &format!("{pt}.conv"), &[2, 2 + extra], &[4], &[1]));
+            x = self.gelu(self.conv(
+                "Conv",
+                x,
+                &format!("{p}.conv"),
+                &[2, 0, 2, 0],
+                &[4, 1],
+                &[1, 1],
+            ));
+            t = self.gelu(self.conv(
+                "Conv",
+                t,
+                &format!("{pt}.conv"),
+                &[2, 2 + extra],
+                &[4],
+                &[1],
+            ));
             let original = len;
             len = (len + extra) / 4;
             x = self.dconv(x, &format!("{p}.dconv"), channels, Some(freq), frames);
@@ -337,11 +381,17 @@ impl<'a> Network<'a> {
         self.floats("pos1", &[1, len, WIDTH], pos1(len as usize, WIDTH as usize));
         x = self.math(
             "Add",
-            &[self.norm(x, "crosstransformer.norm_in", &[-1], false), "pos2"],
+            &[
+                self.norm(x, "crosstransformer.norm_in", &[-1], false),
+                "pos2",
+            ],
         );
         t = self.math(
             "Add",
-            &[self.norm(t, "crosstransformer.norm_in_t", &[-1], false), "pos1"],
+            &[
+                self.norm(t, "crosstransformer.norm_in_t", &[-1], false),
+                "pos1",
+            ],
         );
         let transformer_outputs = |x, t| {
             [
@@ -386,11 +436,26 @@ impl<'a> Network<'a> {
             ),
             &[1, 384, freq, frames],
         );
-        t = self.rewrite(self.transpose(t, &[0, 2, 1]), "channel_downsampler_t", false, 0);
+        t = self.rewrite(
+            self.transpose(t, &[0, 2, 1]),
+            "channel_downsampler_t",
+            false,
+            0,
+        );
         for (i, (sx, st, channels, f, original, extra)) in skips.into_iter().rev().enumerate() {
             let (p, pt) = (format!("decoder.{i}"), format!("tdecoder.{i}"));
-            x = self.glu(self.rewrite(self.math("Add", &[x, sx]), &format!("{p}.rewrite"), true, 1));
-            t = self.glu(self.rewrite(self.math("Add", &[t, st]), &format!("{pt}.rewrite"), false, 1));
+            x = self.glu(self.rewrite(
+                self.math("Add", &[x, sx]),
+                &format!("{p}.rewrite"),
+                true,
+                1,
+            ));
+            t = self.glu(self.rewrite(
+                self.math("Add", &[t, st]),
+                &format!("{pt}.rewrite"),
+                false,
+                1,
+            ));
             x = self.dconv(x, &format!("{p}.dconv"), channels, Some(f), frames);
             t = self.dconv(t, &format!("{pt}.dconv"), channels, None, len);
             x = self.conv(
@@ -487,11 +552,20 @@ pub(super) fn model_parts(
     // Each boundary exposes the two branch activations. Encoder outputs also feed the
     // matching decoder through skip connections. Constants and weights stay in the graph.
     let mut shapes: HashMap<_, _> = graph.input.into_iter().map(|v| (v.name, v)).collect();
-    let mut tensors: HashMap<_, _> = graph.initializer.into_iter().map(|t| (t.name(), t)).collect();
+    let mut tensors: HashMap<_, _> = graph
+        .initializer
+        .into_iter()
+        .map(|t| (t.name(), t))
+        .collect();
     let mut nodes = graph.node.into_iter();
     let mut start = 0;
     let mut parts = Vec::with_capacity(boundaries.len());
-    for Boundary { label, end, outputs } in boundaries {
+    for Boundary {
+        label,
+        end,
+        outputs,
+    } in boundaries
+    {
         let mut part = Graph {
             name: label,
             output: outputs.to_vec(),
@@ -523,7 +597,11 @@ pub(super) fn model_parts(
         let encoded = model.graph.take().expect("constructed with a graph");
         tensors.extend(encoded.initializer.into_iter().map(|t| (t.name(), t)));
         shapes.extend(outputs.into_iter().map(|v| (v.name, v)));
-        parts.push(ModelPart { label, bytes, inputs });
+        parts.push(ModelPart {
+            label,
+            bytes,
+            inputs,
+        });
     }
     Ok(parts)
 }

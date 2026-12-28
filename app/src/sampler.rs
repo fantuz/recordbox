@@ -83,13 +83,39 @@ struct Voice {
 
 impl Voice {
     fn new() -> Voice {
-        Voice { clips: [None, None, None, None], bank: 0, pos: 0.0, playing: false, level: 0.0, target: 0.0, clip_gain: crate::deck::Ramp::at(0.0), velocity: 1.0, pending: None, restart: None, sched: [Sched { frame: 0, bank: 0, on: false, vel: 0.0 }; SCHED_MAX], nsched: 0, reader: ClipReader::new(), join: None, wrapped: false, peak: 0.0 }
+        Voice {
+            clips: [None, None, None, None],
+            bank: 0,
+            pos: 0.0,
+            playing: false,
+            level: 0.0,
+            target: 0.0,
+            clip_gain: crate::deck::Ramp::at(0.0),
+            velocity: 1.0,
+            pending: None,
+            restart: None,
+            sched: [Sched {
+                frame: 0,
+                bank: 0,
+                on: false,
+                vel: 0.0,
+            }; SCHED_MAX],
+            nsched: 0,
+            reader: ClipReader::new(),
+            join: None,
+            wrapped: false,
+            peak: 0.0,
+        }
     }
 
     fn start(&mut self, bank: usize, velocity: f32) {
-        let Some(c) = self.clips[bank].as_ref() else { return };
+        let Some(c) = self.clips[bank].as_ref() else {
+            return;
+        };
         self.bank = bank;
-        self.pos = (c.audio.sr as f64 / 1000.0 * c.offset_ms.max(0.0) as f64).floor().min(c.audio.frames().saturating_sub(1) as f64);
+        self.pos = (c.audio.sr as f64 / 1000.0 * c.offset_ms.max(0.0) as f64)
+            .floor()
+            .min(c.audio.frames().saturating_sub(1) as f64);
         self.playing = true;
         self.level = 1.0;
         self.target = 1.0;
@@ -130,7 +156,12 @@ impl Voice {
             self.sched[i] = self.sched[i - 1];
             i -= 1;
         }
-        self.sched[i] = Sched { frame: frame as u32, bank: (bank % BANKS) as u8, on, vel };
+        self.sched[i] = Sched {
+            frame: frame as u32,
+            bank: (bank % BANKS) as u8,
+            on,
+            vel,
+        };
         self.nsched += 1;
     }
 
@@ -140,7 +171,12 @@ impl Voice {
             if self.clips[bank].is_some() {
                 self.launch_now(bank, s.vel);
             }
-        } else if self.playing && self.bank == bank && self.clips[bank].as_ref().is_some_and(|c| c.mode & MODE_GATE != 0) {
+        } else if self.playing
+            && self.bank == bank
+            && self.clips[bank]
+                .as_ref()
+                .is_some_and(|c| c.mode & MODE_GATE != 0)
+        {
             // A note-off only ends gate clips.
             self.fade_out();
         }
@@ -191,11 +227,19 @@ fn default_click() -> Decoded {
     let mut samples = Vec::with_capacity(frames * 2);
     for i in 0..frames {
         let t = i as f32 / sr as f32;
-        let v = (std::f32::consts::TAU * 1000.0 * t).sin() * (-t * 140.0).exp() * (1.0 - i as f32 / frames as f32);
+        let v = (std::f32::consts::TAU * 1000.0 * t).sin()
+            * (-t * 140.0).exp()
+            * (1.0 - i as f32 / frames as f32);
         samples.push(v);
         samples.push(v);
     }
-    Decoded { sr, samples, raw_frames: frames, damaged: 0, truncated: false }
+    Decoded {
+        sr,
+        samples,
+        raw_frames: frames,
+        damaged: 0,
+        truncated: false,
+    }
 }
 
 pub static SAMPLER: Mutex<Option<Box<Engine>>> = Mutex::new(None);
@@ -327,7 +371,8 @@ pub static CLOCK_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 /// The master deck's place in its beat (0..1, f64 bits; NaN: it is not playing or has no
 /// grid), written by the audio callback before the sampler runs. BPM SYNC holds the
 /// sampler's clock on it.
-pub static FOLLOW_PHASE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(f64::NAN.to_bits());
+pub static FOLLOW_PHASE: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(f64::NAN.to_bits());
 
 /// The sampler's beat phase minus the master's, wrapped to -0.5..0.5 beats.
 pub fn phase_diff(own: f64, master: f64) -> f64 {
@@ -336,7 +381,30 @@ pub fn phase_diff(own: f64, master: f64) -> f64 {
 
 impl Engine {
     pub fn new() -> Engine {
-        Engine { voices: (0..PADS).map(|_| Voice::new()).collect(), gain: 1.0, volume: 1.0, cue_gain: 0.0, sends: None, bpm: 120.0, quantize: false, q_beats: 1.0, clock: 0.0, buf: vec![0.0; crate::fx::SCRATCH_SAMPLES], peak: [0.0; 2], seq: Sequencer::new(), click: Arc::new(default_click()), click_gain: METRONOME_GAINS[1], click_pos: None, click_at: [0; 4], nclick: 0, sounding: false, silent: false, follow: false, direct: true, route: 0 }
+        Engine {
+            voices: (0..PADS).map(|_| Voice::new()).collect(),
+            gain: 1.0,
+            volume: 1.0,
+            cue_gain: 0.0,
+            sends: None,
+            bpm: 120.0,
+            quantize: false,
+            q_beats: 1.0,
+            clock: 0.0,
+            buf: vec![0.0; crate::fx::SCRATCH_SAMPLES],
+            peak: [0.0; 2],
+            seq: Sequencer::new(),
+            click: Arc::new(default_click()),
+            click_gain: METRONOME_GAINS[1],
+            click_pos: None,
+            click_at: [0; 4],
+            nclick: 0,
+            sounding: false,
+            silent: false,
+            follow: false,
+            direct: true,
+            route: 0,
+        }
     }
 
     /// The metronome's sound (stereo).
@@ -356,7 +424,11 @@ impl Engine {
         // While the sampler follows the master deck, the pattern starts at the master's place
         // in its beat, so its beats fall on the master's from the first one.
         let m = f64::from_bits(FOLLOW_PHASE.load(std::sync::atomic::Ordering::Relaxed));
-        let start = if self.follow && m.is_finite() { m.clamp(0.0, 0.999) } else { 0.0 };
+        let start = if self.follow && m.is_finite() {
+            m.clamp(0.0, 0.999)
+        } else {
+            0.0
+        };
         let shift = self.clock - start;
         for v in self.voices.iter_mut() {
             if let Some(p) = v.pending.as_mut() {
@@ -401,7 +473,8 @@ impl Engine {
         e.seq.set_pattern(0, &p);
         e.seq.select(0, 0.0);
         e.seq_play();
-        let frames = (pat.beats() * 60.0 / e.bpm.clamp(40.0, 499.0) as f64 * rate as f64).round() as usize;
+        let frames =
+            (pat.beats() * 60.0 / e.bpm.clamp(40.0, 499.0) as f64 * rate as f64).round() as usize;
         let mut out = vec![0.0f32; frames * 4];
         for chunk in out.chunks_mut(1024) {
             e.process(chunk, &mut [], rate);
@@ -419,7 +492,13 @@ impl Engine {
         &mut self.buf[..n * 2]
     }
     fn out_gains(&self) -> (f32, f32) {
-        if self.silent { (0.0, 0.0) } else if self.route == 1 { (0.0, self.gain * self.volume) } else { (self.gain * self.volume, self.gain * self.cue_gain) }
+        if self.silent {
+            (0.0, 0.0)
+        } else if self.route == 1 {
+            (0.0, self.gain * self.volume)
+        } else {
+            (self.gain * self.volume, self.gain * self.cue_gain)
+        }
     }
 
     /// Sequencer stop: back to the start, REC off, and every pad stops (rekordbox sends
@@ -482,7 +561,12 @@ impl Engine {
     /// recorded. Loop samples are not recorded: the answer is then `true` (rekordbox shows
     /// "Loop record error").
     pub fn launch(&mut self, pad: usize, bank: usize, velocity: f32) -> bool {
-        let Some(mode) = self.voices[pad % PADS].clips[bank % BANKS].as_ref().map(|c| c.mode) else { return false };
+        let Some(mode) = self.voices[pad % PADS].clips[bank % BANKS]
+            .as_ref()
+            .map(|c| c.mode)
+        else {
+            return false;
+        };
         let mut loop_refused = false;
         if self.seq.rec {
             if !self.seq.playing {
@@ -491,7 +575,8 @@ impl Engine {
             if mode & MODE_LOOP != 0 {
                 loop_refused = true;
             } else {
-                self.seq.note_on(pad % PADS, bank % BANKS, velocity, mode & MODE_GATE != 0);
+                self.seq
+                    .note_on(pad % PADS, bank % BANKS, velocity, mode & MODE_GATE != 0);
             }
         }
         let (quantize, q, clock) = (self.quantize, self.q_beats.max(1.0 / 32.0), self.clock);
@@ -509,7 +594,9 @@ impl Engine {
     /// still waiting for its quantize point is dropped with them.
     pub fn stop(&mut self, pad: usize, bank: usize, force: bool) {
         let v = &mut self.voices[pad % PADS];
-        let gate = v.clips[bank % BANKS].as_ref().is_some_and(|c| c.mode & MODE_GATE != 0);
+        let gate = v.clips[bank % BANKS]
+            .as_ref()
+            .is_some_and(|c| c.mode & MODE_GATE != 0);
         if !(force || gate) {
             return;
         }
@@ -531,12 +618,18 @@ impl Engine {
         if !(v.playing && v.bank == bank % BANKS) {
             return (false, 0.0);
         }
-        let frames = v.clips[v.bank].as_ref().map(|c| c.audio.frames()).unwrap_or(1).max(1);
+        let frames = v.clips[v.bank]
+            .as_ref()
+            .map(|c| c.audio.frames())
+            .unwrap_or(1)
+            .max(1);
         (true, (v.pos / frames as f64) as f32)
     }
 
     pub(crate) fn slot_pending(&self, pad: usize, bank: usize) -> bool {
-        self.voices[pad % PADS].pending.is_some_and(|(pending_bank, _, _)| pending_bank == bank % BANKS)
+        self.voices[pad % PADS]
+            .pending
+            .is_some_and(|(pending_bank, _, _)| pending_bank == bank % BANKS)
     }
 
     /// Peak of a pad since the last call (for its level meter), and of the sampler's output.
@@ -571,7 +664,8 @@ impl Engine {
             // master deck's (the same correction the decks' BEAT SYNC uses).
             let m = f64::from_bits(FOLLOW_PHASE.load(std::sync::atomic::Ordering::Relaxed));
             if m.is_finite() {
-                beats_per_frame *= 1.0 + crate::audio::sync_correction(phase_diff(self.clock.rem_euclid(1.0), m));
+                beats_per_frame *=
+                    1.0 + crate::audio::sync_correction(phase_diff(self.clock.rem_euclid(1.0), m));
             }
         }
         let (c0, c1) = (self.clock, self.clock + n as f64 * beats_per_frame);
@@ -580,11 +674,19 @@ impl Engine {
         // The sequencer: its events of this buffer go to their pads, each with its frame.
         self.nclick = 0;
         {
-            let Engine { seq, voices, click_at, nclick, .. } = self;
+            let Engine {
+                seq,
+                voices,
+                click_at,
+                nclick,
+                ..
+            } = self;
             seq.advance(
                 n,
                 beats_per_frame,
-                |frame, e| voices[e.pad as usize % PADS].schedule(frame, e.bank as usize, e.on, e.vel),
+                |frame, e| {
+                    voices[e.pad as usize % PADS].schedule(frame, e.bank as usize, e.on, e.vel)
+                },
                 |frame| {
                     if *nclick < click_at.len() {
                         click_at[*nclick] = frame as u32;
@@ -597,7 +699,12 @@ impl Engine {
         for v in self.voices.iter_mut() {
             if let Some((bank, vel, at)) = v.pending {
                 if at < c1 {
-                    v.schedule((((at - c0) / beats_per_frame).max(0.0) as usize).min(n - 1), bank, true, vel);
+                    v.schedule(
+                        (((at - c0) / beats_per_frame).max(0.0) as usize).min(n - 1),
+                        bank,
+                        true,
+                        vel,
+                    );
                     v.pending = None;
                 }
             }
@@ -652,11 +759,19 @@ impl Engine {
                 }
                 let ratio = c.audio.sr as f64 / rate.max(1) as f64;
                 let looped = c.mode & MODE_LOOP != 0;
-                let speed = if looped && c.sync && c.bpm > 0.0 { (bpm / c.bpm).clamp(0.25, 4.0) as f64 } else { 1.0 };
+                let speed = if looped && c.sync && c.bpm > 0.0 {
+                    (bpm / c.bpm).clamp(0.25, 4.0) as f64
+                } else {
+                    1.0
+                };
                 let step = ratio * speed;
                 let pitch_step = if c.mt { ratio } else { step };
                 let (l, r) = v.reader.frame(&c.audio, v.pos, step, pitch_step, hop, rate);
-                let target = if !c.mute && c.gain.is_finite() { c.gain } else { 0.0 };
+                let target = if !c.mute && c.gain.is_finite() {
+                    c.gain
+                } else {
+                    0.0
+                };
                 v.clip_gain.set(target, fade_frames);
                 // Splice in output frames so SYNC, MT and a different device
                 // rate keep the same duration. Never shorten a cycle or read
@@ -669,7 +784,9 @@ impl Engine {
                     } else {
                         0
                     };
-                    v.join.get_or_insert_with(Default::default).frame([l, r], fade)
+                    v.join
+                        .get_or_insert_with(Default::default)
+                        .frame([l, r], fade)
                 } else {
                     v.join = None;
                     v.wrapped = false;
@@ -681,7 +798,8 @@ impl Engine {
                 let tail = if looped {
                     1.0
                 } else {
-                    (((frames - 1) as f64 - v.pos) / (step * fade_frames as f64)).clamp(0.0, 1.0) as f32
+                    (((frames - 1) as f64 - v.pos) / (step * fade_frames as f64)).clamp(0.0, 1.0)
+                        as f32
                 };
                 let g = v.clip_gain.next() * v.velocity * v.level * tail;
                 let (l, r) = (l * g, r * g);
@@ -734,7 +852,9 @@ impl Engine {
         }
         let (main, phones) = self.out_gains();
         let [main, phones] = [main, phones].map(|v| if v.is_finite() { v } else { 0.0 });
-        let [master, monitor] = self.sends.get_or_insert_with(|| [Ramp::at(main), Ramp::at(phones)]);
+        let [master, monitor] = self
+            .sends
+            .get_or_insert_with(|| [Ramp::at(main), Ramp::at(phones)]);
         let frames = (0.005 * rate as f32).round();
         if self.route == 1 {
             *master = Ramp::at(0.0);
@@ -804,7 +924,22 @@ mod tests {
 
     fn clip(frames: usize, mode: u8) -> Clip {
         let samples = (0..frames * 2).map(|_| 0.5f32).collect();
-        Clip { audio: Arc::new(Decoded { sr: 44100, samples, raw_frames: frames, damaged: 0, truncated: false }), mode, gain: 1.0, sync: true, mt: true, bpm: 0.0, offset_ms: 0.0, mute: false }
+        Clip {
+            audio: Arc::new(Decoded {
+                sr: 44100,
+                samples,
+                raw_frames: frames,
+                damaged: 0,
+                truncated: false,
+            }),
+            mode,
+            gain: 1.0,
+            sync: true,
+            mt: true,
+            bpm: 0.0,
+            offset_ms: 0.0,
+            mute: false,
+        }
     }
 
     fn run(e: &mut Engine, frames: usize) -> Vec<f32> {
@@ -891,11 +1026,19 @@ mod tests {
         e.launch(1, 0, 1.0);
         e.launch(2, 0, 1.0);
         let out = run(&mut e, 5000);
-        assert!((out[2 * 4000] - 1.0).abs() < 1e-3, "loop and gate together: {}", out[2 * 4000]);
+        assert!(
+            (out[2 * 4000] - 1.0).abs() < 1e-3,
+            "loop and gate together: {}",
+            out[2 * 4000]
+        );
         e.stop(1, 0, false);
         e.stop(2, 0, false);
         let out = run(&mut e, 5000);
-        assert!((out[2 * 4000] - 0.5).abs() < 1e-3, "only the loop is left: {}", out[2 * 4000]);
+        assert!(
+            (out[2 * 4000] - 0.5).abs() < 1e-3,
+            "only the loop is left: {}",
+            out[2 * 4000]
+        );
         assert!(e.slot_state(1, 0).0 && !e.slot_state(2, 0).0);
         // Shift + PLAY stops the loop too.
         e.stop(1, 0, true);
@@ -941,7 +1084,11 @@ mod tests {
         e.launch(0, 0, 1.0);
         run(&mut e, 22050);
         // Half speed: after half a second it is a quarter of the way through.
-        assert!((e.slot_state(0, 0).1 - 0.25).abs() < 0.01, "{}", e.slot_state(0, 0).1);
+        assert!(
+            (e.slot_state(0, 0).1 - 0.25).abs() < 0.01,
+            "{}",
+            e.slot_state(0, 0).1
+        );
     }
 
     #[test]
@@ -982,7 +1129,10 @@ mod tests {
             e.set_clip(0, 0, Some(clip(2000, MODE_LOOP)));
             e.launch(0, 0, 1.0);
             let mut out = vec![0.0; frames * 2 * 5];
-            for (block, target) in out.chunks_mut(2 * frames).zip([Some(1.0), Some(2.0), None, Some(0.5), Some(0.5)]) {
+            for (block, target) in
+                out.chunks_mut(2 * frames)
+                    .zip([Some(1.0), Some(2.0), None, Some(0.5), Some(0.5)])
+            {
                 let clip = e.clip_mut(0, 0).unwrap();
                 clip.mute = target.is_none();
                 clip.gain = target.unwrap_or(2.0);
@@ -1055,7 +1205,10 @@ mod tests {
             });
             assert_eq!(heap, 0);
             assert_eq!(e.take_peak(), [0.5; 2]);
-            for (i, (master, phones)) in [(0.5, 0.0), (0.0, 0.25), (0.5, 0.0)].into_iter().enumerate() {
+            for (i, (master, phones)) in [(0.5, 0.0), (0.0, 0.25), (0.5, 0.0)]
+                .into_iter()
+                .enumerate()
+            {
                 let end = (i + 1) * 2 * frames;
                 assert_eq!(&out[end - 2..end], &[master; 2]);
                 assert_eq!(&cue[end - 2..end], &[phones; 2]);
@@ -1111,7 +1264,14 @@ mod tests {
     }
 
     fn ev(t: f64, pad: u8, on: bool) -> crate::sequencer::Event {
-        crate::sequencer::Event { t, pad, bank: 0, on, vel: 1.0, fresh: false }
+        crate::sequencer::Event {
+            t,
+            pad,
+            bank: 0,
+            on,
+            vel: 1.0,
+            fresh: false,
+        }
     }
 
     /// Run in buffers of `block` frames (as the audio callback does).
@@ -1133,12 +1293,24 @@ mod tests {
             e.bpm = 120.0;
             e.set_clip(0, 0, Some(clip(1000, 0)));
             e.set_clip(5, 0, Some(clip(1000, 0)));
-            e.seq.set_pattern(0, &crate::sequencer::Pattern { bars: 1, events: vec![ev(0.0, 0, true), ev(2.5, 5, true)] });
+            e.seq.set_pattern(
+                0,
+                &crate::sequencer::Pattern {
+                    bars: 1,
+                    events: vec![ev(0.0, 0, true), ev(2.5, 5, true)],
+                },
+            );
             e.seq_play();
             let out = run_blocks(&mut e, 88200 * 3, block);
-            let starts: Vec<usize> = (0..out.len() / 2).filter(|i| out[i * 2] != 0.0 && (*i == 0 || out[i * 2 - 2] == 0.0)).collect();
+            let starts: Vec<usize> = (0..out.len() / 2)
+                .filter(|i| out[i * 2] != 0.0 && (*i == 0 || out[i * 2 - 2] == 0.0))
+                .collect();
             // One bar at 120 BPM is 88200 frames; beat 2.5 is 55125 frames in.
-            assert_eq!(starts, vec![0, 55125, 88200, 88200 + 55125, 176400, 176400 + 55125], "block {block}");
+            assert_eq!(
+                starts,
+                vec![0, 55125, 88200, 88200 + 55125, 176400, 176400 + 55125],
+                "block {block}"
+            );
             assert_eq!(e.seq.passes, 2);
         }
     }
@@ -1163,7 +1335,13 @@ mod tests {
         // A loop sample is refused (and still plays).
         assert!(e.launch(1, 0, 1.0));
         let p = e.seq.pattern(0);
-        assert_eq!(p.events.iter().map(|x| (x.t, x.pad, x.on)).collect::<Vec<_>>(), vec![(0.0, 0, true), (1.0, 0, true)]);
+        assert_eq!(
+            p.events
+                .iter()
+                .map(|x| (x.t, x.pad, x.on))
+                .collect::<Vec<_>>(),
+            vec![(0.0, 0, true), (1.0, 0, true)]
+        );
         let out = run(&mut e, 22050);
         let first = (0..22050).find(|i| out[i * 2] != 0.0).unwrap();
         assert!((first as i64 - (22050 - 6000)).abs() <= 2, "{first}");
@@ -1177,7 +1355,9 @@ mod tests {
         e.quantize = false;
         e.seq_play();
         let out = run(&mut e, 88200);
-        let starts: Vec<usize> = (0..88200).filter(|i| out[i * 2] != 0.0 && (*i == 0 || out[i * 2 - 2] == 0.0)).collect();
+        let starts: Vec<usize> = (0..88200)
+            .filter(|i| out[i * 2] != 0.0 && (*i == 0 || out[i * 2 - 2] == 0.0))
+            .collect();
         assert_eq!(starts, vec![0, 22050]);
     }
 
@@ -1220,8 +1400,14 @@ mod tests {
 
         assert_eq!(heap, 0, "looped sampler callback made {heap} heap calls");
         assert!(engine.slot_state(0, 0).0, "the loop must still be playing");
-        assert!(out.iter().any(|v| v.abs() > 1e-4), "the master send must be audible");
-        assert!(cue.iter().any(|v| v.abs() > 1e-4), "the cue send must be audible");
+        assert!(
+            out.iter().any(|v| v.abs() > 1e-4),
+            "the master send must be audible"
+        );
+        assert!(
+            cue.iter().any(|v| v.abs() > 1e-4),
+            "the cue send must be audible"
+        );
     }
 
     #[test]
@@ -1231,16 +1417,30 @@ mod tests {
         e.gain = 0.0;
         e.volume = 0.0;
         // A click that is easy to find: 100 frames of 1.0.
-        e.set_click(Arc::new(Decoded { sr: 44100, samples: vec![1.0; 200], raw_frames: 100, damaged: 0, truncated: false }));
+        e.set_click(Arc::new(Decoded {
+            sr: 44100,
+            samples: vec![1.0; 200],
+            raw_frames: 100,
+            damaged: 0,
+            truncated: false,
+        }));
         e.click_gain = METRONOME_GAINS[2];
         e.seq.metronome = true;
         let out = run_blocks(&mut e, 44100, 512);
-        assert!(out.iter().all(|v| *v == 0.0), "no clicks while the sequencer is stopped");
+        assert!(
+            out.iter().all(|v| *v == 0.0),
+            "no clicks while the sequencer is stopped"
+        );
         e.seq_play();
         let out = run_blocks(&mut e, 88200 + 22050, 512);
-        let starts: Vec<usize> = (0..out.len() / 2).filter(|i| out[i * 2] != 0.0 && (*i == 0 || out[i * 2 - 2] == 0.0)).collect();
+        let starts: Vec<usize> = (0..out.len() / 2)
+            .filter(|i| out[i * 2] != 0.0 && (*i == 0 || out[i * 2 - 2] == 0.0))
+            .collect();
         assert_eq!(starts, vec![0, 22050, 44100, 66150, 88200]);
-        assert!((out[2 * 22060] - METRONOME_GAINS[2]).abs() < 1e-6 && (out[2 * 22060 + 1] - METRONOME_GAINS[2]).abs() < 1e-6);
+        assert!(
+            (out[2 * 22060] - METRONOME_GAINS[2]).abs() < 1e-6
+                && (out[2 * 22060 + 1] - METRONOME_GAINS[2]).abs() < 1e-6
+        );
         assert_eq!(out[2 * 22200], 0.0);
         e.seq.metronome = false;
         let out = run_blocks(&mut e, 44100, 512);
@@ -1279,12 +1479,23 @@ mod tests {
         e.bpm = 120.0;
         e.gain = 0.0;
         e.set_clip(0, 0, Some(clip(1000, 0)));
-        assert!(e.render_pattern(44100).is_none(), "nothing recorded: nothing to load");
-        e.seq.set_pattern(0, &crate::sequencer::Pattern { bars: 1, events: vec![ev(0.0, 0, true), ev(2.0, 0, true)] });
+        assert!(
+            e.render_pattern(44100).is_none(),
+            "nothing recorded: nothing to load"
+        );
+        e.seq.set_pattern(
+            0,
+            &crate::sequencer::Pattern {
+                bars: 1,
+                events: vec![ev(0.0, 0, true), ev(2.0, 0, true)],
+            },
+        );
         let out = e.render_pattern(44100).unwrap();
         // One bar at 120 BPM, whatever the sampler's GAIN is; the engine itself is untouched.
         assert_eq!(out.len(), 88200 * 2);
-        let starts: Vec<usize> = (0..88200).filter(|i| out[i * 2] != 0.0 && (*i == 0 || out[i * 2 - 2] == 0.0)).collect();
+        let starts: Vec<usize> = (0..88200)
+            .filter(|i| out[i * 2] != 0.0 && (*i == 0 || out[i * 2 - 2] == 0.0))
+            .collect();
         assert_eq!(starts, vec![0, 44100]);
         assert!(!e.seq.playing);
     }
@@ -1315,7 +1526,13 @@ mod tests {
     fn a_muted_slot_is_silent_in_a_pattern_and_silent_mode_gives_no_output() {
         let mut e = Engine::new();
         e.set_clip(0, 0, Some(clip(1000, 0)));
-        e.seq.set_pattern(0, &crate::sequencer::Pattern { bars: 1, events: vec![ev(0.0, 0, true)] });
+        e.seq.set_pattern(
+            0,
+            &crate::sequencer::Pattern {
+                bars: 1,
+                events: vec![ev(0.0, 0, true)],
+            },
+        );
         e.clip_mut(0, 0).unwrap().mute = true;
         e.seq_play();
         let out = run(&mut e, 2000);

@@ -6,7 +6,8 @@ mod ui;
 
 pub(crate) use ui::Panel;
 
-const PACKET_FRAMES: usize = 240;
+/// 2 ms of audio per packet (RBM2).
+const PACKET_FRAMES: usize = 96;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Role {
@@ -15,24 +16,33 @@ pub(crate) enum Role {
     Guest,
 }
 
+/// How much spare audio the host keeps for the guest's strip above what the link and both
+/// audio devices have shown they need. The buffer itself adapts during the session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum ReceiveBuffer {
+    /// 1 ms spare (one network worker wake): a wired LAN with steady audio devices.
     LowLatency,
+    /// 2 ms spare.
     #[default]
     Balanced,
+    /// 10 ms spare: Wi-Fi, powerline or a busy network. Covers an 18 ms stall from the start.
     ExtraBuffering,
 }
 
 impl ReceiveBuffer {
-    fn prime_ms(self) -> usize {
+    /// Spare frames at 48 kHz.
+    const fn margin_frames(self) -> usize {
         match self {
-            Self::LowLatency => 10,
-            Self::Balanced => 15,
-            Self::ExtraBuffering => 25,
+            Self::LowLatency => 48,
+            Self::Balanced => 96,
+            Self::ExtraBuffering => 480,
         }
     }
 
-    fn target_ms(self) -> usize {
-        self.prime_ms() + 5
+    /// What a new session queues before the guest's strip starts, before the host's audio
+    /// callback size is known: two packets plus two margins. The worker then keeps two
+    /// margins above what the callback needs and settles down from there.
+    const fn start_frames(self) -> usize {
+        2 * PACKET_FRAMES + 2 * self.margin_frames()
     }
 }

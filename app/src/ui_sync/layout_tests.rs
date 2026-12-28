@@ -16,23 +16,45 @@ impl Reviewer {
         let ctx = Context::default();
         crate::theme::apply(&ctx);
         let mut plan = writeback::review_fixture().unwrap();
-        let base = plan.rows.iter().find(|r| r.field == Field::Rating).unwrap().clone();
-        plan.rows = (0..117).map(|index| {
-            let mut row = base.clone();
-            row.track = format!("Track {index:03}");
-            row.local_id = index;
-            match index {
-                7 => row.reason = Some(HELD_REASON.into()),
-                19 | 21 => { row.field = Field::Bpm; row.companion = Some(Field::Grid); }
-                20 => { row.local_id = 19; row.field = Field::Grid; row.companion = Some(Field::Bpm); }
-                _ => {}
-            }
-            row
-        }).collect();
+        let base = plan
+            .rows
+            .iter()
+            .find(|r| r.field == Field::Rating)
+            .unwrap()
+            .clone();
+        plan.rows = (0..117)
+            .map(|index| {
+                let mut row = base.clone();
+                row.track = format!("Track {index:03}");
+                row.local_id = index;
+                match index {
+                    7 => row.reason = Some(HELD_REASON.into()),
+                    19 | 21 => {
+                        row.field = Field::Bpm;
+                        row.companion = Some(Field::Grid);
+                    }
+                    20 => {
+                        row.local_id = 19;
+                        row.field = Field::Grid;
+                        row.companion = Some(Field::Bpm);
+                    }
+                    _ => {}
+                }
+                row
+            })
+            .collect();
         let review = Review {
-            desktop: Some("desktop".into()), local: Some("local/library.db".into()), sources: ImportSources { selected: Some(0), writeback_index: Some(0), ..Default::default() },
+            desktop: Some("desktop".into()),
+            local: Some("local/library.db".into()),
+            sources: ImportSources {
+                selected: Some(0),
+                writeback_index: Some(0),
+                ..Default::default()
+            },
             media: MediaFolders::default(),
-            direction: Some(Direction::WriteBack), recovery: Ok(false), confirm_recovery: false,
+            direction: Some(Direction::WriteBack),
+            recovery: Ok(false),
+            confirm_recovery: false,
             outbound: Outbound::Preview {
                 page: ReviewPage::new(selection_links(&plan)),
                 plan,
@@ -43,7 +65,12 @@ impl Reviewer {
                 sync_retired: false,
             },
         };
-        let mut reviewer = Self { ctx, review, protected: false, shapes: Vec::new() };
+        let mut reviewer = Self {
+            ctx,
+            review,
+            protected: false,
+            shapes: Vec::new(),
+        };
         reviewer.settle();
         reviewer
     }
@@ -51,29 +78,51 @@ impl Reviewer {
     fn frame(&mut self, events: Vec<Event>) {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(2200.0, 1300.0))),
-            events, ..Default::default()
+            events,
+            ..Default::default()
         };
-        self.shapes = self.ctx.run(input, |ctx| {
-            assert_eq!(review_window(ctx, &mut self.review, self.protected, false, false, None), (false, false));
-        }).shapes;
+        self.shapes = self
+            .ctx
+            .run(input, |ctx| {
+                assert_eq!(
+                    review_window(ctx, &mut self.review, self.protected, false, false, None),
+                    (false, false)
+                );
+            })
+            .shapes;
     }
 
     fn settle(&mut self) {
-        for _ in 0..4 { self.frame(vec![]); }
+        for _ in 0..4 {
+            self.frame(vec![]);
+        }
     }
 
     fn label(&self, label: &str) -> (Rect, Rect) {
-        self.shapes.iter().rev().find_map(|clipped| {
-            let Shape::Text(text) = &clipped.shape else { return None };
-            let bounds = text.galley.rect.translate(text.pos.to_vec2());
-            (text.galley.text() == label && clipped.clip_rect.intersects(bounds)).then_some((bounds, clipped.clip_rect))
-        }).unwrap_or_else(|| panic!("Missing visible label {label:?}"))
+        self.shapes
+            .iter()
+            .rev()
+            .find_map(|clipped| {
+                let Shape::Text(text) = &clipped.shape else {
+                    return None;
+                };
+                let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                (text.galley.text() == label && clipped.clip_rect.intersects(bounds))
+                    .then_some((bounds, clipped.clip_rect))
+            })
+            .unwrap_or_else(|| panic!("Missing visible label {label:?}"))
     }
 
     fn pointer(&mut self, pos: Pos2, pressed: bool) {
-        self.frame(vec![Event::PointerMoved(pos), Event::PointerButton {
-            pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
-        }]);
+        self.frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ]);
     }
 
     fn click(&mut self, label: &str) {
@@ -92,11 +141,18 @@ impl Reviewer {
     }
 
     fn window(&self) -> Rect {
-        self.ctx.memory(|m| m.area_rect(egui::Id::new("library_sync_review"))).unwrap()
+        self.ctx
+            .memory(|m| m.area_rect(egui::Id::new("library_sync_review")))
+            .unwrap()
     }
 
     fn selection(&self) -> (&BTreeSet<usize>, bool) {
-        let Outbound::Preview { selected, confirm, .. } = &self.review.outbound else { panic!("Expected preview") };
+        let Outbound::Preview {
+            selected, confirm, ..
+        } = &self.review.outbound
+        else {
+            panic!("Expected preview")
+        };
         (selected, *confirm)
     }
 }
@@ -108,22 +164,45 @@ fn window_column_and_pane_drags_reallocate_visible_table_space() {
     let initial_body = ui.label("Track 000 · Rating").1;
     let initial_import = ui.label("At import").0.left();
     let initial_status = ui.label("Status").0.left();
-    ui.drag(initial.right_bottom() - vec2(2.0, 2.0), initial.min + vec2(1726.0, 874.0));
+    ui.drag(
+        initial.right_bottom() - vec2(2.0, 2.0),
+        initial.min + vec2(1726.0, 874.0),
+    );
     let large = ui.window();
     let body = ui.label("Track 000 · Rating").1;
-    assert!(large.width() > 1650.0 && large.height() > 840.0, "{large:?}");
-    assert!(body.width() > large.width() - 55.0 && body.height() > initial_body.height() + 130.0, "{body:?}");
+    assert!(
+        large.width() > 1650.0 && large.height() > 840.0,
+        "{large:?}"
+    );
+    assert!(
+        body.width() > large.width() - 55.0 && body.height() > initial_body.height() + 130.0,
+        "{body:?}"
+    );
     let wide_import = ui.label("At import").0.left();
     let wide_status = ui.label("Status").0.left();
-    assert!(wide_import > initial_import + 100.0, "At import {initial_import} → {wide_import}");
-    assert!(wide_status > initial_status + 400.0, "Status {initial_status} → {wide_status}");
+    assert!(
+        wide_import > initial_import + 100.0,
+        "At import {initial_import} → {wide_import}"
+    );
+    assert!(
+        wide_status > initial_status + 400.0,
+        "Status {initial_status} → {wide_status}"
+    );
     let reason = ui.label(HELD_REASON).0;
     assert!(reason.height() > 25.0 && ui.label("Track 008 · Rating").0.top() >= reason.bottom());
     let footer = ui.label("Review selected changes").0;
     assert!(footer.top() >= body.bottom() - 6.0 && footer.bottom() > large.bottom() - 40.0);
 
-    let split = egui::containers::panel::PanelState::load(&ui.ctx, egui::Id::new("writeback_library_details")).unwrap().rect;
-    ui.drag(split.center_bottom(), split.center_bottom() - vec2(0.0, 70.0));
+    let split = egui::containers::panel::PanelState::load(
+        &ui.ctx,
+        egui::Id::new("writeback_library_details"),
+    )
+    .unwrap()
+    .rect;
+    ui.drag(
+        split.center_bottom(),
+        split.center_bottom() - vec2(0.0, 70.0),
+    );
     let expanded_body = ui.label("Track 000 · Rating").1;
     assert!(expanded_body.height() >= body.height() + 60.0);
     let import = ui.label("At import").0;
@@ -131,10 +210,16 @@ fn window_column_and_pane_drags_reallocate_visible_table_space() {
     ui.drag(column_edge, column_edge + vec2(80.0, 0.0));
     assert!(ui.label("At import").0.left() >= import.left() + 60.0);
 
-    ui.drag(large.right_bottom() - vec2(2.0, 2.0), large.min + vec2(440.0, 370.0));
+    ui.drag(
+        large.right_bottom() - vec2(2.0, 2.0),
+        large.min + vec2(440.0, 370.0),
+    );
     let small = ui.window();
     let body = ui.label("Track 000 · Rating").1;
-    assert!(small.width() < 480.0 && small.height() < 400.0 && body.height() > 12.0, "{small:?} {body:?}");
+    assert!(
+        small.width() < 480.0 && small.height() < 400.0 && body.height() > 12.0,
+        "{small:?} {body:?}"
+    );
     assert!(small.contains(ui.label("Items per page").0.center()));
     assert!(small.contains(ui.label("Close").0.center()));
 }
@@ -142,13 +227,20 @@ fn window_column_and_pane_drags_reallocate_visible_table_space() {
 #[test]
 fn writeback_keeps_details_and_actions_in_place_as_preview_loads() {
     let mut ui = Reviewer::new();
-    let Outbound::Preview { plan, page, .. } = std::mem::replace(&mut ui.review.outbound, Outbound::Ready) else {
+    let Outbound::Preview { plan, page, .. } =
+        std::mem::replace(&mut ui.review.outbound, Outbound::Ready)
+    else {
         panic!("Expected preview fixture");
     };
     ui.settle();
     let positions = |ui: &Reviewer| {
-        let labels = ["Sync direction", "Read from · active recordbox library",
-            "Write to · original AlphaTheta Rekordbox library", "Review selected changes", "Close"];
+        let labels = [
+            "Sync direction",
+            "Read from · active recordbox library",
+            "Write to · original AlphaTheta Rekordbox library",
+            "Review selected changes",
+            "Close",
+        ];
         labels.map(|label| ui.label(label).0.left_top() - ui.window().min)
     };
     let ready = positions(&ui);
@@ -157,7 +249,11 @@ fn writeback_keeps_details_and_actions_in_place_as_preview_loads() {
     let write_back = ui.label("Write back · recordbox → AlphaTheta Rekordbox").0;
     assert!((import.left() - write_back.left()).abs() < 1.0 && write_back.top() > import.bottom());
     let (tx, rx) = crossbeam_channel::bounded(1);
-    ui.review.outbound = Outbound::Working { label: "Comparing libraries…", writing: false, rx };
+    ui.review.outbound = Outbound::Working {
+        label: "Comparing libraries…",
+        writing: false,
+        rx,
+    };
     ui.settle();
     ui.label("Comparing libraries…");
     let loading = positions(&ui);
@@ -167,8 +263,10 @@ fn writeback_keeps_details_and_actions_in_place_as_preview_loads() {
     ui.label("Track 000 · Rating");
     let loaded = positions(&ui);
     for ((ready, loading), loaded) in ready.into_iter().zip(loading).zip(loaded) {
-        assert!((ready - loading).length() < 1.0 && (ready - loaded).length() < 1.0,
-            "ready {ready:?}, loading {loading:?}, loaded {loaded:?}");
+        assert!(
+            (ready - loading).length() < 1.0 && (ready - loaded).length() < 1.0,
+            "ready {ready:?}, loading {loading:?}, loaded {loaded:?}"
+        );
     }
 }
 
@@ -221,7 +319,9 @@ fn page_size_and_navigation_keep_absolute_selection_and_confirmation_gates() {
 fn blocked_filter_counts_blockers_maps_visible_rows_and_restores_an_all_blocked_plan() {
     let mut ui = Reviewer::new();
     ui.label("117 changes · 115 eligible · 2 blocked · 0 selected");
-    for _ in 0..5 { ui.click("Next"); }
+    for _ in 0..5 {
+        ui.click("Next");
+    }
     ui.click("Select eligible on this page");
     let mut expected: BTreeSet<_> = (100..117).collect();
     assert_eq!(ui.selection().0, &expected);
@@ -240,8 +340,18 @@ fn blocked_filter_counts_blockers_maps_visible_rows_and_restores_an_all_blocked_
     ui.click("Show blocked changes");
     assert_eq!(ui.selection().0, &expected);
 
-    let Outbound::Preview { plan, page, selected, .. } = &mut ui.review.outbound else { unreachable!() };
-    for row in &mut plan.rows { row.reason = Some(HELD_REASON.into()); }
+    let Outbound::Preview {
+        plan,
+        page,
+        selected,
+        ..
+    } = &mut ui.review.outbound
+    else {
+        unreachable!()
+    };
+    for row in &mut plan.rows {
+        row.reason = Some(HELD_REASON.into());
+    }
     *page = ReviewPage::new(selection_links(plan));
     selected.clear();
     ui.settle();
@@ -267,27 +377,46 @@ fn inbound_review_displays_the_reviewed_source_and_the_last_result() {
         origin: "From Agent settings".into(),
     };
     let scan = Discovery {
-        candidates: vec![source], selected: Some(0), message: "From Agent settings".into(),
+        candidates: vec![source],
+        selected: Some(0),
+        message: "From Agent settings".into(),
     };
     let result = "42 source tracks, 0 accessible local files.";
     let mut review = Review {
-        desktop: Some("standard".into()), local: Some("local/library.db".into()),
-        sources: ImportSources::new(scan, None), media: MediaFolders::default(),
-        direction: Some(Direction::Import), recovery: Ok(false), confirm_recovery: false,
+        desktop: Some("standard".into()),
+        local: Some("local/library.db".into()),
+        sources: ImportSources::new(scan, None),
+        media: MediaFolders::default(),
+        direction: Some(Direction::Import),
+        recovery: Ok(false),
+        confirm_recovery: false,
         outbound: Outbound::Ready,
     };
     for importing in [true, false] {
-        let mut frame = || ctx.run(Default::default(), |ctx| {
-            assert_eq!(review_window(ctx, &mut review, false, false, importing, Some(result)), (false, false));
-        });
+        let mut frame = || {
+            ctx.run(Default::default(), |ctx| {
+                assert_eq!(
+                    review_window(ctx, &mut review, false, false, importing, Some(result)),
+                    (false, false)
+                );
+            })
+        };
         frame();
         let output = frame();
-        let labels: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
-            Shape::Text(text) => Some(text.galley.text()), _ => None,
-        }).collect();
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
         assert!(labels.contains(&source_path.as_str()), "{labels:?}");
         assert!(labels.contains(&"Source location · From Agent settings"));
-        assert_eq!(labels.contains(&"Reading the selected AlphaTheta library…"), importing);
+        assert_eq!(
+            labels.contains(&"Reading the selected AlphaTheta library…"),
+            importing
+        );
         assert_eq!(labels.contains(&result), !importing);
         assert_eq!(labels.contains(&"Import into recordbox"), !importing);
     }

@@ -21,9 +21,9 @@ use tempfile::NamedTempFile;
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem as winfs;
 
+use super::RecoveryFiles;
 use crate::export::usb::sha256_file;
 use crate::rbimport::{check_schema, MASTER_DB_KEY};
-use super::RecoveryFiles;
 
 const MARKER: &str = ".recordbox-writeback-pending.json";
 const MANIFEST: &str = "grid-recovery.json";
@@ -661,9 +661,13 @@ fn stage_grids(
     }
     let (catalog_proof, before_db) = match locked_before {
         Some(before) => (CatalogProof::LockedTransactionV1, before),
-        None => (CatalogProof::EncryptedBackup, logical_digest(&native(
-            &directory.join("master.db"), OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?)?),
+        None => (
+            CatalogProof::EncryptedBackup,
+            logical_digest(&native(
+                &directory.join("master.db"),
+                OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?)?,
+        ),
     };
     let after_db = logical_digest(db)?;
     ensure!(
@@ -871,12 +875,18 @@ pub(super) fn apply_with_policy<T>(
     preflight(&tx)?;
     let verify_before_commit = || -> Result<()> {
         check_native_files(&source, true)?;
-        ensure!(native_id(&source.join("master.db"))? == identity, "native library file changed during review");
+        ensure!(
+            native_id(&source.join("master.db"))? == identity,
+            "native library file changed during review"
+        );
         ensure_apps_closed()
     };
     if policy == RecoveryCopy::DatabaseTransaction {
         let (result, grids) = under_lock(&tx)?;
-        ensure!(grids.is_empty(), "a native analysis-file edit requires a recovery journal");
+        ensure!(
+            grids.is_empty(),
+            "a native analysis-file edit requires a recovery journal"
+        );
         verify_before_commit()?;
         let elapsed = timed_commit(tx).context("committing the native database transaction")?;
         return Ok((result, RecoveryFiles::default(), elapsed));
@@ -884,7 +894,11 @@ pub(super) fn apply_with_policy<T>(
 
     let root = backup_parent(&source, backup_root)?;
     let mut builder = tempfile::Builder::new();
-    builder.prefix(if policy == RecoveryCopy::Keep { "rekordbox-" } else { STAGE_PREFIX });
+    builder.prefix(if policy == RecoveryCopy::Keep {
+        "rekordbox-"
+    } else {
+        STAGE_PREFIX
+    });
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -933,7 +947,14 @@ pub(super) fn apply_with_policy<T>(
                 directory.display()
             )
         })?;
-        return Ok((result, RecoveryFiles { backup: Some(directory), remaining_staging: None }, elapsed));
+        return Ok((
+            result,
+            RecoveryFiles {
+                backup: Some(directory),
+                remaining_staging: None,
+            },
+            elapsed,
+        ));
     }
 
     let journal = stage_grids(&source, backup.path(), &tx, grids, locked_before)?;
@@ -974,7 +995,11 @@ pub(super) fn apply_with_policy<T>(
             directory.display()
         )
     })?;
-    Ok((result, finish_recovery_directory(directory, &journal), elapsed))
+    Ok((
+        result,
+        finish_recovery_directory(directory, &journal),
+        elapsed,
+    ))
 }
 
 fn timed_commit(tx: rusqlite::Transaction<'_>) -> rusqlite::Result<std::time::Duration> {
@@ -988,25 +1013,39 @@ fn timed_commit(tx: rusqlite::Transaction<'_>) -> rusqlite::Result<std::time::Du
 /// if another file appeared or the OS could not remove a staged file.
 fn finish_recovery_directory(directory: PathBuf, journal: &GridJournal) -> RecoveryFiles {
     if journal.catalog_proof == CatalogProof::EncryptedBackup {
-        return RecoveryFiles { backup: Some(directory), remaining_staging: None };
+        return RecoveryFiles {
+            backup: Some(directory),
+            remaining_staging: None,
+        };
     }
     let retire = || -> Result<()> {
-        let is_stage = directory.file_name().and_then(|s| s.to_str()).is_some_and(|name| name.starts_with(STAGE_PREFIX));
+        let is_stage = directory
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|name| name.starts_with(STAGE_PREFIX));
         ensure!(is_stage, "unrecognized recovery directory");
         let mut owned = HashSet::from([PathBuf::from(MANIFEST)]);
         for i in 0..journal.files.len() {
             owned.insert(format!("{i}.original").into());
             owned.insert(format!("{i}.reviewed").into());
         }
-        let actual = fs::read_dir(&directory)?.map(|entry| entry.map(|e| PathBuf::from(e.file_name())))
+        let actual = fs::read_dir(&directory)?
+            .map(|entry| entry.map(|e| PathBuf::from(e.file_name())))
             .collect::<std::io::Result<HashSet<_>>>()?;
         ensure!(actual == owned, "unrecognized recovery files");
-        for name in &owned { regular(&directory.join(name))?; }
-        for name in owned { fs::remove_file(directory.join(name))?; }
+        for name in &owned {
+            regular(&directory.join(name))?;
+        }
+        for name in owned {
+            fs::remove_file(directory.join(name))?;
+        }
         fs::remove_dir(&directory)?;
         Ok(())
     };
-    RecoveryFiles { backup: None, remaining_staging: retire().err().map(|_| directory) }
+    RecoveryFiles {
+        backup: None,
+        remaining_staging: retire().err().map(|_| directory),
+    }
 }
 
 /// Complete an interrupted grid publication according to the database state
@@ -1040,17 +1079,31 @@ pub fn recover(source_dir: &Path, backup_root: &Path) -> Result<RecoveryFiles> {
         native_id(&source.join("master.db"))? == journal.source_file,
         "the native library file was replaced; inspect the recovery files before proceeding"
     );
-    ensure!(journal.before_db != journal.after_db && !journal.files.is_empty(), "invalid recovery boundaries");
+    ensure!(
+        journal.before_db != journal.after_db && !journal.files.is_empty(),
+        "invalid recovery boundaries"
+    );
     match journal.catalog_proof {
         CatalogProof::EncryptedBackup => {
             regular(&directory.join("master.db"))?;
-            let pre = native(&directory.join("master.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let pre = native(
+                &directory.join("master.db"),
+                OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
             integrity(&pre)?;
-            ensure!(logical_digest(&pre)? == journal.before_db, "recovery database has changed");
+            ensure!(
+                logical_digest(&pre)? == journal.before_db,
+                "recovery database has changed"
+            );
         }
         CatalogProof::LockedTransactionV1 => {
-            ensure!(directory.file_name().and_then(|s| s.to_str()).is_some_and(|n| n.starts_with(STAGE_PREFIX)),
-                "unexpected location for a temporary analysis journal");
+            ensure!(
+                directory
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|n| n.starts_with(STAGE_PREFIX)),
+                "unexpected location for a temporary analysis journal"
+            );
         }
     }
     // Only a verified, pending operation may ask SQLite to resolve a hot
@@ -1136,16 +1189,28 @@ mod tests {
         fn interrupted(&self, committed: bool, published: bool, crash: bool) -> Result<PathBuf> {
             self.interrupted_with_policy(committed, published, crash, RecoveryCopy::Keep)
         }
-        fn interrupted_with_policy(&self, committed: bool, published: bool, crash: bool, policy: RecoveryCopy) -> Result<PathBuf> {
+        fn interrupted_with_policy(
+            &self,
+            committed: bool,
+            published: bool,
+            crash: bool,
+            policy: RecoveryCopy,
+        ) -> Result<PathBuf> {
             let mut db = self.db()?;
             db.pragma_update(None, "cache_size", 4)?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let directory = self.backups.join(if policy == RecoveryCopy::Keep { "fixture" } else { "recordbox-transaction-fixture" });
+            let directory = self.backups.join(if policy == RecoveryCopy::Keep {
+                "fixture"
+            } else {
+                "recordbox-transaction-fixture"
+            });
             fs::create_dir_all(&directory)?;
             let before = if policy == RecoveryCopy::Keep {
                 backup_database(&self.source, &directory)?;
                 None
-            } else { Some(logical_digest(&tx)?) };
+            } else {
+                Some(logical_digest(&tx)?)
+            };
             tx.execute("UPDATE djmdContent SET rating=3", [])?;
             if crash {
                 tx.execute("UPDATE spill SET chunk=zeroblob(8192)", [])?;
@@ -1457,20 +1522,43 @@ mod tests {
 
         for (committed, added_file) in [(false, false), (true, false), (false, true)] {
             let f = Fixture::new()?;
-            let directory = f.interrupted_with_policy(committed, !committed, false, RecoveryCopy::TemporaryForGrids)?;
-            assert!(!directory.join("master.db").exists() && !directory.join("backup.json").exists());
-            if added_file { fs::write(directory.join("my-file"), b"keep")?; }
+            let directory = f.interrupted_with_policy(
+                committed,
+                !committed,
+                false,
+                RecoveryCopy::TemporaryForGrids,
+            )?;
+            assert!(
+                !directory.join("master.db").exists() && !directory.join("backup.json").exists()
+            );
+            if added_file {
+                fs::write(directory.join("my-file"), b"keep")?;
+            }
             let retained = recover(&f.source, &f.backups)?;
             if added_file {
                 assert!(retained.backup.is_none());
-                assert_eq!(retained.remaining_staging.as_deref(), Some(directory.as_path()));
+                assert_eq!(
+                    retained.remaining_staging.as_deref(),
+                    Some(directory.as_path())
+                );
                 assert_eq!(fs::read(directory.join("my-file"))?, b"keep");
                 assert!(directory.join("0.original").is_file());
             } else {
-                assert!(retained.backup.is_none() && retained.remaining_staging.is_none() && !directory.exists());
+                assert!(
+                    retained.backup.is_none()
+                        && retained.remaining_staging.is_none()
+                        && !directory.exists()
+                );
             }
             assert!(!pending(&f.source));
-            assert_eq!(f.bytes()?, if committed { &b"reviewed beats"[..] } else { &b"original beats"[..] });
+            assert_eq!(
+                f.bytes()?,
+                if committed {
+                    &b"reviewed beats"[..]
+                } else {
+                    &b"original beats"[..]
+                }
+            );
         }
         Ok(())
     }
@@ -1479,10 +1567,17 @@ mod tests {
     fn staging_only_recovery_refuses_unrecognized_database_sidecars_and_manifest() -> Result<()> {
         for target in ["database", "original", "manifest"] {
             let f = Fixture::new()?;
-            let directory = f.interrupted_with_policy(false, true, false, RecoveryCopy::TemporaryForGrids)?;
+            let directory =
+                f.interrupted_with_policy(false, true, false, RecoveryCopy::TemporaryForGrids)?;
             match target {
-                "database" => { f.db()?.execute("INSERT INTO djmdContent(ID,Rating) VALUES('later',5)", [])?; }
-                "original" => fs::write(directory.join("0.original"), b"user replaced the staging file")?,
+                "database" => {
+                    f.db()?
+                        .execute("INSERT INTO djmdContent(ID,Rating) VALUES('later',5)", [])?;
+                }
+                "original" => fs::write(
+                    directory.join("0.original"),
+                    b"user replaced the staging file",
+                )?,
                 _ => {
                     let mut manifest = read_bounded(&directory.join(MANIFEST), MAX_MANIFEST)?;
                     manifest.push(b' ');
@@ -1505,7 +1600,10 @@ mod tests {
                 "pending transaction must stop new writes"
             ))
             .is_err());
-            assert_eq!(recover(&fixture.source, &fixture.backups)?.backup, Some(backup));
+            assert_eq!(
+                recover(&fixture.source, &fixture.backups)?.backup,
+                Some(backup)
+            );
             let expected: &[u8] = if committed {
                 b"reviewed beats"
             } else {
@@ -1530,7 +1628,9 @@ mod tests {
             };
             let policy = if std::env::var_os("RECORDBOX_TEST_SKIP_BACKUP") == Some("1".into()) {
                 RecoveryCopy::TemporaryForGrids
-            } else { RecoveryCopy::Keep };
+            } else {
+                RecoveryCopy::Keep
+            };
             child.interrupted_with_policy(false, true, true, policy)?;
             bail!("child should have exited with the transaction still open");
         }
@@ -1538,12 +1638,16 @@ mod tests {
             let fixture = Fixture::new()?;
             fixture.db()?.execute_batch("CREATE TABLE spill(chunk BLOB); WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<40) INSERT INTO spill SELECT randomblob(8192) FROM n;")?;
             let module = module_path!().split_once("::").unwrap().1;
-            let test =
-                format!("{module}::process_exit_with_a_hot_rollback_journal_restores_matching_grids");
+            let test = format!(
+                "{module}::process_exit_with_a_hot_rollback_journal_restores_matching_grids"
+            );
             let child = Command::new(std::env::current_exe()?)
                 .args(["--exact", &test])
                 .env(CHILD_FIXTURE, fixture.source.parent().unwrap())
-                .env("RECORDBOX_TEST_SKIP_BACKUP", if temporary { "1" } else { "0" })
+                .env(
+                    "RECORDBOX_TEST_SKIP_BACKUP",
+                    if temporary { "1" } else { "0" },
+                )
                 .output()?;
             assert_eq!(
                 child.status.code(),

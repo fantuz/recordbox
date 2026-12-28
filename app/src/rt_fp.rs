@@ -12,7 +12,10 @@
 
 /// Flush-to-zero for the lifetime of the guard on this thread.
 pub(crate) struct DenormalsFlushed {
-    #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(target_arch = "x86_64", target_arch = "aarch64")),
+        allow(dead_code)
+    )]
     previous: u64,
 }
 
@@ -60,7 +63,9 @@ mod arch {
         if fpcr & FLUSH == 0 {
             // SAFETY: writes back the register's own value with only the FZ mode bit set,
             // which EL0 may change; rounding and exception settings are unchanged.
-            unsafe { asm!("msr fpcr, {}", in(reg) fpcr | FLUSH, options(nomem, nostack, preserves_flags)) };
+            unsafe {
+                asm!("msr fpcr, {}", in(reg) fpcr | FLUSH, options(nomem, nostack, preserves_flags))
+            };
         }
         fpcr
     }
@@ -83,7 +88,9 @@ mod arch {
 impl DenormalsFlushed {
     #[inline]
     pub(crate) fn enter() -> Self {
-        DenormalsFlushed { previous: arch::enter() }
+        DenormalsFlushed {
+            previous: arch::enter(),
+        }
     }
 }
 
@@ -107,7 +114,10 @@ mod tests {
     #[test]
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn subnormal_results_are_zero_inside_the_guard_and_return_after_it() {
-        assert!(subnormal() > 0.0 && !subnormal().is_normal(), "subnormals are kept by default");
+        assert!(
+            subnormal() > 0.0 && !subnormal().is_normal(),
+            "subnormals are kept by default"
+        );
         {
             let _flushed = DenormalsFlushed::enter();
             assert_eq!(subnormal(), 0.0, "flushed to zero inside the guard");

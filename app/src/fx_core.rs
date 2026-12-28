@@ -57,18 +57,75 @@ const PS_CAP: usize = 8192;
 
 impl PitchShifter {
     pub fn new(rate: f32) -> PitchShifter {
-        let mut p = PitchShifter { buf: vec![0.0; PS_CAP * 2], w: 0, filled: 0, target: 0.0, cur: 0.0, shift_step: 0.05, delay: 0.0, jump: 0.0, fade_n: 0, fading: false, starting: true, since: 0, prev_det: 0.0, left: 0, block_n: 1, det: [[0.0; 4]; 2], hp: [0.0; 5], lp: [0.0; 5], xf: 1, inv_xf: 1.0, min_d: 1, max_d: 2, start_d: 3, gain: 1.0, gain_k: 0.0, mute_down_max: false };
+        let mut p = PitchShifter {
+            buf: vec![0.0; PS_CAP * 2],
+            w: 0,
+            filled: 0,
+            target: 0.0,
+            cur: 0.0,
+            shift_step: 0.05,
+            delay: 0.0,
+            jump: 0.0,
+            fade_n: 0,
+            fading: false,
+            starting: true,
+            since: 0,
+            prev_det: 0.0,
+            left: 0,
+            block_n: 1,
+            det: [[0.0; 4]; 2],
+            hp: [0.0; 5],
+            lp: [0.0; 5],
+            xf: 1,
+            inv_xf: 1.0,
+            min_d: 1,
+            max_d: 2,
+            start_d: 3,
+            gain: 1.0,
+            gain_k: 0.0,
+            mute_down_max: false,
+        };
         p.prepare(rate);
         p
     }
 
     /// An empty shifter for a place that never runs.
     pub fn empty() -> PitchShifter {
-        PitchShifter { buf: Vec::new(), ..PitchShifter::new_unprepared() }
+        PitchShifter {
+            buf: Vec::new(),
+            ..PitchShifter::new_unprepared()
+        }
     }
 
     fn new_unprepared() -> PitchShifter {
-        PitchShifter { buf: Vec::new(), w: 0, filled: 0, target: 0.0, cur: 0.0, shift_step: 0.05, delay: 0.0, jump: 0.0, fade_n: 0, fading: false, starting: true, since: 0, prev_det: 0.0, left: 0, block_n: 1, det: [[0.0; 4]; 2], hp: [0.0; 5], lp: [0.0; 5], xf: 1, inv_xf: 1.0, min_d: 1, max_d: 2, start_d: 3, gain: 1.0, gain_k: 0.0, mute_down_max: false }
+        PitchShifter {
+            buf: Vec::new(),
+            w: 0,
+            filled: 0,
+            target: 0.0,
+            cur: 0.0,
+            shift_step: 0.05,
+            delay: 0.0,
+            jump: 0.0,
+            fade_n: 0,
+            fading: false,
+            starting: true,
+            since: 0,
+            prev_det: 0.0,
+            left: 0,
+            block_n: 1,
+            det: [[0.0; 4]; 2],
+            hp: [0.0; 5],
+            lp: [0.0; 5],
+            xf: 1,
+            inv_xf: 1.0,
+            min_d: 1,
+            max_d: 2,
+            start_d: 3,
+            gain: 1.0,
+            gain_k: 0.0,
+            mute_down_max: false,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -122,14 +179,18 @@ impl PitchShifter {
     /// Slew live knob edits over one 3 ms crossfade. Repeated delivery of
     /// the same 7-bit value must not restart (or lengthen) the glide.
     pub(crate) fn set_live_shift(&mut self, shift: f32) {
-        let target = if shift.is_finite() { shift.clamp(-2.0, 3.0) } else { 0.0 };
+        let target = if shift.is_finite() {
+            shift.clamp(-2.0, 3.0)
+        } else {
+            0.0
+        };
         if target != self.target || self.shift_step == 0.05 {
             self.target = target;
             // Make progress by at least one representable increment at this
             // magnitude. An absolute epsilon shortens fine rides near zero.
             let ulp = self.cur.abs().max(target.abs()) * f32::EPSILON;
-            self.shift_step = ((target - self.cur).abs() * self.inv_xf)
-                .clamp(ulp.max(f32::from_bits(1)), 0.05);
+            self.shift_step =
+                ((target - self.cur).abs() * self.inv_xf).clamp(ulp.max(f32::from_bits(1)), 0.05);
         }
     }
 
@@ -157,7 +218,10 @@ impl PitchShifter {
         let w0 = (x3 - 2.0 * x2 - x + 2.0) * 0.5;
         let w1 = -(x3 - x2 - 2.0 * x) * 0.5;
         let w2 = (x3 - x) / 6.0;
-        (am.0 * wm + a0.0 * w0 + a1.0 * w1 + a2.0 * w2, am.1 * wm + a0.1 * w0 + a1.1 * w1 + a2.1 * w2)
+        (
+            am.0 * wm + a0.0 * w0 + a1.0 * w1 + a2.0 * w2,
+            am.1 * wm + a0.1 * w0 + a1.1 * w1 + a2.1 * w2,
+        )
     }
 
     /// `checkEnableCrossFade`: move the shift toward its target and start a jump when the
@@ -171,7 +235,15 @@ impl PitchShifter {
         let mut r = self.cur;
         if r != t {
             let step = self.shift_step;
-            r = if (t - r).abs() > step { if t > r { r + step } else { r - step } } else { t };
+            r = if (t - r).abs() > step {
+                if t > r {
+                    r + step
+                } else {
+                    r - step
+                }
+            } else {
+                t
+            };
             self.cur = r;
         }
         let d = self.delay as i32;
@@ -313,7 +385,11 @@ impl PitchShifter {
         self.buf[self.w * 2 + 1] = r;
         self.w = (self.w + 1) % PS_CAP;
         self.filled = (self.filled + 1).min(PS_CAP);
-        let want = if self.mute_down_max && self.cur < -0.95 { 0.0 } else { 1.0 };
+        let want = if self.mute_down_max && self.cur < -0.95 {
+            0.0
+        } else {
+            1.0
+        };
         self.gain += (want - self.gain).clamp(-self.gain_k, self.gain_k);
         (out.0 * self.gain, out.1 * self.gain)
     }
@@ -325,7 +401,11 @@ impl PitchShifter {
 #[inline]
 pub(crate) fn soft_ceiling(x: f32) -> f32 {
     let a = x.abs();
-    if a <= 0.8 { x } else { (0.8 + 0.2 * ((a - 0.8) * 5.0).tanh()).copysign(x) }
+    if a <= 0.8 {
+        x
+    } else {
+        (0.8 + 0.2 * ((a - 0.8) * 5.0).tanh()).copysign(x)
+    }
 }
 
 /// ENIGMA JET (`BeatFxEnigmaJet::bfx_flanger_updown`): a flanger that seems to rise or fall
@@ -367,13 +447,34 @@ const EJ_LINE: usize = 512;
 
 impl EnigmaJet {
     pub fn new() -> EnigmaJet {
-        let mut e = EnigmaJet { lines: vec![0.0; EJ_LINE * 4], ..EnigmaJet::empty() };
+        let mut e = EnigmaJet {
+            lines: vec![0.0; EJ_LINE * 4],
+            ..EnigmaJet::empty()
+        };
         e.prepare(48000.0);
         e
     }
 
     pub fn empty() -> EnigmaJet {
-        EnigmaJet { lines: Vec::new(), len: 2, min: 1.0, range: 1.0, w: 0, filled: false, phase: 0.0, wobble: 0.0, wet: 0.0, dry: 1.0, step: 0.0, hp: [0.0; 5], z: [[0.0; 2]; 2], was_on: false, soft_start: false, slow: false, slow_n: 0 }
+        EnigmaJet {
+            lines: Vec::new(),
+            len: 2,
+            min: 1.0,
+            range: 1.0,
+            w: 0,
+            filled: false,
+            phase: 0.0,
+            wobble: 0.0,
+            wet: 0.0,
+            dry: 1.0,
+            step: 0.0,
+            hp: [0.0; 5],
+            z: [[0.0; 2]; 2],
+            was_on: false,
+            soft_start: false,
+            slow: false,
+            slow_n: 0,
+        }
     }
 
     pub fn prepare(&mut self, rate: f32) {
@@ -387,7 +488,13 @@ impl EnigmaJet {
         let wt = 439.822972 / fs as f64;
         let (w2, w4) = (wt * wt, wt * 4.0);
         let n = 1.0 / (w4 + 4.0 + w2);
-        self.hp = [4.0 * n, -8.0 * n, 4.0 * n, n * (2.0 * w2 - 8.0), n * (4.0 - w4 + w2)];
+        self.hp = [
+            4.0 * n,
+            -8.0 * n,
+            4.0 * n,
+            n * (2.0 * w2 - 8.0),
+            n * (4.0 - w4 + w2),
+        ];
         self.reset();
     }
 
@@ -421,7 +528,11 @@ impl EnigmaJet {
     /// FEEDBACK (8-bit) inside the pair: the left half runs 0 .. low, the right low .. high.
     pub fn feedback(pair: (f32, f32), k: i32) -> f32 {
         let (a, b) = pair;
-        if (k as f32 * 0.0039216) < 0.5 { k as f32 * 0.0078431 * a } else { a + (b - a) * (k as f32 * 0.0078431 - 1.0) }
+        if (k as f32 * 0.0039216) < 0.5 {
+            k as f32 * 0.0078431 * a
+        } else {
+            a + (b - a) * (k as f32 * 0.0078431 - 1.0)
+        }
     }
 
     /// MOD (8-bit): the wobble's step per sample (times the rate) and its depth.
@@ -429,14 +540,29 @@ impl EnigmaJet {
         if k > 125 && k < 131 {
             return (0.0, 0.0);
         }
-        let (n, d) = if k <= 125 { (k as f32, 4.0 - 0.031746 * k as f32) } else { ((k - 130) as f32, (k - 130) as f32 * 0.015873) };
+        let (n, d) = if k <= 125 {
+            (k as f32, 4.0 - 0.031746 * k as f32)
+        } else {
+            ((k - 130) as f32, (k - 130) as f32 * 0.015873)
+        };
         (n * n * 0.0060469 + 4.0, d.min(1.0) * 0.25)
     }
 
     /// One frame. `main`, `fbk`, `modk`: the knobs 0..1; `beat_ms` signed (the direction);
     /// `on`: the effect is on (off ramps the wet sound out).
     #[inline]
-    pub fn process(&mut self, l: f32, r: f32, main: f32, fbk: f32, modk: f32, beat_ms: f32, freeze: bool, on: bool, rate: f32) -> (f32, f32) {
+    pub fn process(
+        &mut self,
+        l: f32,
+        r: f32,
+        main: f32,
+        fbk: f32,
+        modk: f32,
+        beat_ms: f32,
+        freeze: bool,
+        on: bool,
+        rate: f32,
+    ) -> (f32, f32) {
         let (l, r) = (finite_feedback(l), finite_feedback(r));
         if self.lines.is_empty() {
             return (l, r);
@@ -466,7 +592,11 @@ impl EnigmaJet {
             if self.wobble >= 2.0 {
                 self.wobble -= 2.0;
             }
-            let tri = if self.wobble <= 1.0 { self.wobble } else { 2.0 - self.wobble };
+            let tri = if self.wobble <= 1.0 {
+                self.wobble
+            } else {
+                2.0 - self.wobble
+            };
             mdl = (tri - 0.5) * depth + 1.0;
         }
         // The split: the highs go to the lines, the lows (unity at DC) stay.
@@ -485,7 +615,13 @@ impl EnigmaJet {
         if self.filled {
             for k in 0..4 {
                 let ph = (self.phase + [0.0, 0.5, 0.25, 0.75][k]).fract();
-                let win = if ph < 0.1 { ph * 10.0 } else if ph > 0.9 { 10.0 - 10.0 * ph } else { 1.0 };
+                let win = if ph < 0.1 {
+                    ph * 10.0
+                } else if ph > 0.9 {
+                    10.0 - 10.0 * ph
+                } else {
+                    1.0
+                };
                 let d = ((self.min + ph * self.range) * mdl).clamp(self.min, self.min + self.range);
                 let mut pos = self.w as f32 - d;
                 if pos < 0.0 {
@@ -522,14 +658,19 @@ impl EnigmaJet {
         if !on {
             self.slow = false;
         }
-        let k = if self.slow { self.step * 0.033 } else { self.step };
+        let k = if self.slow {
+            self.step * 0.033
+        } else {
+            self.step
+        };
         ramp(&mut self.wet, wet_t, k);
         ramp(&mut self.dry, dry_t, k);
         // (It ends once the gains are within 0.01 of their targets after the lines filled, or
         // after 0.75 s, so riding LEVEL during it can't keep the jet slow.)
         if self.slow {
             self.slow_n = self.slow_n.saturating_add(1);
-            let near = wet_t > 0.0 && (self.wet - wet_t).abs() < 0.01 && (self.dry - dry_t).abs() < 0.01;
+            let near =
+                wet_t > 0.0 && (self.wet - wet_t).abs() < 0.01 && (self.dry - dry_t).abs() < 0.01;
             if near || self.slow_n as f32 > 0.75 * rate {
                 self.slow = false;
             }
@@ -537,7 +678,10 @@ impl EnigmaJet {
         // (#258: its resonant sweeps at a high FEEDBACK went over full scale; the taps bend
         // softly above 0.8, the dry sound and the lows pass untouched.)
         let taps = taps.map(soft_ceiling);
-        (l * self.dry + (lo[0] + taps[0]) * self.wet, r * self.dry + (lo[1] + taps[1]) * self.wet)
+        (
+            l * self.dry + (lo[0] + taps[0]) * self.wet,
+            r * self.dry + (lo[1] + taps[1]) * self.wet,
+        )
     }
 }
 
@@ -573,13 +717,37 @@ pub struct Mobius {
 
 impl Mobius {
     pub fn new() -> Mobius {
-        let mut m = Mobius { l1: vec![0.0; 16000], l2: vec![0.0; 2500], ..Mobius::empty() };
+        let mut m = Mobius {
+            l1: vec![0.0; 16000],
+            l2: vec![0.0; 2500],
+            ..Mobius::empty()
+        };
         m.prepare(48000.0);
         m
     }
 
     pub fn empty() -> Mobius {
-        Mobius { l1: Vec::new(), l2: Vec::new(), n1: 1, n2: 1, i1: 0, i2: 0, filled: false, ramp: 0.0, wobble: 0.0, oct: [0, 2, 4, 6], mult: [1.0, 4.0, 16.0, 64.0], ph: [0.0; 4], amp: [0.0, 1.0, 1.0, 0.0], up: [true; 4], on_g: 0.0, send: 0.0, level: 0.0, k: 0.0, was_on: false }
+        Mobius {
+            l1: Vec::new(),
+            l2: Vec::new(),
+            n1: 1,
+            n2: 1,
+            i1: 0,
+            i2: 0,
+            filled: false,
+            ramp: 0.0,
+            wobble: 0.0,
+            oct: [0, 2, 4, 6],
+            mult: [1.0, 4.0, 16.0, 64.0],
+            ph: [0.0; 4],
+            amp: [0.0, 1.0, 1.0, 0.0],
+            up: [true; 4],
+            on_g: 0.0,
+            send: 0.0,
+            level: 0.0,
+            k: 0.0,
+            was_on: false,
+        }
     }
 
     pub fn prepare(&mut self, rate: f32) {
@@ -599,7 +767,11 @@ impl Mobius {
         self.ph = [0.0; 4];
         self.amp = [self.ramp, 1.0, 1.0, 0.0];
         for v in 0..4 {
-            self.up[v] = if down { self.oct[v] >= 1 } else { self.oct[v] <= 5 };
+            self.up[v] = if down {
+                self.oct[v] >= 1
+            } else {
+                self.oct[v] <= 5
+            };
         }
     }
 
@@ -639,7 +811,17 @@ impl Mobius {
 
     /// One frame: (left, right) to add to the input. `beat_ms` signed (the direction).
     #[inline]
-    pub fn process(&mut self, saw: bool, main: f32, echo: f32, modk: f32, beat_ms: f32, freeze: bool, on: bool, rate: f32) -> (f32, f32) {
+    pub fn process(
+        &mut self,
+        saw: bool,
+        main: f32,
+        echo: f32,
+        modk: f32,
+        beat_ms: f32,
+        freeze: bool,
+        on: bool,
+        rate: f32,
+    ) -> (f32, f32) {
         if self.l1.is_empty() {
             return (0.0, 0.0);
         }
@@ -668,7 +850,11 @@ impl Mobius {
             if self.wobble >= 2.0 {
                 self.wobble -= 2.0;
             }
-            let tri = if self.wobble <= 1.0 { self.wobble } else { 2.0 - self.wobble };
+            let tri = if self.wobble <= 1.0 {
+                self.wobble
+            } else {
+                2.0 - self.wobble
+            };
             m = (tri - 0.5) * depth + 1.0;
         }
         let x = self.ramp;
@@ -720,13 +906,21 @@ impl Mobius {
                 if self.ph[v] >= 1.0 {
                     self.ph[v] -= 1.0;
                 }
-                let t = if 2.0 * self.ph[v] > 1.0 { 2.0 - 2.0 * self.ph[v] } else { 2.0 * self.ph[v] };
+                let t = if 2.0 * self.ph[v] > 1.0 {
+                    2.0 - 2.0 * self.ph[v]
+                } else {
+                    2.0 * self.ph[v]
+                };
                 tone += a2 * 2.0 * (t - 0.5);
             }
         }
         let k = self.k;
         self.on_g = (self.on_g + if on { k } else { -k }).clamp(0.0, 1.0);
-        let lt = if on { Mobius::level_law((main.clamp(0.0, 1.0) * 1023.9) as i32) } else { 0.0 };
+        let lt = if on {
+            Mobius::level_law((main.clamp(0.0, 1.0) * 1023.9) as i32)
+        } else {
+            0.0
+        };
         let d = (lt - self.level) * k;
         self.level += d;
         if (d > 0.0 && self.level + 0.00032 > lt) || (d < 0.0 && self.level - 0.00032 < lt) {
@@ -752,7 +946,11 @@ impl Mobius {
             self.i1 = 0;
             self.filled = true;
         }
-        self.i2 = if self.i2 + 1 < self.n2 { self.i2 + 1 } else { 0 };
+        self.i2 = if self.i2 + 1 < self.n2 {
+            self.i2 + 1
+        } else {
+            0
+        };
         ((dry_tone + el) * 0.1, (dry_tone + er) * 0.1)
     }
 }
@@ -760,7 +958,13 @@ impl Mobius {
 /// The pitch shifter's percent law (`setPitchPercentage`): the shift, ratio - 1.
 pub fn percent_shift(pct: f32) -> f32 {
     let p = pct.clamp(-200.0, 200.0);
-    if p < 0.0 { 0.005 * p } else if p < 100.0 { 0.01 * p } else { 0.02 * p - 1.0 }
+    if p < 0.0 {
+        0.005 * p
+    } else if p < 100.0 {
+        0.01 * p
+    } else {
+        0.02 * p - 1.0
+    }
 }
 
 /// A biquad in transposed direct form II: b0, b1, b2, a1, a2 (a0 = 1).
@@ -778,7 +982,13 @@ pub fn iir_lpf2(fc: f64, q: f64, rate: f64) -> [f32; 5] {
     let k = t / q.max(0.01);
     let t2 = t * t;
     let n = 1.0 / (k + t2 + 1.0);
-    [(n * t2) as f32, (2.0 * n * t2) as f32, (n * t2) as f32, (n * (2.0 * t2 - 2.0)) as f32, (n * (1.0 - k + t2)) as f32]
+    [
+        (n * t2) as f32,
+        (2.0 * n * t2) as f32,
+        (n * t2) as f32,
+        (n * (2.0 * t2 - 2.0)) as f32,
+        (n * (1.0 - k + t2)) as f32,
+    ]
 }
 
 /// `IirFilter::calcCoefHpf2ndOrder`.
@@ -787,7 +997,13 @@ pub fn iir_hpf2(fc: f64, q: f64, rate: f64) -> [f32; 5] {
     let k = t / q.max(0.01);
     let t2 = t * t;
     let n = 1.0 / (k + t2 + 1.0);
-    [n as f32, (-2.0 * n) as f32, n as f32, (n * (2.0 * t2 - 2.0)) as f32, (n * (1.0 - k + t2)) as f32]
+    [
+        n as f32,
+        (-2.0 * n) as f32,
+        n as f32,
+        (n * (2.0 * t2 - 2.0)) as f32,
+        (n * (1.0 - k + t2)) as f32,
+    ]
 }
 
 /// `IirFilter::calcCoefBpf2ndOrder`: a band-pass of peak gain 1 (b1 = 0).
@@ -800,7 +1016,13 @@ pub fn iir_bpf2(fc: f64, q: f64, rate: f64) -> [f32; 5] {
     let v10 = v8 * std::f64::consts::TAU;
     let v11 = v7 * 39.4784176 * v9;
     let n = 1.0 / (v10 + 1.0 + v11);
-    [(n * v10) as f32, 0.0, (-n * v10) as f32, ((2.0 * v11 - 2.0) * n) as f32, (n * (1.0 - v10 + v11)) as f32]
+    [
+        (n * v10) as f32,
+        0.0,
+        (-n * v10) as f32,
+        ((2.0 * v11 - 2.0) * n) as f32,
+        (n * (1.0 - v10 + v11)) as f32,
+    ]
 }
 
 /// `IirFilter::calcCoefLpf1stOrder` 0x1028bfab4 / `Hpf1stOrder` 0x1028bfa4c as b0, b1, a1
@@ -809,7 +1031,11 @@ pub fn iir_1st(fc: f64, rate: f64, hp: bool) -> [f32; 3] {
     let t = (fc.min(0.4999 * rate) * 3.14159265 / rate).tan();
     let n = 1.0 / (t + 1.0);
     let a1 = -(n - t * n);
-    if hp { [n as f32, -n as f32, a1 as f32] } else { [(n * t) as f32, (n * t) as f32, a1 as f32] }
+    if hp {
+        [n as f32, -n as f32, a1 as f32]
+    } else {
+        [(n * t) as f32, (n * t) as f32, a1 as f32]
+    }
 }
 
 /// `Filter::make_lpf2(fc, damping, gain)` 0x102aad1fc (the three-number form the CFX filter
@@ -880,7 +1106,14 @@ pub struct SmoothF {
 
 impl SmoothF {
     pub fn new(v: f32, ms: f32, rate: f32) -> SmoothF {
-        let mut s = SmoothF { cur: v, target: v, step: 0.0, left: 0, n: 1, ms };
+        let mut s = SmoothF {
+            cur: v,
+            target: v,
+            step: 0.0,
+            left: 0,
+            n: 1,
+            ms,
+        };
         s.set_rate(rate);
         s
     }
@@ -891,7 +1124,14 @@ impl SmoothF {
 
     /// At `v` with `ms`, for 48 kHz until `set_rate` says otherwise (usable in a const).
     pub const fn new_const(v: f32, ms: f32) -> SmoothF {
-        SmoothF { cur: v, target: v, step: 0.0, left: 0, n: (ms * 48.0) as i32, ms }
+        SmoothF {
+            cur: v,
+            target: v,
+            step: 0.0,
+            left: 0,
+            n: (ms * 48.0) as i32,
+            ms,
+        }
     }
 
     /// Set the target and take the next frame's value (a target that moves every frame, as
@@ -926,7 +1166,11 @@ impl SmoothF {
     pub fn next(&mut self) -> f32 {
         if self.left > 0 {
             self.left -= 1;
-            self.cur = if self.left == 0 { self.target } else { self.cur + self.step };
+            self.cur = if self.left == 0 {
+                self.target
+            } else {
+                self.cur + self.step
+            };
         }
         self.cur
     }
@@ -948,7 +1192,14 @@ pub struct ShiftInt {
 
 impl ShiftInt {
     pub fn new(v: i32, ms: f32, rate: f32) -> ShiftInt {
-        let mut s = ShiftInt { cur: v, target: v, dir: 1, count: 0, per: 1, ms };
+        let mut s = ShiftInt {
+            cur: v,
+            target: v,
+            dir: 1,
+            count: 0,
+            per: 1,
+            ms,
+        };
         s.set_rate(rate);
         s
     }
@@ -1016,13 +1267,27 @@ impl ShiftInt {
 /// `Filter::make_lpf2(fc, resonance dB, prewarp)` / `make_hpf2`: Q = 10^(dB / 20).
 pub fn make_pass2_db(fc: f64, db: f64, prewarp: bool, hp: bool, rate: f64) -> [f32; 5] {
     let tt = 1.0 / rate;
-    let w = if prewarp { rate * 2.0 * (fc.min(0.49 * rate) * PI * tt).tan() } else { fc * std::f64::consts::TAU };
+    let w = if prewarp {
+        rate * 2.0 * (fc.min(0.49 * rate) * PI * tt).tan()
+    } else {
+        fc * std::f64::consts::TAU
+    };
     let q = 10f64.powf(db * 0.05);
     let v10 = w * w * tt * tt;
     let v11 = w * 2.0 * tt / q;
     let n = 1.0 / (v10 + 4.0 + v11);
-    let (b0, b1) = if hp { (4.0 * n, -8.0 * n) } else { (n * v10, 2.0 * n * v10) };
-    [b0 as f32, b1 as f32, b0 as f32, (2.0 * (v10 - 4.0) * n) as f32, (n * (v10 + 4.0 - v11)) as f32]
+    let (b0, b1) = if hp {
+        (4.0 * n, -8.0 * n)
+    } else {
+        (n * v10, 2.0 * n * v10)
+    };
+    [
+        b0 as f32,
+        b1 as f32,
+        b0 as f32,
+        (2.0 * (v10 - 4.0) * n) as f32,
+        (n * (v10 + 4.0 - v11)) as f32,
+    ]
 }
 
 /// HELIX's held loop speed (`HelixCore::processEffect` 0x1029f8630, state 3): it moves an
@@ -1036,12 +1301,20 @@ pub fn helix_speed(cur: f64, target: f64, v: f32, rate: f32) -> f64 {
     let secs = v.clamp(0.0, 1.0) as f64 * if up { 1.78 } else { 1.38 } + 0.01;
     let k = 2f64.powf((if up { 1.0 } else { -1.0 }) / (secs * rate as f64));
     let next = cur * k;
-    if (up && next >= target) || (!up && next <= target) { target } else { next }
+    if (up && next >= target) || (!up && next <= target) {
+        target
+    } else {
+        next
+    }
 }
 
 /// The held loop's level at speed `s`: 1 up to twice the speed, then 1 / (s - 1), at least 0.25.
 pub fn helix_gain(s: f64) -> f32 {
-    if s > 2.0 { (1.0 / (s - 1.0)).max(0.25) as f32 } else { 1.0 }
+    if s > 2.0 {
+        (1.0 / (s - 1.0)).max(0.25) as f32
+    } else {
+        1.0
+    }
 }
 
 /// `SpiralBuffer` (0x1028d5fa0; `calcAccel` 0x1028d62f4, `getDelayDataInternal`
@@ -1078,10 +1351,37 @@ pub struct SpiralMotion {
 impl SpiralMotion {
     pub fn new(rate: f32, mode: u8) -> SpiralMotion {
         let r = rate as f64;
-        let (amp, half) = if mode == 0 { (0.000010416667, 0.5) } else { (0.000020833334, 10.0) };
+        let (amp, half) = if mode == 0 {
+            (0.000010416667, 0.5)
+        } else {
+            (0.000020833334, 10.0)
+        };
         let (tmax, tmin) = ((r * amp) as f32, (r * -amp) as f32);
-        let (k_pos, k_neg) = if mode == 0 { ((0.5 / r) as f32, (3.33333333 / r) as f32) } else { ((1000.0 / r) as f32, (1000.0 / r) as f32) };
-        SpiralMotion { mode, rate: r, target: 0.0, cur: 0.0, speed: 0.0, accel: 0.0, limit: 0.0, moving: false, tri: 0.0, up: true, tri_step: (tmax - tmin) / (r * half) as f32, tri_max: tmax, k_pos, k_neg, max_pos: (4.0 * r) as i32, max_neg: (-2.0 * r) as i32, beat: r as i32 / 2, left: 0 }
+        let (k_pos, k_neg) = if mode == 0 {
+            ((0.5 / r) as f32, (3.33333333 / r) as f32)
+        } else {
+            ((1000.0 / r) as f32, (1000.0 / r) as f32)
+        };
+        SpiralMotion {
+            mode,
+            rate: r,
+            target: 0.0,
+            cur: 0.0,
+            speed: 0.0,
+            accel: 0.0,
+            limit: 0.0,
+            moving: false,
+            tri: 0.0,
+            up: true,
+            tri_step: (tmax - tmin) / (r * half) as f32,
+            tri_max: tmax,
+            k_pos,
+            k_neg,
+            max_pos: (4.0 * r) as i32,
+            max_neg: (-2.0 * r) as i32,
+            beat: r as i32 / 2,
+            left: 0,
+        }
     }
 
     /// Made again (at rest) when the rate or the mode differs.
@@ -1172,7 +1472,11 @@ impl SpiralMotion {
                         self.accel = (sp + 0.01) / a2 as f64;
                     } else {
                         let v = (a2 / beat) as f64;
-                        let (k, c) = if m == 1 { (0.701917112, -0.711917112) } else { (0.170010448, -0.180010448) };
+                        let (k, c) = if m == 1 {
+                            (0.701917112, -0.711917112)
+                        } else {
+                            (0.170010448, -0.180010448)
+                        };
                         self.limit = k * (1.0 + v).powi(3) + c;
                         self.accel = (self.limit - sp) * self.k_neg as f64;
                     }
@@ -1217,7 +1521,9 @@ impl SpiralMotion {
         self.cur = ((self.speed + self.cur as f64).max(44.0999985)) as f32;
         self.speed = (self.accel + self.speed).clamp(-2.0, 0.8);
         let d = self.cur + self.tri;
-        if (self.accel <= 0.0 && self.speed <= self.limit) || (self.accel > 0.0 && self.speed >= self.limit) {
+        if (self.accel <= 0.0 && self.speed <= self.limit)
+            || (self.accel > 0.0 && self.speed >= self.limit)
+        {
             self.accel = 0.0;
         }
         d
@@ -1239,7 +1545,10 @@ mod tests {
             let main = 0.1 + 0.39 * i as f32 / 48_000.0;
             j.process(0.1, 0.1, main, 0.5, 0.5, 2000.0, false, true, 48_000.0);
         }
-        assert!(!j.slow, "the soft start still runs after a second of LEVEL moves");
+        assert!(
+            !j.slow,
+            "the soft start still runs after a second of LEVEL moves"
+        );
     }
 
     #[test]
@@ -1259,9 +1568,10 @@ mod tests {
     }
 
     fn tone(n: usize, f: f32) -> Vec<f32> {
-        (0..n).map(|i| (i as f32 * f * std::f32::consts::TAU / 48000.0).sin() * 0.5).collect()
+        (0..n)
+            .map(|i| (i as f32 * f * std::f32::consts::TAU / 48000.0).sin() * 0.5)
+            .collect()
     }
-
 
     #[test]
     fn spiral_motion_follows_rekordboxs_speed_law() {
@@ -1295,7 +1605,10 @@ mod tests {
         m.set_target(24000.0, false);
         m.set_target(48000.0, false);
         m.calc_accel(24000.0);
-        assert!((m.limit - (0.21 - 0.2 * 0.875f64.powi(3))).abs() < 1e-9 && (m.accel - m.limit * 0.5 / 48000.0).abs() < 1e-12);
+        assert!(
+            (m.limit - (0.21 - 0.2 * 0.875f64.powi(3))).abs() < 1e-9
+                && (m.accel - m.limit * 0.5 / 48000.0).abs() < 1e-12
+        );
         // Shorter: toward a quarter of the time the limit is negative and faster.
         m.speed = 0.0;
         m.calc_accel(-24000.0);
@@ -1312,8 +1625,13 @@ mod tests {
         let mut w = SpiralMotion::new(48000.0, 0);
         w.set_target(4800.0, false);
         let v: Vec<f32> = (0..48000).map(|_| w.next() - 4800.0).collect();
-        let (lo, hi) = v.iter().fold((f32::MAX, f32::MIN), |a, b| (a.0.min(*b), a.1.max(*b)));
-        assert!((hi - 0.5).abs() < 0.01 && (lo + 0.5).abs() < 0.01, "{lo} {hi}");
+        let (lo, hi) = v
+            .iter()
+            .fold((f32::MAX, f32::MIN), |a, b| (a.0.min(*b), a.1.max(*b)));
+        assert!(
+            (hi - 0.5).abs() < 0.01 && (lo + 0.5).abs() < 0.01,
+            "{lo} {hi}"
+        );
     }
 
     /// The strongest frequency (0.5 Hz steps between 50 Hz and 1 kHz) of `x` at `rate`.
@@ -1402,11 +1720,20 @@ mod tests {
             eager_mob.prepare(rate);
             for i in 0..3 * mob.n1 {
                 let x = (i % 83) as f32 * 0.01;
-                let jet_out = |core: &mut EnigmaJet| core.process(x, -x * 0.5, 0.85, 0.5, 0.65, 500., false, true, rate);
-                let mob_out = |core: &mut Mobius| core.process(true, 0.8, 0.65, 0.5, 500., false, true, rate);
-                for (result, expected) in [(jet_out(&mut jet), jet_out(&mut eager_jet)), (mob_out(&mut mob), mob_out(&mut eager_mob))] {
+                let jet_out = |core: &mut EnigmaJet| {
+                    core.process(x, -x * 0.5, 0.85, 0.5, 0.65, 500., false, true, rate)
+                };
+                let mob_out =
+                    |core: &mut Mobius| core.process(true, 0.8, 0.65, 0.5, 500., false, true, rate);
+                for (result, expected) in [
+                    (jet_out(&mut jet), jet_out(&mut eager_jet)),
+                    (mob_out(&mut mob), mob_out(&mut eager_mob)),
+                ] {
                     assert!(result.0.is_finite() && result.1.is_finite());
-                    assert_eq!((result.0.to_bits(), result.1.to_bits()), (expected.0.to_bits(), expected.1.to_bits()));
+                    assert_eq!(
+                        (result.0.to_bits(), result.1.to_bits()),
+                        (expected.0.to_bits(), expected.1.to_bits())
+                    );
                 }
             }
         }
@@ -1416,7 +1743,9 @@ mod tests {
     fn pitch_reset_clears_all_previously_written_frames_before_a_restart() {
         let mut shifter = PitchShifter::new(48_000.);
         for frames in [0, 17, PS_CAP + 7, 3, 0] {
-            for _ in 0..frames { shifter.process(0.5, -0.25); }
+            for _ in 0..frames {
+                shifter.process(0.5, -0.25);
+            }
             shifter.reset();
             assert_eq!((shifter.w, shifter.filled), (0, 0));
             assert!(shifter.buf.iter().all(|x| x.to_bits() == 0));
@@ -1441,15 +1770,22 @@ mod tests {
                         let last = ps.cur;
                         ps.set_live_shift(target);
                         ps.process(0.0, 0.0);
-                        assert!((ps.cur - last).abs() <= (target - start).abs() / frames as f32 + 1e-7);
+                        assert!(
+                            (ps.cur - last).abs() <= (target - start).abs() / frames as f32 + 1e-7
+                        );
                         if i == frames / 2 {
-                            assert!((ps.cur - (start + target) * 0.5).abs() <= (target - start).abs() * 0.02);
+                            assert!(
+                                (ps.cur - (start + target) * 0.5).abs()
+                                    <= (target - start).abs() * 0.02
+                            );
                         }
                     }
                     assert_eq!(ps.cur, target);
                 }
                 ps.set_live_shift(0.5);
-                for _ in 0..frames / 4 { ps.process(0.0, 0.0); }
+                for _ in 0..frames / 4 {
+                    ps.process(0.0, 0.0);
+                }
                 let mid = ps.cur;
                 assert!(mid > 0.0 && mid < 0.5);
                 ps.set_live_shift(-0.25);
@@ -1499,8 +1835,18 @@ mod tests {
         // A 220 Hz tone in 512-frame blocks: the spectrum's peak lands on the shifted pitch.
         for rate in [44100.0f32, 48000.0] {
             let p0 = PitchShifter::new(rate);
-            let x: Vec<f32> = (0..(rate as usize * 2)).map(|i| (i as f32 * 220.0 * std::f32::consts::TAU / rate).sin() * 0.5).collect();
-            for (pct, want) in [(-25.0, 192.5), (-100.0, 110.0), (100.0, 440.0), (-50.0, 165.0), (50.0, 330.0), (26.0, 277.2), (0.0, 220.0)] {
+            let x: Vec<f32> = (0..(rate as usize * 2))
+                .map(|i| (i as f32 * 220.0 * std::f32::consts::TAU / rate).sin() * 0.5)
+                .collect();
+            for (pct, want) in [
+                (-25.0, 192.5),
+                (-100.0, 110.0),
+                (100.0, 440.0),
+                (-50.0, 165.0),
+                (50.0, 330.0),
+                (26.0, 277.2),
+                (0.0, 220.0),
+            ] {
                 let y = shifted(&x, rate, pct);
                 let n = rate as usize;
                 let got = peak_at(&y[n / 2..n / 2 + n], rate);
@@ -1514,7 +1860,13 @@ mod tests {
                     220.0
                 } else {
                     let (min, max, xf) = (p0.min_d as f32, p0.max_d as f32, p0.xf as f32);
-                    let (j, g, sign) = if r < 0.0 { let low = min + (r * xf).round(); (max - low, (max - low) / -r, 1.0) } else { let high = max + (r * xf).round(); (high - min, (high - min) / r, -1.0) };
+                    let (j, g, sign) = if r < 0.0 {
+                        let low = min + (r * xf).round();
+                        (max - low, (max - low) / -r, 1.0)
+                    } else {
+                        let high = max + (r * xf).round();
+                        (high - min, (high - min) / r, -1.0)
+                    };
                     let c = sign * 220.0 * j / rate;
                     220.0 * (1.0 + r) + (c - c.round()) * rate / g
                 };
@@ -1533,13 +1885,18 @@ mod tests {
             .map(|i| {
                 let t = i as f32 / rate;
                 let k = t % 0.5;
-                (55.0 * std::f32::consts::TAU * k).sin() * (-k * 12.0).exp() * 0.8 + (110.0 * std::f32::consts::TAU * t).sin() * 0.3 + (2000.0 * std::f32::consts::TAU * t).sin() * 0.1
+                (55.0 * std::f32::consts::TAU * k).sin() * (-k * 12.0).exp() * 0.8
+                    + (110.0 * std::f32::consts::TAU * t).sin() * 0.3
+                    + (2000.0 * std::f32::consts::TAU * t).sin() * 0.1
             })
             .collect();
         for pct in [-100.0, -50.0, -25.0, 26.0, 50.0, 100.0, 200.0] {
             let y = shifted(&x, rate, pct);
             let peak = y.iter().fold(0.0f32, |a, v| a.max(v.abs()));
-            assert!(y.iter().all(|v| v.is_finite()) && peak < 1.3, "{pct}%: {peak}");
+            assert!(
+                y.iter().all(|v| v.is_finite()) && peak < 1.3,
+                "{pct}%: {peak}"
+            );
         }
     }
 
@@ -1551,7 +1908,12 @@ mod tests {
         // Start-up: dry for the 30 ms fill, then the line at its fill delay.
         assert_eq!(y[100], x[100]);
         let d = 1440;
-        assert!((y[6000] - x[6000 - d]).abs() < 0.02, "{} {}", y[6000], x[6000 - d]);
+        assert!(
+            (y[6000] - x[6000 - d]).abs() < 0.02,
+            "{} {}",
+            y[6000],
+            x[6000 - d]
+        );
         let mut p = PitchShifter::new(48000.0);
         p.mute_at_bottom(true);
         p.set_shift(-1.0);

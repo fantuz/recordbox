@@ -30,14 +30,42 @@ pub fn default_color_names() -> [String; 8] {
 
 /// Every source tile of the browser's icon strip, in its order.
 #[allow(dead_code)]
-pub const TREE_ITEMS: [&str; 11] = ["Collection", "Playlists", "Related Tracks", "Matching", "Tag List", "Hot Cue Bank List", "iTunes", "rekordbox xml", "Explorer", "Devices", "Histories"];
+pub const TREE_ITEMS: [&str; 11] = [
+    "Collection",
+    "Playlists",
+    "Related Tracks",
+    "Matching",
+    "Tag List",
+    "Hot Cue Bank List",
+    "iTunes",
+    "rekordbox xml",
+    "Explorer",
+    "Devices",
+    "Histories",
+];
 
 /// Preferences > View > Layout > Media Browser as rekordbox 7.2.19 lays it out: the left and
 /// the right column, top to bottom. Hot Cue Bank List (EXPORT mode only in rekordbox) takes
 /// the free place at the end of the right column.
 pub const MEDIA_BROWSER: [[&str; 7]; 2] = [
-    ["Related Tracks", "Apple Music", "SoundCloud", "Tidal", "Track Suggestion", "Explorer", "CloudDirectPlay Filter"],
-    ["iTunes", "Spotify", "Beatport", "Inflyte", "rekordbox xml", "SEARCH MOBILE button", "Hot Cue Bank List"],
+    [
+        "Related Tracks",
+        "Apple Music",
+        "SoundCloud",
+        "Tidal",
+        "Track Suggestion",
+        "Explorer",
+        "CloudDirectPlay Filter",
+    ],
+    [
+        "iTunes",
+        "Spotify",
+        "Beatport",
+        "Inflyte",
+        "rekordbox xml",
+        "SEARCH MOBILE button",
+        "Hot Cue Bank List",
+    ],
 ];
 
 /// Source tiles Recordbox has that rekordbox always shows (it has no checkbox for them).
@@ -46,9 +74,13 @@ pub const TREE_ITEMS_OWN: [&str; 5] = ["Playlists", "Matching", "Tag List", "Dev
 /// Why a Media Browser item of rekordbox cannot be ticked in Recordbox.
 pub fn media_absent_reason(name: &str) -> String {
     match name {
-        "Apple Music" | "SoundCloud" | "Tidal" | "Spotify" | "Beatport" | "Inflyte" => format!("recordbox has no streaming services, so there is no {name} source."),
+        "Apple Music" | "SoundCloud" | "Tidal" | "Spotify" | "Beatport" | "Inflyte" => {
+            format!("recordbox has no streaming services, so there is no {name} source.")
+        }
         "Track Suggestion" => "Track Suggestion is not available.".to_string(),
-        "CloudDirectPlay Filter" => "recordbox has no cloud service, so there is nothing to filter.".to_string(),
+        "CloudDirectPlay Filter" => {
+            "recordbox has no cloud service, so there is nothing to filter.".to_string()
+        }
         "SEARCH MOBILE button" => "recordbox has no mobile device search.".to_string(),
         _ => format!("recordbox has no {name} source yet."),
     }
@@ -57,24 +89,43 @@ pub fn media_absent_reason(name: &str) -> String {
 /// Tree View items Recordbox has a source for. The others are shown disabled in Preferences
 /// until their source exists (add the name here when it does).
 pub fn tree_item_available(name: &str) -> bool {
-    matches!(name, "Collection" | "Playlists" | "Related Tracks" | "Explorer" | "Devices" | "Histories") || TREE_ITEMS_EXTRA.contains(&name)
+    matches!(
+        name,
+        "Collection" | "Playlists" | "Related Tracks" | "Explorer" | "Devices" | "Histories"
+    ) || TREE_ITEMS_EXTRA.contains(&name)
 }
 /// Sources added by the library code since (kept apart so adding one is a one-word edit).
-pub const TREE_ITEMS_EXTRA: &[&str] = &["Matching", "Tag List", "iTunes", "rekordbox xml", "Hot Cue Bank List", "Track Suggestion", "Recordings"];
+pub const TREE_ITEMS_EXTRA: &[&str] = &[
+    "Matching",
+    "Tag List",
+    "iTunes",
+    "rekordbox xml",
+    "Hot Cue Bank List",
+    "Track Suggestion",
+    "Recordings",
+];
 
 impl Prefs {
     /// Whether a Tree View source is shown. Collection always is.
     pub fn tree_item(&self, name: &str) -> bool {
         // As in rekordbox, Tag List, Hot Cue Bank List and rekordbox xml are off until ticked in
         // Preferences > View > Layout.
-        name == "Collection" || self.tree_items.get(name).copied().unwrap_or(!matches!(name, "Tag List" | "Hot Cue Bank List" | "rekordbox xml"))
+        name == "Collection"
+            || self.tree_items.get(name).copied().unwrap_or(!matches!(
+                name,
+                "Tag List" | "Hot Cue Bank List" | "rekordbox xml"
+            ))
     }
     /// The name of track colour `i` (0 = "No Color", 1..=8 the user's Color comments).
     pub fn color_name(&self, i: u8) -> String {
         match i {
             1..=8 => {
                 let n = self.color_names[i as usize - 1].trim();
-                if n.is_empty() { COLOR_NAMES[i as usize].to_string() } else { n.to_string() }
+                if n.is_empty() {
+                    COLOR_NAMES[i as usize].to_string()
+                } else {
+                    n.to_string()
+                }
             }
             _ => COLOR_NAMES[0].to_string(),
         }
@@ -117,8 +168,18 @@ pub const ACTIONS: [(&str, &str, &str, &str); 145] = [
     ("clear_hot7", "Clear Hot Cue G", "Shift+7", "Hot Cue"),
     ("clear_hot8", "Clear Hot Cue H", "Shift+8", "Hot Cue"),
     ("memory", "Memory Cue", "M", "Memory Cue"),
-    ("mem_next", "Call Next Memory Cue", "Alt+ArrowRight", "Memory Cue"),
-    ("mem_prev", "Call Previous Memory Cue", "Alt+ArrowLeft", "Memory Cue"),
+    (
+        "mem_next",
+        "Call Next Memory Cue",
+        "Alt+ArrowRight",
+        "Memory Cue",
+    ),
+    (
+        "mem_prev",
+        "Call Previous Memory Cue",
+        "Alt+ArrowLeft",
+        "Memory Cue",
+    ),
     ("mem_call1", "Memory Cue 1", "Alt+1", "Memory Cue"),
     ("mem_call2", "Memory Cue 2", "Alt+2", "Memory Cue"),
     ("mem_call3", "Memory Cue 3", "Alt+3", "Memory Cue"),
@@ -146,10 +207,30 @@ pub const ACTIONS: [(&str, &str, &str, &str); 145] = [
     ("auto_loop", "4 Beat Loop", "L", "Loop"),
     ("loop_halve", "Halve the loop", "OpenBracket", "Loop"),
     ("loop_double", "Double the loop", "CloseBracket", "Loop"),
-    ("grid_left", "Move the beat grid to the left", "Alt+Comma", "Grid"),
-    ("grid_right", "Move the beat grid to the right", "Alt+Period", "Grid"),
-    ("grid_downbeat", "Set the first beat of a bar to the current position.", "Alt+B", "Grid"),
-    ("grid_tap", "Set BPM with the tapping interval", "Alt+T", "Grid"),
+    (
+        "grid_left",
+        "Move the beat grid to the left",
+        "Alt+Comma",
+        "Grid",
+    ),
+    (
+        "grid_right",
+        "Move the beat grid to the right",
+        "Alt+Period",
+        "Grid",
+    ),
+    (
+        "grid_downbeat",
+        "Set the first beat of a bar to the current position.",
+        "Alt+B",
+        "Grid",
+    ),
+    (
+        "grid_tap",
+        "Set BPM with the tapping interval",
+        "Alt+T",
+        "Grid",
+    ),
     // The sampler deck (PERFORMANCE mode): rekordbox's `SamplerControlPanel` commands with the
     // keys of its "Performance 1" preset (`getCommandInfo` 0x100b15b8c).
     ("smp_play1", "Playback slot 1", "X", "Sampler"),
@@ -189,16 +270,36 @@ pub const ACTIONS: [(&str, &str, &str, &str); 145] = [
     ("smp_bank3", "Select Sampler Bank 3", "", "Sampler"),
     ("smp_bank4", "Select Sampler Bank 4", "", "Sampler"),
     ("smp_gain_up", "Increase Sampler Gain value", "", "Sampler"),
-    ("smp_gain_down", "Decrease Sampler Gain value", "", "Sampler"),
+    (
+        "smp_gain_down",
+        "Decrease Sampler Gain value",
+        "",
+        "Sampler",
+    ),
     ("smp_vol_up", "Increase Sampler Gain volume", "", "Sampler"),
-    ("smp_vol_down", "Decrease Sampler Gain volume", "", "Sampler"),
+    (
+        "smp_vol_down",
+        "Decrease Sampler Gain volume",
+        "",
+        "Sampler",
+    ),
     ("smp_quantize", "Quantize (Sampler)", "", "Sampler"),
     ("smp_sync", "Sampler Sync", "", "Sampler"),
     ("smp_master", "Sampler Sync Master", "", "Sampler"),
     ("smp_bpm_up", "Increase Sampler BPM", "", "Sampler"),
-    ("smp_bpm_up_large", "Increase Sampler BPM (large)", "", "Sampler"),
+    (
+        "smp_bpm_up_large",
+        "Increase Sampler BPM (large)",
+        "",
+        "Sampler",
+    ),
     ("smp_bpm_down", "Decrease Sampler BPM", "", "Sampler"),
-    ("smp_bpm_down_large", "Decrease Sampler BPM (large)", "", "Sampler"),
+    (
+        "smp_bpm_down_large",
+        "Decrease Sampler BPM (large)",
+        "",
+        "Sampler",
+    ),
     ("seq_rec", "REC Sequence", "", "Sampler"),
     ("seq_play", "Playback Sequence", "Cmd+Y", "Sampler"),
     ("seq_save", "Save Sequence", "", "Sampler"),
@@ -231,21 +332,61 @@ pub const ACTIONS: [(&str, &str, &str, &str); 145] = [
     ("fullscreen", "Fullscreen mode", "Ctrl+Cmd+F", "Others"),
     ("backup", "Backup Library", "", "Others"),
     ("restore", "Restore Library", "", "Others"),
-    ("export_playlists_info", "Export Playlists information", "", "Others"),
+    (
+        "export_playlists_info",
+        "Export Playlists information",
+        "",
+        "Others",
+    ),
     ("prefs", "Preferences", "Cmd+Comma", "Others"),
     ("about", "About...", "", "Others"),
 ];
 
 /// Categories in the order the Keyboard page shows them.
-pub const ACTION_CATEGORIES: [&str; 9] = ["Player", "Hot Cue", "Memory Cue", "Loop", "Grid", "Sampler", "Recordings", "Browse", "Others"];
+pub const ACTION_CATEGORIES: [&str; 9] = [
+    "Player",
+    "Hot Cue",
+    "Memory Cue",
+    "Loop",
+    "Grid",
+    "Sampler",
+    "Recordings",
+    "Browse",
+    "Others",
+];
 
 /// Actions the key loop in main.rs handles itself, because they react to key releases,
 /// key repeats or held modifiers.
-pub const HELD_ACTIONS: [&str; 19] = ["search_back", "search_fwd", "play", "cue", "memory", "hot1", "hot2", "hot3", "hot4", "hot5", "hot6", "hot7", "hot8", "jump_back", "jump_fwd", "list_up", "list_down", "load", "remove"];
+pub const HELD_ACTIONS: [&str; 19] = [
+    "search_back",
+    "search_fwd",
+    "play",
+    "cue",
+    "memory",
+    "hot1",
+    "hot2",
+    "hot3",
+    "hot4",
+    "hot5",
+    "hot6",
+    "hot7",
+    "hot8",
+    "jump_back",
+    "jump_fwd",
+    "list_up",
+    "list_down",
+    "load",
+    "remove",
+];
 
 /// Actions that also have a menu item: with a ⌘ or ⌃ shortcut the menu bar receives the keys
 /// (as its accelerator); otherwise the key loop does.
-pub const MENU_ACTIONS: [(&str, &str); 4] = [("import_file", "import_track"), ("import_dir", "import_folder"), ("fullscreen", "fullscreen"), ("prefs", "prefs")];
+pub const MENU_ACTIONS: [(&str, &str); 4] = [
+    ("import_file", "import_track"),
+    ("import_dir", "import_folder"),
+    ("fullscreen", "fullscreen"),
+    ("prefs", "prefs"),
+];
 
 /// What a one-shot keyboard action does.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -334,7 +475,8 @@ impl Act {
     }
     /// Held keys repeat the action (searching, volume, grid nudges).
     pub fn repeats(&self) -> bool {
-        matches!(self, Act::Volume(_) | Act::GridShift(_)) || matches!(self, Act::Sampler(a) if a.repeats())
+        matches!(self, Act::Volume(_) | Act::GridShift(_))
+            || matches!(self, Act::Sampler(a) if a.repeats())
     }
 }
 
@@ -367,7 +509,11 @@ pub fn run_action(app: &mut App, act: Act) {
         Act::Quantize => {
             app.prefs.quantize = !app.prefs.quantize;
             app.save_prefs();
-            app.toast(if app.prefs.quantize { "Quantize ON" } else { "Quantize OFF" });
+            app.toast(if app.prefs.quantize {
+                "Quantize ON"
+            } else {
+                "Quantize OFF"
+            });
         }
         Act::ClearHot(slot) => app.clear_hot_cue(slot),
         Act::MemJump(d) => app.memory_jump(d),
@@ -398,7 +544,11 @@ pub fn run_action(app: &mut App, act: Act) {
         Act::GridTap => app.grid_tap(),
         Act::Focus => {
             focus_browser_tree(app, !app.dialogs.ext.focus_tree);
-            app.toast(if app.dialogs.ext.focus_tree { "Keyboard focus: Tree View" } else { "Keyboard focus: track list" });
+            app.toast(if app.dialogs.ext.focus_tree {
+                "Keyboard focus: Tree View"
+            } else {
+                "Keyboard focus: track list"
+            });
         }
         Act::Filter => crate::menus::handle(app, "filter"),
         Act::Menu(id) => crate::menus::handle(app, id),
@@ -407,20 +557,36 @@ pub fn run_action(app: &mut App, act: Act) {
 }
 
 /// Playlists and folders as the tree shows them (folders that are open show their children).
-fn visible_nodes(nodes: &[PlaylistNode], expanded: &std::collections::HashSet<i64>, searching: bool, includes: impl Fn(&PlaylistNode) -> bool) -> Vec<i64> {
+fn visible_nodes(
+    nodes: &[PlaylistNode],
+    expanded: &std::collections::HashSet<i64>,
+    searching: bool,
+    includes: impl Fn(&PlaylistNode) -> bool,
+) -> Vec<i64> {
     use std::collections::HashMap;
     let mut children: HashMap<i64, Vec<&PlaylistNode>> = HashMap::new();
-    for node in nodes.iter().filter(|n| (n.parent == 0 || searching || expanded.contains(&n.parent)) && includes(n)) {
+    for node in nodes
+        .iter()
+        .filter(|n| (n.parent == 0 || searching || expanded.contains(&n.parent)) && includes(n))
+    {
         children.entry(node.parent).or_default().push(node);
     }
     let mut out = Vec::new();
     let mut stack = vec![(0, true)];
     while let Some((parent, folder)) = stack.pop() {
-        if parent != 0 { out.push(parent); }
-        if !folder { continue; }
+        if parent != 0 {
+            out.push(parent);
+        }
+        if !folder {
+            continue;
+        }
         if let Some(mut kids) = children.remove(&parent) {
             kids.sort_by_key(|n| n.seq);
-            stack.extend(kids.iter().rev().map(|n| (n.id, n.kind == NodeKind::Folder)));
+            stack.extend(
+                kids.iter()
+                    .rev()
+                    .map(|n| (n.id, n.kind == NodeKind::Folder)),
+            );
         }
     }
     out
@@ -435,12 +601,16 @@ pub(crate) fn focus_browser_tree(app: &mut App, tree: bool) {
 /// folder (Collection sits above the first one).
 pub fn tree_step(app: &mut App, dir: i32) {
     let filter = crate::browser_ext::PlaylistTreeFilter::new(app);
-    let vis = visible_nodes(&app.nodes, &app.expanded, filter.searching(), |n| filter.includes(n));
+    let vis = visible_nodes(&app.nodes, &app.expanded, filter.searching(), |n| {
+        filter.includes(n)
+    });
     let cur = match &app.view {
         View::Playlist(id) => vis.iter().position(|x| x == id).map(|i| i as i64),
         _ => None,
     };
-    if vis.is_empty() && dir > 0 { return; }
+    if vis.is_empty() && dir > 0 {
+        return;
+    }
     let next = (cur.unwrap_or(-1) + i64::from(dir)).min(vis.len() as i64 - 1);
     if next < 0 {
         app.side = SideMode::Collection;
@@ -454,7 +624,11 @@ pub fn tree_step(app: &mut App, dir: i32) {
 /// Left/Right while the keyboard focus is on the Tree View: close/open the selected folder.
 pub fn tree_expand(app: &mut App, open: bool) {
     if let View::Playlist(id) = app.view {
-        if app.node(id).map(|n| n.kind == NodeKind::Folder).unwrap_or(false) {
+        if app
+            .node(id)
+            .map(|n| n.kind == NodeKind::Folder)
+            .unwrap_or(false)
+        {
             if open {
                 app.expanded.insert(id);
             } else {
@@ -476,14 +650,25 @@ pub fn comment_with_tags(comment: &str, tags: &[String]) -> String {
         return base.to_string();
     }
     let block = format!("/* {} */", tags.join(" / "));
-    if base.is_empty() { block } else { format!("{base} {block}") }
+    if base.is_empty() {
+        block
+    } else {
+        format!("{base} {block}")
+    }
 }
 
 pub fn sync_mytag_comments(app: &mut App, ids: &[i64]) {
     for id in ids {
         let set = app.track_tags.get(id).cloned().unwrap_or_default();
-        let names: Vec<String> = app.mytags.iter().filter(|t| t.parent != 0 && set.contains(&t.id)).map(|t| t.name.clone()).collect();
-        let Some(cur) = app.track(*id).map(|t| t.comment.clone()) else { continue };
+        let names: Vec<String> = app
+            .mytags
+            .iter()
+            .filter(|t| t.parent != 0 && set.contains(&t.id))
+            .map(|t| t.name.clone())
+            .collect();
+        let Some(cur) = app.track(*id).map(|t| t.comment.clone()) else {
+            continue;
+        };
         let next = comment_with_tags(&cur, &names);
         if next != cur {
             if let Some(t) = app.track_mut(*id) {
@@ -511,20 +696,31 @@ struct StreamOptions {
     low_latency_shared: bool,
 }
 
-static STREAM_OPTS: std::sync::LazyLock<parking_lot::Mutex<StreamOptions>> = std::sync::LazyLock::new(Default::default);
+static STREAM_OPTS: std::sync::LazyLock<parking_lot::Mutex<StreamOptions>> =
+    std::sync::LazyLock::new(Default::default);
 
 pub fn set_stream_opts(p: &Prefs) {
     *STREAM_OPTS.lock() = StreamOptions {
-        rate: p.audio_rate, buffer: p.audio_buffer, master: p.audio_channel, phones: p.hp_channel,
+        rate: p.audio_rate,
+        buffer: p.audio_buffer,
+        master: p.audio_channel,
+        phones: p.hp_channel,
         // A missing named route must fail closed, including on old or hand-edited preferences.
         external: p.rb.mixer_external.then(|| {
-            let id = if p.audio_device.is_some() { p.rb.mixer_device_id.clone() } else { String::new() };
+            let id = if p.audio_device.is_some() {
+                p.rb.mixer_device_id.clone()
+            } else {
+                String::new()
+            };
             (id, p.rb.mixer_pairs)
         }),
         exclusive: p.audio_exclusive,
         low_latency_shared: p.audio_low_latency_shared,
     };
-    CLICK_SOUND.store(p.metronome_sound.min(2), std::sync::atomic::Ordering::Relaxed);
+    CLICK_SOUND.store(
+        p.metronome_sound.min(2),
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
 /// The output settings Preferences > Audio applies together (#61).
@@ -673,11 +869,21 @@ pub fn buffer_to_slider(b: u32) -> f32 {
 pub fn slider_to_buffer(t: f32, range: Option<(u32, u32)>) -> u32 {
     let want = 64.0 + t.clamp(0.0, 1.0) * (2048 - 64) as f32;
     let ok = |b: &u32| range.map(|(lo, hi)| *b >= lo && *b <= hi).unwrap_or(true);
-    let mut best = SLIDER_BUFFERS.iter().copied().filter(ok).collect::<Vec<_>>();
+    let mut best = SLIDER_BUFFERS
+        .iter()
+        .copied()
+        .filter(ok)
+        .collect::<Vec<_>>();
     if best.is_empty() {
         best = SLIDER_BUFFERS.to_vec();
     }
-    best.into_iter().min_by(|a, b| (*a as f32 - want).abs().total_cmp(&(*b as f32 - want).abs())).unwrap_or(512)
+    best.into_iter()
+        .min_by(|a, b| {
+            (*a as f32 - want)
+                .abs()
+                .total_cmp(&(*b as f32 - want).abs())
+        })
+        .unwrap_or(512)
 }
 
 // ------------------------------------------------------------------ stems
@@ -742,18 +948,41 @@ pub fn set_stem_solo(app: &mut App, solo: bool) {
 
 /// The on/off states after switching to SOLO mode (`three`: bass belongs to the instruments).
 pub fn stems_entering_solo(on: [bool; 4], three: bool) -> [bool; 4] {
-    let parts: &[&[usize]] = if three { &[&[3], &[2, 1], &[0]] } else { &[&[3], &[2], &[1], &[0]] };
+    let parts: &[&[usize]] = if three {
+        &[&[3], &[2, 1], &[0]]
+    } else {
+        &[&[3], &[2], &[1], &[0]]
+    };
     let sounding = parts.iter().filter(|p| p.iter().all(|s| on[*s])).count();
-    if sounding == 1 { on } else { [true; 4] }
+    if sounding == 1 {
+        on
+    } else {
+        [true; 4]
+    }
 }
 
 /// The stream configuration for a device: its default, with the chosen sample rate and
 /// buffer size where the device offers them, and the physical stereo routes.
-pub(crate) fn stream_config(dev: &cpal::Device) -> anyhow::Result<(cpal::SupportedStreamConfig, cpal::StreamConfig, crate::audio::mixer_route::OutputRoute)> {
-    use cpal::traits::DeviceTrait;
+pub(crate) fn stream_config(
+    dev: &cpal::Device,
+) -> anyhow::Result<(
+    cpal::SupportedStreamConfig,
+    cpal::StreamConfig,
+    crate::audio::mixer_route::OutputRoute,
+)> {
     use crate::audio::mixer_route::OutputRoute;
-    let StreamOptions { rate, buffer, master, phones, external, .. } = STREAM_OPTS.lock().clone();
-    let mut cfg = dev.default_output_config().map_err(crate::audio::output_failure)?;
+    use cpal::traits::DeviceTrait;
+    let StreamOptions {
+        rate,
+        buffer,
+        master,
+        phones,
+        external,
+        ..
+    } = STREAM_OPTS.lock().clone();
+    let mut cfg = dev
+        .default_output_config()
+        .map_err(crate::audio::output_failure)?;
     let route = if let Some((saved, pairs)) = external {
         let id = dev.id().map_err(crate::audio::output_failure)?.to_string();
         let wanted = if rate == 0 { cfg.sample_rate() } else { rate };
@@ -761,7 +990,9 @@ pub(crate) fn stream_config(dev: &cpal::Device) -> anyhow::Result<(cpal::Support
         if usize::from(cfg.channels()) < needed || wanted != cfg.sample_rate() {
             // Some interfaces default to stereo but expose a wider stream at the same rate.
             let format = cfg.sample_format();
-            if let Some(wide) = dev.supported_output_configs().map_err(crate::audio::output_failure)?
+            if let Some(wide) = dev
+                .supported_output_configs()
+                .map_err(crate::audio::output_failure)?
                 .filter(|r| r.sample_format() == format && usize::from(r.channels()) >= needed)
                 .filter_map(|r| r.try_with_sample_rate(wanted))
                 .min_by_key(|r| r.channels())
@@ -775,7 +1006,12 @@ pub(crate) fn stream_config(dev: &cpal::Device) -> anyhow::Result<(cpal::Support
         if rate != 0 && rate != cfg.sample_rate() {
             if let Ok(mut ranges) = dev.supported_output_configs() {
                 let (fmt, chans) = (cfg.sample_format(), cfg.channels());
-                if let Some(r) = ranges.find(|r| r.sample_format() == fmt && r.channels() == chans && r.min_sample_rate() <= rate && rate <= r.max_sample_rate()) {
+                if let Some(r) = ranges.find(|r| {
+                    r.sample_format() == fmt
+                        && r.channels() == chans
+                        && r.min_sample_rate() <= rate
+                        && rate <= r.max_sample_rate()
+                }) {
                     cfg = r.with_sample_rate(rate);
                 }
             }
@@ -813,7 +1049,11 @@ pub const BUFFER_SIZES: [u32; 7] = [64, 128, 256, 512, 1024, 2048, 4096];
 
 /// Ask a device (None: the default output) what it offers. Device queries can block on some
 /// systems, so this runs on its own thread and gives up after `timeout`.
-pub fn audio_caps_within(device: Option<String>, rate: u32, timeout: std::time::Duration) -> Option<AudioCaps> {
+pub fn audio_caps_within(
+    device: Option<String>,
+    rate: u32,
+    timeout: std::time::Duration,
+) -> Option<AudioCaps> {
     let (tx, rx) = crossbeam_channel::bounded(1);
     std::thread::spawn(move || {
         use cpal::traits::{DeviceTrait, HostTrait};
@@ -823,10 +1063,17 @@ pub fn audio_caps_within(device: Option<String>, rate: u32, timeout: std::time::
         };
         let caps = dev.and_then(|d| {
             let def = d.default_output_config().ok()?;
-            let mut c = AudioCaps { name: crate::audio::device_label(&d).unwrap_or_default(), default_rate: def.sample_rate(), channels: def.channels(), ..Default::default() };
+            let mut c = AudioCaps {
+                name: crate::audio::device_label(&d).unwrap_or_default(),
+                default_rate: def.sample_rate(),
+                channels: def.channels(),
+                ..Default::default()
+            };
             c.device_id = d.id().map(|id| id.to_string()).unwrap_or_default();
             let wanted = if rate == 0 { def.sample_rate() } else { rate };
-            if def.sample_rate() == wanted { c.external_channels = def.channels(); }
+            if def.sample_rate() == wanted {
+                c.external_channels = def.channels();
+            }
             if let cpal::SupportedBufferSize::Range { min, max } = def.buffer_size() {
                 c.buffer = Some((*min, *max));
             }
@@ -837,9 +1084,14 @@ pub fn audio_caps_within(device: Option<String>, rate: u32, timeout: std::time::
                 if r.min_sample_rate() <= wanted && wanted <= r.max_sample_rate() {
                     c.external_channels = c.external_channels.max(r.channels());
                 }
-                if r.channels() != def.channels() { continue; }
+                if r.channels() != def.channels() {
+                    continue;
+                }
                 for rate in COMMON_RATES {
-                    if r.min_sample_rate() <= rate && rate <= r.max_sample_rate() && !c.rates.contains(&rate) {
+                    if r.min_sample_rate() <= rate
+                        && rate <= r.max_sample_rate()
+                        && !c.rates.contains(&rate)
+                    {
                         c.rates.push(rate);
                     }
                 }
@@ -862,7 +1114,9 @@ pub fn accelerator(sc: &Shortcut) -> Option<muda::accelerator::Accelerator> {
     }
     let name = sc.key.name();
     let code_name = match name {
-        n if n.len() == 1 && n.as_bytes()[0].is_ascii_alphabetic() => format!("Key{}", n.to_ascii_uppercase()),
+        n if n.len() == 1 && n.as_bytes()[0].is_ascii_alphabetic() => {
+            format!("Key{}", n.to_ascii_uppercase())
+        }
         n if n.len() == 1 && n.as_bytes()[0].is_ascii_digit() => format!("Digit{n}"),
         "Left" | "Right" | "Up" | "Down" => format!("Arrow{name}"),
         "Equals" => "Equal".into(),
@@ -913,7 +1167,12 @@ pub struct DialogsExt {
 
 /// Playlist > Sort Items: the children of a folder (0 = the top level) by name.
 pub fn sort_items(app: &mut App, parent: i64) {
-    let mut kids: Vec<PlaylistNode> = app.nodes.iter().filter(|n| n.parent == parent).cloned().collect();
+    let mut kids: Vec<PlaylistNode> = app
+        .nodes
+        .iter()
+        .filter(|n| n.parent == parent)
+        .cloned()
+        .collect();
     kids.sort_by_key(|n| n.name.to_lowercase());
     for (i, k) in kids.iter().enumerate() {
         crate::db::logged(app.db.move_node(k.id, parent, i as i64), "move_node");
@@ -980,15 +1239,28 @@ mod tests {
         for (id, label, def, cat) in ACTIONS {
             assert!(ids.insert(id), "duplicate action {id}");
             assert!(!label.is_empty());
-            assert!(ACTION_CATEGORIES.contains(&cat), "{id}: unknown category {cat}");
-            assert!(HELD_ACTIONS.contains(&id) || Act::parse(id).is_some(), "{id} has no handler");
+            assert!(
+                ACTION_CATEGORIES.contains(&cat),
+                "{id}: unknown category {cat}"
+            );
+            assert!(
+                HELD_ACTIONS.contains(&id) || Act::parse(id).is_some(),
+                "{id} has no handler"
+            );
             if !def.is_empty() {
-                let sc = Shortcut::parse(def).unwrap_or_else(|| panic!("{id}: {def} is not a shortcut"));
-                assert_eq!(Shortcut::parse(&sc.name()), Some(sc), "{id}: stored form reads back");
+                let sc =
+                    Shortcut::parse(def).unwrap_or_else(|| panic!("{id}: {def} is not a shortcut"));
+                assert_eq!(
+                    Shortcut::parse(&sc.name()),
+                    Some(sc),
+                    "{id}: stored form reads back"
+                );
                 // (The sampler deck's keys are rekordbox's Performance preset; the others are
                 // its Export preset. The two share keys, and in PERFORMANCE mode the
                 // sampler's come first.)
-                if let Some(other) = keys.insert((crate::sampler_ext::is_sampler_action(id), def), id) {
+                if let Some(other) =
+                    keys.insert((crate::sampler_ext::is_sampler_action(id), def), id)
+                {
                     panic!("{id} and {other} share {def}");
                 }
             }
@@ -1000,7 +1272,10 @@ mod tests {
             assert!(matches!(Act::parse(a), Some(Act::Menu(_))), "{a}");
         }
         // Shift+arrow left/right stay free: beat jumps use Shift for a one-beat jump.
-        assert!(!keys.contains_key(&(false, "Shift+ArrowLeft")) && !keys.contains_key(&(false, "Shift+ArrowRight")));
+        assert!(
+            !keys.contains_key(&(false, "Shift+ArrowLeft"))
+                && !keys.contains_key(&(false, "Shift+ArrowRight"))
+        );
         assert_eq!(Act::parse("clear_hot8"), Some(Act::ClearHot(7)));
         assert_eq!(Act::parse("mem_call10"), Some(Act::MemCall(9)));
         assert_eq!(Act::parse("mem_delete3"), Some(Act::MemDelete(2)));
@@ -1013,7 +1288,10 @@ mod tests {
     fn menu_accelerators() {
         for (a, _) in MENU_ACTIONS {
             let def = ACTIONS.iter().find(|x| x.0 == a).unwrap().2;
-            assert!(accelerator(&Shortcut::parse(def).unwrap()).is_some(), "{a}: {def}");
+            assert!(
+                accelerator(&Shortcut::parse(def).unwrap()).is_some(),
+                "{a}: {def}"
+            );
         }
         // Plain keys never become menu accelerators (they would take typing away from text fields).
         assert!(accelerator(&Shortcut::parse("F").unwrap()).is_none());
@@ -1025,7 +1303,12 @@ mod tests {
     #[test]
     fn new_prefs_round_trip() {
         let mut p = Prefs::default();
-        assert!(p.tree_item("Devices") && p.cue_markers_on_preview && !p.refine_beatgrid_transients && !p.wave_half);
+        assert!(
+            p.tree_item("Devices")
+                && p.cue_markers_on_preview
+                && !p.refine_beatgrid_transients
+                && !p.wave_half
+        );
         p.tree_items.insert("Devices".into(), false);
         p.tree_items.insert("Collection".into(), false);
         p.mytag_to_comments = true;
@@ -1050,16 +1333,42 @@ mod tests {
         assert!(!q.tree_item("Devices"));
         assert!(q.tree_item("Collection"), "Collection cannot be hidden");
         assert_eq!(q.color_name(3), "Peak time");
-        assert_eq!(q.color_name(4), "Yellow", "a blank name falls back to the colour");
+        assert_eq!(
+            q.color_name(4),
+            "Yellow",
+            "a blank name falls back to the colour"
+        );
         assert_eq!(q.color_name(0), "No Color");
         // Preferences saved before these settings existed load with the defaults.
         // The settings of the 7.2.19 pages.
         let mut p = Prefs::default();
-        assert!(p.palette_enabled && p.playlist_search_filter && p.all_tracks_in_playlists && p.playlist_track_counts);
-        assert!(!p.show_phrase_bar && !p.phrase_enlarged && p.phrase_types_always && !p.vocal_enlarged && p.show_vocal);
-        assert!(!p.stem_solo && p.stem_reset_on_load && p.stem_waveform && p.metronome_sound == 0 && p.preview_volume == 0.5);
+        assert!(
+            p.palette_enabled
+                && p.playlist_search_filter
+                && p.all_tracks_in_playlists
+                && p.playlist_track_counts
+        );
+        assert!(
+            !p.show_phrase_bar
+                && !p.phrase_enlarged
+                && p.phrase_types_always
+                && !p.vocal_enlarged
+                && p.show_vocal
+        );
+        assert!(
+            !p.stem_solo
+                && p.stem_reset_on_load
+                && p.stem_waveform
+                && p.metronome_sound == 0
+                && p.preview_volume == 0.5
+        );
         // The Media Browser ticks of the reference: everything Recordbox has but rekordbox xml.
-        assert!(p.tree_item("Related Tracks") && p.tree_item("iTunes") && p.tree_item("Explorer") && !p.tree_item("rekordbox xml"));
+        assert!(
+            p.tree_item("Related Tracks")
+                && p.tree_item("iTunes")
+                && p.tree_item("Explorer")
+                && !p.tree_item("rekordbox xml")
+        );
         p.palette_enabled = false;
         p.playlist_search_filter = false;
         p.all_tracks_in_playlists = false;
@@ -1074,11 +1383,27 @@ mod tests {
         p.stem_waveform = false;
         let q: Prefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(format!("{p:?}"), format!("{q:?}"));
-        assert!(!q.palette_enabled && !q.playlist_search_filter && !q.all_tracks_in_playlists && !q.playlist_track_counts);
-        assert!(q.phrase_enlarged && !q.phrase_types_always && q.vocal_enlarged && q.metronome_sound == 2 && q.preview_volume == 0.25);
+        assert!(
+            !q.palette_enabled
+                && !q.playlist_search_filter
+                && !q.all_tracks_in_playlists
+                && !q.playlist_track_counts
+        );
+        assert!(
+            q.phrase_enlarged
+                && !q.phrase_types_always
+                && q.vocal_enlarged
+                && q.metronome_sound == 2
+                && q.preview_volume == 0.25
+        );
         assert!(q.stem_solo && !q.stem_reset_on_load && !q.stem_waveform);
         let old: Prefs = serde_json::from_str(r#"{"key_alnum":true}"#).unwrap();
-        assert!(old.palette_enabled && old.all_tracks_in_playlists && old.stem_reset_on_load && old.preview_volume == 0.5);
+        assert!(
+            old.palette_enabled
+                && old.all_tracks_in_playlists
+                && old.stem_reset_on_load
+                && old.preview_volume == 0.5
+        );
         assert!(old.key_alnum && old.cue_markers_on_preview && old.hot_cue_auto_load_on_import);
         assert_eq!(old.color_names, default_color_names());
         assert_eq!(old.audio_buffer, 0);
@@ -1091,21 +1416,38 @@ mod tests {
         assert_eq!(stem_click(all, &[3], false), [true, true, true, false]);
         assert_eq!(stem_click([true, true, true, false], &[3], false), all);
         assert_eq!(stem_click(all, &[2, 1], false), [true, false, false, true]);
-        assert_eq!(stem_click([true, false, true, true], &[2, 1], false), all, "a half-muted part comes back whole");
+        assert_eq!(
+            stem_click([true, false, true, true], &[2, 1], false),
+            all,
+            "a half-muted part comes back whole"
+        );
         // SOLO: the part alone; another part takes over; the same part again restores all.
         assert_eq!(stem_click(all, &[3], true), [false, false, false, true]);
-        assert_eq!(stem_click([false, false, false, true], &[0], true), [true, false, false, false]);
+        assert_eq!(
+            stem_click([false, false, false, true], &[0], true),
+            [true, false, false, false]
+        );
         assert_eq!(stem_click([true, false, false, false], &[0], true), all);
         assert_eq!(stem_click(all, &[2, 1], true), [false, true, true, false]);
         assert_eq!(stem_click([false, true, true, false], &[2, 1], true), all);
         // As rekordbox: a sounding part pressed while another is off restores all, also when
         // it is not alone; a silent part pressed takes over.
         assert_eq!(stem_click([true, false, true, true], &[3], true), all);
-        assert_eq!(stem_click([true, false, true, false], &[3], true), [false, false, false, true]);
+        assert_eq!(
+            stem_click([true, false, true, false], &[3], true),
+            [false, false, false, true]
+        );
         // Switching to SOLO: all parts back unless exactly one sounds.
         assert_eq!(stems_entering_solo([true, true, true, false], false), all);
-        assert_eq!(stems_entering_solo([false, false, false, true], false), [false, false, false, true]);
-        assert_eq!(stems_entering_solo([false, true, true, false], true), [false, true, true, false], "INST of three parts is one part");
+        assert_eq!(
+            stems_entering_solo([false, false, false, true], false),
+            [false, false, false, true]
+        );
+        assert_eq!(
+            stems_entering_solo([false, true, true, false], true),
+            [false, true, true, false],
+            "INST of three parts is one part"
+        );
         assert_eq!(stems_entering_solo(all, false), all);
     }
 
@@ -1113,11 +1455,18 @@ mod tests {
     fn buffer_slider_and_click_sounds() {
         assert_eq!(buffer_to_slider(64), 0.0);
         assert_eq!(buffer_to_slider(2048), 1.0);
-        assert!((buffer_to_slider(128) - 0.032).abs() < 0.001, "128 samples sits where the reference shows it");
+        assert!(
+            (buffer_to_slider(128) - 0.032).abs() < 0.001,
+            "128 samples sits where the reference shows it"
+        );
         for b in SLIDER_BUFFERS {
             assert_eq!(slider_to_buffer(buffer_to_slider(b), None), b);
         }
-        assert_eq!(slider_to_buffer(0.0, Some((128, 1024))), 128, "sizes the device refuses are skipped");
+        assert_eq!(
+            slider_to_buffer(0.0, Some((128, 1024))),
+            128,
+            "sizes the device refuses are skipped"
+        );
         assert_eq!(slider_to_buffer(1.0, Some((128, 1024))), 1024);
         let mut p = Prefs::default();
         p.metronome_sound = 1;
@@ -1132,21 +1481,51 @@ mod tests {
     #[test]
     fn tags_in_comments() {
         let tags = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(comment_with_tags("", &tags(&["House", "Peak"])), "/* House / Peak */");
-        assert_eq!(comment_with_tags("great intro", &tags(&["House"])), "great intro /* House */");
-        assert_eq!(comment_with_tags("great intro /* House */", &tags(&["House", "Vocal"])), "great intro /* House / Vocal */");
-        assert_eq!(comment_with_tags("great intro /* House */", &[]), "great intro");
+        assert_eq!(
+            comment_with_tags("", &tags(&["House", "Peak"])),
+            "/* House / Peak */"
+        );
+        assert_eq!(
+            comment_with_tags("great intro", &tags(&["House"])),
+            "great intro /* House */"
+        );
+        assert_eq!(
+            comment_with_tags("great intro /* House */", &tags(&["House", "Vocal"])),
+            "great intro /* House / Vocal */"
+        );
+        assert_eq!(
+            comment_with_tags("great intro /* House */", &[]),
+            "great intro"
+        );
         assert_eq!(comment_with_tags("/* House */", &[]), "");
-        assert_eq!(comment_with_tags("a /* b */ c", &tags(&["X"])), "a /* b */ c /* X */");
+        assert_eq!(
+            comment_with_tags("a /* b */ c", &tags(&["X"])),
+            "a /* b */ c /* X */"
+        );
     }
 
     #[test]
     fn tree_order() {
-        let n = |id, parent, seq, kind| PlaylistNode { id, parent, name: format!("n{id}"), kind, seq, smart: None };
-        let nodes = vec![n(1, 0, 1, NodeKind::Folder), n(2, 1, 0, NodeKind::Playlist), n(3, 0, 0, NodeKind::Playlist), n(4, 1, 1, NodeKind::Playlist)];
+        let n = |id, parent, seq, kind| PlaylistNode {
+            id,
+            parent,
+            name: format!("n{id}"),
+            kind,
+            seq,
+            smart: None,
+        };
+        let nodes = vec![
+            n(1, 0, 1, NodeKind::Folder),
+            n(2, 1, 0, NodeKind::Playlist),
+            n(3, 0, 0, NodeKind::Playlist),
+            n(4, 1, 1, NodeKind::Playlist),
+        ];
         let mut open = std::collections::HashSet::new();
         assert_eq!(visible_nodes(&nodes, &open, false, |_| true), vec![3, 1]);
         open.insert(1);
-        assert_eq!(visible_nodes(&nodes, &open, false, |_| true), vec![3, 1, 2, 4]);
+        assert_eq!(
+            visible_nodes(&nodes, &open, false, |_| true),
+            vec![3, 1, 2, 4]
+        );
     }
 }

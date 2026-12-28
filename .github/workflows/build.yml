@@ -238,7 +238,7 @@ jobs:
           cargo test --manifest-path app/Cargo.toml --locked --bin recordbox export::public_device_tests:: \
             -- --ignored --nocapture --test-threads=1 2>&1 | tee reports/public-device-tests.txt
           grep -F 'Replayed 2 unique public pairs, 625 rows' reports/public-device-tests.txt
-      - name: Formatting report (existing formatting debt is advisory)
+      - name: Formatting report (the gate after the FX report fails on any change)
         shell: bash
         run: |
           mkdir -p reports
@@ -246,9 +246,17 @@ jobs:
           cargo fmt --manifest-path app/Cargo.toml --all -- --check > reports/rustfmt.txt 2>&1
           status=$?
           set -e
-          if [ "$status" -gt 1 ]; then cat reports/rustfmt.txt; exit "$status"; fi
-          echo "### Formatting report" >> "$GITHUB_STEP_SUMMARY"
-          echo "rustfmt exit status: $status. See rustfmt.txt; formatting debt is not a passing formatting check." >> "$GITHUB_STEP_SUMMARY"
+          echo "$status" > reports/rustfmt-status
+          echo "### Formatting" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            # Name the first places to fix as annotations; the full diff is in rustfmt.txt.
+            grep -E '^Diff in ' reports/rustfmt.txt | head -10 \
+              | sed -E "s|^Diff in ${GITHUB_WORKSPACE}/(.*):([0-9]+):$|::error file=\\1,line=\\2::rustfmt would change this. Run cargo fmt --manifest-path app/Cargo.toml --all|" || true
+            head -200 reports/rustfmt.txt
+            echo "rustfmt reported changes (exit status $status). Run cargo fmt --manifest-path app/Cargo.toml --all." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "rustfmt reports no changes." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Clippy (warnings reported; compile errors fail)
         shell: bash
         run: |
@@ -256,7 +264,7 @@ jobs:
           cargo clippy --manifest-path app/Cargo.toml --locked --all-targets -- --cap-lints warn 2>&1 | tee reports/clippy.txt
           echo '### Clippy' >> "$GITHUB_STEP_SUMMARY"
           echo 'Completed without compilation errors. All lint findings are advisory and retained in clippy.txt, including existing deny-by-default Clippy lints.' >> "$GITHUB_STEP_SUMMARY"
-      # Last before the upload, so a failing gate skips none of the checks above.
+      # The gates come last, before the upload, so a failing gate skips none of the checks above.
       - name: FX sound report (fails on new clicks or overs against the committed baseline)
         shell: bash
         env:
@@ -278,6 +286,14 @@ jobs:
           set -e
           if [ -f reports/fx-sound/summary.md ]; then cat reports/fx-sound/summary.md | tee -a "$GITHUB_STEP_SUMMARY"; fi
           exit "$status"
+      - name: Require rustfmt-clean code
+        shell: bash
+        run: |
+          status=$(cat reports/rustfmt-status)
+          if [ "$status" -ne 0 ]; then
+            echo "::error::rustfmt reported changes (exit status $status). See the formatting report step and rustfmt.txt."
+            exit 1
+          fi
       - name: Preserve reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -14,7 +14,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 /// rekordbox's format numbers and the order of its File Format list.
-pub const FORMATS: [(&str, &str); 4] = [(".FLAC", "flac"), (".WAV", "wav"), (".AIFF", "aiff"), (".M4A", "m4a")];
+pub const FORMATS: [(&str, &str); 4] = [
+    (".FLAC", "flac"),
+    (".WAV", "wav"),
+    (".AIFF", "aiff"),
+    (".M4A", "m4a"),
+];
 pub const RATES: [u32; 2] = [48000, 44100];
 pub const AAC_RATES: [u32; 3] = [128_000, 192_000, 256_000];
 
@@ -50,7 +55,13 @@ impl Options {
 
 /// In-memory reference used to compare file renders with the live voice.
 #[cfg(test)]
-fn bounce(audio: Arc<Decoded>, score: Arc<ScoreSet>, rate: u32, progress: &AtomicU32, cancel: &AtomicBool) -> Option<Vec<f32>> {
+fn bounce(
+    audio: Arc<Decoded>,
+    score: Arc<ScoreSet>,
+    rate: u32,
+    progress: &AtomicU32,
+    cancel: &AtomicBool,
+) -> Option<Vec<f32>> {
     let len = score.len();
     let want = (score.len_ms() * 0.001 * rate as f64).round() as usize;
     let mut v = Voice::new();
@@ -68,7 +79,10 @@ fn bounce(audio: Arc<Decoded>, score: Arc<ScoreSet>, rate: u32, progress: &Atomi
         buf.iter_mut().for_each(|x| *x = 0.0);
         v.render(&mut buf, 2, rate, 1.0);
         out.extend_from_slice(&buf);
-        progress.store(((v.pos / len.max(1e-9)).clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);
+        progress.store(
+            ((v.pos / len.max(1e-9)).clamp(0.0, 1.0) * 1000.0) as u32,
+            Ordering::Relaxed,
+        );
     }
     out.truncate(want * 2);
     Some(out)
@@ -76,7 +90,9 @@ fn bounce(audio: Arc<Decoded>, score: Arc<ScoreSet>, rate: u32, progress: &Atomi
 
 #[cfg(test)]
 fn to_i16(x: &[f32]) -> Vec<i16> {
-    x.iter().map(|v| (v * 32767.0).round().clamp(-32768.0, 32767.0) as i16).collect()
+    x.iter()
+        .map(|v| (v * 32767.0).round().clamp(-32768.0, 32767.0) as i16)
+        .collect()
 }
 
 fn wav_header(data: u32, rate: u32, channels: u16, bits: u16) -> Vec<u8> {
@@ -135,7 +151,11 @@ struct Bits {
 
 impl Bits {
     fn new() -> Bits {
-        Bits { out: Vec::new(), acc: 0, n: 0 }
+        Bits {
+            out: Vec::new(),
+            acc: 0,
+            n: 0,
+        }
     }
     fn put(&mut self, v: u64, bits: u32) {
         let mut bits = bits;
@@ -175,7 +195,11 @@ fn crc8(d: &[u8]) -> u8 {
     for b in d {
         c ^= b;
         for _ in 0..8 {
-            c = if c & 0x80 != 0 { (c << 1) ^ 0x07 } else { c << 1 };
+            c = if c & 0x80 != 0 {
+                (c << 1) ^ 0x07
+            } else {
+                c << 1
+            };
         }
     }
     c
@@ -186,7 +210,11 @@ fn crc16(d: &[u8]) -> u16 {
     for b in d {
         c ^= (*b as u16) << 8;
         for _ in 0..8 {
-            c = if c & 0x8000 != 0 { (c << 1) ^ 0x8005 } else { c << 1 };
+            c = if c & 0x8000 != 0 {
+                (c << 1) ^ 0x8005
+            } else {
+                c << 1
+            };
         }
     }
     c
@@ -219,7 +247,8 @@ fn best_rice(res: &[i32]) -> (u32, u64) {
     let mean = if n > 0 { sum / n } else { 0 };
     let guess = (64 - mean.leading_zeros()).saturating_sub(1).min(14);
     for k in guess.saturating_sub(1)..=(guess + 1).min(14) {
-        let bits: u64 = n * (k as u64 + 1) + res.iter().map(|r| (fold(*r) >> k) as u64).sum::<u64>();
+        let bits: u64 =
+            n * (k as u64 + 1) + res.iter().map(|r| (fold(*r) >> k) as u64).sum::<u64>();
         if bits < best.1 {
             best = (k, bits);
         }
@@ -260,7 +289,13 @@ fn plan_channel(x: &[i32], bps: u32, max_order: usize, max_po: u32) -> Option<Pl
                 at += cnt;
             }
             if best.as_ref().map(|b| bits < b.bits).unwrap_or(true) {
-                best = Some(Plan { order, po, ks, bits, res: res.clone() });
+                best = Some(Plan {
+                    order,
+                    po,
+                    ks,
+                    bits,
+                    res: res.clone(),
+                });
             }
         }
     }
@@ -306,7 +341,17 @@ fn utf8_number(w: &mut Bits, v: u64) {
         w.put(v, 8);
         return;
     }
-    let bytes = if v < 0x800 { 2 } else if v < 0x1_0000 { 3 } else if v < 0x20_0000 { 4 } else if v < 0x400_0000 { 5 } else { 6 };
+    let bytes = if v < 0x800 {
+        2
+    } else if v < 0x1_0000 {
+        3
+    } else if v < 0x20_0000 {
+        4
+    } else if v < 0x400_0000 {
+        5
+    } else {
+        6
+    };
     let lead = (0xFFu64 << (8 - bytes)) & 0xFF;
     w.put(lead | (v >> (6 * (bytes - 1))), 8);
     for i in (0..bytes - 1).rev() {
@@ -317,7 +362,12 @@ fn utf8_number(w: &mut Bits, v: u64) {
 /// Mono/stereo, 16/24-bit FLAC. `level` 0..=8 sets how hard the encoder looks for the smallest form
 /// of each block (predictor order, mid/side, Rice partitions); every level is lossless.
 fn write_flac(
-    out: &mut dyn Write, frames: usize, rate: u32, channels: u16, bits: u16, level: u8,
+    out: &mut dyn Write,
+    frames: usize,
+    rate: u32,
+    channels: u16,
+    bits: u16,
+    level: u8,
     mut fill: impl FnMut(&mut [i32]) -> Result<(), String>,
 ) -> Result<(), String> {
     let level = level.min(8) as usize;
@@ -338,7 +388,9 @@ fn write_flac(
     si.put(u64::from(channels - 1), 3);
     si.put(u64::from(bits - 1), 5);
     si.put(frames as u64, 36);
-    out.write_all(&si.out).and_then(|()| out.write_all(&[0; 16])).map_err(|e| io_message(&e))?;
+    out.write_all(&si.out)
+        .and_then(|()| out.write_all(&[0; 16]))
+        .map_err(|e| io_message(&e))?;
     let mut samples = vec![0i32; usize::from(channels) * block];
     let (mut l, mut r, mut m, mut s) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut number = 0u64;
@@ -361,12 +413,19 @@ fn write_flac(
         }
         // (Partitions must divide the block, so a short last block gets none.)
         let po = if n == block { max_po } else { 0 };
-        let cost = |p: &Option<Plan>, bps: u32| p.as_ref().map(|p| p.bits).unwrap_or(n as u64 * bps as u64);
+        let cost = |p: &Option<Plan>, bps: u32| {
+            p.as_ref().map(|p| p.bits).unwrap_or(n as u64 * bps as u64)
+        };
         let pl = plan_channel(&l, bps, max_order, po);
-        let pr = (channels == 2).then(|| plan_channel(&r, bps, max_order, po)).flatten();
+        let pr = (channels == 2)
+            .then(|| plan_channel(&r, bps, max_order, po))
+            .flatten();
         let mut choice = (u64::from(channels - 1), [(&l, bps, pl), (&r, bps, pr)]);
         if try_ms {
-            let (pm, ps) = (plan_channel(&m, bps, max_order, po), plan_channel(&s, bps + 1, max_order, po));
+            let (pm, ps) = (
+                plan_channel(&m, bps, max_order, po),
+                plan_channel(&s, bps + 1, max_order, po),
+            );
             let lr = cost(&choice.1[0].2, bps) + cost(&choice.1[1].2, bps);
             if cost(&pm, bps) + cost(&ps, bps + 1) < lr {
                 choice = (10, [(&m, bps, pm), (&s, bps + 1, ps)]);
@@ -374,12 +433,24 @@ fn write_flac(
         }
         let mut w = Bits::new();
         w.put(0b1111_1111_1111_1000, 16);
-        w.put(if n == 4096 { 0b1100 } else if n == 1152 { 0b0011 } else { 0b0111 }, 4);
-        w.put(match rate {
-            44100 => 0b1001,
-            48000 => 0b1010,
-            _ => 0,
-        }, 4);
+        w.put(
+            if n == 4096 {
+                0b1100
+            } else if n == 1152 {
+                0b0011
+            } else {
+                0b0111
+            },
+            4,
+        );
+        w.put(
+            match rate {
+                44100 => 0b1001,
+                48000 => 0b1010,
+                _ => 0,
+            },
+            4,
+        );
         w.put(choice.0, 4);
         w.put(if bits == 24 { 0b110 } else { 0b100 }, 3);
         w.put(0, 1);
@@ -417,37 +488,59 @@ fn io_message(e: &std::io::Error) -> String {
 
 /// Pull a block of score samples at a time. The encoder never holds the whole render in RAM.
 fn write_blocks(
-    out: &mut dyn Write, format: u8, frames: usize, rate: u32, flac_level: u8,
+    out: &mut dyn Write,
+    format: u8,
+    frames: usize,
+    rate: u32,
+    flac_level: u8,
     mut fill: impl FnMut(&mut [i16]) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut narrow = [0i16; 8192];
     write_pcm(out, format, frames, rate, 2, 16, flac_level, |dst| {
         let src = &mut narrow[..dst.len()];
         fill(src)?;
-        for (sample, &v) in dst.iter_mut().zip(src.iter()) { *sample = i32::from(v); }
+        for (sample, &v) in dst.iter_mut().zip(src.iter()) {
+            *sample = i32::from(v);
+        }
         Ok(())
     })
 }
 
 /// Stream full-scale integer PCM through the same lossless encoders as the score renderer.
 pub(crate) fn write_pcm(
-    out: &mut dyn Write, format: u8, frames: usize, rate: u32, channels: u16, bits: u16, level: u8,
+    out: &mut dyn Write,
+    format: u8,
+    frames: usize,
+    rate: u32,
+    channels: u16,
+    bits: u16,
+    level: u8,
     mut fill: impl FnMut(&mut [i32]) -> Result<(), String>,
 ) -> Result<(), String> {
     if !(1..=2).contains(&channels) || !matches!(bits, 16 | 24) || !(1..=655350).contains(&rate) {
         return Err("Unsupported audio channel count, sample rate or bit depth.".into());
     }
     if format == 0 {
-        if frames as u64 >= (1u64 << 36) { return Err("Too many frames for a FLAC stream.".into()); }
+        if frames as u64 >= (1u64 << 36) {
+            return Err("Too many frames for a FLAC stream.".into());
+        }
         return write_flac(out, frames, rate, channels, bits, level, fill);
     }
     let width = usize::from(bits / 8);
-    let count = frames.checked_mul(usize::from(channels)).ok_or("Audio is too long.")?;
-    let data = count.checked_mul(width).and_then(|n| u32::try_from(n).ok())
+    let count = frames
+        .checked_mul(usize::from(channels))
+        .ok_or("Audio is too long.")?;
+    let data = count
+        .checked_mul(width)
+        .and_then(|n| u32::try_from(n).ok())
         .filter(|n| *n <= u32::MAX - 47)
         .ok_or_else(|| "The render exceeds the 4 GiB limit of this audio container.".to_owned())?;
     let aiff = format == 2;
-    let header = if aiff { aiff_header(data, rate, channels, bits) } else { wav_header(data, rate, channels, bits) };
+    let header = if aiff {
+        aiff_header(data, rate, channels, bits)
+    } else {
+        wav_header(data, rate, channels, bits)
+    };
     out.write_all(&header).map_err(|e| io_message(&e))?;
     let mut pcm = [0i32; 8192];
     let mut bytes = [0u8; 3 * 8192];
@@ -457,31 +550,53 @@ pub(crate) fn write_pcm(
         fill(&mut pcm[..n])?;
         for (sample, chunk) in pcm[..n].iter().zip(bytes.chunks_exact_mut(width)) {
             if aiff {
-                chunk.copy_from_slice(&sample.to_be_bytes()[4-width..]);
+                chunk.copy_from_slice(&sample.to_be_bytes()[4 - width..]);
             } else {
                 chunk.copy_from_slice(&sample.to_le_bytes()[..width]);
             }
         }
-        out.write_all(&bytes[..width * n]).map_err(|e| io_message(&e))?;
+        out.write_all(&bytes[..width * n])
+            .map_err(|e| io_message(&e))?;
         remaining -= n;
     }
-    if data % 2 == 1 { out.write_all(&[0]).map_err(|e| io_message(&e))?; }
+    if data % 2 == 1 {
+        out.write_all(&[0]).map_err(|e| io_message(&e))?;
+    }
     Ok(())
 }
 
 /// Encode into private staging files beside the destination. The caller publishes the
 /// completed file without replacing a file that appeared while the render was running.
 fn encode(
-    path: &Path, opt: &Options, cancel: &AtomicBool, write_audio: impl FnOnce(&mut std::fs::File, u8) -> Result<(), String>,
+    path: &Path,
+    opt: &Options,
+    cancel: &AtomicBool,
+    write_audio: impl FnOnce(&mut std::fs::File, u8) -> Result<(), String>,
 ) -> Result<tempfile::NamedTempFile, String> {
-    let dir = path.parent().filter(|p| p.is_dir()).ok_or_else(|| MSG_NO_DEST.to_owned())?;
+    let dir = path
+        .parent()
+        .filter(|p| p.is_dir())
+        .ok_or_else(|| MSG_NO_DEST.to_owned())?;
     // Preserve the extension for recordbox's decoder (MP3 timeline selection uses it).
-    let suffix = match opt.format { 0 => ".flac", 2 => ".aiff", 3 => ".m4a", 4 => ".mp3", _ => ".wav" };
-    let mut file = tempfile::Builder::new().prefix(".recordbox-").suffix(suffix).tempfile_in(dir).map_err(|e| io_message(&e))?;
+    let suffix = match opt.format {
+        0 => ".flac",
+        2 => ".aiff",
+        3 => ".m4a",
+        4 => ".mp3",
+        _ => ".wav",
+    };
+    let mut file = tempfile::Builder::new()
+        .prefix(".recordbox-")
+        .suffix(suffix)
+        .tempfile_in(dir)
+        .map_err(|e| io_message(&e))?;
     if opt.format == 3 {
         let tool = Path::new("/usr/bin/afconvert");
         if !tool.is_file() {
-            return Err("M4A cannot be written here: macOS's audio converter (afconvert) was not found.".into());
+            return Err(
+                "M4A cannot be written here: macOS's audio converter (afconvert) was not found."
+                    .into(),
+            );
         }
         // afconvert requires a new output path. Both the input and encoded output live
         // in a private directory; the public destination is never passed to the encoder.
@@ -493,8 +608,12 @@ fn encode(
         drop(input);
         let mut child = std::process::Command::new(tool)
             .args(["-f", "m4af", "-d", "aac", "-b", &opt.aac_bps.to_string()])
-            .arg(&wav).arg(&encoded).spawn()
-            .map_err(|e| format!("Rendering will stop. The AAC encoder could not be started: {e}"))?;
+            .arg(&wav)
+            .arg(&encoded)
+            .spawn()
+            .map_err(|e| {
+                format!("Rendering will stop. The AAC encoder could not be started: {e}")
+            })?;
         loop {
             if cancel.load(Ordering::Relaxed) {
                 let _ = child.kill();
@@ -502,7 +621,9 @@ fn encode(
                 return Err("stopped".into());
             }
             if let Some(status) = child.try_wait().map_err(|e| io_message(&e))? {
-                if !status.success() { return Err(format!("The AAC encoder exited with {status}.")); }
+                if !status.success() {
+                    return Err(format!("The AAC encoder exited with {status}."));
+                }
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(30));
@@ -516,7 +637,6 @@ fn encode(
     Ok(file)
 }
 
-
 /// MP3 bitrate: constant (kbps) or VBR quality (LAME's -V 0..=9, 0 best).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mp3Rate {
@@ -528,24 +648,51 @@ pub enum Mp3Rate {
 /// The linked LAME supports MPEG-1 (32..320), MPEG-2 (8..160), and MPEG-2.5 (8..64).
 /// Its safe Rust wrapper does not expose the 56 or 144 kbps constants.
 pub(crate) fn mp3_bitrate(rate: u32, limit: u32) -> u32 {
-    const RATES: [u32;16] = [8, 16, 24, 32, 40, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
-    let (lo, hi) = if rate < 16000 { (8,64) } else if rate < 32000 { (8,160) } else { (32,320) };
-    let max = if limit == 0 { hi } else { limit.saturating_add(1).clamp(lo,hi) };
+    const RATES: [u32; 16] = [
+        8, 16, 24, 32, 40, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+    ];
+    let (lo, hi) = if rate < 16000 {
+        (8, 64)
+    } else if rate < 32000 {
+        (8, 160)
+    } else {
+        (32, 320)
+    };
+    let max = if limit == 0 {
+        hi
+    } else {
+        limit.saturating_add(1).clamp(lo, hi)
+    };
     RATES.into_iter().rev().find(|&b| b <= max).unwrap_or(lo)
 }
 
 /// MP3 with LAME (high quality, `-q 2`), joint stereo or mono, with the LAME / Info tag in the
 /// first frame so players know the length and the encoder's delay and padding. The input
 /// must be at a rate MP3 has (32, 44.1, 48 kHz or the MPEG-2 / 2.5 halves).
-fn write_mp3(file: &mut std::fs::File, frames: usize, ch: u16, rate: u32, r: Mp3Rate,
-    mut fill: impl FnMut(&mut [i32]) -> Result<(), String>) -> Result<(), String> {
-    use mp3lame_encoder::{Bitrate, Builder, FlushGap, InterleavedPcm, Mode, MonoPcm, Quality, VbrMode};
+fn write_mp3(
+    file: &mut std::fs::File,
+    frames: usize,
+    ch: u16,
+    rate: u32,
+    r: Mp3Rate,
+    mut fill: impl FnMut(&mut [i32]) -> Result<(), String>,
+) -> Result<(), String> {
+    use mp3lame_encoder::{
+        Bitrate, Builder, FlushGap, InterleavedPcm, Mode, MonoPcm, Quality, VbrMode,
+    };
     let err = |e: &dyn std::fmt::Debug| format!("The MP3 encoder failed: {e:?}");
-    let mut b = Builder::new().ok_or_else(|| "The MP3 encoder could not be started.".to_string())?;
+    let mut b =
+        Builder::new().ok_or_else(|| "The MP3 encoder could not be started.".to_string())?;
     b.set_num_channels(ch as u8).map_err(|e| err(&e))?;
     b.set_sample_rate(rate).map_err(|e| err(&e))?;
-    b.set_output_sample_rate(std::num::NonZeroU32::new(rate)).map_err(|e| err(&e))?;
-    b.set_mode(if ch == 1 { Mode::Mono } else { Mode::JointStereo }).map_err(|e| err(&e))?;
+    b.set_output_sample_rate(std::num::NonZeroU32::new(rate))
+        .map_err(|e| err(&e))?;
+    b.set_mode(if ch == 1 {
+        Mode::Mono
+    } else {
+        Mode::JointStereo
+    })
+    .map_err(|e| err(&e))?;
     b.set_quality(Quality::NearBest).map_err(|e| err(&e))?;
     match r {
         Mp3Rate::Cbr(k) => {
@@ -598,25 +745,33 @@ fn write_mp3(file: &mut std::fs::File, frames: usize, ch: u16, rate: u32, r: Mp3
         let n = remaining.min(wide.len() / ch as usize);
         let len = n * ch as usize;
         fill(&mut wide[..len])?;
-        for (dst, &v) in narrow.iter_mut().zip(&wide[..len]) { *dst = v as i16; }
+        for (dst, &v) in narrow.iter_mut().zip(&wide[..len]) {
+            *dst = v as i16;
+        }
         encoded.clear();
         if ch == 1 {
-            enc.encode_to_vec(MonoPcm(&narrow[..len]), &mut encoded).map_err(|e| err(&e))?;
+            enc.encode_to_vec(MonoPcm(&narrow[..len]), &mut encoded)
+                .map_err(|e| err(&e))?;
         } else {
-            enc.encode_to_vec(InterleavedPcm(&narrow[..len]), &mut encoded).map_err(|e| err(&e))?;
+            enc.encode_to_vec(InterleavedPcm(&narrow[..len]), &mut encoded)
+                .map_err(|e| err(&e))?;
         }
         file.write_all(&encoded).map_err(|e| io_message(&e))?;
         remaining -= n;
     }
     encoded.clear();
-    enc.flush_to_vec::<FlushGap>(&mut encoded).map_err(|e| err(&e))?;
+    enc.flush_to_vec::<FlushGap>(&mut encoded)
+        .map_err(|e| err(&e))?;
     file.write_all(&encoded).map_err(|e| io_message(&e))?;
     let bytes = file.stream_position().map_err(|e| io_message(&e))?;
     let mut tag = Vec::with_capacity(enc.lame_tag_size().max(1));
-    if enc.lame_tag_encode_to_vec(&mut tag).is_none() || tag.is_empty() || tag.len() as u64 > bytes {
+    if enc.lame_tag_encode_to_vec(&mut tag).is_none() || tag.is_empty() || tag.len() as u64 > bytes
+    {
         return Err("The MP3 encoder could not finalize its timing header.".into());
     }
-    file.seek(SeekFrom::Start(0)).and_then(|_| file.write_all(&tag)).map_err(|e| io_message(&e))
+    file.seek(SeekFrom::Start(0))
+        .and_then(|_| file.write_all(&tag))
+        .map_err(|e| io_message(&e))
 }
 /// How a file is written: format (0 FLAC, 1 WAV, 2 AIFF, 3 M4A, 4 MP3), bit depth of the
 /// lossless ones (16 or 24), FLAC level, AAC bitrate (bits per second) and MP3 bitrate.
@@ -629,22 +784,42 @@ pub struct Encode {
     pub mp3: Mp3Rate,
 }
 
-
 /// Keep the output private until the caller has checked it and chosen a free public name.
 pub(crate) fn encode_part(
-    path: &Path, enc: &Encode, channels: u16, frames: usize, rate: u32, cancel: &AtomicBool,
+    path: &Path,
+    enc: &Encode,
+    channels: u16,
+    frames: usize,
+    rate: u32,
+    cancel: &AtomicBool,
     mut fill: impl FnMut(&mut [i32]) -> Result<(), String>,
 ) -> Result<tempfile::NamedTempFile, String> {
-    let opt = Options { format: enc.format, rate, aac_bps: enc.aac_bps, flac_level: enc.flac_level };
+    let opt = Options {
+        format: enc.format,
+        rate,
+        aac_bps: enc.aac_bps,
+        flac_level: enc.flac_level,
+    };
     encode(path, &opt, cancel, |f, format| {
         let fill = |dst: &mut [i32]| {
-            if cancel.load(Ordering::Relaxed) { return Err("stopped".into()); }
+            if cancel.load(Ordering::Relaxed) {
+                return Err("stopped".into());
+            }
             fill(dst)
         };
         if format == 4 {
             write_mp3(f, frames, channels, rate, enc.mp3, fill)
         } else {
-            write_pcm(f, format, frames, rate, channels, enc.bits, enc.flac_level, fill)
+            write_pcm(
+                f,
+                format,
+                frames,
+                rate,
+                channels,
+                enc.bits,
+                enc.flac_level,
+                fill,
+            )
         }
     })
 }
@@ -659,7 +834,13 @@ pub struct Job {
 }
 
 /// Start rendering `score` to `path`. Err at once when it cannot be rendered at all.
-pub fn start(audio: Arc<Decoded>, score: Arc<ScoreSet>, path: PathBuf, opt: Options, ctx: Option<eframe::egui::Context>) -> Result<Job, String> {
+pub fn start(
+    audio: Arc<Decoded>,
+    score: Arc<ScoreSet>,
+    path: PathBuf,
+    opt: Options,
+    ctx: Option<eframe::egui::Context>,
+) -> Result<Job, String> {
     if score.len_ms() >= RENDER_MAX_MS {
         return Err(MSG_TOO_LONG.into());
     }
@@ -690,14 +871,19 @@ pub fn start(audio: Arc<Decoded>, score: Arc<ScoreSet>, path: PathBuf, opt: Opti
                     *dst = (*sample * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
                 }
                 rendered += pcm.len() / 2;
-                p2.store((rendered as f64 * 1000.0 / frames.max(1) as f64) as u32, Ordering::Relaxed);
+                p2.store(
+                    (rendered as f64 * 1000.0 / frames.max(1) as f64) as u32,
+                    Ordering::Relaxed,
+                );
                 Ok(())
             })
-        }).and_then(|file| {
+        })
+        .and_then(|file| {
             if c2.load(Ordering::Relaxed) {
                 return Err(String::new());
             }
-            file.persist_noclobber(&path2).map_err(|e| io_message(&e.error))?;
+            file.persist_noclobber(&path2)
+                .map_err(|e| io_message(&e.error))?;
             Ok(path2.clone())
         });
         let _ = tx.send(r);
@@ -705,7 +891,12 @@ pub fn start(audio: Arc<Decoded>, score: Arc<ScoreSet>, path: PathBuf, opt: Opti
             c.request_repaint();
         }
     });
-    Ok(Job { rx, progress, cancel, path })
+    Ok(Job {
+        rx,
+        progress,
+        cancel,
+        path,
+    })
 }
 
 #[cfg(test)]
@@ -713,7 +904,13 @@ mod tests {
     use super::*;
     use crate::edit_audio::tests::{beat_tones, score, SR};
 
-    fn write_samples(out: &mut dyn Write, format: u8, rate: u32, level: u8, mut pcm: &[i16]) -> Result<(), String> {
+    fn write_samples(
+        out: &mut dyn Write,
+        format: u8,
+        rate: u32,
+        level: u8,
+        mut pcm: &[i16],
+    ) -> Result<(), String> {
         write_blocks(out, format, pcm.len() / 2, rate, level, |block| {
             let (data, rest) = pcm.split_at(block.len());
             block.copy_from_slice(data);
@@ -730,7 +927,13 @@ mod tests {
 
     fn pcm_of(path: &Path) -> (u32, Vec<i16>) {
         let d = crate::audio::decode_file(&path.to_string_lossy()).unwrap();
-        (d.sr, d.samples.iter().map(|v| (v * 32768.0).round().clamp(-32768.0, 32767.0) as i16).collect())
+        (
+            d.sr,
+            d.samples
+                .iter()
+                .map(|v| (v * 32768.0).round().clamp(-32768.0, 32767.0) as i16)
+                .collect(),
+        )
     }
 
     fn noise_music(frames: usize) -> Vec<i16> {
@@ -741,8 +944,10 @@ mod tests {
                 seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
                 let nz = ((seed >> 16) as i32 % 200 - 100) as f64;
                 let t = i as f64 / 44100.0;
-                let a = 9000.0 * (t * 220.0 * 6.283).sin() + 4000.0 * (t * 3300.0 * 6.283).sin() + nz;
-                let b = 8000.0 * (t * 221.0 * 6.283).sin() + 3000.0 * (t * 5100.0 * 6.283).sin() - nz;
+                let a =
+                    9000.0 * (t * 220.0 * 6.283).sin() + 4000.0 * (t * 3300.0 * 6.283).sin() + nz;
+                let b =
+                    8000.0 * (t * 221.0 * 6.283).sin() + 3000.0 * (t * 5100.0 * 6.283).sin() - nz;
                 [a as i16, b as i16]
             })
             .collect()
@@ -756,7 +961,10 @@ mod tests {
         let mut pcm = noise_music(20000);
         pcm.extend(std::iter::repeat([32767i16, -32768]).take(300).flatten());
         pcm.extend(std::iter::repeat(0i16).take(1234));
-        for (name, bytes) in [("a.wav", encoded_samples(1, &pcm, 44100, 0)), ("a.aiff", encoded_samples(2, &pcm, 48000, 0))] {
+        for (name, bytes) in [
+            ("a.wav", encoded_samples(1, &pcm, 44100, 0)),
+            ("a.aiff", encoded_samples(2, &pcm, 48000, 0)),
+        ] {
             let f = dir.join(name);
             std::fs::write(&f, bytes).unwrap();
             let (sr, back) = pcm_of(&f);
@@ -808,7 +1016,12 @@ mod tests {
         // The whole job, to a WAV file.
         let dir = std::env::temp_dir().join(format!("recordbox_job_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let opt = Options { format: 1, rate: 44100, aac_bps: 192_000, flac_level: 5 };
+        let opt = Options {
+            format: 1,
+            rate: 44100,
+            aac_bps: 192_000,
+            flac_level: 5,
+        };
         let job = start(a.clone(), s.clone(), dir.join("out.wav"), opt.clone(), None).unwrap();
         let path = job.rx.recv().unwrap().unwrap();
         let copy = std::fs::read(&path).unwrap();
@@ -819,7 +1032,11 @@ mod tests {
         assert_eq!((sr, back.len()), (44100, 3 * 44100 * 2));
         assert_eq!(back, to_i16(&out));
         for (format, filename) in [(0, "out.flac"), (2, "out.aiff")] {
-            let options = Options { format, flac_level: 0, ..opt.clone() };
+            let options = Options {
+                format,
+                flac_level: 0,
+                ..opt.clone()
+            };
             let job = start(a.clone(), s.clone(), dir.join(filename), options, None).unwrap();
             let path = job.rx.recv().unwrap().unwrap();
             assert_eq!(pcm_of(&path).1, back, "{filename}");
@@ -836,13 +1053,20 @@ mod tests {
         for format in [0, 1, 2] {
             let dest = dir.path().join("existing");
             std::fs::write(&dest, b"original recording").unwrap();
-            let opt = Options { format, rate: 44100, aac_bps: 192_000, flac_level: 0 };
+            let opt = Options {
+                format,
+                rate: 44100,
+                aac_bps: 192_000,
+                flac_level: 0,
+            };
             let mut blocks = 0;
             let result = encode(&dest, &opt, &AtomicBool::new(false), |file, kind| {
                 write_blocks(file, kind, 3 * 3600 * 44100, 44100, 0, |pcm| {
                     assert!(pcm.len() <= 8192);
                     blocks += 1;
-                    if blocks == 2 { return Err(String::new()); }
+                    if blocks == 2 {
+                        return Err(String::new());
+                    }
                     pcm.fill(0);
                     Ok(())
                 })
@@ -863,13 +1087,26 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let pcm = noise_music(44100);
         let f = dir.join("a.m4a");
-        let opt = Options { format: 3, rate: 44100, aac_bps: 192_000, flac_level: 5 };
-        encode(&f, &opt, &AtomicBool::new(false), |output, format| write_samples(output, format, 44100, 5, &pcm))
-            .unwrap().persist_noclobber(&f).unwrap();
+        let opt = Options {
+            format: 3,
+            rate: 44100,
+            aac_bps: 192_000,
+            flac_level: 5,
+        };
+        encode(&f, &opt, &AtomicBool::new(false), |output, format| {
+            write_samples(output, format, 44100, 5, &pcm)
+        })
+        .unwrap()
+        .persist_noclobber(&f)
+        .unwrap();
         let d = crate::audio::decode_file(&f.to_string_lossy()).unwrap();
         assert_eq!(d.sr, 44100);
         assert!((d.duration() - 1.0).abs() < 0.1, "{}", d.duration());
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "the temporary WAV is gone");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "the temporary WAV is gone"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

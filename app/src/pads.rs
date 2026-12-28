@@ -28,7 +28,19 @@ pub enum PadMode {
 /// The pull-down's entries in rekordbox's order (`popupTabMenu` 0x1006820f0, menu ids 1..11).
 /// SAMPLER and SP.SCRATCH are pad modes of the controllers only; USER 1..8 are added from the
 /// Pad Editor.
-pub const MENU: [PadMode; 11] = [PadMode::HotCue, PadMode::PadFx, PadMode::Slicer, PadMode::BeatJump, PadMode::BeatLoop, PadMode::Keyboard, PadMode::KeyShift, PadMode::SeqCall, PadMode::ActiveCensor, PadMode::Stems, PadMode::MemoryCue];
+pub const MENU: [PadMode; 11] = [
+    PadMode::HotCue,
+    PadMode::PadFx,
+    PadMode::Slicer,
+    PadMode::BeatJump,
+    PadMode::BeatLoop,
+    PadMode::Keyboard,
+    PadMode::KeyShift,
+    PadMode::SeqCall,
+    PadMode::ActiveCensor,
+    PadMode::Stems,
+    PadMode::MemoryCue,
+];
 
 /// `PlayerExt::pad_mode` holds a byte per deck. The six modes that existed before this file
 /// keep the bytes they had (other code sets them); every other mode is 32 + rekordbox's value.
@@ -130,7 +142,14 @@ impl PadMode {
     /// The pad views this file's host draws itself. The others (STEMS, SAMPLER, SEQ. CALL and
     /// PAD FX) are drawn by `ui_perf::pads`, which then calls the host for the pull-down.
     pub fn own_view(self) -> bool {
-        !matches!(self, PadMode::Stems | PadMode::Sampler | PadMode::SeqCall | PadMode::PadFx | PadMode::SamplerScratch)
+        !matches!(
+            self,
+            PadMode::Stems
+                | PadMode::Sampler
+                | PadMode::SeqCall
+                | PadMode::PadFx
+                | PadMode::SamplerScratch
+        )
     }
 }
 
@@ -149,17 +168,28 @@ pub struct SelectCtx {
 
 pub const MSG_SLICER_GRID: &str = "Invalid operation. Input BPM on GRID panel.";
 pub const MSG_BEFORE_START: &str = "Invalid operation. Cannot set Cue points before 00m00s.";
-pub const MSG_EXTERNAL: &str = "Invalid operation. Use connected DJ mixer/controller in External Mixer mode.";
-pub const MSG_KEY_RESET: &str = "KEY RESET unavailable. The key depends on the Tempo Slider position.";
+pub const MSG_EXTERNAL: &str =
+    "Invalid operation. Use connected DJ mixer/controller in External Mixer mode.";
+pub const MSG_KEY_RESET: &str =
+    "KEY RESET unavailable. The key depends on the Tempo Slider position.";
 pub const MSG_SLICER_ON: &str = "Invalid operation. Not available when Slicer is on.";
-pub const MSG_SLICER_SLIP: &str = "Invalid operation. SLIP button is not available when Slicer is on.";
+pub const MSG_SLICER_SLIP: &str =
+    "Invalid operation. SLIP button is not available when Slicer is on.";
 pub const MSG_SLICER_SLOTS: &str = "Invalid operation. Empty 8 slots for Slicer Capture.";
-pub const MSG_CAPTURE: &str = "Invalid operation. Capture is available during Loop or Slicer performance.";
+pub const MSG_CAPTURE: &str =
+    "Invalid operation. Capture is available during Loop or Slicer performance.";
 
 /// `canSelectPadMode`: Ok, or the status message rekordbox shows (None: refused silently).
 pub fn can_select(mode: PadMode, c: SelectCtx) -> Result<(), Option<&'static str>> {
     match mode {
-        PadMode::HotCue | PadMode::BeatJump | PadMode::BeatLoop | PadMode::Keyboard | PadMode::KeyShift | PadMode::ActiveCensor | PadMode::Stems | PadMode::User(_) => {
+        PadMode::HotCue
+        | PadMode::BeatJump
+        | PadMode::BeatLoop
+        | PadMode::Keyboard
+        | PadMode::KeyShift
+        | PadMode::ActiveCensor
+        | PadMode::Stems
+        | PadMode::User(_) => {
             if c.external {
                 Err(None)
             } else {
@@ -254,7 +284,22 @@ pub struct PadsPrefs {
 
 impl Default for PadsPrefs {
     fn default() -> PadsPrefs {
-        PadsPrefs { layout: 1, beat_jump_page: [5; 4], hot_cue_color: 4, slicer_length: [2; 4], slicer_roll: [4; 4], keyboard_page: [2; 4], key_shift_page: [2; 4], keyboard_page_scale1: [3; 4], key_shift_page_scale1: [3; 4], user: vec![vec![None; 16]; 8], user_shown: [false; 8], editor_modes: Vec::new(), editor_assign: 0, editor_slot: 0 }
+        PadsPrefs {
+            layout: 1,
+            beat_jump_page: [5; 4],
+            hot_cue_color: 4,
+            slicer_length: [2; 4],
+            slicer_roll: [4; 4],
+            keyboard_page: [2; 4],
+            key_shift_page: [2; 4],
+            keyboard_page_scale1: [3; 4],
+            key_shift_page_scale1: [3; 4],
+            user: vec![vec![None; 16]; 8],
+            user_shown: [false; 8],
+            editor_modes: Vec::new(),
+            editor_assign: 0,
+            editor_slot: 0,
+        }
     }
 }
 
@@ -264,7 +309,12 @@ impl Default for PadsPrefs {
 /// The four colour sets of Preferences > View > Color > HOT CUE (`HotCueColorType` 1..4), as
 /// palette indices for hot cues A..H (I..P repeat them): `rekordbox::hotCueColorIndexCDJ`,
 /// `Cold1`, `Cold2` and `Colorfull` (0x103824327). CDJ is 22 for A..H and 26 for I..P.
-pub const HOT_CUE_SETS: [(&str, [u8; 8]); 4] = [("CDJ", [22; 8]), ("COLD1", [4, 18, 58, 8, 12, 60, 14, 1]), ("COLD2", [14, 11, 8, 5, 3, 1, 61, 59]), ("COLORFUL", [43, 8, 23, 60, 19, 38, 1, 32])];
+pub const HOT_CUE_SETS: [(&str, [u8; 8]); 4] = [
+    ("CDJ", [22; 8]),
+    ("COLD1", [4, 18, 58, 8, 12, 60, 14, 1]),
+    ("COLD2", [14, 11, 8, 5, 3, 1, 61, 59]),
+    ("COLORFUL", [43, 8, 23, 60, 19, 38, 1, 32]),
+];
 
 /// The colour a new hot cue in `slot` (0 = A) gets with colour set `set` (1..4).
 pub fn hot_cue_set_color(set: u8, slot: i32, is_loop: bool) -> u8 {
@@ -283,7 +333,9 @@ pub fn hot_cue_set_color(set: u8, slot: i32, is_loop: bool) -> u8 {
 // BEAT JUMP (`djplay::BeatJumpView`, ctor 0x101dd51e4)
 
 /// The twelve cells (`BeatJumpView::labelTable`).
-pub const JUMP_LABELS: [&str; 12] = ["FINE", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64", "128"];
+pub const JUMP_LABELS: [&str; 12] = [
+    "FINE", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64", "128",
+];
 /// FINE: `BeatSearchBehavior::doBeatSearch` (0x102aecf80) moves by
 /// `floor(UnitOfTime::defaultSampleRate * 5.0)` samples when the beat fraction is zero, and
 /// `defaultSampleRate` is 44.1 (samples per millisecond): 220 samples, 5 ms.
@@ -345,12 +397,17 @@ pub fn jump_page_step(page: u8, up: bool, shift: bool) -> u8 {
 // BEAT LOOP (`djplay::BeatLoopView`, ctor 0x10123c16c)
 
 /// The sixteen pads' labels (the lengths are `player_ext::LOOP_SIZES`).
-pub const LOOP_LABELS: [&str; 16] = ["1/64", "1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64", "128", "256", "512"];
+pub const LOOP_LABELS: [&str; 16] = [
+    "1/64", "1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64", "128",
+    "256", "512",
+];
 
 /// The pad lit for a running loop of `beats` (`updateLoopState` 0x101240bb8 compares the
 /// loop's length as a fraction with the labels).
 pub fn loop_pad_for(beats: f64) -> Option<usize> {
-    crate::player_ext::LOOP_SIZES.iter().position(|b| (beats / b - 1.0).abs() < 0.02)
+    crate::player_ext::LOOP_SIZES
+        .iter()
+        .position(|b| (beats / b - 1.0).abs() < 0.02)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -406,7 +463,11 @@ pub fn key_at_scale1(pos: usize) -> i32 {
 
 /// `key_at` for scale 0 or 1.
 pub fn key_at_in(pos: usize, scale1: bool) -> i32 {
-    if scale1 { key_at_scale1(pos) } else { key_at(pos) }
+    if scale1 {
+        key_at_scale1(pos)
+    } else {
+        key_at(pos)
+    }
 }
 
 /// LIST Display's place of position `pos` in scale 1 (0x1037ea864): -12 .. +12, then the
@@ -496,7 +557,9 @@ pub fn key_list_pos(pos: usize) -> Option<usize> {
 
 /// The positions in LIST Display's order.
 pub fn key_list() -> Vec<usize> {
-    let mut v: Vec<(usize, usize)> = (0..40).filter_map(|p| key_list_pos(p).map(|l| (l, p))).collect();
+    let mut v: Vec<(usize, usize)> = (0..40)
+        .filter_map(|p| key_list_pos(p).map(|l| (l, p)))
+        .collect();
     v.sort();
     v.into_iter().map(|x| x.1).collect()
 }
@@ -506,7 +569,9 @@ pub fn key_list_in(scale1: bool) -> Vec<usize> {
     if !scale1 {
         return key_list();
     }
-    let mut v: Vec<(usize, usize)> = (0..40).filter_map(|p| key_list_pos_scale1(p).map(|l| (l, p))).collect();
+    let mut v: Vec<(usize, usize)> = (0..40)
+        .filter_map(|p| key_list_pos_scale1(p).map(|l| (l, p)))
+        .collect();
     v.sort();
     v.into_iter().map(|x| x.1).collect()
 }
@@ -525,10 +590,18 @@ pub fn key_label_in(pos: usize, list: bool, scale1: bool) -> String {
         0 => "0".into(),
         k => {
             let n = key_semis(k).unwrap_or(0);
-            if n > 0 { format!("+{n}") } else { format!("{n}") }
+            if n > 0 {
+                format!("+{n}")
+            } else {
+                format!("{n}")
+            }
         }
     };
-    if list { s.replace('\n', " ") } else { s }
+    if list {
+        s.replace('\n', " ")
+    } else {
+        s
+    }
 }
 
 /// The position a controller's pad `p` (0..15) plays on `page` (1..5): the page's eight, the
@@ -593,7 +666,16 @@ pub fn key_press(key: i32, current: i32, master_tempo: bool) -> KeyAct {
 /// LENGTH: the domain in beats. Always eight sections.
 pub const SLICER_LENGTHS: [u32; 4] = [2, 4, 8, 16];
 /// ROLL: (numerator, denominator) beats (table off_1051B0BD0).
-pub const SLICER_ROLLS: [(u32, u32); 8] = [(1, 32), (1, 16), (1, 8), (1, 4), (1, 2), (1, 1), (2, 1), (4, 1)];
+pub const SLICER_ROLLS: [(u32, u32); 8] = [
+    (1, 32),
+    (1, 16),
+    (1, 8),
+    (1, 4),
+    (1, 2),
+    (1, 1),
+    (2, 1),
+    (4, 1),
+];
 pub const SLICER_UNITS: usize = 8;
 
 pub fn slicer_roll_label(i: usize) -> String {
@@ -641,7 +723,10 @@ pub fn time_beat(grid: &[f64], t: f64) -> f64 {
     if n < 2 {
         return 0.0;
     }
-    let i = grid.partition_point(|x| *x <= t).saturating_sub(1).min(n - 2);
+    let i = grid
+        .partition_point(|x| *x <= t)
+        .saturating_sub(1)
+        .min(n - 2);
     i as f64 + (t - grid[i]) / (grid[i + 1] - grid[i]).max(1e-9)
 }
 
@@ -709,7 +794,19 @@ pub const CENSOR_FX: [&str; 4] = ["REV ROLL", "TRANS", "ECHO", "V.BRAKE"];
 /// A new region's beat per effect type (xmmword_1038FFFE0): 32/1, 1/4, 1/8, 3/4.
 pub const CENSOR_DEFAULT_BEATS: [(u16, u16); 4] = [(32, 1), (1, 4), (1, 8), (3, 4)];
 /// V.BRAKE's beats, longest first (`onBeatLeft` 0x101085054 steps towards the shorter).
-pub const CENSOR_BRAKE_BEATS: [(u16, u16); 11] = [(32, 1), (16, 1), (8, 1), (4, 1), (2, 1), (1, 1), (3, 4), (1, 2), (1, 4), (1, 8), (1, 16)];
+pub const CENSOR_BRAKE_BEATS: [(u16, u16); 11] = [
+    (32, 1),
+    (16, 1),
+    (8, 1),
+    (4, 1),
+    (2, 1),
+    (1, 1),
+    (3, 4),
+    (1, 2),
+    (1, 4),
+    (1, 8),
+    (1, 16),
+];
 /// Shortest region: `sampleRate * 0.001 * DjPlayerConfig[+40]` (`addRange`, `setInPoint`),
 /// the same 6.667 ms as the shortest loop.
 pub const CENSOR_MIN_SECS: f64 = crate::deck::MIN_LOOP_SECS;
@@ -718,7 +815,12 @@ pub const CENSOR_MIN_SECS: f64 = crate::deck::MIN_LOOP_SECS;
 /// `setOutPoint`): the region keeps the minimum length, stays at or after 0 and does not
 /// reach into its neighbours.
 pub fn censor_edge_ok(regions: &[CensorRegion], i: usize, a: f64, b: f64) -> bool {
-    a >= 0.0 && b - a >= CENSOR_MIN_SECS && !regions.iter().enumerate().any(|(j, r)| j != i && a < r.b && r.a < b)
+    a >= 0.0
+        && b - a >= CENSOR_MIN_SECS
+        && !regions
+            .iter()
+            .enumerate()
+            .any(|(j, r)| j != i && a < r.b && r.a < b)
 }
 
 /// A censored region of a track.
@@ -755,9 +857,17 @@ pub fn censor_at(regions: &[CensorRegion], t: f64) -> Option<usize> {
 /// point before or after `t`.
 pub fn censor_neighbour(regions: &[CensorRegion], t: f64, next: bool) -> Option<f64> {
     if next {
-        regions.iter().map(|r| r.a).filter(|a| *a > t + 0.001).fold(None, |m: Option<f64>, a| Some(m.map_or(a, |m| m.min(a))))
+        regions
+            .iter()
+            .map(|r| r.a)
+            .filter(|a| *a > t + 0.001)
+            .fold(None, |m: Option<f64>, a| Some(m.map_or(a, |m| m.min(a))))
     } else {
-        regions.iter().map(|r| r.a).filter(|a| *a < t - 0.05).fold(None, |m: Option<f64>, a| Some(m.map_or(a, |m| m.max(a))))
+        regions
+            .iter()
+            .map(|r| r.a)
+            .filter(|a| *a < t - 0.05)
+            .fold(None, |m: Option<f64>, a| Some(m.map_or(a, |m| m.max(a))))
     }
 }
 
@@ -773,8 +883,15 @@ pub fn censor_beat_step(kind: usize, cur: (u16, u16), right: bool) -> (u16, u16)
             }
         }
         3 => {
-            let i = CENSOR_BRAKE_BEATS.iter().position(|b| *b == cur).unwrap_or(6);
-            let j = if right { i.saturating_sub(1) } else { (i + 1).min(CENSOR_BRAKE_BEATS.len() - 1) };
+            let i = CENSOR_BRAKE_BEATS
+                .iter()
+                .position(|b| *b == cur)
+                .unwrap_or(6);
+            let j = if right {
+                i.saturating_sub(1)
+            } else {
+                (i + 1).min(CENSOR_BRAKE_BEATS.len() - 1)
+            };
             CENSOR_BRAKE_BEATS[j]
         }
         _ => cur,
@@ -799,7 +916,11 @@ const MAC_PAD_DIR: &str = "/Applications/rekordbox 7/rekordbox.app/Contents/Reso
 /// `MidiMappings` folder, in the same order. That is inside the application on macOS and in
 /// the program folder on Windows. The files are read when needed; nothing is copied.
 fn pad_dirs_beside(mappings: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
-    mappings.iter().filter_map(|dir| dir.parent()).map(|dir| dir.join("pad")).collect()
+    mappings
+        .iter()
+        .filter_map(|dir| dir.parent())
+        .map(|dir| dir.join("pad"))
+        .collect()
 }
 
 /// `<name>.pad.csv` from the first folder that has it. rekordbox's own names are letters and digits.
@@ -807,7 +928,8 @@ fn pad_text_in(dirs: &[std::path::PathBuf], name: &str) -> Option<String> {
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return None;
     }
-    dirs.iter().find_map(|dir| std::fs::read_to_string(dir.join(format!("{name}.pad.csv"))).ok())
+    dirs.iter()
+        .find_map(|dir| std::fs::read_to_string(dir.join(format!("{name}.pad.csv"))).ok())
 }
 
 fn pad_text(name: &str) -> Option<String> {
@@ -838,7 +960,9 @@ pub fn parse_pad_line(line: &str) -> Option<PadItem> {
     }
     let (mut function, mut value, mut uf, mut uv, mut key) = (None, None, None, None, None);
     for part in line.split(',') {
-        let Some((k, v)) = part.split_once('=') else { continue };
+        let Some((k, v)) = part.split_once('=') else {
+            continue;
+        };
         let v = v.trim().to_string();
         match k.trim() {
             "function" => function = Some(v),
@@ -850,42 +974,112 @@ pub fn parse_pad_line(line: &str) -> Option<PadItem> {
         }
     }
     let function = uf.or(function)?;
-    Some(PadItem { function, value: uv.or(value).unwrap_or_default(), key })
+    Some(PadItem {
+        function,
+        value: uv.or(value).unwrap_or_default(),
+        key,
+    })
 }
 
 /// The item lines of a mode file (up to 16: pads 1..8 and the shift page).
 pub fn parse_pad_csv(text: &str) -> Vec<PadItem> {
-    text.lines().filter_map(parse_pad_line).filter(|i| i.function != "Version").take(16).collect()
+    text.lines()
+        .filter_map(parse_pad_line)
+        .filter(|i| i.function != "Version")
+        .take(16)
+        .collect()
 }
 
 /// rekordbox's template for USER `n` (0..7), read from its installation; empty without it.
 pub fn user_template(n: usize) -> Vec<PadItem> {
-    pad_text(&format!("User{}", n + 1)).map(|t| parse_pad_csv(&t)).unwrap_or_default()
+    pad_text(&format!("User{}", n + 1))
+        .map(|t| parse_pad_csv(&t))
+        .unwrap_or_default()
 }
 
 /// The Pad Editor's functions for one pad and the values each offers (`PadMenu`'s tables).
 pub fn pad_functions() -> Vec<(&'static str, &'static str, Vec<String>)> {
     let hot: Vec<String> = (0..16).map(|i| ((b'A' + i) as char).to_string()).collect();
-    let jump: Vec<String> = ["-", "+"].iter().flat_map(|s| JUMP_LABELS.iter().map(move |l| format!("{s}{l}"))).collect();
-    let mut key: Vec<String> = vec!["SEMITONE UP".into(), "SEMITONE DOWN".into(), "KEY SYNC".into(), "KEY RESET".into()];
-    key.extend((-12..=12).map(|n: i32| if n > 0 { format!("+{n}") } else { format!("{n}") }));
+    let jump: Vec<String> = ["-", "+"]
+        .iter()
+        .flat_map(|s| JUMP_LABELS.iter().map(move |l| format!("{s}{l}")))
+        .collect();
+    let mut key: Vec<String> = vec![
+        "SEMITONE UP".into(),
+        "SEMITONE DOWN".into(),
+        "KEY SYNC".into(),
+        "KEY RESET".into(),
+    ];
+    key.extend((-12..=12).map(|n: i32| {
+        if n > 0 {
+            format!("+{n}")
+        } else {
+            format!("{n}")
+        }
+    }));
     vec![
         ("HotCue", "HOT CUE/LOOP", hot),
         ("UserBeatJump", "BEAT JUMP", jump),
-        ("BeatLoop", "BEAT LOOP", LOOP_LABELS.iter().map(|s| s.to_string()).collect()),
+        (
+            "BeatLoop",
+            "BEAT LOOP",
+            LOOP_LABELS.iter().map(|s| s.to_string()).collect(),
+        ),
         ("UserKeyShift", "KEY SHIFT", key),
-        ("Sampler", "SAMPLER", (1..=16).map(|n| format!("{n}")).collect()),
-        ("SequenceCall", "SEQ. CALL", (1..=8).map(|n| format!("{n}")).collect()),
-        ("PadFx1", "PAD FX1", (1..=16).map(|n| format!("{n}")).collect()),
-        ("PadFx2", "PAD FX2", (1..=16).map(|n| format!("{n}")).collect()),
-        ("Transport", "TRANSPORT", TRANSPORT_VALUES.iter().map(|s| s.to_string()).collect()),
-        ("SampleScratch", "SP.SCRATCH", (1..=16).map(|n| format!("{n}")).collect()),
+        (
+            "Sampler",
+            "SAMPLER",
+            (1..=16).map(|n| format!("{n}")).collect(),
+        ),
+        (
+            "SequenceCall",
+            "SEQ. CALL",
+            (1..=8).map(|n| format!("{n}")).collect(),
+        ),
+        (
+            "PadFx1",
+            "PAD FX1",
+            (1..=16).map(|n| format!("{n}")).collect(),
+        ),
+        (
+            "PadFx2",
+            "PAD FX2",
+            (1..=16).map(|n| format!("{n}")).collect(),
+        ),
+        (
+            "Transport",
+            "TRANSPORT",
+            TRANSPORT_VALUES.iter().map(|s| s.to_string()).collect(),
+        ),
+        (
+            "SampleScratch",
+            "SP.SCRATCH",
+            (1..=16).map(|n| format!("{n}")).collect(),
+        ),
     ]
 }
 
 /// The transport items in `PadMenu::transportMenu2` order, with the BPM steps of
 /// `transportMenu3`.
-pub const TRANSPORT_VALUES: [&str; 17] = ["PLAY/PAUSE", "CUE", "PITCH BEND -", "PITCH BEND +", "BPM - SMALL", "BPM - MEDIUM", "BPM - LARGE", "BPM + SMALL", "BPM + MEDIUM", "BPM + LARGE", "CUE/LOOP CALL <", "CUE/LOOP CALL >", "TEMPO RESET", "SLIP", "PREVIOUS TRACK", "NEXT TRACK", "ACTIVE LOOP"];
+pub const TRANSPORT_VALUES: [&str; 17] = [
+    "PLAY/PAUSE",
+    "CUE",
+    "PITCH BEND -",
+    "PITCH BEND +",
+    "BPM - SMALL",
+    "BPM - MEDIUM",
+    "BPM - LARGE",
+    "BPM + SMALL",
+    "BPM + MEDIUM",
+    "BPM + LARGE",
+    "CUE/LOOP CALL <",
+    "CUE/LOOP CALL >",
+    "TEMPO RESET",
+    "SLIP",
+    "PREVIOUS TRACK",
+    "NEXT TRACK",
+    "ACTIVE LOOP",
+];
 
 /// One row of rekordbox's `Mode.pad.csv` (read from the installed app at run time).
 #[derive(Clone, Debug, PartialEq)]
@@ -904,14 +1098,31 @@ pub struct ModeEntry {
 
 /// `Mode.pad.csv` (`PadEditorData::read`): booleans are on / yes / true.
 pub fn read_mode_csv() -> Vec<ModeEntry> {
-    let Some(t) = pad_text("Mode") else { return Vec::new() };
-    let yes = |v: &str| matches!(v.trim().to_ascii_lowercase().as_str(), "on" | "yes" | "true");
+    let Some(t) = pad_text("Mode") else {
+        return Vec::new();
+    };
+    let yes = |v: &str| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "on" | "yes" | "true"
+        )
+    };
     t.lines()
         .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
         .map(|l| {
-            let mut e = ModeEntry { function: String::new(), kind: String::new(), mode: false, template: false, pad: false, text: String::new(), select: None };
+            let mut e = ModeEntry {
+                function: String::new(),
+                kind: String::new(),
+                mode: false,
+                template: false,
+                pad: false,
+                text: String::new(),
+                select: None,
+            };
             for part in l.trim().split(',') {
-                let Some((k, v)) = part.split_once('=') else { continue };
+                let Some((k, v)) = part.split_once('=') else {
+                    continue;
+                };
                 match k.trim() {
                     "function" => e.function = v.trim().into(),
                     "type" => e.kind = v.trim().into(),
@@ -930,7 +1141,15 @@ pub fn read_mode_csv() -> Vec<ModeEntry> {
 
 /// The mode each of the eight pad mode buttons selects by default: `Mode.pad.csv`'s `select` column.
 pub fn default_editor_modes(modes: &[ModeEntry]) -> Vec<String> {
-    (1..=8u8).map(|k| modes.iter().find(|m| m.select == Some(k)).map(|m| m.function.clone()).unwrap_or_default()).collect()
+    (1..=8u8)
+        .map(|k| {
+            modes
+                .iter()
+                .find(|m| m.select == Some(k))
+                .map(|m| m.function.clone())
+                .unwrap_or_default()
+        })
+        .collect()
 }
 
 /// Fill the Pad Editor's two assigns. An assign saved while no mode list was found has eight
@@ -950,7 +1169,9 @@ pub fn fill_editor_modes(saved: &mut Vec<Vec<String>>, modes: &[ModeEntry]) {
 
 /// The sixteen items of a preset or combination mode (`<function>.pad.csv`).
 pub fn mode_items(function: &str) -> Vec<PadItem> {
-    pad_text(function).map(|t| parse_pad_csv(&t)).unwrap_or_default()
+    pad_text(function)
+        .map(|t| parse_pad_csv(&t))
+        .unwrap_or_default()
 }
 
 /// The Pad Editor's window (`PadEditorComponent::show` / `resized` / `resizedPadItem`): 640 x 578;
@@ -965,11 +1186,21 @@ pub mod editor_geo {
     pub const PADS_LABEL_Y: f32 = 171.0;
     pub const LABEL_H: f32 = 15.0;
     pub fn mode_button(i: usize) -> (f32, f32, f32, f32) {
-        (25.0 + 150.0 * (i % 4) as f32, 86.0 + 35.0 * (i / 4) as f32, 140.0, 25.0)
+        (
+            25.0 + 150.0 * (i % 4) as f32,
+            86.0 + 35.0 * (i / 4) as f32,
+            140.0,
+            25.0,
+        )
     }
     pub const TEMPLATES: (f32, f32, f32, f32) = (25.0, 203.0, 140.0, 30.0);
     pub fn pad(i: usize) -> (f32, f32, f32, f32) {
-        (25.0 + 150.0 * (i % 4) as f32, 243.0 + 80.0 * (i / 4) as f32, 140.0, 70.0)
+        (
+            25.0 + 150.0 * (i % 4) as f32,
+            243.0 + 80.0 * (i / 4) as f32,
+            140.0,
+            70.0,
+        )
     }
     /// Colours (`__GLOBAL__sub_I_PadEditorComponent`, `createComponent`): background, tab
     /// strip, button fill, outline (normal / on), text (normal / on).
@@ -1055,7 +1286,9 @@ pub fn user_act(item: &PadItem) -> UserAct {
     let v = item.value.trim();
     match item.function.as_str() {
         "HotCue" => match v.chars().next() {
-            Some(c) if c.is_ascii_uppercase() && (c as u8) < b'A' + 16 => UserAct::HotCue((c as u8 - b'A') as i32),
+            Some(c) if c.is_ascii_uppercase() && (c as u8) < b'A' + 16 => {
+                UserAct::HotCue((c as u8 - b'A') as i32)
+            }
             _ => UserAct::Other,
         },
         "UserBeatJump" | "BeatJump" => {
@@ -1064,29 +1297,60 @@ pub fn user_act(item: &PadItem) -> UserAct {
             if body.eq_ignore_ascii_case("FINE") {
                 UserAct::BeatJump(None, forward)
             } else {
-                parse_fraction(body).map(|b| UserAct::BeatJump(Some(b), forward)).unwrap_or(UserAct::Other)
+                parse_fraction(body)
+                    .map(|b| UserAct::BeatJump(Some(b), forward))
+                    .unwrap_or(UserAct::Other)
             }
         }
-        "BeatLoop" => parse_fraction(v).map(UserAct::BeatLoop).unwrap_or(UserAct::Other),
+        "BeatLoop" => parse_fraction(v)
+            .map(UserAct::BeatLoop)
+            .unwrap_or(UserAct::Other),
         "UserKeyShift" | "KeyShift" | "Keyboard" => match v {
             "KEY SYNC" | "KeySync" => UserAct::Key(KEY_SYNC),
             "KEY RESET" | "KeyReset" => UserAct::Key(KEY_RESET),
             "SEMITONE UP" | "SemitoneUp" => UserAct::Key(KEY_SEMI_UP),
             "SEMITONE DOWN" | "SemitoneDown" => UserAct::Key(KEY_SEMI_DOWN),
-            _ => v.trim_start_matches('+').parse::<i32>().ok().filter(|n| (-12..=12).contains(n)).map(UserAct::Key).unwrap_or(UserAct::Other),
+            _ => v
+                .trim_start_matches('+')
+                .parse::<i32>()
+                .ok()
+                .filter(|n| (-12..=12).contains(n))
+                .map(UserAct::Key)
+                .unwrap_or(UserAct::Other),
         },
-        "Sampler" => v.parse::<usize>().ok().filter(|n| (1..=16).contains(n)).map(|n| UserAct::Sampler(n - 1)).unwrap_or(UserAct::Other),
-        "SequenceCall" => v.parse::<usize>().ok().filter(|n| (1..=8).contains(n)).map(|n| UserAct::SeqCall(n - 1)).unwrap_or(UserAct::Other),
+        "Sampler" => v
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=16).contains(n))
+            .map(|n| UserAct::Sampler(n - 1))
+            .unwrap_or(UserAct::Other),
+        "SequenceCall" => v
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=8).contains(n))
+            .map(|n| UserAct::SeqCall(n - 1))
+            .unwrap_or(UserAct::Other),
         "PadFx1" | "PadFx2" | "PadFxCombination" => {
             let bank = match item.function.as_str() {
                 "PadFx1" => 0,
                 "PadFx2" => 1,
                 _ => 2,
             };
-            v.parse::<u8>().ok().filter(|n| (1..=16).contains(n)).map(|n| UserAct::PadFx(bank, n - 1)).unwrap_or(UserAct::Other)
+            v.parse::<u8>()
+                .ok()
+                .filter(|n| (1..=16).contains(n))
+                .map(|n| UserAct::PadFx(bank, n - 1))
+                .unwrap_or(UserAct::Other)
         }
-        "Transport" => transport_of(v).map(UserAct::Transport).unwrap_or(UserAct::Other),
-        "SampleScratch" => v.parse::<usize>().ok().filter(|n| (1..=16).contains(n)).map(|n| UserAct::SampleScratch(n - 1)).unwrap_or(UserAct::Other),
+        "Transport" => transport_of(v)
+            .map(UserAct::Transport)
+            .unwrap_or(UserAct::Other),
+        "SampleScratch" => v
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=16).contains(n))
+            .map(|n| UserAct::SampleScratch(n - 1))
+            .unwrap_or(UserAct::Other),
         _ => UserAct::Other,
     }
 }
@@ -1095,7 +1359,12 @@ pub fn user_act(item: &PadItem) -> UserAct {
 pub fn user_label(item: &PadItem) -> String {
     match user_act(item) {
         UserAct::HotCue(s) => format!("HOT CUE {}", (b'A' + s as u8) as char),
-        UserAct::BeatJump(b, f) => format!("{} {}", if f { "+" } else { "-" }, b.map(crate::player_ext::beats_text).unwrap_or_else(|| "FINE".into())),
+        UserAct::BeatJump(b, f) => format!(
+            "{} {}",
+            if f { "+" } else { "-" },
+            b.map(crate::player_ext::beats_text)
+                .unwrap_or_else(|| "FINE".into())
+        ),
         UserAct::BeatLoop(b) => format!("LOOP {}", crate::player_ext::beats_text(b)),
         UserAct::Key(k) => match k {
             KEY_SYNC => "KEY SYNC".into(),
@@ -1144,7 +1413,22 @@ mod tests {
         assert_eq!(PadMode::SeqCall.code(), crate::ui_perf::PAD_SEQ_CALL);
         // The menu: eleven entries in rekordbox's order.
         let labels: Vec<String> = MENU.iter().map(|m| m.label()).collect();
-        assert_eq!(labels, ["HOT CUE", "PAD FX", "SLICER", "BEAT JUMP", "BEAT LOOP", "KEYBOARD", "KEY SHIFT", "SEQ. CALL", "ACT. CENSR", "STEMS", "MEMORY CUE"]);
+        assert_eq!(
+            labels,
+            [
+                "HOT CUE",
+                "PAD FX",
+                "SLICER",
+                "BEAT JUMP",
+                "BEAT LOOP",
+                "KEYBOARD",
+                "KEY SHIFT",
+                "SEQ. CALL",
+                "ACT. CENSR",
+                "STEMS",
+                "MEMORY CUE"
+            ]
+        );
         assert_eq!(PadMode::User(2).label(), "USER 3");
     }
 
@@ -1154,39 +1438,96 @@ mod tests {
         assert_eq!(&keys[4..12], &[-12, -11, -10, -9, -8, -7, -6, -5]);
         assert_eq!(keys[20], 4);
         assert_eq!(&keys[24..29], &[8, 9, 10, 11, 12]);
-        assert_eq!(&keys[32..40], &[KEY_SYNC, KEY_RESET, KEY_SEMI_DOWN, KEY_SEMI_UP, 1007, 1006, 1004, 1005]);
+        assert_eq!(
+            &keys[32..40],
+            &[
+                KEY_SYNC,
+                KEY_RESET,
+                KEY_SEMI_DOWN,
+                KEY_SEMI_UP,
+                1007,
+                1006,
+                1004,
+                1005
+            ]
+        );
         assert_eq!(key_semis(keys[38]), Some(7));
         assert_eq!(key_list_pos_scale1(16), Some(12));
         assert_eq!(key_list_pos_scale1(39), None);
         assert!(key_scale1_device("DDJ-GRV6") && !key_scale1_device("DDJ-FLX4"));
         let item = |f: &str, v: &str| parse_pad_line(&format!("function={f},value={v}")).unwrap();
-        assert_eq!(user_act(&item("Transport", "BPM - MEDIUM")), UserAct::Transport(Transport::Bpm(-1, 50)));
-        assert_eq!(user_act(&item("Transport", "NEXT TRACK")), UserAct::Transport(Transport::Track(1)));
+        assert_eq!(
+            user_act(&item("Transport", "BPM - MEDIUM")),
+            UserAct::Transport(Transport::Bpm(-1, 50))
+        );
+        assert_eq!(
+            user_act(&item("Transport", "NEXT TRACK")),
+            UserAct::Transport(Transport::Track(1))
+        );
         assert_eq!(user_act(&item("PadFx2", "3")), UserAct::PadFx(1, 2));
-        assert_eq!(user_act(&item("PadFxCombination", "16")), UserAct::PadFx(2, 15));
+        assert_eq!(
+            user_act(&item("PadFxCombination", "16")),
+            UserAct::PadFx(2, 15)
+        );
         assert_eq!(user_label(&item("PadFx1", "4")), "PAD FX1: 4");
-        assert_eq!(user_act(&item("SampleScratch", "2")), UserAct::SampleScratch(1));
+        assert_eq!(
+            user_act(&item("SampleScratch", "2")),
+            UserAct::SampleScratch(1)
+        );
     }
 
     #[test]
     fn can_select_rules() {
-        let ok = SelectCtx { loaded: true, has_grid: true, pos: 3.0, ..Default::default() };
+        let ok = SelectCtx {
+            loaded: true,
+            has_grid: true,
+            pos: 3.0,
+            ..Default::default()
+        };
         for m in MENU {
             assert!(can_select(m, ok).is_ok(), "{m:?}");
         }
         // SLICER on a loaded track needs a grid and a position at or after the start.
-        assert_eq!(can_select(PadMode::Slicer, SelectCtx { has_grid: false, ..ok }), Err(Some(MSG_SLICER_GRID)));
-        assert_eq!(can_select(PadMode::Slicer, SelectCtx { pos: -0.5, ..ok }), Err(Some(MSG_BEFORE_START)));
+        assert_eq!(
+            can_select(
+                PadMode::Slicer,
+                SelectCtx {
+                    has_grid: false,
+                    ..ok
+                }
+            ),
+            Err(Some(MSG_SLICER_GRID))
+        );
+        assert_eq!(
+            can_select(PadMode::Slicer, SelectCtx { pos: -0.5, ..ok }),
+            Err(Some(MSG_BEFORE_START))
+        );
         assert!(can_select(PadMode::Slicer, SelectCtx::default()).is_ok());
         // An external input: only SEQ. CALL (and SAMPLER), PAD FX with PC MASTER OUT.
-        let ext = SelectCtx { external: true, ..ok };
+        let ext = SelectCtx {
+            external: true,
+            ..ok
+        };
         assert!(can_select(PadMode::HotCue, ext).is_err());
         assert!(can_select(PadMode::SeqCall, ext).is_ok());
         assert!(can_select(PadMode::Sampler, ext).is_ok());
         assert_eq!(can_select(PadMode::PadFx, ext), Err(Some(MSG_EXTERNAL)));
-        assert!(can_select(PadMode::PadFx, SelectCtx { pc_mix: true, ..ext }).is_ok());
+        assert!(can_select(
+            PadMode::PadFx,
+            SelectCtx {
+                pc_mix: true,
+                ..ext
+            }
+        )
+        .is_ok());
         assert_eq!(menu_for(ext), vec![PadMode::SeqCall]);
-        assert_eq!(menu_for(SelectCtx { pc_mix: true, ..ext }), vec![PadMode::PadFx, PadMode::SeqCall]);
+        assert_eq!(
+            menu_for(SelectCtx {
+                pc_mix: true,
+                ..ext
+            }),
+            vec![PadMode::PadFx, PadMode::SeqCall]
+        );
         assert_eq!(menu_for(ok).len(), 11);
         // Layout: Auto is the list without a controller.
         assert!(!pad_layout(1, 0));
@@ -1201,13 +1542,19 @@ mod tests {
         assert_eq!(jump_beats(0), None);
         assert_eq!(jump_beats(1), None);
         let beats: Vec<f64> = (2..24).step_by(2).map(|i| jump_beats(i).unwrap()).collect();
-        assert_eq!(beats, [0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0]);
+        assert_eq!(
+            beats,
+            [0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0]
+        );
         for id in 0..24u8 {
             assert_eq!(jump_beats(id), jump_beats(id ^ 1));
             assert_eq!(jump_forward(id), id % 2 == 1);
             // The cell's label is the amount.
             if let Some(b) = jump_beats(id) {
-                assert_eq!(crate::player_ext::beats_text(b), JUMP_LABELS[(id / 2) as usize]);
+                assert_eq!(
+                    crate::player_ext::beats_text(b),
+                    JUMP_LABELS[(id / 2) as usize]
+                );
             }
         }
         // FINE is 220 samples at 44.1 kHz: 5 ms.
@@ -1216,9 +1563,18 @@ mod tests {
         let firsts: Vec<u8> = (1..=9).map(jump_page_first).collect();
         assert_eq!(firsts, [0, 2, 4, 6, 8, 10, 12, 14, 16]);
         // Page 5 (the default): 1, 2, 4, 8 beats, as BeatJump.pad.csv.
-        assert_eq!(jump_page_cells(5).map(|c| JUMP_LABELS[c]), ["1", "2", "4", "8"]);
-        assert_eq!(jump_page_cells(1).map(|c| JUMP_LABELS[c]), ["FINE", "1/8", "1/4", "1/2"]);
-        assert_eq!(jump_page_cells(9).map(|c| JUMP_LABELS[c]), ["16", "32", "64", "128"]);
+        assert_eq!(
+            jump_page_cells(5).map(|c| JUMP_LABELS[c]),
+            ["1", "2", "4", "8"]
+        );
+        assert_eq!(
+            jump_page_cells(1).map(|c| JUMP_LABELS[c]),
+            ["FINE", "1/8", "1/4", "1/2"]
+        );
+        assert_eq!(
+            jump_page_cells(9).map(|c| JUMP_LABELS[c]),
+            ["16", "32", "64", "128"]
+        );
         // Page buttons, and with Shift.
         assert_eq!(jump_page_step(5, true, false), 6);
         assert_eq!(jump_page_step(9, true, false), 9);
@@ -1243,22 +1599,51 @@ mod tests {
     #[test]
     fn key_table_and_limits() {
         // The five pages of eight (scale 0).
-        let page = |p: usize| -> Vec<String> { (0..8).map(|i| key_label(p * 8 + i, true)).collect() };
+        let page =
+            |p: usize| -> Vec<String> { (0..8).map(|i| key_label(p * 8 + i, true)).collect() };
         assert_eq!(page(0), ["+12", "", "", "", "+8", "+9", "+10", "+11"]);
         assert_eq!(page(1), ["+4", "+5", "+6", "+7", "0", "+1", "+2", "+3"]);
         assert_eq!(page(2), ["-4", "-3", "-2", "-1", "-8", "-7", "-6", "-5"]);
         assert_eq!(page(3), ["-12", "-11", "-10", "-9", "", "", "", ""]);
-        assert_eq!(page(4), ["KEY SYNC", "SEMITONE UP", "+7", "+12", "KEY RESET", "SEMITONE DOWN", "-5", "-12"]);
+        assert_eq!(
+            page(4),
+            [
+                "KEY SYNC",
+                "SEMITONE UP",
+                "+7",
+                "+12",
+                "KEY RESET",
+                "SEMITONE DOWN",
+                "-5",
+                "-12"
+            ]
+        );
         assert_eq!(key_label(32, false), "KEY\nSYNC");
         // Pages 2 and 3 are Keyboard.pad.csv / KeyShift.pad.csv: pads 1..8 and the shift pads.
         let pads: Vec<i32> = (0..16).map(|p| key_at(key_pad_pos(2, p))).collect();
-        assert_eq!(pads, [4, 5, 6, 7, 0, 1, 2, 3, -4, -3, -2, -1, -8, -7, -6, -5]);
+        assert_eq!(
+            pads,
+            [4, 5, 6, 7, 0, 1, 2, 3, -4, -3, -2, -1, -8, -7, -6, -5]
+        );
         // The list: 32 entries from +12 down.
         let list: Vec<String> = key_list().iter().map(|p| key_label(*p, true)).collect();
         assert_eq!(list.len(), 32);
         assert_eq!(&list[..5], ["+12", "+11", "+10", "+9", "+8"]);
         assert_eq!(list[12], "0");
-        assert_eq!(&list[23..], ["-11", "-12", "-5", "+12", "+7", "SEMITONE UP", "SEMITONE DOWN", "KEY SYNC", "KEY RESET"]);
+        assert_eq!(
+            &list[23..],
+            [
+                "-11",
+                "-12",
+                "-5",
+                "+12",
+                "+7",
+                "SEMITONE UP",
+                "SEMITONE DOWN",
+                "KEY SYNC",
+                "KEY RESET"
+            ]
+        );
         // Limits.
         assert_eq!(key_press(key_at(8), 0, false), KeyAct::Set(4));
         assert_eq!(key_press(KEY_SEMI_UP, 11, false), KeyAct::Set(12));
@@ -1266,7 +1651,10 @@ mod tests {
         assert_eq!(key_press(KEY_SEMI_DOWN, -11, false), KeyAct::Set(-12));
         assert_eq!(key_press(KEY_SEMI_DOWN, -12, false), KeyAct::Refuse(None));
         assert_eq!(key_press(KEY_RESET, 5, true), KeyAct::Set(0));
-        assert_eq!(key_press(KEY_RESET, 5, false), KeyAct::Refuse(Some(MSG_KEY_RESET)));
+        assert_eq!(
+            key_press(KEY_RESET, 5, false),
+            KeyAct::Refuse(Some(MSG_KEY_RESET))
+        );
         assert_eq!(key_press(KEY_SYNC, 5, false), KeyAct::Sync);
         assert_eq!(key_press(1006, 3, false), KeyAct::Set(-5));
         assert_eq!(key_press(KEY_NONE, 3, false), KeyAct::Nothing);
@@ -1285,10 +1673,16 @@ mod tests {
         assert_eq!(hot_cue_set_color(1, 8, false), 26);
         assert_eq!(hot_cue_set_color(2, 2, false), 58);
         assert_eq!(hot_cue_set_color(3, 7, false), 59);
-        assert_eq!(hot_cue_set_color(3, 7, true), crate::model::HOTCUE_LOOP_DEFAULT);
+        assert_eq!(
+            hot_cue_set_color(3, 7, true),
+            crate::model::HOTCUE_LOOP_DEFAULT
+        );
         // COLORFUL is what recordbox used before the setting existed.
         for s in 0..16 {
-            assert_eq!(hot_cue_set_color(4, s, false), crate::model::hotcue_default_color(s, false));
+            assert_eq!(
+                hot_cue_set_color(4, s, false),
+                crate::model::hotcue_default_color(s, false)
+            );
         }
     }
 
@@ -1302,7 +1696,9 @@ mod tests {
         let units: Vec<f64> = (0..4).map(slicer_unit_beats).collect();
         assert_eq!(units, [0.25, 0.5, 1.0, 2.0]);
         // LENGTH sets ROLL; a chosen ROLL stays inside its window of four.
-        let rolls: Vec<String> = (0..4).map(|l| slicer_roll_label(slicer_roll_for_length(l))).collect();
+        let rolls: Vec<String> = (0..4)
+            .map(|l| slicer_roll_label(slicer_roll_for_length(l)))
+            .collect();
         assert_eq!(rolls, ["1/8", "1/4", "1/2", "1/1"]);
         assert_eq!(slicer_clamp_roll(2, 0), 2);
         assert_eq!(slicer_clamp_roll(2, 7), 5);
@@ -1363,7 +1759,12 @@ mod tests {
 
     #[test]
     fn censor_regions() {
-        let r = |a: f64, b: f64| CensorRegion { id: 0, a, b, beats: CENSOR_DEFAULT_BEATS };
+        let r = |a: f64, b: f64| CensorRegion {
+            id: 0,
+            a,
+            b,
+            beats: CENSOR_DEFAULT_BEATS,
+        };
         let regions = vec![r(10.0, 12.0), r(20.0, 21.0)];
         assert!(censor_can_add(&regions, 13.0, 14.0));
         assert!(censor_can_add(&regions, 12.0, 20.0));
@@ -1408,14 +1809,24 @@ mod tests {
     #[test]
     fn pad_templates_are_read_beside_the_installed_mappings() {
         let root = tempfile::tempdir().unwrap();
-        let (old, new) = (root.path().join("rekordbox 7.2.0"), root.path().join("rekordbox 7.3.0"));
+        let (old, new) = (
+            root.path().join("rekordbox 7.2.0"),
+            root.path().join("rekordbox 7.3.0"),
+        );
         std::fs::create_dir_all(new.join("pad")).unwrap();
-        std::fs::write(new.join("pad").join("User1.pad.csv"), "function=HotCue,value=A\r\nfunction=Sampler,value=1\r\n").unwrap();
+        std::fs::write(
+            new.join("pad").join("User1.pad.csv"),
+            "function=HotCue,value=A\r\nfunction=Sampler,value=1\r\n",
+        )
+        .unwrap();
         // The folders follow the mapping folders' order; an installation without one is passed over.
         let dirs = pad_dirs_beside(&[old.join("MidiMappings"), new.join("MidiMappings")]);
         assert_eq!(dirs, [old.join("pad"), new.join("pad")]);
         let items = parse_pad_csv(&pad_text_in(&dirs, "User1").unwrap());
-        assert_eq!(items.iter().map(user_act).collect::<Vec<_>>(), [UserAct::HotCue(0), UserAct::Sampler(0)]);
+        assert_eq!(
+            items.iter().map(user_act).collect::<Vec<_>>(),
+            [UserAct::HotCue(0), UserAct::Sampler(0)]
+        );
         assert!(pad_text_in(&dirs, "Mode").is_none());
         // Only rekordbox's own file names are looked up.
         assert!(pad_text_in(&dirs, "../pad/User1").is_none());
@@ -1424,8 +1835,20 @@ mod tests {
 
     #[test]
     fn pad_editor_assigns_saved_without_a_mode_list_get_the_defaults() {
-        let mode = |function: &str, select| ModeEntry { function: function.into(), kind: "preset".into(), mode: true, template: true, pad: true, text: function.to_uppercase(), select };
-        let modes = [mode("HotCue", Some(1)), mode("Sampler", Some(4)), mode("Slicers", None)];
+        let mode = |function: &str, select| ModeEntry {
+            function: function.into(),
+            kind: "preset".into(),
+            mode: true,
+            template: true,
+            pad: true,
+            text: function.to_uppercase(),
+            select,
+        };
+        let modes = [
+            mode("HotCue", Some(1)),
+            mode("Sampler", Some(4)),
+            mode("Slicers", None),
+        ];
         let defaults = default_editor_modes(&modes);
         assert_eq!(defaults, ["HotCue", "", "", "Sampler", "", "", "", ""]);
         // No list: eight empty buttons are all there is to save.
@@ -1445,19 +1868,47 @@ mod tests {
         let it = parse_pad_line("function=HotCue,value=C").unwrap();
         assert_eq!(user_act(&it), UserAct::HotCue(2));
         // Inside a USER mode the user function and value take over.
-        let it = parse_pad_line("function=BeatJump,value=3,userfunction=UserBeatJump,uservalue=-1/2").unwrap();
+        let it =
+            parse_pad_line("function=BeatJump,value=3,userfunction=UserBeatJump,uservalue=-1/2")
+                .unwrap();
         assert_eq!(user_act(&it), UserAct::BeatJump(Some(0.5), false));
         assert_eq!(user_label(&it), "- 1/2");
-        assert_eq!(user_act(&parse_pad_line("function=UserBeatJump,value=+16").unwrap()), UserAct::BeatJump(Some(16.0), true));
-        assert_eq!(user_act(&parse_pad_line("function=UserBeatJump,value=+FINE").unwrap()), UserAct::BeatJump(None, true));
-        assert_eq!(user_act(&parse_pad_line("function=BeatLoop,value=1/4").unwrap()), UserAct::BeatLoop(0.25));
-        assert_eq!(user_act(&parse_pad_line("function=UserKeyShift,value=KEY SYNC").unwrap()), UserAct::Key(KEY_SYNC));
-        assert_eq!(user_act(&parse_pad_line("function=UserKeyShift,value=-3").unwrap()), UserAct::Key(-3));
-        assert_eq!(user_act(&parse_pad_line("function=Sampler,value=4").unwrap()), UserAct::Sampler(3));
-        assert_eq!(user_act(&parse_pad_line("function=PadFxCombination,value=2").unwrap()), UserAct::PadFx(2, 1));
+        assert_eq!(
+            user_act(&parse_pad_line("function=UserBeatJump,value=+16").unwrap()),
+            UserAct::BeatJump(Some(16.0), true)
+        );
+        assert_eq!(
+            user_act(&parse_pad_line("function=UserBeatJump,value=+FINE").unwrap()),
+            UserAct::BeatJump(None, true)
+        );
+        assert_eq!(
+            user_act(&parse_pad_line("function=BeatLoop,value=1/4").unwrap()),
+            UserAct::BeatLoop(0.25)
+        );
+        assert_eq!(
+            user_act(&parse_pad_line("function=UserKeyShift,value=KEY SYNC").unwrap()),
+            UserAct::Key(KEY_SYNC)
+        );
+        assert_eq!(
+            user_act(&parse_pad_line("function=UserKeyShift,value=-3").unwrap()),
+            UserAct::Key(-3)
+        );
+        assert_eq!(
+            user_act(&parse_pad_line("function=Sampler,value=4").unwrap()),
+            UserAct::Sampler(3)
+        );
+        assert_eq!(
+            user_act(&parse_pad_line("function=PadFxCombination,value=2").unwrap()),
+            UserAct::PadFx(2, 1)
+        );
         assert!(parse_pad_line("# a comment").is_none());
         assert!(parse_pad_line("").is_none());
-        assert_eq!(parse_pad_line("function=HotCue,value=A,key=-2").unwrap().key, Some(-2));
+        assert_eq!(
+            parse_pad_line("function=HotCue,value=A,key=-2")
+                .unwrap()
+                .key,
+            Some(-2)
+        );
         // rekordbox's own templates, when it is installed: USER 1 is hot cues A-D and sampler
         // slots 1-4, with beat loops and PAD FX on the shift page.
         let t = user_template(0);
@@ -1470,7 +1921,11 @@ mod tests {
         // Every function the editor offers gives items that act.
         for (f, _, values) in pad_functions() {
             for v in values {
-                let it = PadItem { function: f.to_string(), value: v.clone(), key: None };
+                let it = PadItem {
+                    function: f.to_string(),
+                    value: v.clone(),
+                    key: None,
+                };
                 assert_ne!(user_act(&it), UserAct::Other, "{f} {v}");
             }
         }

@@ -42,7 +42,12 @@ fn under(path: &str, folder: &str) -> bool {
 
 /// Decide what to import. `listing` returns a folder's audio files, or None when the folder
 /// can't be read; an unreadable folder keeps what was recorded for it.
-pub fn plan(folders: &[String], before: &Seen, known: &HashSet<String>, mut listing: impl FnMut(&str) -> Option<Vec<String>>) -> Outcome {
+pub fn plan(
+    folders: &[String],
+    before: &Seen,
+    known: &HashSet<String>,
+    mut listing: impl FnMut(&str) -> Option<Vec<String>>,
+) -> Outcome {
     let mut out = Outcome::default();
     let mut scanned: Vec<&str> = Vec::new();
     let mut found: HashSet<String> = HashSet::new();
@@ -62,8 +67,20 @@ pub fn plan(folders: &[String], before: &Seen, known: &HashSet<String>, mut list
         scanned.push(folder);
     }
     // Keep entries of folders that weren't scanned this time; replace the rest.
-    out.seen.files = before.files.iter().filter(|f| !scanned.iter().any(|d| under(f, d))).cloned().chain(found).collect();
-    out.seen.folders = before.folders.iter().filter(|d| folders.contains(d)).cloned().chain(scanned.iter().map(|d| d.to_string())).collect();
+    out.seen.files = before
+        .files
+        .iter()
+        .filter(|f| !scanned.iter().any(|d| under(f, d)))
+        .cloned()
+        .chain(found)
+        .collect();
+    out.seen.folders = before
+        .folders
+        .iter()
+        .filter(|d| folders.contains(d))
+        .cloned()
+        .chain(scanned.iter().map(|d| d.to_string()))
+        .collect();
     out.new = new.into_iter().collect();
     out
 }
@@ -79,7 +96,8 @@ fn list_folder(folder: &str) -> Option<Vec<String>> {
             .into_iter()
             .filter(|p| {
                 // Online-only cloud placeholders would be downloaded by the import's tag read.
-                std::fs::metadata(p).is_ok_and(|m| !crate::rbimport::discovery::cloud::is_online_only_metadata(&m))
+                std::fs::metadata(p)
+                    .is_ok_and(|m| !crate::rbimport::discovery::cloud::is_online_only_metadata(&m))
             })
             .map(|p| p.to_string_lossy().into_owned())
             .collect(),
@@ -111,7 +129,10 @@ pub fn scan_now(app: &mut App) {
 }
 
 fn load_seen(app: &App) -> Seen {
-    app.db.setting(SETTING).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    app.db
+        .setting(SETTING)
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
 }
 
 /// Called once per frame.
@@ -123,7 +144,11 @@ pub fn poll(app: &mut App) {
             crate::db::logged(app.db.set_setting_checked(SETTING, &json), "watch_seen");
         }
         let n = out.new.len();
-        let mut report = if n == 0 { "No new audio files in the watch folders.".to_string() } else { format!("{n} new audio file(s) found in the watch folders.") };
+        let mut report = if n == 0 {
+            "No new audio files in the watch folders.".to_string()
+        } else {
+            format!("{n} new audio file(s) found in the watch folders.")
+        };
         if !out.unavailable.is_empty() {
             report.push_str(&format!(" Not available: {}.", out.unavailable.join(", ")));
         }
@@ -132,7 +157,10 @@ pub fn poll(app: &mut App) {
         }
         app.ext.watch.last_report = Some(report);
         app.ext.watch.manual = false;
-        app.ext.watch.pending.extend(out.new.into_iter().map(PathBuf::from));
+        app.ext
+            .watch
+            .pending
+            .extend(out.new.into_iter().map(PathBuf::from));
     }
     if !app.ext.watch.pending.is_empty() && app.importing.is_none() {
         if app.prefs.rb.library_protection {
@@ -157,11 +185,13 @@ pub fn poll(app: &mut App) {
     let known: HashSet<String> = app.tracks.iter().map(|t| t.path.clone()).collect();
     let ctx = app.ctx.clone();
     let (tx, rx) = bounded(1);
-    let spawned = std::thread::Builder::new().name("rb-watch-scan".into()).spawn(move || {
-        let out = plan(&folders, &before, &known, list_folder);
-        let _ = tx.send(out);
-        ctx.request_repaint();
-    });
+    let spawned = std::thread::Builder::new()
+        .name("rb-watch-scan".into())
+        .spawn(move || {
+            let out = plan(&folders, &before, &known, list_folder);
+            let _ = tx.send(out);
+            ctx.request_repaint();
+        });
     match spawned {
         Ok(_) => app.ext.watch.rx = Some(rx),
         Err(e) => app.toast_err(format!("Could not scan the watch folders: {e}")),
@@ -236,7 +266,9 @@ mod tests {
     #[test]
     fn first_scan_imports_everything_not_in_the_collection() {
         let known: HashSet<String> = s(&["/m/new/a.mp3"]).into_iter().collect();
-        let out = plan(&s(&["/m/new"]), &Seen::default(), &known, |_| Some(s(&["/m/new/a.mp3", "/m/new/b.mp3"])));
+        let out = plan(&s(&["/m/new"]), &Seen::default(), &known, |_| {
+            Some(s(&["/m/new/a.mp3", "/m/new/b.mp3"]))
+        });
         assert_eq!(out.new, s(&["/m/new/b.mp3"]));
         assert!(out.seen.folders.contains("/m/new"));
         assert_eq!(out.seen.files.len(), 2);
@@ -244,9 +276,13 @@ mod tests {
 
     #[test]
     fn removed_tracks_stay_removed_and_new_files_arrive() {
-        let first = plan(&s(&["/m/new"]), &Seen::default(), &HashSet::new(), |_| Some(s(&["/m/new/a.mp3"])));
+        let first = plan(&s(&["/m/new"]), &Seen::default(), &HashSet::new(), |_| {
+            Some(s(&["/m/new/a.mp3"]))
+        });
         // a.mp3 was imported, then removed from the collection: known is empty again.
-        let second = plan(&s(&["/m/new"]), &first.seen, &HashSet::new(), |_| Some(s(&["/m/new/a.mp3", "/m/new/c.flac"])));
+        let second = plan(&s(&["/m/new"]), &first.seen, &HashSet::new(), |_| {
+            Some(s(&["/m/new/a.mp3", "/m/new/c.flac"]))
+        });
         assert_eq!(second.new, s(&["/m/new/c.flac"]));
     }
 
@@ -255,25 +291,35 @@ mod tests {
         let mut lists: HashMap<&str, Vec<String>> = HashMap::new();
         lists.insert("/a", s(&["/a/1.mp3"]));
         lists.insert("/b", s(&["/b/2.mp3"]));
-        let first = plan(&s(&["/a", "/b"]), &Seen::default(), &HashSet::new(), |d| lists.get(d).cloned());
+        let first = plan(&s(&["/a", "/b"]), &Seen::default(), &HashSet::new(), |d| {
+            lists.get(d).cloned()
+        });
         // /b's drive is disconnected.
-        let second = plan(&s(&["/a", "/b"]), &first.seen, &HashSet::new(), |d| (d == "/a").then(|| s(&["/a/1.mp3"])));
+        let second = plan(&s(&["/a", "/b"]), &first.seen, &HashSet::new(), |d| {
+            (d == "/a").then(|| s(&["/a/1.mp3"]))
+        });
         assert!(second.new.is_empty());
         assert_eq!(second.unavailable, s(&["/b"]));
         assert!(second.seen.files.contains("/b/2.mp3"));
         assert!(second.seen.folders.contains("/b"));
         // Reconnected: still nothing new.
-        let third = plan(&s(&["/a", "/b"]), &second.seen, &HashSet::new(), |d| lists.get(d).cloned());
+        let third = plan(&s(&["/a", "/b"]), &second.seen, &HashSet::new(), |d| {
+            lists.get(d).cloned()
+        });
         assert!(third.new.is_empty());
     }
 
     #[test]
     fn a_removed_watch_folder_is_forgotten() {
-        let first = plan(&s(&["/a"]), &Seen::default(), &HashSet::new(), |_| Some(s(&["/a/1.mp3"])));
+        let first = plan(&s(&["/a"]), &Seen::default(), &HashSet::new(), |_| {
+            Some(s(&["/a/1.mp3"]))
+        });
         let second = plan(&[], &first.seen, &HashSet::new(), |_| None);
         assert!(second.seen.folders.is_empty());
         // Added back later: a first scan again.
-        let third = plan(&s(&["/a"]), &second.seen, &HashSet::new(), |_| Some(s(&["/a/1.mp3"])));
+        let third = plan(&s(&["/a"]), &second.seen, &HashSet::new(), |_| {
+            Some(s(&["/a/1.mp3"]))
+        });
         assert_eq!(third.new, s(&["/a/1.mp3"]));
     }
 
@@ -285,7 +331,10 @@ mod tests {
         std::fs::write(dir.join("notes.txt"), b"").unwrap();
         std::fs::write(dir.join(".hidden.mp3"), b"").unwrap();
         let got = list_folder(&dir.to_string_lossy()).unwrap();
-        assert_eq!(got, vec![dir.join("sub/x.mp3").to_string_lossy().into_owned()]);
+        assert_eq!(
+            got,
+            vec![dir.join("sub/x.mp3").to_string_lossy().into_owned()]
+        );
         assert!(list_folder(&dir.join("absent").to_string_lossy()).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -55,7 +55,8 @@ fn inspect(file: &mut File, file_end: u64) -> io::Result<Option<u64>> {
                 let bits = le16(&fmt[14..]);
                 let sample_rate = le32(&fmt[4..8]);
                 if !matches!((encoding, bits), (1, 8 | 16 | 24 | 32) | (3, 32 | 64))
-                    || !(1..=8).contains(&channels) || sample_rate == 0
+                    || !(1..=8).contains(&channels)
+                    || sample_rate == 0
                 {
                     return Ok(None);
                 }
@@ -68,7 +69,11 @@ fn inspect(file: &mut File, file_end: u64) -> io::Result<Option<u64>> {
                 }
                 frame_bytes = Some(stride);
             }
-            b"data" => return Ok(frame_bytes.filter(|stride| count % stride == 0).map(|stride| count / stride)),
+            b"data" => {
+                return Ok(frame_bytes
+                    .filter(|stride| count % stride == 0)
+                    .map(|stride| count / stride))
+            }
             _ => {}
         }
     }
@@ -117,10 +122,14 @@ mod tests {
         let requested = WHOLE_PCM_FRAMES as u32 + 1;
         let mut file = File::create(&wav).unwrap();
         file.write_all(&header(requested)).unwrap();
-        file.set_len(54 + u64::from(requested + requested % 2)).unwrap();
+        file.set_len(54 + u64::from(requested + requested % 2))
+            .unwrap();
         drop(file);
         let mut handle = File::open(&wav).unwrap();
-        assert_eq!(frame_count(&mut handle).unwrap(), Some(u64::from(requested)));
+        assert_eq!(
+            frame_count(&mut handle).unwrap(),
+            Some(u64::from(requested))
+        );
         assert_eq!(handle.stream_position().unwrap(), 0);
         let cancelled_checks = Cell::new(0);
         let path = wav.to_str().unwrap();
@@ -129,7 +138,11 @@ mod tests {
             cancelled_checks.set(n + 1);
             n != 0 // Never take a decoder packet in this whole-track regression.
         });
-        assert!(failure.err().unwrap().to_string().contains("1 GiB decoded PCM limit"));
+        assert!(failure
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("1 GiB decoded PCM limit"));
         assert_eq!(cancelled_checks.get(), 1);
         assert_eq!(decode_prefix(path, 1).unwrap().frames(), 8000);
     }
@@ -158,11 +171,17 @@ mod tests {
         ] {
             let path = dir.path().join(case);
             let mut data = header(4);
-            if let Some((at, value)) = mutation { data[at] = value; }
+            if let Some((at, value)) = mutation {
+                data[at] = value;
+            }
             data.resize(size, 0);
             std::fs::write(&path, data).unwrap();
             let mut file = File::open(path).unwrap();
-            assert_eq!(frame_count(&mut file).unwrap(), (case == "exact").then_some(4), "{case}");
+            assert_eq!(
+                frame_count(&mut file).unwrap(),
+                (case == "exact").then_some(4),
+                "{case}"
+            );
             assert_eq!(file.stream_position().unwrap(), 0);
         }
     }

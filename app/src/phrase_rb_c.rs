@@ -20,7 +20,11 @@ pub struct Mat2 {
 
 impl Mat2 {
     pub fn zeros(rows: usize, cols: usize) -> Mat2 {
-        Mat2 { rows, cols, d: vec![0.0; rows * cols] }
+        Mat2 {
+            rows,
+            cols,
+            d: vec![0.0; rows * cols],
+        }
     }
     pub fn row(&self, r: usize) -> &[f64] {
         &self.d[r * self.cols..(r + 1) * self.cols]
@@ -70,7 +74,9 @@ impl Fft {
         }
         let h = (n as i32 - 1) as f64 * 0.5;
         let c = 3.1415926535897931 / (h + 1.0);
-        let win = (0..n).map(|i| ((i as f64 - h) * c).cos().mul_add(0.5, 0.5)).collect();
+        let win = (0..n)
+            .map(|i| ((i as f64 - h) * c).cos().mul_add(0.5, 0.5))
+            .collect();
         Fft { n, win, sin, swaps }
     }
 
@@ -116,12 +122,18 @@ impl Fft {
     /// Magnitudes in dB of the first n/2 bins (−200 below 1e-10) of `x[start..start+n]`.
     pub fn spectrum_db(&self, x: &[f64], start: usize, out: &mut [f64]) {
         let n = self.n;
-        let mut re: Vec<f64> = (0..n).map(|i| x.get(start + i).copied().unwrap_or(0.0)).collect();
+        let mut re: Vec<f64> = (0..n)
+            .map(|i| x.get(start + i).copied().unwrap_or(0.0))
+            .collect();
         let mut im = vec![0.0; n];
         self.window_fft(&mut re, &mut im);
         for k in 0..n / 2 {
             let m = im[k].mul_add(im[k], re[k] * re[k]).sqrt();
-            out[k] = if m < 1.0e-10 { -200.0 } else { m.log10() * 20.0 };
+            out[k] = if m < 1.0e-10 {
+                -200.0
+            } else {
+                m.log10() * 20.0
+            };
         }
     }
 }
@@ -184,7 +196,10 @@ impl RhpState {
             self.lp[1].clear();
             self.lp[3] = self.lp[1];
             self.lp[3].clear();
-        } else if near(sr, 1378.115, 1378.135) || near(sr, 1499.99, 1500.01) || near(sr, 999.99, 1000.01) {
+        } else if near(sr, 1378.115, 1378.135)
+            || near(sr, 1499.99, 1500.01)
+            || near(sr, 999.99, 1000.01)
+        {
             self.mode = 2;
             self.lp[0].make2(0.0, 0.0, w * w, 1.0, w * SQ2, w * w, sr);
             self.lp[0].clear();
@@ -242,7 +257,22 @@ fn wmax(x: &[f64], start: i32, len: i32) -> f64 {
 /// The shared tail of both HP variants: first difference, grid shift, then per bar the
 /// strongest sixteenth-note positions marked (`iters` passes, threshold `rel`).
 #[allow(clippy::too_many_arguments)]
-fn rhp_bars(mut v: Vec<f64>, last_prev: f64, v58: i32, v177: i32, v175: i32, v21: f64, v31: i32, beats: &[i32], p3: i32, bars: i32, peak_in: f64, iters: usize, rel: f64, out: &mut [u8]) -> f64 {
+fn rhp_bars(
+    mut v: Vec<f64>,
+    last_prev: f64,
+    v58: i32,
+    v177: i32,
+    v175: i32,
+    v21: f64,
+    v31: i32,
+    beats: &[i32],
+    p3: i32,
+    bars: i32,
+    peak_in: f64,
+    iters: usize,
+    rel: f64,
+    out: &mut [u8],
+) -> f64 {
     let n = v.len() as i32;
     for i in (1..v.len()).rev() {
         v[i] -= v[i - 1];
@@ -255,7 +285,10 @@ fn rhp_bars(mut v: Vec<f64>, last_prev: f64, v58: i32, v177: i32, v175: i32, v21
     if v58 < v177 && v175 - v58 <= n {
         let s = (v177 - v58 - 1).max(0) as usize;
         let len = (v63 + 1).max(0) as usize;
-        v = v.get(s..(s + len).min(v.len())).map(|w| w.to_vec()).unwrap_or_default();
+        v = v
+            .get(s..(s + len).min(v.len()))
+            .map(|w| w.to_vec())
+            .unwrap_or_default();
     } else {
         let v65 = v175 - v58 - 1;
         if !(v65 > n || v58 <= v177) {
@@ -342,7 +375,17 @@ fn rhp_bars(mut v: Vec<f64>, last_prev: f64, v58: i32, v177: i32, v175: i32, v21
 
 /// `RhythmPatternAnalyze_HP` (first variant).
 #[allow(clippy::too_many_arguments)]
-pub fn rhythm_hp(st: &mut RhpState, x: &[f64], bpm: f64, ms: i32, p3: i32, sr: f64, p5: i32, beats: &[i32], p7: i32) -> Option<Vec<u8>> {
+pub fn rhythm_hp(
+    st: &mut RhpState,
+    x: &[f64],
+    bpm: f64,
+    ms: i32,
+    p3: i32,
+    sr: f64,
+    p5: i32,
+    beats: &[i32],
+    p7: i32,
+) -> Option<Vec<u8>> {
     let v18 = st.last;
     let v19 = st.shift;
     let n = x.len() as i32;
@@ -352,7 +395,11 @@ pub fn rhythm_hp(st: &mut RhpState, x: &[f64], bpm: f64, ms: i32, p3: i32, sr: f
         v22 = v21 as i32 + v22 - 1;
     }
     let v175 = v22;
-    let v23 = if p7 - p3 + 1 >= 0 { p7 - p3 + 1 } else { p7 - p3 + 4 };
+    let v23 = if p7 - p3 + 1 >= 0 {
+        p7 - p3 + 1
+    } else {
+        p7 - p3 + 4
+    };
     let v24 = if p5 <= 1 { 0.0001 } else { st.peak };
     let mut v25 = st.lowpass(x);
     for v in v25.iter_mut() {
@@ -378,7 +425,9 @@ pub fn rhythm_hp(st: &mut RhpState, x: &[f64], bpm: f64, ms: i32, p3: i32, sr: f
     if v28 >= 2 {
         let s0 = (v177 - 1 + v27).max(0) as usize;
         let len = ((v28 - 1) * v27).max(0) as usize;
-        let mut v182: Vec<f64> = (0..len).map(|i| v25.get(s0 + i).copied().unwrap_or(0.0)).collect();
+        let mut v182: Vec<f64> = (0..len)
+            .map(|i| v25.get(s0 + i).copied().unwrap_or(0.0))
+            .collect();
         let v183 = v182.len() as i32;
         let mut idx = [0i32; 8];
         let mut v154 = 0i32;
@@ -396,7 +445,11 @@ pub fn rhythm_hp(st: &mut RhpState, x: &[f64], bpm: f64, ms: i32, p3: i32, sr: f
             }
             let (mut v35, mi) = crate::phrase_rb_dsp::max_idx(&v182);
             idx[v32] = mi as i32 + 1;
-            let v36 = if v21 * 4.0 == 0.0 { 0xFFFF } else { (idx[v32] as f64 * 0.25 * (1.0 / v21)) as i32 };
+            let v36 = if v21 * 4.0 == 0.0 {
+                0xFFFF
+            } else {
+                (idx[v32] as f64 * 0.25 * (1.0 / v21)) as i32
+            };
             v37 = v27 + v36 * v27;
             let v38 = v37 + v165;
             let v39 = if v37 + v165 >= n { n } else { v37 + v165 };
@@ -455,7 +508,11 @@ pub fn rhythm_hp(st: &mut RhpState, x: &[f64], bpm: f64, ms: i32, p3: i32, sr: f
                 v33 = a(v177 - 2 + v47 + v37);
             }
             if v33 > v35 * 0.595662 {
-                let v48 = crate::phrase_rb_dsp::min_val(crate::phrase_rb_dsp::win(&v25, v184s as i64, (v27 + 1) as i64));
+                let v48 = crate::phrase_rb_dsp::min_val(crate::phrase_rb_dsp::win(
+                    &v25,
+                    v184s as i64,
+                    (v27 + 1) as i64,
+                ));
                 let cnt = (v21 * 1.25) as i32;
                 if cnt >= 1 {
                     let mut v49 = false;
@@ -516,14 +573,26 @@ pub fn rhythm_hp(st: &mut RhpState, x: &[f64], bpm: f64, ms: i32, p3: i32, sr: f
     st.shift = v56;
     let v58 = if p5 <= 1 { v56 } else { v57 };
     st.last = a0(&v25, n as i64 - 1);
-    let peak = rhp_bars(v25, v18, v58, v177, v175, v21, v31, beats, p3, v28, v24, 6, 0.596, &mut out);
+    let peak = rhp_bars(
+        v25, v18, v58, v177, v175, v21, v31, beats, p3, v28, v24, 6, 0.596, &mut out,
+    );
     st.peak = peak;
     Some(out)
 }
 
 /// `RhythmPatternAnalyze2_HP`: search on the 200 Hz envelope, onsets from the 110–200 Hz band.
 #[allow(clippy::too_many_arguments)]
-pub fn rhythm2_hp(st: &mut RhpState, x: &[f64], bpm: f64, ms: i32, p3: i32, sr: f64, p5: i32, beats: &[i32], p7: i32) -> Option<Vec<u8>> {
+pub fn rhythm2_hp(
+    st: &mut RhpState,
+    x: &[f64],
+    bpm: f64,
+    ms: i32,
+    p3: i32,
+    sr: f64,
+    p5: i32,
+    beats: &[i32],
+    p7: i32,
+) -> Option<Vec<u8>> {
     let v18 = st.last;
     let v174 = st.shift;
     let n = x.len() as i32;
@@ -533,7 +602,11 @@ pub fn rhythm2_hp(st: &mut RhpState, x: &[f64], bpm: f64, ms: i32, p3: i32, sr: 
         v21 = v20 as i32 + v21 - 1;
     }
     let v171 = v21;
-    let v22 = if p7 - p3 + 1 >= 0 { p7 - p3 + 1 } else { p7 - p3 + 4 };
+    let v22 = if p7 - p3 + 1 >= 0 {
+        p7 - p3 + 1
+    } else {
+        p7 - p3 + 4
+    };
     let v23 = if p5 <= 1 { 0.0001 } else { st.peak };
     st.shift = 0;
     let mut v24 = st.lowpass(x);
@@ -556,7 +629,9 @@ pub fn rhythm2_hp(st: &mut RhpState, x: &[f64], bpm: f64, ms: i32, p3: i32, sr: 
     if v28 >= 2 {
         let s0 = (v173 - 1 + v27).max(0) as usize;
         let len = ((v28 - 1) * v27).max(0) as usize;
-        let mut v181: Vec<f64> = (0..len).map(|i| v26.get(s0 + i).copied().unwrap_or(0.0)).collect();
+        let mut v181: Vec<f64> = (0..len)
+            .map(|i| v26.get(s0 + i).copied().unwrap_or(0.0))
+            .collect();
         let v182 = v181.len() as i32;
         let mut idx = [0i32; 8];
         let mut v154 = 0i32;
@@ -574,7 +649,11 @@ pub fn rhythm2_hp(st: &mut RhpState, x: &[f64], bpm: f64, ms: i32, p3: i32, sr: 
             }
             let (mut v35, mi) = crate::phrase_rb_dsp::max_idx(&v181);
             idx[v31] = mi as i32 + 1;
-            let v36 = if v20 * 4.0 == 0.0 { 0xFFFF } else { (idx[v31] as f64 * 0.25 * (1.0 / v20)) as i32 };
+            let v36 = if v20 * 4.0 == 0.0 {
+                0xFFFF
+            } else {
+                (idx[v31] as f64 * 0.25 * (1.0 / v20)) as i32
+            };
             v37 = v27 + v36 * v27;
             let v38 = v37 + v168;
             let v39 = if v37 + v168 >= n { n } else { v37 + v168 };
@@ -616,7 +695,11 @@ pub fn rhythm2_hp(st: &mut RhpState, x: &[f64], bpm: f64, ms: i32, p3: i32, sr: 
                 }
             }
             if v152 > v35 * 0.595662 {
-                let v46 = crate::phrase_rb_dsp::min_val(crate::phrase_rb_dsp::win(&v26, v180s as i64, (v27 + 1) as i64));
+                let v46 = crate::phrase_rb_dsp::min_val(crate::phrase_rb_dsp::win(
+                    &v26,
+                    v180s as i64,
+                    (v27 + 1) as i64,
+                ));
                 let mut v47 = (v20 * 1.25) as i32;
                 if v47 < 1 {
                     v154 = v44;
@@ -685,7 +768,9 @@ pub fn rhythm2_hp(st: &mut RhpState, x: &[f64], bpm: f64, ms: i32, p3: i32, sr: 
     let mut v55: Vec<f64> = v24.iter().map(|v| v.abs()).collect();
     st.env2.filter2_inplace(&mut v55);
     st.last = a0(&v55, n as i64 - 1);
-    let peak = rhp_bars(v55, v18, v54, v173, v171, v20, v170, beats, p3, v28, v23, 12, 0.5, &mut out);
+    let peak = rhp_bars(
+        v55, v18, v54, v173, v171, v20, v170, beats, p3, v28, v23, 12, 0.5, &mut out,
+    );
     st.peak = peak;
     Some(out)
 }
@@ -708,17 +793,32 @@ fn per_beat(x: &[f64], ext: &[i32], p5: usize, f: impl Fn(&[f64]) -> f64) -> Vec
 }
 
 /// Quarter-beat square sums (the LowPower16 family).
-fn quarter_power(y: &[f64], beats: &[i32], p5: usize, v16: i32, v59: i32, last_rule: usize) -> Option<Vec<f64>> {
+fn quarter_power(
+    y: &[f64],
+    beats: &[i32],
+    p5: usize,
+    v16: i32,
+    v59: i32,
+    last_rule: usize,
+) -> Option<Vec<f64>> {
     let mut q = vec![0f64; 4 * p5];
     let w = |s: i32, len: i32| -> Option<f64> {
         if len < 0 {
             return None;
         }
-        Some(square_sum8(crate::phrase_rb_dsp::win(y, s as i64 - 1, len as i64)))
+        Some(square_sum8(crate::phrase_rb_dsp::win(
+            y,
+            s as i64 - 1,
+            len as i64,
+        )))
     };
     for k in 0..p5 {
         let v18 = beats[k];
-        let v19 = if k + last_rule >= p5 { v59 + v18 } else { beats[k + 1] };
+        let v19 = if k + last_rule >= p5 {
+            v59 + v18
+        } else {
+            beats[k + 1]
+        };
         q[4 * k] = w(v18, v16)?;
         let v20 = v18 + v16;
         q[4 * k + 1] = w(v20, v16)?;
@@ -841,9 +941,20 @@ impl StageC {
     /// `Sub_Main_C_init(first_ms, bar)`.
     pub fn init(sr: i32, total: i32, bpm: f64, ms: i32, bar: i32) -> Option<StageC> {
         let srf = sr as f64;
-        let mut c = StageC { sr: srf, sr2: srf * 0.5, sr8: srf * 0.125, sr32: srf * 0.03125, bpm, total, ..Default::default() };
+        let mut c = StageC {
+            sr: srf,
+            sr2: srf * 0.5,
+            sr8: srf * 0.125,
+            sr32: srf * 0.03125,
+            bpm,
+            total,
+            ..Default::default()
+        };
         let (v7, v6, v8, v9) = (c.sr, c.sr2, c.sr8, c.sr32);
-        if !(c.dec2.init_highpass(v6 * 0.55, v7, 2) && c.dec8.init_lowpass(v8 * 0.4, v7, 8) && c.dec32.init_lowpass(v9 * 0.4, v7, 32)) {
+        if !(c.dec2.init_highpass(v6 * 0.55, v7, 2)
+            && c.dec8.init_lowpass(v8 * 0.4, v7, 8)
+            && c.dec32.init_lowpass(v9 * 0.4, v7, 32))
+        {
             return None;
         }
         c.beat_s = 60.0 / bpm;
@@ -870,9 +981,15 @@ impl StageC {
         }
         c.nbeats = v18;
         let m = (v18 + 1) as usize;
-        c.bt2 = (0..m).map(|i| v13.mul_add(i as f64, v17 + 1.5) as i32).collect();
-        c.bt8 = (0..m).map(|i| v15.mul_add(i as f64, v19 + 1.5) as i32).collect();
-        c.bt32 = (0..m).map(|i| v16.mul_add(i as f64, v20 + 1.5) as i32).collect();
+        c.bt2 = (0..m)
+            .map(|i| v13.mul_add(i as f64, v17 + 1.5) as i32)
+            .collect();
+        c.bt8 = (0..m)
+            .map(|i| v15.mul_add(i as f64, v19 + 1.5) as i32)
+            .collect();
+        c.bt32 = (0..m)
+            .map(|i| v16.mul_add(i as f64, v20 + 1.5) as i32)
+            .collect();
         let l = (v18 - 1) as usize;
         c.bt2[l] = c.bt2[l].min(p0 as i32);
         c.bt8[l] = c.bt8[l].min(p2 as i32);
@@ -881,7 +998,11 @@ impl StageC {
         c.ms = ms;
         c.bar = bar;
         c.bar0 = bar;
-        let v16b = if v15b - bar + 1 >= 0 { v15b - bar + 1 } else { v15b - bar + 4 };
+        let v16b = if v15b - bar + 1 >= 0 {
+            v15b - bar + 1
+        } else {
+            v15b - bar + 4
+        };
         let v17b = (v16b >> 2).max(0) as usize;
         let nb = v15b as usize;
         c.g2968 = vec![0.0; 4 * nb];
@@ -962,7 +1083,9 @@ impl StageC {
         }
         let v11 = sr + sr;
         let len0 = (v11 / (f[1] - f[0])) as i32;
-        let t: Vec<f64> = (0..len0.max(0)).map(|i| (i + 1) as f64 * (1.0 / sr)).collect();
+        let t: Vec<f64> = (0..len0.max(0))
+            .map(|i| (i + 1) as f64 * (1.0 / sr))
+            .collect();
         let l0 = len0.max(0) as usize;
         let mut kern: Vec<Vec<(f64, f64)>> = vec![vec![(0.0, 0.0); l0]; 72];
         for k in 0..12 {
@@ -976,7 +1099,11 @@ impl StageC {
         for k in 12..72 {
             for i in 0..l0 {
                 let (re, im) = kern[k - 12][i];
-                let r = if i < pairs { (-im).mul_add(im, re * re) } else { re.mul_add(re, -(im * im)) };
+                let r = if i < pairs {
+                    (-im).mul_add(im, re * re)
+                } else {
+                    re.mul_add(re, -(im * im))
+                };
                 kern[k][i] = (r, re * (im + im));
             }
         }
@@ -1008,7 +1135,15 @@ impl StageC {
     }
 
     /// `IntroEndFind_a`: constant-Q magnitudes (bins 23–71) every 256 samples.
-    fn intro_end_find(&mut self, x: &[f64], bpm: f64, p2: i32, p3: i32, sr: f64, p5: i32) -> Option<Mat2> {
+    fn intro_end_find(
+        &mut self,
+        x: &[f64],
+        bpm: f64,
+        p2: i32,
+        p3: i32,
+        sr: f64,
+        p5: i32,
+    ) -> Option<Mat2> {
         let inner = (p2 as f64).mul_add(0.001, (p3 - 1) as f64 * 60.0 / bpm);
         self.ie_first = (sr * 0.00390625 * inner).ceil() as i32;
         let mut v78: Vec<f64> = Vec::with_capacity(self.ie_ncarry.max(0) as usize + x.len());
@@ -1046,8 +1181,10 @@ impl StageC {
                                 ai[j] = k[i].1.mul_add(xv, ai[j]);
                             }
                         }
-                        re = (ar[6] + (ar[4] + (ar[2] + ar[0]))) + (ar[7] + (ar[5] + (ar[3] + ar[1])));
-                        im = (ai[6] + (ai[4] + (ai[2] + ai[0]))) + (ai[7] + (ai[5] + (ai[3] + ai[1])));
+                        re = (ar[6] + (ar[4] + (ar[2] + ar[0])))
+                            + (ar[7] + (ar[5] + (ar[3] + ar[1])));
+                        im = (ai[6] + (ai[4] + (ai[2] + ai[0])))
+                            + (ai[7] + (ai[5] + (ai[3] + ai[1])));
                     }
                     for i in n8..lu {
                         let xv = xs(i);
@@ -1075,12 +1212,29 @@ impl StageC {
 
     /// `FFT_calc_2` (`big`: 4096 points at bar starts and halves) or `FFT_calc_1` (2048 points
     /// at every beat).
-    fn fft_calc(&self, big: bool, x: &[f64], sr: f64, bpm: f64, p4: i32, beats: &[i32], p6: i32) -> Option<Mat2> {
+    fn fft_calc(
+        &self,
+        big: bool,
+        x: &[f64],
+        sr: f64,
+        bpm: f64,
+        p4: i32,
+        beats: &[i32],
+        p6: i32,
+    ) -> Option<Mat2> {
         let v17 = p6 - p4 + 1;
         let v18 = if v17 >= 0 { v17 } else { p6 - p4 + 4 };
         let v19 = sr * 60.0 / bpm;
-        let v20 = if v19 - v19.trunc() <= 0.0 { v19 as i32 } else { v19 as i32 + 1 };
-        let (fft, n, per_bar) = if big { (&self.fft4096, 4096usize, 2usize) } else { (&self.fft2048, 2048usize, 4usize) };
+        let v20 = if v19 - v19.trunc() <= 0.0 {
+            v19 as i32
+        } else {
+            v19 as i32 + 1
+        };
+        let (fft, n, per_bar) = if big {
+            (&self.fft4096, 4096usize, 2usize)
+        } else {
+            (&self.fft2048, 2048usize, 4usize)
+        };
         let size = (4 * v20 + n as i32 + 1).max(1) as usize;
         let bars = (v18 >> 2).max(0) as usize;
         let mut out = Mat2::zeros(per_bar * bars, n / 2);
@@ -1307,7 +1461,11 @@ impl StageC {
             self.f1184.filter1_inplace(&mut y);
             let l = (v10 * 60.0 / v11) as i32;
             let last = self.bt32[nb - 1];
-            let v16 = if last + l - 1 <= y.len() as i32 { last + l } else { y.len() as i32 };
+            let v16 = if last + l - 1 <= y.len() as i32 {
+                last + l
+            } else {
+                y.len() as i32
+            };
             let mut ext: Vec<i32> = self.bt32[..nb].to_vec();
             ext.push(v16);
             let mut r = per_beat(&y, &ext, nb, sum8);
@@ -1387,14 +1545,20 @@ impl StageC {
             let x = &self.b8;
             for k in 0..nb {
                 let v22 = self.bt8[k];
-                let v23e = if k >= nb - 1 { v28q + v22 } else { self.bt8[k + 1] };
+                let v23e = if k >= nb - 1 {
+                    v28q + v22
+                } else {
+                    self.bt8[k + 1]
+                };
                 let starts = [v22, v22 + v19q, v22 + 2 * v19q, v22 + 3 * v19q];
                 for (j, s) in starts.iter().enumerate() {
                     let len = if j < 3 { v19q } else { v23e - s };
                     if len < 0 {
                         return None;
                     }
-                    let mut w: Vec<f64> = (0..len as usize).map(|i| a0(x, (*s - 1) as i64 + i as i64)).collect();
+                    let mut w: Vec<f64> = (0..len as usize)
+                        .map(|i| a0(x, (*s - 1) as i64 + i as i64))
+                        .collect();
                     a[4 * k + j] = square_sum8(&w);
                     for v in w.iter_mut() {
                         *v = v.abs();
@@ -1409,7 +1573,17 @@ impl StageC {
         {
             let bar = self.bar;
             let chunk = self.chunk;
-            let r = rhythm_hp(&mut self.rhp, &self.b8, v11, v123, bar, v9, chunk, &self.bt8, v23)?;
+            let r = rhythm_hp(
+                &mut self.rhp,
+                &self.b8,
+                v11,
+                v123,
+                bar,
+                v9,
+                chunk,
+                &self.bt8,
+                v23,
+            )?;
             let v50 = ((self.done_beats - self.bar0 + 1) as f64 * 0.25) as i32;
             let v52 = 16 * v50 - r.len() as i32;
             if v52 < 0 || v50 < 1 {
@@ -1420,7 +1594,17 @@ impl StageC {
             } else {
                 putb(&mut self.g3448, v52 as usize, &r);
             }
-            let r = rhythm2_hp(&mut self.rhp2, &self.b8, v11, v123, bar, v9, chunk, &self.bt8, v23)?;
+            let r = rhythm2_hp(
+                &mut self.rhp2,
+                &self.b8,
+                v11,
+                v123,
+                bar,
+                v9,
+                chunk,
+                &self.bt8,
+                v23,
+            )?;
             let v56 = ((self.done_beats - self.bar0 + 1) as f64 * 0.25) as i32;
             let v58 = 16 * v56 - r.len() as i32;
             if v58 < 0 || v56 < 1 {
@@ -1440,7 +1624,11 @@ impl StageC {
             let mut on = vec![];
             for (i, xv) in x.iter().enumerate() {
                 let k0 = if s0 > *xv { 20.0 } else { 2000.0 };
-                let k1 = if s1 > *xv { f64::from_bits(0x402aaaaaaaaaaaab) } else { 1000.0 };
+                let k1 = if s1 > *xv {
+                    f64::from_bits(0x402aaaaaaaaaaaab)
+                } else {
+                    1000.0
+                };
                 s0 = (k0 * (xv - s0)).mul_add(inv, s0);
                 s1 = (k1 * (xv - s1)).mul_add(inv, s1);
                 if s0 > s1 && s0 > 0.06 {
@@ -1558,7 +1746,11 @@ impl StageC {
             let v14f = v7 * 60.0 / v11;
             let ny = y.len() as i32;
             let last = self.bt2[nb - 1];
-            let v15e = if last + v14f as i32 - 1 <= ny { last + v14f as i32 } else { ny };
+            let v15e = if last + v14f as i32 - 1 <= ny {
+                last + v14f as i32
+            } else {
+                ny
+            };
             let mut b: Vec<i32> = self.bt2.clone();
             b.truncate(nb + 1);
             b.resize(nb + 1, 0);
@@ -1567,13 +1759,26 @@ impl StageC {
             let mut r = vec![0f64; 8 * nb];
             for k in 0..nb {
                 let s = b[k];
-                let st = [s, s + e + 1, s + 2 * e + 1, s + 3 * e + 1, s + 4 * e + 1, s + 5 * e + 1, s + 6 * e + 1, s + 7 * e + 1];
+                let st = [
+                    s,
+                    s + e + 1,
+                    s + 2 * e + 1,
+                    s + 3 * e + 1,
+                    s + 4 * e + 1,
+                    s + 5 * e + 1,
+                    s + 6 * e + 1,
+                    s + 7 * e + 1,
+                ];
                 let ln = [e + 1, e, e, e, e, e, e, b[k + 1] - (7 * e + 1 + s)];
                 for j in 0..8 {
                     if ln[j] < 0 {
                         return None;
                     }
-                    r[8 * k + j] = max_val(crate::phrase_rb_dsp::win(&y, st[j] as i64 - 1, ln[j] as i64));
+                    r[8 * k + j] = max_val(crate::phrase_rb_dsp::win(
+                        &y,
+                        st[j] as i64 - 1,
+                        ln[j] as i64,
+                    ));
                 }
             }
             put(&mut self.g3416, 8 * done, &r);
@@ -1583,9 +1788,21 @@ impl StageC {
             return Some(());
         }
         // rebase on the carried tails
-        self.b2 = if self.n2 <= v118 { vec![] } else { self.t2.clone() };
-        self.b8 = if self.n8 <= v111 { vec![] } else { self.t8.clone() };
-        self.b32 = if self.n32 <= v116 { vec![] } else { self.t32.clone() };
+        self.b2 = if self.n2 <= v118 {
+            vec![]
+        } else {
+            self.t2.clone()
+        };
+        self.b8 = if self.n8 <= v111 {
+            vec![]
+        } else {
+            self.t8.clone()
+        };
+        self.b32 = if self.n32 <= v116 {
+            vec![]
+        } else {
+            self.t32.clone()
+        };
         self.n2 -= v118;
         self.n8 -= v111;
         self.n32 -= v116;

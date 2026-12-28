@@ -139,7 +139,10 @@ fn rx3_xpad_and_shift_time_use_distinct_position_and_button_packets() {
     let (hub, dev, rx) = controller();
     let send = |cc, byte| {
         hub.input_message(&dev, [0xb4, cc, byte], 0.0, 0, 0);
-        let UiEvent::Control { tag, val, expires, .. } = rx.try_recv().unwrap() else {
+        let UiEvent::Control {
+            tag, val, expires, ..
+        } = rx.try_recv().unwrap()
+        else {
             panic!("missing control");
         };
         assert!(expires.is_some());
@@ -154,7 +157,10 @@ fn rx3_xpad_and_shift_time_use_distinct_position_and_button_packets() {
         }
     }
     for cc in [0x2d, 0x3c] {
-        assert_eq!(send(cc, 1), (Act::Opus(opus_controls::Action::FxTime(0)), Val::Rel(1)));
+        assert_eq!(
+            send(cc, 1),
+            (Act::Opus(opus_controls::Action::FxTime(0)), Val::Rel(1))
+        );
         assert_eq!(send(cc, 127).1, Val::Rel(-1));
     }
     assert_eq!(send(0x72, 127).0, Act::FxOn(0, 0));
@@ -163,18 +169,31 @@ fn rx3_xpad_and_shift_time_use_distinct_position_and_button_packets() {
 #[test]
 fn rx3_xpad_respects_effect_limits_and_leaves_other_slots_and_latches_alone() {
     use crate::fx::Kind::*;
-    use rx3_controls::{xpad, Action::{Beat, Slider}};
+    use rx3_controls::{
+        xpad,
+        Action::{Beat, Slider},
+    };
     let mut fx = crate::ui_fx::FxUi::new();
     for single in [true, false] {
         fx.params.single = single;
         let index = if single { 3 } else { 0 };
         let read = |fx: &crate::ui_fx::FxUi| {
-            if single { fx.params.one } else { fx.params.slots[0] }
+            if single {
+                fx.params.one
+            } else {
+                fx.params.slots[0]
+            }
         };
-        for kind in [Delay, Echo, PingPong, Spiral, Roll, SlipRoll, VinylBrake, Helix,
-                     Trans, Filter, Flanger, Phaser] {
+        for kind in [
+            Delay, Echo, PingPong, Spiral, Roll, SlipRoll, VinylBrake, Helix, Trans, Filter,
+            Flanger, Phaser,
+        ] {
             fx.set_kind(index, kind);
-            if single { fx.params.one.on = true } else { fx.params.slots[0].on = true }
+            if single {
+                fx.params.one.on = true
+            } else {
+                fx.params.slots[0].on = true
+            }
             let (lo, hi) = opus_controls::time_range(kind).unwrap();
             for p in [0.0, 0.5, 1.0] {
                 xpad(&mut fx, Slider, p);
@@ -205,7 +224,9 @@ fn rx3_xpad_respects_effect_limits_and_leaves_other_slots_and_latches_alone() {
             assert_eq!(read(&fx).knob, initial.knob);
             assert_eq!(read(&fx).time_ms, None);
         }
-        assert!(fx.params.slots[1..].iter().all(|s| s.time_ms.is_none() && !s.on));
+        assert!(fx.params.slots[1..]
+            .iter()
+            .all(|s| s.time_ms.is_none() && !s.on));
     }
 }
 
@@ -367,7 +388,12 @@ fn fx_selector_handles_crossfader_groups_and_external_inputs() {
 fn an_imported_rx3_bank_releases_even_when_the_new_address_has_no_mapping() {
     let csv = b"@file,1,XDJ-RX3\nHotCue,,Button,,9022,,,,,9022,,,,,\nPadFx1,,Button,,9024,,,,,,,,,,\nPAD1_PadFx1,,Pad,,9520,,,,,9520,,,,,\n";
     let imported = MidiMap::load(NAME, None, Some(csv)).unwrap();
-    let edited = MidiMap::load(NAME, Some(csv), Some(b"@file,1,XDJ-RX3\nSync,,Button,,9024,,,,,,,,,,\n")).unwrap();
+    let edited = MidiMap::load(
+        NAME,
+        Some(csv),
+        Some(b"@file,1,XDJ-RX3\nSync,,Button,,9024,,,,,,,,,,\n"),
+    )
+    .unwrap();
     assert_eq!(edited.rx3_layout, Some(crate::midi_map::Rx3Layout::Native));
     assert!(rx3_controls::Transition::from_wire(&edited, [0x85, 0x48, 63], None).is_some());
     for code in [0x9022, 0x9520] {
@@ -683,9 +709,15 @@ fn backspin_reads_the_current_track_and_each_release_pad_can_retrigger_immediate
     let mut echo = vec![0.125; 8_000 * 2];
     render(&mut rack, &mut echo);
     const FADE_FRAMES: usize = 160;
-    assert_eq!(echo[..2], spin[spin.len() - 2..], "re-press has no boundary step");
+    assert_eq!(
+        echo[..2],
+        spin[spin.len() - 2..],
+        "re-press has no boundary step"
+    );
     assert!(
-        echo[FADE_FRAMES * 2..].iter().all(|&sample| (sample - 0.125).abs() < 0.00001),
+        echo[FADE_FRAMES * 2..]
+            .iter()
+            .all(|&sample| (sample - 0.125).abs() < 0.00001),
         "after the bounded crossfade, Echo Out uses only its own input"
     );
 
@@ -698,11 +730,14 @@ fn backspin_reads_the_current_track_and_each_release_pad_can_retrigger_immediate
     let mut replacement = vec![0.0; 4_800 * 2];
     render(&mut rack, &mut replacement);
     assert_eq!(
-        replacement[..2], echo[echo.len() - 2..],
+        replacement[..2],
+        echo[echo.len() - 2..],
         "track change has no boundary step"
     );
     assert!(
-        replacement[FADE_FRAMES * 2..].iter().all(|&sample| sample.abs() < 0.00001),
+        replacement[FADE_FRAMES * 2..]
+            .iter()
+            .all(|&sample| sample.abs() < 0.00001),
         "a new track cannot replay the old track's ring"
     );
 }

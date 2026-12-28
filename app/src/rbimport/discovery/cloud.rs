@@ -591,7 +591,10 @@ pub(super) fn candidates(roots: &[(PathBuf, &'static str)]) -> CandidateScan {
     candidates_with_budget(roots, ScanBudget::new())
 }
 
-fn candidates_with_budget(roots: &[(PathBuf, &'static str)], mut budget: ScanBudget) -> CandidateScan {
+fn candidates_with_budget(
+    roots: &[(PathBuf, &'static str)],
+    mut budget: ScanBudget,
+) -> CandidateScan {
     let mut files = Vec::new();
     budget.partial |= roots.len() >= MAX_ROOTS;
     collect_candidates(roots, &mut budget, &mut files);
@@ -743,7 +746,13 @@ mod tests {
             (team.clone(), "Dropbox"),
             (home.join("Disconnected provider"), "Dropbox"),
             (PathBuf::from("relative/provider"), "Google Drive"),
-            (home.ancestors().find(|p| p.is_absolute() && p.parent().is_none()).unwrap_or(&home).to_owned(), "Google Drive"),
+            (
+                home.ancestors()
+                    .find(|p| p.is_absolute() && p.parent().is_none())
+                    .unwrap_or(&home)
+                    .to_owned(),
+                "Google Drive",
+            ),
         ];
         assert_eq!(
             local_roots(&home, &[], &registrations),
@@ -764,7 +773,10 @@ mod tests {
         let mut budget = ScanBudget::new();
         budget.folders_left = 4;
         let scan = candidates_with_budget(&roots, budget);
-        assert_eq!(scan.files, [(dropbox_db, "Dropbox"), (drive_db, "Google Drive")]);
+        assert_eq!(
+            scan.files,
+            [(dropbox_db, "Dropbox"), (drive_db, "Google Drive")]
+        );
         assert!(scan.partial);
     }
 

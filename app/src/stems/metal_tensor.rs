@@ -2,10 +2,13 @@
 
 use super::{alloc, msg};
 use candle_core::backend::BackendStorage;
-use candle_core::{CpuStorage, CustomOp2, DType, Device, Layout, MetalDevice, MetalStorage, Result, Shape, Tensor};
+use candle_core::{
+    CpuStorage, CustomOp2, DType, Device, Layout, MetalDevice, MetalStorage, Result, Shape, Tensor,
+};
 use candle_metal_kernels::metal::ComputePipeline;
 use objc2_metal::{
-    MTLCompileOptions, MTLComputePipelineState, MTLDevice, MTLGPUFamily, MTLLanguageVersion, MTLMathMode, MTLSize,
+    MTLCompileOptions, MTLComputePipelineState, MTLDevice, MTLGPUFamily, MTLLanguageVersion,
+    MTLMathMode, MTLSize,
 };
 use std::sync::{Arc, Mutex};
 
@@ -42,7 +45,9 @@ fn variant(left: &Layout, right: &Layout) -> Option<usize> {
 }
 
 pub(super) fn multiply(a: &Tensor, b: &Tensor) -> Option<Result<Tensor>> {
-    let Device::Metal(dev) = a.device() else { return None };
+    let Device::Metal(dev) = a.device() else {
+        return None;
+    };
     if a.dtype() != DType::F32 || b.dtype() != DType::F32 || !a.device().same_device(b.device()) {
         return None;
     }
@@ -62,13 +67,19 @@ fn pipelines(dev: &MetalDevice) -> Option<Arc<[TensorGemm; 3]>> {
     }
     let gpu = dev.metal_device().as_ref();
     let disabled = std::env::var_os("RECORDBOX_METAL_TENSOR_OPS").is_some_and(|v| v == "0");
-    let kernels = if !disabled && gpu.supportsFamily(MTLGPUFamily::Apple10) && gpu.supportsFamily(MTLGPUFamily::Metal4)
+    let kernels = if !disabled
+        && gpu.supportsFamily(MTLGPUFamily::Apple10)
+        && gpu.supportsFamily(MTLGPUFamily::Metal4)
     {
         match compile_and_verify(dev) {
             Ok(ops) => Some(Arc::new(ops)),
             Err(e) => {
-                eprintln!("Metal tensor operations unavailable, using Candle matrix multiplication: {e}");
-                crate::applog::try_info(format!("stems: falling back to Candle matrix multiplication ({e})"));
+                eprintln!(
+                    "Metal tensor operations unavailable, using Candle matrix multiplication: {e}"
+                );
+                crate::applog::try_info(format!(
+                    "stems: falling back to Candle matrix multiplication ({e})"
+                ));
                 None
             }
         }
@@ -89,7 +100,13 @@ impl CustomOp2 for TensorGemm {
         KERNELS[self.variant]
     }
 
-    fn cpu_fwd(&self, _: &CpuStorage, _: &Layout, _: &CpuStorage, _: &Layout) -> Result<(CpuStorage, Shape)> {
+    fn cpu_fwd(
+        &self,
+        _: &CpuStorage,
+        _: &Layout,
+        _: &CpuStorage,
+        _: &Layout,
+    ) -> Result<(CpuStorage, Shape)> {
         candle_core::bail!("tensor GEMM requires Metal")
     }
 
@@ -100,7 +117,10 @@ impl CustomOp2 for TensorGemm {
         b: &MetalStorage,
         right: &Layout,
     ) -> Result<(MetalStorage, Shape)> {
-        if variant(left, right) != Some(self.variant) || a.dtype() != DType::F32 || b.dtype() != DType::F32 {
+        if variant(left, right) != Some(self.variant)
+            || a.dtype() != DType::F32
+            || b.dtype() != DType::F32
+        {
             candle_core::bail!("unsupported Metal tensor layout")
         }
         let (m, k) = left.shape().dims2()?;
@@ -131,7 +151,10 @@ impl CustomOp2 for TensorGemm {
             },
         );
         drop(command);
-        Ok((MetalStorage::new(output, dev, m * n, DType::F32), Shape::from((m, n))))
+        Ok((
+            MetalStorage::new(output, dev, m * n, DType::F32),
+            Shape::from((m, n)),
+        ))
     }
 }
 
@@ -145,9 +168,12 @@ fn compile_and_verify(dev: &MetalDevice) -> Result<[TensorGemm; 3]> {
         .map_err(msg)?;
     let compile = |variant: usize| -> Result<TensorGemm> {
         let function = library.get_function(KERNELS[variant], None).map_err(msg)?;
-        let pipeline = gpu.new_compute_pipeline_state_with_function(&function)
+        let pipeline = gpu
+            .new_compute_pipeline_state_with_function(&function)
             .map_err(|e| crate::stems::backend::metal_pipeline_error(KERNELS[variant], e))?;
-        if pipeline.as_ref().threadExecutionWidth() != 32 || pipeline.max_total_threads_per_threadgroup() < 128 {
+        if pipeline.as_ref().threadExecutionWidth() != 32
+            || pipeline.max_total_threads_per_threadgroup() < 128
+        {
             candle_core::bail!("incompatible Metal tensor threadgroup")
         }
         Ok(TensorGemm { pipeline, variant })
@@ -183,7 +209,10 @@ fn verify(device: &Device, ops: &[TensorGemm; 3]) -> Result<()> {
     let at = a.t()?.contiguous()?.t()?;
     let bt = b.t()?.contiguous()?.t()?;
     for ((left, right), op) in [(&a, &b), (&at, &b), (&a, &bt)].into_iter().zip(ops) {
-        let output = left.apply_op2_no_bwd(right, op)?.flatten_all()?.to_vec1::<f32>()?;
+        let output = left
+            .apply_op2_no_bwd(right, op)?
+            .flatten_all()?
+            .to_vec1::<f32>()?;
         let error: f64 = output
             .iter()
             .zip(&expected)
@@ -227,7 +256,9 @@ mod tests {
 
     #[test]
     fn tensor_gemm_matches_reference_on_apple10() -> Result<()> {
-        let Some(device) = crate::stems::backend::test_metal_device() else { return Ok(()) };
+        let Some(device) = crate::stems::backend::test_metal_device() else {
+            return Ok(());
+        };
         let dev = device.as_metal_device()?;
         let gpu = dev.metal_device().as_ref();
         if gpu.supportsFamily(MTLGPUFamily::Apple10) && gpu.supportsFamily(MTLGPUFamily::Metal4) {

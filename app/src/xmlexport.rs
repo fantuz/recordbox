@@ -7,7 +7,13 @@ use crate::model::*;
 pub(crate) fn esc(s: &str) -> String {
     // Newlines and tabs as character references: XML parsers turn literal ones in attribute
     // values into spaces.
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\n', "&#10;").replace('\r', "&#13;").replace('\t', "&#9;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\n', "&#10;")
+        .replace('\r', "&#13;")
+        .replace('\t', "&#9;")
 }
 
 /// A normal file URI cannot express the Win32 device namespace or the
@@ -18,10 +24,16 @@ fn portable_windows_path(path: &str) -> Option<std::borrow::Cow<'_, str>> {
     if path.starts_with(r"\\.\") || path.starts_with("//./") || path.starts_with("//?/") {
         return None;
     }
-    let Some(verbatim) = path.strip_prefix(r"\\?\") else { return Some(Cow::Borrowed(path)); };
+    let Some(verbatim) = path.strip_prefix(r"\\?\") else {
+        return Some(Cow::Borrowed(path));
+    };
     let (ordinary, components) = if is_drive_absolute(verbatim) && verbatim.as_bytes()[2] == b'\\' {
         (Cow::Borrowed(verbatim), &verbatim[3..])
-    } else if let Some(unc) = verbatim.get(..4).filter(|p| p.eq_ignore_ascii_case("UNC\\")).and_then(|_| verbatim.get(4..)) {
+    } else if let Some(unc) = verbatim
+        .get(..4)
+        .filter(|p| p.eq_ignore_ascii_case("UNC\\"))
+        .and_then(|_| verbatim.get(4..))
+    {
         let (host, rest) = unc.split_once('\\')?;
         let (_, file) = rest.split_once('\\')?;
         if !uri_file_host(host) || host.eq_ignore_ascii_case("localhost") || file.is_empty() {
@@ -32,16 +44,30 @@ fn portable_windows_path(path: &str) -> Option<std::borrow::Cow<'_, str>> {
         return None;
     };
     for part in components.split('\\') {
-        if part.is_empty() || part.ends_with(['.', ' '])
-            || part.chars().any(|c| c.is_control() || "/:*?\u{22}<>|".contains(c))
+        if part.is_empty()
+            || part.ends_with(['.', ' '])
+            || part
+                .chars()
+                .any(|c| c.is_control() || "/:*?\u{22}<>|".contains(c))
         {
             return None;
         }
-        let stem = part.split('.').next()?.trim_end_matches(' ').to_ascii_uppercase();
-        if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-            || ["COM", "LPT"].iter().any(|prefix| stem.strip_prefix(prefix)
-                .is_some_and(|unit| matches!(unit, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")))
-        {
+        let stem = part
+            .split('.')
+            .next()?
+            .trim_end_matches(' ')
+            .to_ascii_uppercase();
+        if matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || ["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|unit| {
+                matches!(
+                    unit,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+        }) {
             return None;
         }
     }
@@ -52,7 +78,10 @@ fn portable_windows_path(path: &str) -> Option<std::borrow::Cow<'_, str>> {
 /// can be reviewed on another platform, so check its namespace on every host.
 pub(crate) fn cue_location(path: &str) -> Option<String> {
     let portable = portable_windows_path(path)?;
-    if let Some(unc) = portable.strip_prefix(r"\\").or_else(|| portable.strip_prefix("//")) {
+    if let Some(unc) = portable
+        .strip_prefix(r"\\")
+        .or_else(|| portable.strip_prefix("//"))
+    {
         let (host, tail) = unc.split_once(['/', '\\'])?;
         let (share, file) = tail.split_once(['/', '\\'])?;
         if !crate::importer::uri_file_host(host)
@@ -83,14 +112,18 @@ fn location_for_platform(path: &str, windows: bool) -> String {
     // collection. The leading slash is URI syntax, not part of a Windows
     // drive path. Do not reinterpret a real Unix directory named "C:".
     let path = if windows {
-        path.strip_prefix('/').filter(|p| is_drive_absolute(p)).unwrap_or(path)
+        path.strip_prefix('/')
+            .filter(|p| is_drive_absolute(p))
+            .unwrap_or(path)
     } else {
         path
     };
     let windows_path;
     // A Windows library can retain either UNC prefix with mixed separators.
     // Split off the authority before emitting its share, even on a Unix host.
-    let mixed_unc = path.strip_prefix("//").and_then(|s| s.split_once(['/', '\\']))
+    let mixed_unc = path
+        .strip_prefix("//")
+        .and_then(|s| s.split_once(['/', '\\']))
         .is_some_and(|(host, tail)| uri_file_host(host) && tail.contains(['/', '\\']));
     let path = if is_drive_absolute(path) || path.starts_with(r"\\") || mixed_unc {
         windows_path = path.replace('\\', "/");
@@ -100,7 +133,10 @@ fn location_for_platform(path: &str, windows: bool) -> String {
     };
     let (mut out, path) = if is_drive_absolute(path) {
         (String::from("file://localhost/"), path)
-    } else if let Some((host, tail)) = path.strip_prefix("//").and_then(|rest| rest.split_once('/')) {
+    } else if let Some((host, tail)) = path
+        .strip_prefix("//")
+        .and_then(|rest| rest.split_once('/'))
+    {
         if uri_file_host(host) && !host.eq_ignore_ascii_case("localhost") && !tail.is_empty() {
             (format!("file://{host}/"), tail)
         } else {
@@ -189,7 +225,13 @@ pub fn export_ids(tracks: &[(i64, String)]) -> std::collections::HashMap<i64, St
             out.insert(*id, xml.clone());
         }
     }
-    let mut next = used.iter().filter_map(|v| v.parse::<i64>().ok()).max().unwrap_or(0).max(tracks.iter().map(|t| t.0).max().unwrap_or(0)) + 1;
+    let mut next = used
+        .iter()
+        .filter_map(|v| v.parse::<i64>().ok())
+        .max()
+        .unwrap_or(0)
+        .max(tracks.iter().map(|t| t.0).max().unwrap_or(0))
+        + 1;
     for (id, _) in tracks {
         if out.contains_key(id) {
             continue;
@@ -213,9 +255,17 @@ pub fn track_line_id(t: &Track, extra: &crate::importer::XmlExtra, id: &str) -> 
     let mut line = format!("    <TRACK TrackID=\"{}\"", esc(id));
     let verbatim_path = cfg!(windows) && t.path.starts_with(r"\\?\");
     for (k, v) in track_attrs(t) {
-        let v = extra.orig.iter().find(|o| o.0 == k && o.2 == v
-            && !(k == "Location" && (verbatim_path || crate::importer::legacy_local_file_location(&o.1))))
-            .map(|o| o.1.clone()).unwrap_or(v);
+        let v = extra
+            .orig
+            .iter()
+            .find(|o| {
+                o.0 == k
+                    && o.2 == v
+                    && !(k == "Location"
+                        && (verbatim_path || crate::importer::legacy_local_file_location(&o.1)))
+            })
+            .map(|o| o.1.clone())
+            .unwrap_or(v);
         if v == ABSENT || (k == "Colour" && v.is_empty()) {
             continue;
         }
@@ -243,7 +293,9 @@ fn validate_bridge_names(nodes: &[PlaylistNode]) -> anyhow::Result<()> {
         if !visited.insert(id) {
             continue;
         }
-        let Some(siblings) = children.get(&id) else { continue };
+        let Some(siblings) = children.get(&id) else {
+            continue;
+        };
         let mut names = HashSet::with_capacity(siblings.len());
         for &node in siblings {
             if !names.insert(node.name.as_str()) {
@@ -291,32 +343,70 @@ fn build(app: &App) -> String {
     let mut x = String::new();
     x.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<DJ_PLAYLISTS Version=\"1.0.0\">\n");
     x.push_str("  <PRODUCT Name=\"recordbox\" Version=\"1.0\" Company=\"\"/>\n");
-    x.push_str(&format!("  <COLLECTION Entries=\"{}\">\n", app.tracks.len()));
-    let extras: std::collections::HashMap<i64, crate::importer::XmlExtra> = app.tracks.iter().map(|t| (t.id, app.db.xml_extra(t.id))).collect();
-    let ids = export_ids(&app.tracks.iter().map(|t| (t.id, extras[&t.id].xml_id.clone())).collect::<Vec<_>>());
+    x.push_str(&format!(
+        "  <COLLECTION Entries=\"{}\">\n",
+        app.tracks.len()
+    ));
+    let extras: std::collections::HashMap<i64, crate::importer::XmlExtra> = app
+        .tracks
+        .iter()
+        .map(|t| (t.id, app.db.xml_extra(t.id)))
+        .collect();
+    let ids = export_ids(
+        &app.tracks
+            .iter()
+            .map(|t| (t.id, extras[&t.id].xml_id.clone()))
+            .collect::<Vec<_>>(),
+    );
     for t in &app.tracks {
         // Fields Recordbox doesn't model, and original text of unchanged fields, as imported.
         let extra = &extras[&t.id];
         x.push_str(&track_line_id(t, extra, &ids[&t.id]));
         let (_, extra_nodes) = extra_xml(extra, "      ");
-        x.push_str(&track_children(t, extra, app.db.grid(t.id), app.db.cues(t.id).unwrap_or_default()));
+        x.push_str(&track_children(
+            t,
+            extra,
+            app.db.grid(t.id),
+            app.db.cues(t.id).unwrap_or_default(),
+        ));
         x.push_str(&extra_nodes);
         x.push_str("    </TRACK>\n");
     }
     x.push_str("  </COLLECTION>\n  <PLAYLISTS>\n");
-    fn node(app: &App, ids: &std::collections::HashMap<i64, String>, parent: i64, depth: usize, x: &mut String) {
+    fn node(
+        app: &App,
+        ids: &std::collections::HashMap<i64, String>,
+        parent: i64,
+        depth: usize,
+        x: &mut String,
+    ) {
         for n in app.nodes.iter().filter(|n| n.parent == parent) {
             let pad = "  ".repeat(depth + 3);
             match n.kind {
                 NodeKind::Folder => {
                     let count = app.nodes.iter().filter(|c| c.parent == n.id).count();
-                    x.push_str(&format!("{pad}<NODE Type=\"0\" Name=\"{}\" Count=\"{}\">\n", esc(&n.name), count));
+                    x.push_str(&format!(
+                        "{pad}<NODE Type=\"0\" Name=\"{}\" Count=\"{}\">\n",
+                        esc(&n.name),
+                        count
+                    ));
                     node(app, ids, n.id, depth + 1, x);
                     x.push_str(&format!("{pad}</NODE>\n"));
                 }
                 _ => {
-                    let tracks = if n.kind == NodeKind::Smart { n.smart.as_ref().map(|r| app.smart_tracks(r)).unwrap_or_default() } else { app.db.playlist_tracks(n.id).unwrap_or_default() };
-                    x.push_str(&format!("{pad}<NODE Name=\"{}\" Type=\"1\" KeyType=\"0\" Entries=\"{}\">\n", esc(&n.name), tracks.len()));
+                    let tracks = if n.kind == NodeKind::Smart {
+                        n.smart
+                            .as_ref()
+                            .map(|r| app.smart_tracks(r))
+                            .unwrap_or_default()
+                    } else {
+                        app.db.playlist_tracks(n.id).unwrap_or_default()
+                    };
+                    x.push_str(&format!(
+                        "{pad}<NODE Name=\"{}\" Type=\"1\" KeyType=\"0\" Entries=\"{}\">\n",
+                        esc(&n.name),
+                        tracks.len()
+                    ));
                     for t in tracks {
                         let key = ids.get(&t).cloned().unwrap_or_else(|| t.to_string());
                         x.push_str(&format!("{pad}  <TRACK Key=\"{}\"/>\n", esc(&key)));
@@ -327,7 +417,9 @@ fn build(app: &App) -> String {
         }
     }
     let top = app.nodes.iter().filter(|n| n.parent == 0).count();
-    x.push_str(&format!("    <NODE Type=\"0\" Name=\"ROOT\" Count=\"{top}\">\n"));
+    x.push_str(&format!(
+        "    <NODE Type=\"0\" Name=\"ROOT\" Count=\"{top}\">\n"
+    ));
     node(app, &ids, 0, 0, &mut x);
     x.push_str("    </NODE>\n  </PLAYLISTS>\n</DJ_PLAYLISTS>\n");
     x
@@ -368,7 +460,11 @@ pub fn tempo_keep(records: &[(u16, u16, u32)]) -> Vec<usize> {
             }
             prev_bpm = bpm;
         }
-        let interval = if bpm > 0 { 6_000_000.0 / bpm as f64 } else { 0.0 };
+        let interval = if bpm > 0 {
+            6_000_000.0 / bpm as f64
+        } else {
+            0.0
+        };
         expected += interval;
         from_prev = ms as f64 + interval;
     }
@@ -380,7 +476,14 @@ mod bridge_name_tests {
     use super::*;
 
     fn node(id: i64, parent: i64, name: &str, kind: NodeKind) -> PlaylistNode {
-        PlaylistNode { id, parent, name: name.into(), kind, seq: 0, smart: None }
+        PlaylistNode {
+            id,
+            parent,
+            name: name.into(),
+            kind,
+            seq: 0,
+            smart: None,
+        }
     }
 
     #[test]
@@ -392,8 +495,11 @@ mod bridge_name_tests {
             node(1, 0, "Warm-up", NodeKind::Folder),
             node(2, 0, "Warm-up", NodeKind::Playlist),
         ];
-        let error = write_bridge_xml(&path, &nodes, &[], false, || panic!("must not serialize")).unwrap_err();
-        assert!(error.to_string().contains("\"Warm-up\" occurs more than once under the collection root"));
+        let error = write_bridge_xml(&path, &nodes, &[], false, || panic!("must not serialize"))
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("\"Warm-up\" occurs more than once under the collection root"));
         assert_eq!(std::fs::read(&path).unwrap(), b"previous export");
     }
 
@@ -406,8 +512,11 @@ mod bridge_name_tests {
         ];
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("new.xml");
-        let error = write_bridge_xml(&path, &nodes, &[], false, || panic!("must not serialize")).unwrap_err();
-        assert!(error.to_string().contains("\"Été\" occurs more than once under folder \"Friday\" (ID 1)"));
+        let error = write_bridge_xml(&path, &nodes, &[], false, || panic!("must not serialize"))
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("\"Été\" occurs more than once under folder \"Friday\" (ID 1)"));
         assert!(!path.exists());
     }
 
@@ -436,16 +545,36 @@ mod location_tests {
     #[test]
     fn location_round_trips_drive_unc_unix_and_literal_percent() {
         for (path, uri, unix, windows) in [
-            (r"C:\Music\A B#%.mp3", "file://localhost/C:/Music/A%20B%23%25.mp3",
-                "C:/Music/A B#%.mp3", r"C:\Music\A B#%.mp3"),
-            (r"\\NAS\Set Share\夏.wav", "file://NAS/Set%20Share/%E5%A4%8F.wav",
-                "//NAS/Set Share/夏.wav", r"\\NAS\Set Share\夏.wav"),
-            ("/Volumes/Cafe\u{301}/A%20.wav", "file://localhost/Volumes/Cafe%CC%81/A%2520.wav",
-                "/Volumes/Cafe\u{301}/A%20.wav", "/Volumes/Cafe\u{301}/A%20.wav"),
-            (r"/tmp/extra\slash.wav", "file://localhost/tmp/extra%5Cslash.wav",
-                r"/tmp/extra\slash.wav", r"/tmp/extra\slash.wav"),
-            ("folder/relative path.wav", "file:folder/relative%20path.wav",
-                "folder/relative path.wav", "folder/relative path.wav"),
+            (
+                r"C:\Music\A B#%.mp3",
+                "file://localhost/C:/Music/A%20B%23%25.mp3",
+                "C:/Music/A B#%.mp3",
+                r"C:\Music\A B#%.mp3",
+            ),
+            (
+                r"\\NAS\Set Share\夏.wav",
+                "file://NAS/Set%20Share/%E5%A4%8F.wav",
+                "//NAS/Set Share/夏.wav",
+                r"\\NAS\Set Share\夏.wav",
+            ),
+            (
+                "/Volumes/Cafe\u{301}/A%20.wav",
+                "file://localhost/Volumes/Cafe%CC%81/A%2520.wav",
+                "/Volumes/Cafe\u{301}/A%20.wav",
+                "/Volumes/Cafe\u{301}/A%20.wav",
+            ),
+            (
+                r"/tmp/extra\slash.wav",
+                "file://localhost/tmp/extra%5Cslash.wav",
+                r"/tmp/extra\slash.wav",
+                r"/tmp/extra\slash.wav",
+            ),
+            (
+                "folder/relative path.wav",
+                "file:folder/relative%20path.wav",
+                "folder/relative path.wav",
+                "folder/relative path.wav",
+            ),
         ] {
             assert_eq!(location(path), uri);
             let expected = if cfg!(windows) { windows } else { unix };
@@ -456,15 +585,35 @@ mod location_tests {
     #[test]
     fn unc_xml_keeps_windows_components_and_distinct_unicode_spellings() {
         for (path, uri, decoded) in [
-            (r"//NAS/Music\Straße\x\a.wav", "file://NAS/Music/Stra%C3%9Fe/x/a.wav", "//NAS/Music/Straße/x/a.wav"),
-            (r"//NAS\Music\STRASSE/x\a.wav", "file://NAS/Music/STRASSE/x/a.wav", "//NAS/Music/STRASSE/x/a.wav"),
-            (r"D:\Straße\x\a.wav", "file://localhost/D:/Stra%C3%9Fe/x/a.wav", "D:/Straße/x/a.wav"),
-            (r"D:\STRASSE\x\a.wav", "file://localhost/D:/STRASSE/x/a.wav", "D:/STRASSE/x/a.wav"),
+            (
+                r"//NAS/Music\Straße\x\a.wav",
+                "file://NAS/Music/Stra%C3%9Fe/x/a.wav",
+                "//NAS/Music/Straße/x/a.wav",
+            ),
+            (
+                r"//NAS\Music\STRASSE/x\a.wav",
+                "file://NAS/Music/STRASSE/x/a.wav",
+                "//NAS/Music/STRASSE/x/a.wav",
+            ),
+            (
+                r"D:\Straße\x\a.wav",
+                "file://localhost/D:/Stra%C3%9Fe/x/a.wav",
+                "D:/Straße/x/a.wav",
+            ),
+            (
+                r"D:\STRASSE\x\a.wav",
+                "file://localhost/D:/STRASSE/x/a.wav",
+                "D:/STRASSE/x/a.wav",
+            ),
         ] {
             for windows in [true, false] {
                 assert_eq!(location_for_platform(path, windows), uri);
             }
-            let expected = if cfg!(windows) { decoded.replace('/', r"\") } else { decoded.to_owned() };
+            let expected = if cfg!(windows) {
+                decoded.replace('/', r"\")
+            } else {
+                decoded.to_owned()
+            };
             assert_eq!(crate::importer::decode_location(uri), expected);
         }
     }
@@ -472,10 +621,22 @@ mod location_tests {
     #[test]
     fn legacy_windows_stored_paths_export_without_a_quoted_drive_colon() {
         let path = r"/C:/Music/A B#%.mp3";
-        assert_eq!(location_for_platform(path, true), "file://localhost/C:/Music/A%20B%23%25.mp3");
-        assert_eq!(location_for_platform(path, false), "file://localhost/C%3A/Music/A%20B%23%25.mp3");
-        assert_eq!(location_for_platform(r"/C:\Music\A.mp3", true), "file://localhost/C:/Music/A.mp3");
-        assert_eq!(location_for_platform("/Music/C:/A.mp3", true), "file://localhost/Music/C%3A/A.mp3");
+        assert_eq!(
+            location_for_platform(path, true),
+            "file://localhost/C:/Music/A%20B%23%25.mp3"
+        );
+        assert_eq!(
+            location_for_platform(path, false),
+            "file://localhost/C%3A/Music/A%20B%23%25.mp3"
+        );
+        assert_eq!(
+            location_for_platform(r"/C:\Music\A.mp3", true),
+            "file://localhost/C:/Music/A.mp3"
+        );
+        assert_eq!(
+            location_for_platform("/Music/C:/A.mp3", true),
+            "file://localhost/Music/C%3A/A.mp3"
+        );
     }
 
     #[test]
@@ -485,10 +646,19 @@ mod location_tests {
             r"\\NAS\Music\Set A#1.wav",
             r"//NAS/Music\Set A#1.wav",
         ] {
-            assert_eq!(cue_location(path).as_deref(), Some("file://NAS/Music/Set%20A%231.wav"));
+            assert_eq!(
+                cue_location(path).as_deref(),
+                Some("file://NAS/Music/Set%20A%231.wav")
+            );
         }
-        assert_eq!(cue_location(r"\\?\D:\Music\A.wav").as_deref(), Some("file://localhost/D:/Music/A.wav"));
-        assert_eq!(cue_location(r"/tmp/a\b.wav").as_deref(), Some("file://localhost/tmp/a%5Cb.wav"));
+        assert_eq!(
+            cue_location(r"\\?\D:\Music\A.wav").as_deref(),
+            Some("file://localhost/D:/Music/A.wav")
+        );
+        assert_eq!(
+            cue_location(r"/tmp/a\b.wav").as_deref(),
+            Some("file://localhost/tmp/a%5Cb.wav")
+        );
         for path in [
             r"\\.\C:\Music\A.wav",
             r"\\?\UNC\NAS\Music.\A.wav",
@@ -502,8 +672,14 @@ mod location_tests {
 
     #[test]
     fn portable_verbatim_locations_and_unsafe_path_preflight() {
-        assert_eq!(location_for_platform(r"\\?\C:\Music\A B.mp3", true), "file://localhost/C:/Music/A%20B.mp3");
-        assert_eq!(location_for_platform(r"\\?\unc\NAS\Share\A B.mp3", true), "file://NAS/Share/A%20B.mp3");
+        assert_eq!(
+            location_for_platform(r"\\?\C:\Music\A B.mp3", true),
+            "file://localhost/C:/Music/A%20B.mp3"
+        );
+        assert_eq!(
+            location_for_platform(r"\\?\unc\NAS\Share\A B.mp3", true),
+            "file://NAS/Share/A%20B.mp3"
+        );
         for input in [
             r"\\?\C:\Music.\file.mp3",
             r"\\?\C:\Music\file.mp3 ",
@@ -517,9 +693,17 @@ mod location_tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("library.xml");
             std::fs::write(&path, b"original").unwrap();
-            let track = Track { path: input.into(), ..Default::default() };
-            let error = write_bridge_xml(&path, &[], &[track], true, || panic!("must not serialize")).unwrap_err();
-            assert!(error.to_string().contains("cannot represent safely"), "{error}");
+            let track = Track {
+                path: input.into(),
+                ..Default::default()
+            };
+            let error =
+                write_bridge_xml(&path, &[], &[track], true, || panic!("must not serialize"))
+                    .unwrap_err();
+            assert!(
+                error.to_string().contains("cannot represent safely"),
+                "{error}"
+            );
             assert_eq!(std::fs::read(path).unwrap(), b"original");
         }
     }
@@ -535,7 +719,10 @@ mod location_tests {
         let t = &lib.tracks[0];
         assert_eq!(lib.playlists[0].track_keys, [t.track.path.clone()]);
         let line = track_line(&t.track, &t.extra);
-        assert!(line.contains("Location=\"file://localhost/C:/Music/A%20B.mp3\""), "{line}");
+        assert!(
+            line.contains("Location=\"file://localhost/C:/Music/A%20B.mp3\""),
+            "{line}"
+        );
     }
 }
 
@@ -544,7 +731,12 @@ mod id_tests {
     #[test]
     fn imported_ids_kept_without_clashes() {
         // Track 5 was imported as 1; native track 1 must then take another number.
-        let ids = super::export_ids(&[(1, String::new()), (5, "1".into()), (6, "77".into()), (7, "77".into())]);
+        let ids = super::export_ids(&[
+            (1, String::new()),
+            (5, "1".into()),
+            (6, "77".into()),
+            (7, "77".into()),
+        ]);
         assert_eq!(ids[&5], "1");
         assert_eq!(ids[&6], "77");
         assert_ne!(ids[&1], "1");
@@ -561,7 +753,15 @@ mod tempo_tests {
     #[test]
     fn constant_grid_keeps_first_beat_only() {
         // 128 BPM from 0.120 s, times rounded to ms as in PQTZ.
-        let recs: Vec<(u16, u16, u32)> = (0..64).map(|k| ((k % 4 + 1) as u16, 12800, (120.0 + k as f64 * 468.75).round() as u32)).collect();
+        let recs: Vec<(u16, u16, u32)> = (0..64)
+            .map(|k| {
+                (
+                    (k % 4 + 1) as u16,
+                    12800,
+                    (120.0 + k as f64 * 468.75).round() as u32,
+                )
+            })
+            .collect();
         assert_eq!(tempo_keep(&recs), vec![0]);
         // A BPM change and a timing jump each add a node.
         let mut v = recs.clone();
@@ -571,7 +771,9 @@ mod tempo_tests {
         assert_eq!(tempo_keep(&v), vec![0, 32]);
         // Modes: 2 keeps every beat; below 1 and above 2 keep none.
         assert_eq!(super::tempo_select(&recs, 2).len(), 64);
-        assert!(super::tempo_select(&recs, 0).is_empty() && super::tempo_select(&recs, 3).is_empty());
+        assert!(
+            super::tempo_select(&recs, 0).is_empty() && super::tempo_select(&recs, 3).is_empty()
+        );
         assert_eq!(super::tempo_select(&recs, 1), vec![0]);
     }
 
@@ -580,17 +782,32 @@ mod tempo_tests {
     #[test]
     #[ignore]
     fn matches_rekordbox_xml_tempo_nodes() {
-        let (Ok(xml), Ok(pairs)) = (std::env::var("PREPDECK_XML"), std::env::var("PREPDECK_ANLZ_PAIRS")) else { return };
+        let (Ok(xml), Ok(pairs)) = (
+            std::env::var("PREPDECK_XML"),
+            std::env::var("PREPDECK_ANLZ_PAIRS"),
+        ) else {
+            return;
+        };
         let text = std::fs::read_to_string(xml).unwrap();
         // Location -> TEMPO nodes as written.
         use quick_xml::events::Event;
         let mut r = quick_xml::Reader::from_str(&text);
-        let mut by_loc: std::collections::HashMap<String, Vec<(String, String, String)>> = Default::default();
+        let mut by_loc: std::collections::HashMap<String, Vec<(String, String, String)>> =
+            Default::default();
         let mut cur: Option<String> = None;
         loop {
             match r.read_event().unwrap() {
                 Event::Start(e) | Event::Empty(e) => {
-                    let a: std::collections::HashMap<String, String> = e.attributes().flatten().map(|a| (String::from_utf8_lossy(a.key.as_ref()).to_string(), a.unescape_value().unwrap().to_string())).collect();
+                    let a: std::collections::HashMap<String, String> = e
+                        .attributes()
+                        .flatten()
+                        .map(|a| {
+                            (
+                                String::from_utf8_lossy(a.key.as_ref()).to_string(),
+                                a.unescape_value().unwrap().to_string(),
+                            )
+                        })
+                        .collect();
                     match e.name().as_ref() {
                         b"TRACK" if a.contains_key("Location") => {
                             let loc = crate::importer::decode_location(&a["Location"]);
@@ -599,7 +816,11 @@ mod tempo_tests {
                         }
                         b"TEMPO" => {
                             if let Some(c) = &cur {
-                                by_loc.get_mut(c).unwrap().push((a["Inizio"].clone(), a["Bpm"].clone(), a["Battito"].clone()));
+                                by_loc.get_mut(c).unwrap().push((
+                                    a["Inizio"].clone(),
+                                    a["Bpm"].clone(),
+                                    a["Battito"].clone(),
+                                ));
                             }
                         }
                         _ => {}
@@ -612,8 +833,12 @@ mod tempo_tests {
         }
         let (mut same, mut total, mut nodes) = (0, 0, 0);
         for line in std::fs::read_to_string(pairs).unwrap().lines() {
-            let Some((path, base)) = line.split_once('\t') else { continue };
-            let Some(want) = by_loc.get(path) else { continue };
+            let Some((path, base)) = line.split_once('\t') else {
+                continue;
+            };
+            let Some(want) = by_loc.get(path) else {
+                continue;
+            };
             let b = std::fs::read(format!("{base}.DAT")).unwrap();
             let be32 = |o: usize| u32::from_be_bytes(b[o..o + 4].try_into().unwrap());
             let mut i = be32(4) as usize;
@@ -622,12 +847,25 @@ mod tempo_tests {
                 if &b[i..i + 4] == b"PQTZ" {
                     for k in 0..be32(i + 20) as usize {
                         let o = i + 24 + k * 8;
-                        recs.push((u16::from_be_bytes([b[o], b[o + 1]]), u16::from_be_bytes([b[o + 2], b[o + 3]]), be32(o + 4)));
+                        recs.push((
+                            u16::from_be_bytes([b[o], b[o + 1]]),
+                            u16::from_be_bytes([b[o + 2], b[o + 3]]),
+                            be32(o + 4),
+                        ));
                     }
                 }
                 i += be32(i + 8) as usize;
             }
-            let got: Vec<(String, String, String)> = tempo_keep(&recs).into_iter().map(|k| (format!("{:.3}", recs[k].2 as f64 * 0.001), format!("{:.2}", recs[k].1 as f64 * 0.01), recs[k].0.to_string())).collect();
+            let got: Vec<(String, String, String)> = tempo_keep(&recs)
+                .into_iter()
+                .map(|k| {
+                    (
+                        format!("{:.3}", recs[k].2 as f64 * 0.001),
+                        format!("{:.2}", recs[k].1 as f64 * 0.01),
+                        recs[k].0.to_string(),
+                    )
+                })
+                .collect();
             total += 1;
             nodes += want.len();
             if &got == want {
@@ -636,7 +874,9 @@ mod tempo_tests {
                 eprintln!("differs: {path}\n  rekordbox {want:?}\n  ours      {got:?}");
             }
         }
-        eprintln!("TEMPO nodes identical on {same} / {total} tracks ({nodes} nodes in rekordbox's XML)");
+        eprintln!(
+            "TEMPO nodes identical on {same} / {total} tracks ({nodes} nodes in rekordbox's XML)"
+        );
         assert_eq!(same, total);
     }
 }
@@ -644,64 +884,122 @@ mod tempo_tests {
 /// Unknown TRACK attributes (" Key=\"value\"…") and child elements (one line each, with
 /// `pad`), written exactly as imported.
 pub fn extra_xml(e: &crate::importer::XmlExtra, pad: &str) -> (String, String) {
-    let attrs: String = e.attrs.iter().map(|(k, v)| format!(" {k}=\"{}\"", esc(v))).collect();
+    let attrs: String = e
+        .attrs
+        .iter()
+        .map(|(k, v)| format!(" {k}=\"{}\"", esc(v)))
+        .collect();
     let nodes: String = e
         .nodes
         .iter()
-        .map(|(tag, a)| format!("{pad}<{tag}{}/>\n", a.iter().map(|(k, v)| format!(" {k}=\"{}\"", esc(v))).collect::<String>()))
+        .map(|(tag, a)| {
+            format!(
+                "{pad}<{tag}{}/>\n",
+                a.iter()
+                    .map(|(k, v)| format!(" {k}=\"{}\"", esc(v)))
+                    .collect::<String>()
+            )
+        })
         .collect();
     // Elements with children or text go back exactly as they were written.
-    let nodes = nodes + &e.raw.iter().map(|r| format!("{pad}{r}\n")).collect::<String>();
+    let nodes = nodes
+        + &e.raw
+            .iter()
+            .map(|r| format!("{pad}{r}\n"))
+            .collect::<String>();
     (attrs, nodes)
 }
 
 /// A TRACK's TEMPO and cue POSITION_MARK elements: the imported originals while the grid /
 /// cues are unchanged since an XML import, else from Recordbox's data as rekordbox writes them.
-pub fn track_children(t: &Track, extra: &crate::importer::XmlExtra, grid: Option<BeatGrid>, cues: Vec<Cue>) -> String {
+pub fn track_children(
+    t: &Track,
+    extra: &crate::importer::XmlExtra,
+    grid: Option<BeatGrid>,
+    cues: Vec<Cue>,
+) -> String {
     let mut x = String::new();
-        let raw = |attrs: &Vec<(String, String)>, tag: &str| format!("      <{tag}{}/>\n", attrs.iter().map(|(k, v)| format!(" {k}=\"{}\"", esc(v))).collect::<String>());
-        if !extra.tempo.is_empty() && crate::importer::grid_fingerprint(&grid) == extra.grid_fp {
-            // Grid unchanged since the XML import: the original TEMPO elements, as written.
-            for a in &extra.tempo {
-                x.push_str(&raw(a, "TEMPO"));
-            }
-        } else if let Some(g) = grid {
-            // The per-beat records Recordbox writes to PQTZ, filtered as rekordbox does.
-            let full = if t.raw_samples > 0 && t.sample_rate > 0 { t.raw_samples as f64 / t.sample_rate as f64 } else { t.duration };
-            let recs: Vec<_> = g.beats(full.max(t.duration)).iter().map(crate::export::anlz::beat_record).collect();
-            for i in tempo_select(&recs, crate::prefs_bridge::xml_beatgrid_mode()) {
-                let (beat, bpm, ms) = recs[i];
-                x.push_str(&format!("      <TEMPO Inizio=\"{:.3}\" Bpm=\"{:.2}\" Metro=\"4/4\" Battito=\"{}\"/>\n", ms as f64 * 0.001, bpm as f64 * 0.01, beat));
-            }
+    let raw = |attrs: &Vec<(String, String)>, tag: &str| {
+        format!(
+            "      <{tag}{}/>\n",
+            attrs
+                .iter()
+                .map(|(k, v)| format!(" {k}=\"{}\"", esc(v)))
+                .collect::<String>()
+        )
+    };
+    if !extra.tempo.is_empty() && crate::importer::grid_fingerprint(&grid) == extra.grid_fp {
+        // Grid unchanged since the XML import: the original TEMPO elements, as written.
+        for a in &extra.tempo {
+            x.push_str(&raw(a, "TEMPO"));
         }
-        let marks_unchanged = !extra.marks.is_empty() && crate::importer::cues_fingerprint(&cues) == extra.cues_fp;
-        if marks_unchanged {
-            // Cues unchanged since the XML import: the original elements, as written.
-            for a in &extra.marks {
-                x.push_str(&raw(a, "POSITION_MARK"));
-            }
+    } else if let Some(g) = grid {
+        // The per-beat records Recordbox writes to PQTZ, filtered as rekordbox does.
+        let full = if t.raw_samples > 0 && t.sample_rate > 0 {
+            t.raw_samples as f64 / t.sample_rate as f64
+        } else {
+            t.duration
+        };
+        let recs: Vec<_> = g
+            .beats(full.max(t.duration))
+            .iter()
+            .map(crate::export::anlz::beat_record)
+            .collect();
+        for i in tempo_select(&recs, crate::prefs_bridge::xml_beatgrid_mode()) {
+            let (beat, bpm, ms) = recs[i];
+            x.push_str(&format!(
+                "      <TEMPO Inizio=\"{:.3}\" Bpm=\"{:.2}\" Metro=\"4/4\" Battito=\"{}\"/>\n",
+                ms as f64 * 0.001,
+                bpm as f64 * 0.01,
+                beat
+            ));
         }
-        for c in cues.into_iter().filter(|_| !marks_unchanged) {
-            // rekordbox's XML writer emits numbered cues for slots A–H only (rekordbox-rea XML-003).
-            if c.kind == CueKind::Hot && !(0..8).contains(&c.slot) {
-                continue;
-            }
-            let num = if c.kind == CueKind::Hot { c.slot } else { -1 };
-            // As rekordbox's writer: Type 4 and End whenever End is non-zero (rekordbox-rea XML-003;
-            // the colour helper alone uses end > start).
-            let end_ms = c.end.map(|e| (e * 1000.0).round() as i64).unwrap_or(0);
-            let ty = if end_ms != 0 { 4 } else { 0 };
-            let end = if end_ms != 0 { format!(" End=\"{:.3}\"", c.end.unwrap()) } else { String::new() };
-            let rgb = if c.kind == CueKind::Hot {
-                // An uncoloured hot cue gets its slot's default (loops their own), as rekordbox's
-                // writer asks its default-colour helper (rekordbox-rea native-xml-trace §1).
-                let idx = if (1..=64).contains(&c.color) { c.color } else { crate::model::hotcue_default_color(c.slot, c.is_loop()) };
-                let [r, g, b] = hotcue_rgb(idx);
-                format!(" Red=\"{r}\" Green=\"{g}\" Blue=\"{b}\"")
+    }
+    let marks_unchanged =
+        !extra.marks.is_empty() && crate::importer::cues_fingerprint(&cues) == extra.cues_fp;
+    if marks_unchanged {
+        // Cues unchanged since the XML import: the original elements, as written.
+        for a in &extra.marks {
+            x.push_str(&raw(a, "POSITION_MARK"));
+        }
+    }
+    for c in cues.into_iter().filter(|_| !marks_unchanged) {
+        // rekordbox's XML writer emits numbered cues for slots A–H only (rekordbox-rea XML-003).
+        if c.kind == CueKind::Hot && !(0..8).contains(&c.slot) {
+            continue;
+        }
+        let num = if c.kind == CueKind::Hot { c.slot } else { -1 };
+        // As rekordbox's writer: Type 4 and End whenever End is non-zero (rekordbox-rea XML-003;
+        // the colour helper alone uses end > start).
+        let end_ms = c.end.map(|e| (e * 1000.0).round() as i64).unwrap_or(0);
+        let ty = if end_ms != 0 { 4 } else { 0 };
+        let end = if end_ms != 0 {
+            format!(" End=\"{:.3}\"", c.end.unwrap())
+        } else {
+            String::new()
+        };
+        let rgb = if c.kind == CueKind::Hot {
+            // An uncoloured hot cue gets its slot's default (loops their own), as rekordbox's
+            // writer asks its default-colour helper (rekordbox-rea native-xml-trace §1).
+            let idx = if (1..=64).contains(&c.color) {
+                c.color
             } else {
-                String::new()
+                crate::model::hotcue_default_color(c.slot, c.is_loop())
             };
-            x.push_str(&format!("      <POSITION_MARK Name=\"{}\" Type=\"{}\" Start=\"{:.3}\"{} Num=\"{}\"{}/>\n", esc(&c.comment), ty, c.start, end, num, rgb));
-        }
+            let [r, g, b] = hotcue_rgb(idx);
+            format!(" Red=\"{r}\" Green=\"{g}\" Blue=\"{b}\"")
+        } else {
+            String::new()
+        };
+        x.push_str(&format!(
+            "      <POSITION_MARK Name=\"{}\" Type=\"{}\" Start=\"{:.3}\"{} Num=\"{}\"{}/>\n",
+            esc(&c.comment),
+            ty,
+            c.start,
+            end,
+            num,
+            rgb
+        ));
+    }
     x
 }

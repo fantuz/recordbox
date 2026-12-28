@@ -45,7 +45,9 @@ pub(in crate::rbimport) fn read_optional(vendor: &Path, relative: &str) -> Resul
         "Settings file is linked, oversized or irregular"
     );
     let mut bytes = Vec::with_capacity(meta.len() as usize);
-    fs::File::open(path)?.take(MAX_SETTINGS + 1).read_to_end(&mut bytes)?;
+    fs::File::open(path)?
+        .take(MAX_SETTINGS + 1)
+        .read_to_end(&mut bytes)?;
     ensure!(
         bytes.len() as u64 == meta.len(),
         "Settings file changed during inspection"
@@ -112,8 +114,12 @@ pub(in crate::rbimport) fn xml_directories(text: &str) -> Result<Vec<String>> {
             for at in elem.attributes() {
                 let at = at?;
                 match at.key.as_ref() {
-                    b"name" => setting = Some(at.normalized_value(XmlVersion::Explicit1_0)?.into_owned()),
-                    b"val" => value = Some(at.normalized_value(XmlVersion::Explicit1_0)?.into_owned()),
+                    b"name" => {
+                        setting = Some(at.normalized_value(XmlVersion::Explicit1_0)?.into_owned())
+                    }
+                    b"val" => {
+                        value = Some(at.normalized_value(XmlVersion::Explicit1_0)?.into_owned())
+                    }
                     _ => {}
                 }
             }
@@ -140,7 +146,9 @@ pub(in crate::rbimport) enum Setting {
 
 pub(in crate::rbimport) fn agent_paths(text: &str) -> Result<Vec<(Setting, String)>> {
     let root: serde_json::Value = serde_json::from_str(text)?;
-    let options = root.as_object().context("Expected a rekordboxAgent options object")?;
+    let options = root
+        .as_object()
+        .context("Expected a rekordboxAgent options object")?;
     let mut paths = Vec::new();
     let mut push = |key: &str, value: &serde_json::Value| -> Result<()> {
         let kind = if key == "db-path" {
@@ -216,7 +224,10 @@ fn verify_path(value: &str, kind: Setting, selected_db: &Path, actual_db: &Path)
             .parent()
             .context("Missing database directory")?
             .join("share");
-        actual_share = actual_db.parent().context("Missing database directory")?.join("share");
+        actual_share = actual_db
+            .parent()
+            .context("Missing database directory")?
+            .join("share");
         (selected_share.as_path(), actual_share.as_path())
     } else {
         (selected_db, actual_db)
@@ -246,7 +257,9 @@ fn verify_path(value: &str, kind: Setting, selected_db: &Path, actual_db: &Path)
 }
 
 pub(super) fn verify(source_dir: &Path) -> Result<()> {
-    let parent = source_dir.parent().context("Missing library parent directory")?;
+    let parent = source_dir
+        .parent()
+        .context("Missing library parent directory")?;
     let mut vendors = vec![parent.to_owned()];
     // In macOS the default database and application settings often live under
     // Library/Pioneer and Library/Application Support/Pioneer respectively.
@@ -254,7 +267,10 @@ pub(super) fn verify(source_dir: &Path) -> Result<()> {
         if root.file_name().is_some_and(|s| s == "Library") {
             vendors.push(root.join("Application Support").join(vendor));
         } else if root.file_name().is_some_and(|s| s == "Application Support")
-            && root.parent().and_then(Path::file_name).is_some_and(|s| s == "Library")
+            && root
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|s| s == "Library")
         {
             vendors.push(root.parent().unwrap().join(vendor));
         }
@@ -303,7 +319,12 @@ pub(super) fn verify(source_dir: &Path) -> Result<()> {
                 }
                 Ok(())
             })()
-            .with_context(|| format!("Verifying the active desktop library using {}", path.display()))?;
+            .with_context(|| {
+                format!(
+                    "Verifying the active desktop library using {}",
+                    path.display()
+                )
+            })?;
         }
     }
     Ok(())
@@ -318,7 +339,9 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let source = temp.path().join("Pioneer/rekordbox");
         let settings = temp.path().join("Pioneer/rekordbox6/rekordbox3.settings");
-        let agent = temp.path().join("Pioneer/rekordboxAgent/storage/options.json");
+        let agent = temp
+            .path()
+            .join("Pioneer/rekordboxAgent/storage/options.json");
         fs::create_dir_all(&source)?;
         fs::write(source.join("master.db"), b"original")?;
         verify(&source)?;
@@ -336,12 +359,16 @@ mod tests {
         fs::write(&settings, xml(&source))?;
         fs::write(
             &agent,
-            serde_json::to_vec(&serde_json::json!({"options":[["db-path",elsewhere.join("master.db")]]}))?,
+            serde_json::to_vec(
+                &serde_json::json!({"options":[["db-path",elsewhere.join("master.db")]]}),
+            )?,
         )?;
         assert!(verify(&source).is_err());
         fs::write(
             &agent,
-            serde_json::to_vec(&serde_json::json!({"options":[["db-path",source.join("master.db")]]}))?,
+            serde_json::to_vec(
+                &serde_json::json!({"options":[["db-path",source.join("master.db")]]}),
+            )?,
         )?;
         verify(&source)?;
         assert_eq!(fs::read(source.join("master.db"))?, b"original");
@@ -352,7 +379,9 @@ mod tests {
     #[test]
     fn xml_and_json_require_unambiguous_path_values() -> Result<()> {
         assert_eq!(
-            xml_directories("<PROPERTIES><VALUE name='masterDbDirectory' val='/D&amp;J'/></PROPERTIES>")?,
+            xml_directories(
+                "<PROPERTIES><VALUE name='masterDbDirectory' val='/D&amp;J'/></PROPERTIES>"
+            )?,
             ["/D&J"]
         );
         for malformed in [
@@ -370,7 +399,9 @@ mod tests {
         ] {
             assert!(agent_paths(malformed).is_err());
         }
-        assert!(xml_directories("<PROPERTIES><VALUE name='other' val='x'/></PROPERTIES>")?.is_empty());
+        assert!(
+            xml_directories("<PROPERTIES><VALUE name='other' val='x'/></PROPERTIES>")?.is_empty()
+        );
         assert!(agent_paths(r#"{"options":[["unrelated",true]]}"#)?.is_empty());
         Ok(())
     }
@@ -379,7 +410,9 @@ mod tests {
     fn relocated_analysis_root_blocks_writes_even_for_a_matching_database() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let source = temp.path().join("Pioneer/rekordbox");
-        let agent = temp.path().join("Pioneer/rekordboxAgent/storage/options.json");
+        let agent = temp
+            .path()
+            .join("Pioneer/rekordboxAgent/storage/options.json");
         fs::create_dir_all(&source)?;
         fs::create_dir_all(agent.parent().unwrap())?;
         let db = source.join("master.db");
@@ -388,12 +421,16 @@ mod tests {
         let relocated = temp.path().join("external-analysis");
         fs::write(
             &agent,
-            serde_json::to_vec(&serde_json::json!({"options":[["db-path",db], ["analysis-data-root-path",share]]}))?,
+            serde_json::to_vec(
+                &serde_json::json!({"options":[["db-path",db], ["analysis-data-root-path",share]]}),
+            )?,
         )?;
         verify(&source)?;
         fs::write(
             &agent,
-            serde_json::to_vec(&serde_json::json!({"options":{"db-path":db, "analysis-data-root-path":relocated}}))?,
+            serde_json::to_vec(
+                &serde_json::json!({"options":{"db-path":db, "analysis-data-root-path":relocated}}),
+            )?,
         )?;
         assert!(format!("{:#}", verify(&source).unwrap_err()).contains("requires analysis files"));
         assert!(!relocated.exists());
@@ -411,7 +448,10 @@ mod tests {
         fs::create_dir_all(&source)?;
         fs::write(source.join("master.db"), b"old")?;
         fs::create_dir_all(agent.parent().unwrap())?;
-        fs::write(agent, br#"{"options":[["db-path","relative-location/master.db"]]}"#)?;
+        fs::write(
+            agent,
+            br#"{"options":[["db-path","relative-location/master.db"]]}"#,
+        )?;
         assert!(format!("{:#}", verify(&source).unwrap_err()).contains("absolute local path"));
         Ok(())
     }

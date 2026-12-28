@@ -20,7 +20,10 @@ pub fn order(n: usize, score: &[Vec<f64>]) -> Vec<usize> {
     used[0] = true;
     while path.len() < n {
         let last = *path.last().unwrap();
-        let next = (0..n).filter(|j| !used[*j]).max_by(|a, b| score[last][*a].total_cmp(&score[last][*b]).then(b.cmp(a))).unwrap();
+        let next = (0..n)
+            .filter(|j| !used[*j])
+            .max_by(|a, b| score[last][*a].total_cmp(&score[last][*b]).then(b.cmp(a)))
+            .unwrap();
         used[next] = true;
         path.push(next);
     }
@@ -63,22 +66,31 @@ pub struct Plan {
 
 /// Plan the order of a playlist's tracks.
 pub fn plan(app: &App, playlist: i64) -> Result<Plan, String> {
-    let node = app.node(playlist).ok_or("The playlist is no longer in the library.")?;
+    let node = app
+        .node(playlist)
+        .ok_or("The playlist is no longer in the library.")?;
     if node.kind == NodeKind::Folder {
         return Err("Choose a playlist, not a folder.".into());
     }
-    let ids: Vec<i64> = app.target_tracks(playlist).into_iter().filter(|id| app.track(*id).is_some()).collect();
+    let ids: Vec<i64> = app
+        .target_tracks(playlist)
+        .into_iter()
+        .filter(|id| app.track(*id).is_some())
+        .collect();
     if ids.len() < 3 {
         return Err("The playlist needs at least three tracks.".into());
     }
     if ids.len() > MAX_TRACKS {
-        return Err(format!("Plan Mix Order works on playlists of up to {MAX_TRACKS} tracks."));
+        return Err(format!(
+            "Plan Mix Order works on playlists of up to {MAX_TRACKS} tracks."
+        ));
     }
     let n = ids.len();
     let mut score = vec![vec![0.0; n]; n];
     for i in 0..n {
         for j in i + 1..n {
-            let s = (app.transition_score(ids[i], ids[j]) + app.transition_score(ids[j], ids[i])) / 2.0;
+            let s =
+                (app.transition_score(ids[i], ids[j]) + app.transition_score(ids[j], ids[i])) / 2.0;
             score[i][j] = s;
             score[j][i] = s;
         }
@@ -96,11 +108,19 @@ pub fn plan(app: &App, playlist: i64) -> Result<Plan, String> {
 }
 
 fn describe(app: &App, a: i64, b: i64) -> String {
-    let (Some(ta), Some(tb)) = (app.track(a), app.track(b)) else { return String::new() };
+    let (Some(ta), Some(tb)) = (app.track(a), app.track(b)) else {
+        return String::new();
+    };
     let (tempo, key) = App::transition_parts(ta, tb);
     let mut parts = Vec::new();
     if let Some((diff, factor)) = tempo {
-        let ratio = if factor == 2.0 { " (half time)" } else if factor == 0.5 { " (double time)" } else { "" };
+        let ratio = if factor == 2.0 {
+            " (half time)"
+        } else if factor == 0.5 {
+            " (double time)"
+        } else {
+            ""
+        };
         parts.push(format!("tempo {diff:.1}%{ratio}"));
     }
     if let Some(k) = key {
@@ -110,7 +130,11 @@ fn describe(app: &App, a: i64, b: i64) -> String {
             1 => "key ±1".to_string(),
             k => format!("key {k} steps"),
         };
-        parts.push(format!("{move_} ({} → {})", crate::model::key_name(ta.key, alnum), crate::model::key_name(tb.key, alnum)));
+        parts.push(format!(
+            "{move_} ({} → {})",
+            crate::model::key_name(ta.key, alnum),
+            crate::model::key_name(tb.key, alnum)
+        ));
     }
     parts.join(", ")
 }
@@ -124,7 +148,12 @@ pub fn open(app: &mut App, playlist: i64) {
 
 fn save(app: &mut App, p: &Plan) -> bool {
     let parent = app.node(p.playlist).map(|n| n.parent).unwrap_or(0);
-    let taken: Vec<String> = app.nodes.iter().filter(|n| n.parent == parent).map(|n| n.name.clone()).collect();
+    let taken: Vec<String> = app
+        .nodes
+        .iter()
+        .filter(|n| n.parent == parent)
+        .map(|n| n.name.clone())
+        .collect();
     let name = crate::library_ext::unique_name(&format!("{} (planned)", p.name), &taken);
     if app.save_new_playlist(parent, &name, &p.tracks).is_none() {
         return false;
@@ -135,7 +164,9 @@ fn save(app: &mut App, p: &Plan) -> bool {
 
 /// The plan's preview window.
 pub fn window(app: &mut App, ctx: &egui::Context) {
-    let Some(p) = app.ext.mix_plan.take() else { return };
+    let Some(p) = app.ext.mix_plan.take() else {
+        return;
+    };
     let mut open = true;
     let mut keep = true;
     crate::ui_kit::dialog(ctx, format!("Plan Mix Order · {}", p.name)).open(&mut open).resizable(true).default_size([620.0, 520.0]).show(ctx, |ui| {
@@ -180,12 +211,20 @@ mod tests {
     use super::*;
 
     fn sym(n: usize, f: impl Fn(usize, usize) -> f64) -> Vec<Vec<f64>> {
-        (0..n).map(|i| (0..n).map(|j| if i == j { 0.0 } else { f(i.min(j), i.max(j)) }).collect()).collect()
+        (0..n)
+            .map(|i| {
+                (0..n)
+                    .map(|j| if i == j { 0.0 } else { f(i.min(j), i.max(j)) })
+                    .collect()
+            })
+            .collect()
     }
 
     #[test]
     fn keeps_the_opener_and_visits_every_track_once() {
-        let s = sym(7, |i, j| 1.0 / (1.0 + (i as f64 * 3.0 % 7.0 - j as f64 * 3.0 % 7.0).abs()));
+        let s = sym(7, |i, j| {
+            1.0 / (1.0 + (i as f64 * 3.0 % 7.0 - j as f64 * 3.0 % 7.0).abs())
+        });
         let p = order(7, &s);
         assert_eq!(p[0], 0);
         let mut sorted = p.clone();

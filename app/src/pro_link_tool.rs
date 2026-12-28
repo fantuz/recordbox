@@ -446,7 +446,9 @@ fn run_tool(
             cmd.args(["devices", "--interface", interface, "--seconds", "5"]);
         }
         Action::Capture => {
-            let file = selection.as_deref().ok_or_else(|| io::Error::other("No capture selected"))?;
+            let file = selection
+                .as_deref()
+                .ok_or_else(|| io::Error::other("No capture selected"))?;
             cmd.args(["pcap", "--"]).arg(file);
         }
         Action::Doctor => {
@@ -790,7 +792,8 @@ impl ToolPanel {
                     if self.interfaces.is_empty() {
                         "No adapter has a 169.254.x.x address. Check the cable and the dedicated adapter's IPv4 link-local setting.".into()
                     } else {
-                        "Choose the isolated CDJ Ethernet adapter or the RX3 USB network adapter.".into()
+                        "Choose the isolated CDJ Ethernet adapter or the RX3 USB network adapter."
+                            .into()
                     }
                 }
                 Ok(ToolOutput::Text(out)) if out.is_empty() => "No devices reported.".into(),
@@ -1081,7 +1084,8 @@ mod tests {
     }
 
     #[test]
-    fn usb_readiness_adds_model_and_file_evidence_without_altering_helper_fields() -> io::Result<()> {
+    fn usb_readiness_adds_model_and_file_evidence_without_altering_helper_fields() -> io::Result<()>
+    {
         let temp = tempfile::tempdir()?;
         let mut original = example_report("both", true, 0);
         original["tracks"] = serde_json::json!(2);
@@ -1092,16 +1096,35 @@ mod tests {
         }]);
         let mut result = integrity_report(Some(1), original.to_string().as_bytes())?;
         result.readiness = Some(Readiness::check(
-            temp.path(), true, true,
-            Some(ClassicAudio { tracks: 2, reported_issues: 1, readable_nonempty: Some(1) }), false,
+            temp.path(),
+            true,
+            true,
+            Some(ClassicAudio {
+                tracks: 2,
+                reported_issues: 1,
+                readable_nonempty: Some(1),
+            }),
+            false,
         ));
         let destination = temp.path().join("report.json");
         result.save_json(&destination)?;
         let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(destination)?)?;
-        assert_eq!(saved["deck_compatibility"]["classic"]["status"], "inspected");
-        assert_eq!(saved["deck_compatibility"]["one_library"]["status"], "present_unchecked");
-        assert_eq!(saved["deck_compatibility"]["hardware_playback_verified"], false);
-        assert_eq!(saved["file_evidence"]["classic_audio"]["readable_nonempty"], 1);
+        assert_eq!(
+            saved["deck_compatibility"]["classic"]["status"],
+            "inspected"
+        );
+        assert_eq!(
+            saved["deck_compatibility"]["one_library"]["status"],
+            "present_unchecked"
+        );
+        assert_eq!(
+            saved["deck_compatibility"]["hardware_playback_verified"],
+            false
+        );
+        assert_eq!(
+            saved["file_evidence"]["classic_audio"]["readable_nonempty"],
+            1
+        );
         assert!(saved["file_evidence"]["one_library_audio"].is_null());
         for (key, value) in original.as_object().unwrap() {
             assert_eq!(saved[key], *value);

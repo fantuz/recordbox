@@ -10,17 +10,22 @@ pub(crate) fn run(models: &Path) -> Result<serde_json::Value> {
     let model = &CATALOG[1];
     let checkpoint = models.join(model.files[0]);
     ensure!(
-        super::checkpoint_ready(&checkpoint, model.checkpoint_bytes).context("Cannot inspect HTDemucs")?,
+        super::checkpoint_ready(&checkpoint, model.checkpoint_bytes)
+            .context("Cannot inspect HTDemucs")?,
         "Install the Prioritize speed model in STEMS preferences first"
     );
     let hash = super::sha_hex(&checkpoint).context("Cannot read HTDemucs")?;
-    ensure!(Some(hash.as_str()) == model.sha256[0], "HTDemucs checkpoint digest mismatch");
+    ensure!(
+        Some(hash.as_str()) == model.sha256[0],
+        "HTDemucs checkpoint digest mismatch"
+    );
 
     let dir = tempfile::tempdir().context("Cannot create a temporary STEMS folder")?;
     let wav = dir.path().join("demo.wav");
     let demo = &crate::demo::DEMOS[0];
     let rate = htdemucs::SAMPLE_RATE;
-    crate::demo::write_wav(&wav, rate, &crate::demo::synth(demo, rate)).context("Cannot write demo audio")?;
+    crate::demo::write_wav(&wav, rate, &crate::demo::synth(demo, rate))
+        .context("Cannot write demo audio")?;
     let decoded = crate::audio::decode_file(wav.to_str().context("Invalid temporary path")?)
         .context("Cannot decode demo audio")?;
     let (audio, len) = super::planar_44k(&decoded.samples, decoded.sr);
@@ -32,21 +37,36 @@ pub(crate) fn run(models: &Path) -> Result<serde_json::Value> {
     let setup = start.elapsed();
     let mut segments = 0;
     let start = Instant::now();
-    let result = htdemucs::separate(&graph, &device, &audio, len, &Default::default(), &mut |_, total| {
-        segments = total;
-        true
-    });
+    let result = htdemucs::separate(
+        &graph,
+        &device,
+        &audio,
+        len,
+        &Default::default(),
+        &mut |_, total| {
+            segments = total;
+            true
+        },
+    );
     let inference = start.elapsed();
     htdemucs::release_scratch();
     drop(graph);
-    let parts = Stems { len, data: result.context("Demo separation failed")? };
+    let parts = Stems {
+        len,
+        data: result.context("Demo separation failed")?,
+    };
     let error = reconstruction_error(&audio, &parts)?;
     let cache = dir.path().join("demo.stems");
     super::save_with_policy(&cache, &parts, || None).context("Cannot save temporary STEMS")?;
     let loaded = super::load(&cache).context("Cannot reopen temporary STEMS")?;
     ensure!(
-        loaded.len == len && loaded.data.len() == parts.data.len()
-            && loaded.data.iter().zip(&parts.data).all(|(a, b)| (a - b.clamp(-1., 1.)).abs() <= 1. / 32767.),
+        loaded.len == len
+            && loaded.data.len() == parts.data.len()
+            && loaded
+                .data
+                .iter()
+                .zip(&parts.data)
+                .all(|(a, b)| (a - b.clamp(-1., 1.)).abs() <= 1. / 32767.),
         "Temporary STEMS failed the PCM16 round trip"
     );
     Ok(serde_json::json!({
@@ -70,7 +90,8 @@ pub(crate) fn run(models: &Path) -> Result<serde_json::Value> {
 fn reconstruction_error(audio: &[f32], parts: &Stems) -> Result<f64> {
     let stereo = audio.len();
     ensure!(
-        stereo > 0 && parts.len.checked_mul(2) == Some(stereo)
+        stereo > 0
+            && parts.len.checked_mul(2) == Some(stereo)
             && stereo.checked_mul(4) == Some(parts.data.len()),
         "Incomplete STEMS"
     );
@@ -105,7 +126,10 @@ mod tests {
     #[test]
     fn demo_requires_four_complete_finite_stereo_parts_that_reconstruct_the_input() {
         let stereo = [0.5, -0.25, 1., -0.5];
-        let mut parts = Stems { len: 2, data: [0.125, -0.0625, 0.25, -0.125].repeat(4) };
+        let mut parts = Stems {
+            len: 2,
+            data: [0.125, -0.0625, 0.25, -0.125].repeat(4),
+        };
         assert_eq!(reconstruction_error(&stereo, &parts).unwrap(), 0.);
         parts.data[13] = f32::NAN;
         assert!(reconstruction_error(&stereo, &parts).is_err());

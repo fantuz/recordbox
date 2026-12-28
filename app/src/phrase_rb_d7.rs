@@ -52,7 +52,15 @@ fn sub(p0: &Win, p1: &Win, p2: &Win, p3: i32, out: &mut Vec<i32>) {
         }
     }
     let mut v80: Vec<(f64, i64)> = (0..v16).map(|k| (p1.at(3 + k), k + 1)).collect();
-    v80.sort_by(|a, b| if a.0 > b.0 { std::cmp::Ordering::Less } else if b.0 > a.0 { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal });
+    v80.sort_by(|a, b| {
+        if a.0 > b.0 {
+            std::cmp::Ordering::Less
+        } else if b.0 > a.0 {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    });
     let mut v20: Vec<i64> = v80.iter().map(|x| x.1).collect();
     let v79 = v20.len() as i64;
     let mut v21: Vec<i64> = (0..4).map(|k| v20.get(k).copied().unwrap_or(0)).collect();
@@ -134,7 +142,8 @@ fn sub(p0: &Win, p1: &Win, p2: &Win, p3: i32, out: &mut Vec<i32>) {
         if v62 || (v75 == v43 && v59 / v56 > 1.1000000000000001) {
             let v63 = if v57 / v51 <= v18 { v55 < 1.2 } else { true };
             let v64 = !v63 && v57 / v55 <= v18;
-            if v51 < 1.2 || !v64 || (v57 > 1.3999999999999999 && (f(v43 + 5) + f(v49)) * 0.5 < 1.2) {
+            if v51 < 1.2 || !v64 || (v57 > 1.3999999999999999 && (f(v43 + 5) + f(v49)) * 0.5 < 1.2)
+            {
                 *slot = (v70 + v49) as i32;
                 v72 += 1;
             }
@@ -172,21 +181,30 @@ fn del0_sorted(v: &mut Vec<i32>) {
 
 /// `VerseHookJudge23` → boundary beats.
 #[allow(clippy::too_many_arguments)]
-pub fn verse_hook_judge23(g: &[Ratios; 4], cands: &[i32], intro: i32, bar: i32, ty: i32) -> Option<Vec<i32>> {
+pub fn verse_hook_judge23(
+    g: &[Ratios; 4],
+    cands: &[i32],
+    intro: i32,
+    bar: i32,
+    ty: i32,
+) -> Option<Vec<i32>> {
     let v26 = g[0].v.len().min(g[1].v.len()).min(g[2].v.len());
     let cp = |x: &Vec<f64>| x[..v26.min(x.len())].to_vec();
     let (bv, bf, bs) = (cp(&g[0].v), cp(&g[0].fold), cp(&g[0].sign));
     let (lv, lf, ls) = (cp(&g[1].v), cp(&g[1].fold), cp(&g[1].sign));
     let (mv, mf, ms) = (cp(&g[2].v), cp(&g[2].fold), cp(&g[2].sign));
     let q = |x: i32| ((x - bar) as f64).mul_add(0.25, 1.5) as i32;
-    let mut v133: Vec<i32> = cands.iter().map(|x| {
-        let b = q(*x);
-        if (v26 as i32) < b {
-            0
-        } else {
-            b
-        }
-    }).collect();
+    let mut v133: Vec<i32> = cands
+        .iter()
+        .map(|x| {
+            let b = q(*x);
+            if (v26 as i32) < b {
+                0
+            } else {
+                b
+            }
+        })
+        .collect();
     v133.sort();
     let mut v137 = v133.clone();
     for k in 0..v133.len().saturating_sub(1) {
@@ -236,16 +254,38 @@ pub fn verse_hook_judge23(g: &[Ratios; 4], cands: &[i32], intro: i32, bar: i32, 
                 return None;
             }
             fn w(a: &[f64], off: i64, len: i64) -> Win<'_> {
-                Win { a, off: off as usize, n: len as usize }
+                Win {
+                    a,
+                    off: off as usize,
+                    n: len as usize,
+                }
             }
-            sub(&w(&bv, off, len), &w(&bf, off, len), &w(&bs, off, len), v45 as i32, &mut v119);
+            sub(
+                &w(&bv, off, len),
+                &w(&bf, off, len),
+                &w(&bs, off, len),
+                v45 as i32,
+                &mut v119,
+            );
             v132.extend_from_slice(&v119);
             if ty == 1 {
                 v132 = vec![0];
             }
-            sub(&w(&lv, off, len), &w(&lf, off, len), &w(&ls, off, len), v45 as i32, &mut v119);
+            sub(
+                &w(&lv, off, len),
+                &w(&lf, off, len),
+                &w(&ls, off, len),
+                v45 as i32,
+                &mut v119,
+            );
             v131.extend_from_slice(&v119);
-            sub(&w(&mv, off, len), &w(&mf, off, len), &w(&ms, off, len), v45 as i32, &mut v119);
+            sub(
+                &w(&mv, off, len),
+                &w(&mf, off, len),
+                &w(&ms, off, len),
+                v45 as i32,
+                &mut v119,
+            );
             v130.extend_from_slice(&v119);
             if ty == 1 {
                 v130 = vec![0];
@@ -289,10 +329,17 @@ pub fn verse_hook_judge23(g: &[Ratios; 4], cands: &[i32], intro: i32, bar: i32, 
     }
     let n = p13.len();
     let mut v70 = vec![0f64; n];
-    let gf = |v: &Vec<f64>, i: i32| if i < 0 { 0.0 } else { v.get(i as usize).copied().unwrap_or(0.0) };
+    let gf = |v: &Vec<f64>, i: i32| {
+        if i < 0 {
+            0.0
+        } else {
+            v.get(i as usize).copied().unwrap_or(0.0)
+        }
+    };
     for i in 0..n {
         let v77 = p13[i];
-        let v78 = (gf(&lf, v77 - 1) + gf(&bf, v77 - 1)).mul_add(1.05, gf(&mf, v77 - 1) * 0.90000000000000002);
+        let v78 = (gf(&lf, v77 - 1) + gf(&bf, v77 - 1))
+            .mul_add(1.05, gf(&mf, v77 - 1) * 0.90000000000000002);
         if v77 <= 2 {
             v70[i] = if v77 == 1 { 0.0 } else { v78 * T3 };
         } else {
@@ -311,7 +358,11 @@ pub fn verse_hook_judge23(g: &[Ratios; 4], cands: &[i32], intro: i32, bar: i32, 
             }
             let v81 = v70[m + 1];
             let v88 = v70[m];
-            let r = if v81 / v88 < 1.0 { v88 / v81 } else { v81 / v88 };
+            let r = if v81 / v88 < 1.0 {
+                v88 / v81
+            } else {
+                v81 / v88
+            };
             if r >= 1.0700000000000001 && p13[m + 1] - p13[m] <= 3 {
                 if v81 <= v88 {
                     let v91 = v71[m + 1];

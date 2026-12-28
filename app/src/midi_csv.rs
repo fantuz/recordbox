@@ -86,10 +86,18 @@ const KINDS: [(Kind, &str, u8); 26] = [
 
 impl Kind {
     pub fn from_text(s: &str) -> Kind {
-        KINDS.iter().find(|k| k.1 == s.trim()).map(|k| k.0).unwrap_or(Kind::Button)
+        KINDS
+            .iter()
+            .find(|k| k.1 == s.trim())
+            .map(|k| k.0)
+            .unwrap_or(Kind::Button)
     }
     pub fn text(self) -> &'static str {
-        KINDS.iter().find(|k| k.0 == self).map(|k| k.1).unwrap_or("Button")
+        KINDS
+            .iter()
+            .find(|k| k.0 == self)
+            .map(|k| k.1)
+            .unwrap_or("Button")
     }
     /// rekordbox's `eSwitchType` number (a Pad is 29 to 33 by device family; 33 here).
     pub fn switch_type(self) -> u8 {
@@ -101,11 +109,17 @@ impl Kind {
     }
     /// Output only: the row has no input side.
     pub fn output_only(self) -> bool {
-        matches!(self, Kind::Indicator | Kind::IndicatorHiRes | Kind::JogIndicator | Kind::JogIndicatorHiRes)
+        matches!(
+            self,
+            Kind::Indicator | Kind::IndicatorHiRes | Kind::JogIndicator | Kind::JogIndicatorHiRes
+        )
     }
     /// The row can light something (rekordbox's mask 0x3E0460001 over the switch type).
     pub fn can_light(self) -> bool {
-        matches!(self, Kind::Button | Kind::Indicator | Kind::IndicatorHiRes | Kind::Pad(_))
+        matches!(
+            self,
+            Kind::Button | Kind::Indicator | Kind::IndicatorHiRes | Kind::Pad(_)
+        )
     }
 }
 
@@ -134,7 +148,21 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Opts {
-        Opts { ro: false, fast: false, dual: false, jog_signed: false, jog_signed_split: 0, invert: false, jog_speed: 0, jog_touch_any: false, blink: 0, value: -1, min: -1, max: -1, priority: 0 }
+        Opts {
+            ro: false,
+            fast: false,
+            dual: false,
+            jog_signed: false,
+            jog_signed_split: 0,
+            invert: false,
+            jog_speed: 0,
+            jog_touch_any: false,
+            blink: 0,
+            value: -1,
+            min: -1,
+            max: -1,
+            priority: 0,
+        }
     }
 }
 
@@ -208,7 +236,9 @@ impl Opts {
         if self.jog_signed_split != 0 {
             s.push_str(&format!("JogSignedSplit={};", self.jog_signed_split));
         }
-        if self.invert { s.push_str("Invert;"); }
+        if self.invert {
+            s.push_str("Invert;");
+        }
         if self.jog_speed != 0 {
             s.push_str(&format!("JogSpeed={};", self.jog_speed));
         }
@@ -255,7 +285,11 @@ pub fn codes(base: &str, decks: [&str; 4], kind: Kind) -> [Option<u16>; 5] {
             }
             for (i, d) in decks.iter().enumerate() {
                 if let Ok(n) = d.trim().parse::<u32>() {
-                    out[i + 1] = Some(if kind == Kind::JogTimestamp { b | n as u16 } else { b | ((n as u16) << 8) });
+                    out[i + 1] = Some(if kind == Kind::JogTimestamp {
+                        b | n as u16
+                    } else {
+                        b | ((n as u16) << 8)
+                    });
                 }
             }
         }
@@ -272,18 +306,39 @@ impl Row {
     /// A line of at least fifteen comma-separated fields with a name; no quoting.
     pub fn parse(line: &str) -> Option<Row> {
         let cells: Vec<String> = line.split(',').map(|s| s.to_string()).collect();
-        if cells.len() < 15 || cells[0].is_empty() || cells[0].starts_with('#') || cells[0].starts_with('@') {
+        if cells.len() < 15
+            || cells[0].is_empty()
+            || cells[0].starts_with('#')
+            || cells[0].starts_with('@')
+        {
             return None;
         }
         let kind = Kind::from_text(&cells[2]);
         let c = |i: usize| cells[i].as_str();
         let input = codes(c(3), [c(4), c(5), c(6), c(7)], kind);
         let output = codes(c(8), [c(9), c(10), c(11), c(12)], kind);
-        Some(Row { name: cells[0].trim().to_string(), function: cells[1].clone(), kind, input, output, opts: Opts::parse(c(13)), comment: cells[14].clone(), cells })
+        Some(Row {
+            name: cells[0].trim().to_string(),
+            function: cells[1].clone(),
+            kind,
+            input,
+            output,
+            opts: Opts::parse(c(13)),
+            comment: cells[14].clone(),
+            cells,
+        })
     }
 
     /// A new row in rekordbox's own layout (full codes per deck).
-    pub fn new(name: &str, function: &str, kind: Kind, input: [Option<u16>; 5], output: [Option<u16>; 5], opts: Opts, comment: &str) -> Row {
+    pub fn new(
+        name: &str,
+        function: &str,
+        kind: Kind,
+        input: [Option<u16>; 5],
+        output: [Option<u16>; 5],
+        opts: Opts,
+        comment: &str,
+    ) -> Row {
         let mut cells = vec![String::new(); 15];
         cells[0] = name.to_string();
         cells[1] = function.to_string();
@@ -294,7 +349,16 @@ impl Row {
         }
         cells[13] = opts.text();
         cells[14] = comment.to_string();
-        Row { cells, name: name.to_string(), function: function.to_string(), kind, input, output, opts, comment: comment.to_string() }
+        Row {
+            cells,
+            name: name.to_string(),
+            function: function.to_string(),
+            kind,
+            input,
+            output,
+            opts,
+            comment: comment.to_string(),
+        }
     }
 
     pub fn line(&self) -> String {
@@ -350,7 +414,11 @@ impl CsvFile {
             let mut row = None;
             if line.starts_with('#') {
                 // A comment (a commented-out row too).
-            } else if line.split(',').next().is_some_and(|field| field.eq_ignore_ascii_case("@file")) {
+            } else if line
+                .split(',')
+                .next()
+                .is_some_and(|field| field.eq_ignore_ascii_case("@file"))
+            {
                 let f: Vec<&str> = line.split(',').collect();
                 if f.get(1).map(|v| v.trim()) != Some("1") {
                     return Err(CsvError::NotSupported);
@@ -361,14 +429,26 @@ impl CsvFile {
             } else {
                 row = Row::parse(line);
             }
-            lines.push(Line { raw: line.to_string(), end: end.to_string(), row });
+            lines.push(Line {
+                raw: line.to_string(),
+                end: end.to_string(),
+                row,
+            });
         }
-        Ok(CsvFile { bom, device: device.ok_or(CsvError::NotSupported)?, lines })
+        Ok(CsvFile {
+            bom,
+            device: device.ok_or(CsvError::NotSupported)?,
+            lines,
+        })
     }
 
     /// The file as it was read (changed rows as they are now).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = if self.bom { vec![0xEF, 0xBB, 0xBF] } else { vec![] };
+        let mut out = if self.bom {
+            vec![0xEF, 0xBB, 0xBF]
+        } else {
+            vec![]
+        };
         for l in &self.lines {
             match &l.row {
                 Some(r) => out.extend_from_slice(r.line().as_bytes()),
@@ -402,9 +482,22 @@ pub struct Entry {
 
 /// The entries of a row: its inputs and its outputs.
 pub fn entries(row: &Row, user: bool) -> (Vec<Entry>, Vec<Entry>) {
-    let mk = |deck: usize, code: u16| Entry { name: row.name.clone(), function: row.function.clone(), kind: row.kind, deck: deck as u8, code, opts: row.opts, comment: row.comment.clone(), user };
-    let ins = (0..5).filter_map(|d| row.input[d].map(|c| mk(d, c))).collect();
-    let outs = (0..5).filter_map(|d| row.output[d].map(|c| mk(d, c))).collect();
+    let mk = |deck: usize, code: u16| Entry {
+        name: row.name.clone(),
+        function: row.function.clone(),
+        kind: row.kind,
+        deck: deck as u8,
+        code,
+        opts: row.opts,
+        comment: row.comment.clone(),
+        user,
+    };
+    let ins = (0..5)
+        .filter_map(|d| row.input[d].map(|c| mk(d, c)))
+        .collect();
+    let outs = (0..5)
+        .filter_map(|d| row.output[d].map(|c| mk(d, c)))
+        .collect();
     (ins, outs)
 }
 
@@ -413,7 +506,14 @@ pub fn entries(row: &Row, user: bool) -> (Vec<Entry>, Vec<Entry>) {
 type EntryKey = (String, u8, Opts, String, String, bool);
 
 fn key(e: &Entry) -> EntryKey {
-    (e.name.clone(), e.kind.switch_type(), e.opts, e.function.clone(), e.comment.clone(), e.deck == 0)
+    (
+        e.name.clone(),
+        e.kind.switch_type(),
+        e.opts,
+        e.function.clone(),
+        e.comment.clone(),
+        e.deck == 0,
+    )
 }
 
 type Holder = [Option<Entry>; 5];
@@ -459,7 +559,10 @@ pub fn save_delta(device: &str, inputs: &[Entry], outputs: &[Entry]) -> String {
             let d = f.deck as usize;
             let mut bound = None;
             if let Some(cands) = ho.get_mut(&k) {
-                if let Some(i) = cands.iter().position(|o| o[d].as_ref().map(|e| e.code) == Some(f.code)) {
+                if let Some(i) = cands
+                    .iter()
+                    .position(|o| o[d].as_ref().map(|e| e.code) == Some(f.code))
+                {
                     bound = Some(cands.remove(i));
                 }
             }
@@ -476,10 +579,22 @@ pub fn save_delta(device: &str, inputs: &[Entry], outputs: &[Entry]) -> String {
     lines.sort_by(|a, b| a.0.cmp(&b.0));
     let mut out = empty_user_file(device);
     for (_, i, o) in lines {
-        let lead = i.as_ref().and_then(first).or_else(|| o.as_ref().and_then(first));
+        let lead = i
+            .as_ref()
+            .and_then(first)
+            .or_else(|| o.as_ref().and_then(first));
         let Some(lead) = lead else { continue };
-        let cell = |h: &Option<Holder>, d: usize| h.as_ref().and_then(|h| h[d].as_ref()).map(|e| format!("{:04X}", e.code)).unwrap_or_default();
-        let mut cells = vec![lead.name.clone(), lead.function.clone(), lead.kind.text().to_string()];
+        let cell = |h: &Option<Holder>, d: usize| {
+            h.as_ref()
+                .and_then(|h| h[d].as_ref())
+                .map(|e| format!("{:04X}", e.code))
+                .unwrap_or_default()
+        };
+        let mut cells = vec![
+            lead.name.clone(),
+            lead.function.clone(),
+            lead.kind.text().to_string(),
+        ];
         for d in 0..5 {
             cells.push(cell(&i, d));
         }
@@ -496,7 +611,11 @@ pub fn save_delta(device: &str, inputs: &[Entry], outputs: &[Entry]) -> String {
 
 /// CSV headers have no quoting convention for commas or line breaks.
 fn header_name(device: &str) -> String {
-    device.trim().chars().map(|c| if c == ',' || c.is_control() { '_' } else { c }).collect()
+    device
+        .trim()
+        .chars()
+        .map(|c| if c == ',' || c.is_control() { '_' } else { c })
+        .collect()
 }
 
 pub fn empty_user_file(device: &str) -> String {
@@ -504,18 +623,49 @@ pub fn empty_user_file(device: &str) -> String {
 }
 
 pub fn legacy_stem(device: &str) -> String {
-    device.chars().map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect()
+    device
+        .chars()
+        .map(|c| {
+            if c.is_control() || "\\/:*?\"<>|".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 fn file_stem(device: &str) -> String {
     let cleaned = legacy_stem(device);
     let trimmed = cleaned.trim().trim_end_matches(['.', ' ']);
-    let base = trimmed.split('.').next().unwrap_or_default().to_ascii_uppercase();
-    let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") ||
-        base.strip_prefix("COM").or_else(|| base.strip_prefix("LPT")).is_some_and(|s| matches!(s, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
-    let mut stem = if trimmed.is_empty() { "_".into() } else if reserved { format!("_{trimmed}") } else { trimmed.to_owned() };
+    let base = trimmed
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || base
+        .strip_prefix("COM")
+        .or_else(|| base.strip_prefix("LPT"))
+        .is_some_and(|s| {
+            matches!(
+                s,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        });
+    let mut stem = if trimmed.is_empty() {
+        "_".into()
+    } else if reserved {
+        format!("_{trimmed}")
+    } else {
+        trimmed.to_owned()
+    };
     // Leave room for a collision suffix and the extension even on a 255-byte filesystem.
-    if stem.len() > 180 { stem.truncate(stem.floor_char_boundary(180)); }
+    if stem.len() > 180 {
+        stem.truncate(stem.floor_char_boundary(180));
+    }
     stem
 }
 
@@ -530,7 +680,8 @@ pub fn mapping_name(device: &str) -> String {
 fn hashed_file(dir: &Path, stem: &str, identity: &str) -> PathBuf {
     use sha2::{Digest, Sha256};
     let hash = format!("{:x}", Sha256::digest(identity.as_bytes()));
-    dir.join("recordbox-overrides").join(format!("{stem}-{}.midi.csv", &hash[..24]))
+    dir.join("recordbox-overrides")
+        .join(format!("{stem}-{}.midi.csv", &hash[..24]))
 }
 
 /// Keep ordinary port names interoperable, and namespace sanitized or ALSA names.
@@ -550,7 +701,9 @@ pub fn local_file(dir: &Path, port: &str) -> PathBuf {
     // Keep that file available to its owner, including if its contents cannot be verified.
     match read_file(&standard) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => standard,
-        Ok(bytes) if CsvFile::parse(&bytes).is_ok_and(|csv| device_matches(port, &csv.device)) => standard,
+        Ok(bytes) if CsvFile::parse(&bytes).is_ok_and(|csv| device_matches(port, &csv.device)) => {
+            standard
+        }
         _ => distinct,
     }
 }
@@ -561,7 +714,9 @@ pub(crate) fn alsa_endpoint(name: &str) -> Option<(&str, &str, u16, u16)> {
     let (labels, address) = name.rsplit_once(' ')?;
     let (client_id, port_id) = address.split_once(':')?;
     let (client, port) = labels.split_once(':')?;
-    if client.is_empty() || port.is_empty() { return None; }
+    if client.is_empty() || port.is_empty() {
+        return None;
+    }
     Some((client, port, client_id.parse().ok()?, port_id.parse().ok()?))
 }
 
@@ -606,7 +761,11 @@ fn read_mixxx_profile(dir: &Path, name: &str, model: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mut bytes = Vec::new();
-    std::fs::File::open(path).ok()?.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
     if bytes.len() as u64 > MAX_BYTES {
         return None;
     }
@@ -617,24 +776,35 @@ fn read_mixxx_profile(dir: &Path, name: &str, model: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 #[test]
 fn separate_mixxx_profiles_are_valid_and_missing_or_invalid_data_is_ignored() {
-    assert_eq!(packaged_mixxx_dir(Path::new("Recordbox.app/Contents/MacOS/recordbox"), "macos").unwrap(),
-        Path::new("Recordbox.app/Contents/Resources/controller-profiles/mixxx"));
-    assert_eq!(packaged_mixxx_dir(Path::new("extracted/bin/recordbox"), "linux").unwrap(),
-        Path::new("extracted/controller-profiles/mixxx"));
-    assert_eq!(packaged_mixxx_dir(Path::new("extracted/recordbox.exe"), "windows").unwrap(),
-        Path::new("extracted/controller-profiles/mixxx"));
+    assert_eq!(
+        packaged_mixxx_dir(Path::new("Recordbox.app/Contents/MacOS/recordbox"), "macos").unwrap(),
+        Path::new("Recordbox.app/Contents/Resources/controller-profiles/mixxx")
+    );
+    assert_eq!(
+        packaged_mixxx_dir(Path::new("extracted/bin/recordbox"), "linux").unwrap(),
+        Path::new("extracted/controller-profiles/mixxx")
+    );
+    assert_eq!(
+        packaged_mixxx_dir(Path::new("extracted/recordbox.exe"), "windows").unwrap(),
+        Path::new("extracted/controller-profiles/mixxx")
+    );
     assert!(packaged_mixxx_dir(Path::new("target/debug/recordbox"), "linux").is_none());
     let dir = mixxx_profile_dir().unwrap();
     let tmp = tempfile::tempdir().unwrap();
     for profile in library::LIBRARY {
         if let library::ProfileData::External(name) = profile.data {
-            let bytes = read_mixxx_profile(&dir, name, profile.model).unwrap_or_else(|| panic!("{name} did not load"));
+            let bytes = read_mixxx_profile(&dir, name, profile.model)
+                .unwrap_or_else(|| panic!("{name} did not load"));
             assert!(read_mixxx_profile(tmp.path(), name, profile.model).is_none());
             assert!(read_mixxx_profile(&dir, name, "wrong model").is_none());
             assert_eq!(bytes, std::fs::read(dir.join(name)).unwrap());
         }
     }
-    for invalid in [b"@file,1,Example\r\n# no controls\r\n".as_slice(), b"not a map", &[b'x'; 64 * 1024 + 1]] {
+    for invalid in [
+        b"@file,1,Example\r\n# no controls\r\n".as_slice(),
+        b"not a map",
+        &[b'x'; 64 * 1024 + 1],
+    ] {
         std::fs::write(tmp.path().join("Example.csv"), invalid).unwrap();
         assert!(read_mixxx_profile(tmp.path(), "Example.csv", "Example").is_none());
     }
@@ -644,8 +814,15 @@ fn external_mixxx_data(index: usize, name: &str, model: &str) -> Option<&'static
     use std::sync::OnceLock;
     type CachedProfiles = Box<[OnceLock<Option<Vec<u8>>>]>;
     static PROFILES: OnceLock<CachedProfiles> = OnceLock::new();
-    let cells = PROFILES.get_or_init(|| (0..library::LIBRARY.len()).map(|_| OnceLock::new()).collect());
-    cells.get(index)?.get_or_init(|| read_mixxx_profile(&mixxx_profile_dir()?, name, model)).as_deref()
+    let cells = PROFILES.get_or_init(|| {
+        (0..library::LIBRARY.len())
+            .map(|_| OnceLock::new())
+            .collect()
+    });
+    cells
+        .get(index)?
+        .get_or_init(|| read_mixxx_profile(&mixxx_profile_dir()?, name, model))
+        .as_deref()
 }
 
 /// The built-in, connection-only profiles. Only a positively identified primary input
@@ -669,11 +846,25 @@ pub enum TrialProfile {
 
 impl TrialProfile {
     /// The hand-made profiles, which have their own tests and controller-specific code.
-    pub(crate) const ALL: [Self; 11] = [Self::Ddj200, Self::Ddj400, Self::Ddj800, Self::Ddj1000, Self::Rx3, Self::OpusQuad, Self::Grv6, Self::ConsoleRmx, Self::InstinctP8, Self::Inpulse200, Self::MixtrackProFx];
+    pub(crate) const ALL: [Self; 11] = [
+        Self::Ddj200,
+        Self::Ddj400,
+        Self::Ddj800,
+        Self::Ddj1000,
+        Self::Rx3,
+        Self::OpusQuad,
+        Self::Grv6,
+        Self::ConsoleRmx,
+        Self::InstinctP8,
+        Self::Inpulse200,
+        Self::MixtrackProFx,
+    ];
 
     /// Every built-in profile: the hand-made ones first, then the library.
     pub(crate) fn all() -> impl Iterator<Item = Self> {
-        Self::ALL.into_iter().chain((0..library::LIBRARY.len() as u16).map(Self::Library))
+        Self::ALL
+            .into_iter()
+            .chain((0..library::LIBRARY.len() as u16).map(Self::Library))
     }
 
     /// Select templates by hand for general-purpose controllers and models with
@@ -710,7 +901,9 @@ impl TrialProfile {
     }
 
     pub fn model(self) -> &'static str {
-        if let Some(profile) = self.library() { return profile.model; }
+        if let Some(profile) = self.library() {
+            return profile.model;
+        }
         match self {
             Self::Library(_) => "",
             Self::Ddj200 => "DDJ-200",
@@ -734,12 +927,16 @@ impl TrialProfile {
     pub(crate) fn csv(self) -> &'static [u8] {
         match self {
             Self::Library(index) => {
-                let Some(profile) = self.library() else { return &[] };
+                let Some(profile) = self.library() else {
+                    return &[];
+                };
                 match profile.data {
                     library::ProfileData::Authored(bytes) => bytes,
-                    library::ProfileData::External(name) => external_mixxx_data(usize::from(index), name, profile.model).unwrap_or(&[]),
+                    library::ProfileData::External(name) => {
+                        external_mixxx_data(usize::from(index), name, profile.model).unwrap_or(&[])
+                    }
                 }
-            },
+            }
             Self::Ddj200 => include_bytes!("midi/profiles/DDJ-200.csv"),
             Self::Ddj400 => include_bytes!("midi/profiles/DDJ-400.csv"),
             Self::Ddj800 => include_bytes!("midi/profiles/DDJ-800.csv"),
@@ -782,15 +979,37 @@ impl TrialProfile {
 
     fn primary_label(self, name: &str) -> bool {
         if let Some(profile) = self.library() {
-            return profile.labels.iter().any(|label| name.eq_ignore_ascii_case(label));
+            return profile
+                .labels
+                .iter()
+                .any(|label| name.eq_ignore_ascii_case(label));
         }
-        if matches!(self, Self::Ddj200 | Self::Ddj400 | Self::Ddj800 | Self::Ddj1000 | Self::Rx3 | Self::OpusQuad | Self::Grv6) {
-            return IMPORT_LABELS.iter().any(|family| family[0] == self.model() && family.iter().any(|s| name.eq_ignore_ascii_case(s)));
+        if matches!(
+            self,
+            Self::Ddj200
+                | Self::Ddj400
+                | Self::Ddj800
+                | Self::Ddj1000
+                | Self::Rx3
+                | Self::OpusQuad
+                | Self::Grv6
+        ) {
+            return IMPORT_LABELS.iter().any(|family| {
+                family[0] == self.model() && family.iter().any(|s| name.eq_ignore_ascii_case(s))
+            });
         }
         name.eq_ignore_ascii_case(self.model())
-            || self.branded_label().is_some_and(|label| name.eq_ignore_ascii_case(label))
-            || self == Self::ConsoleRmx && ["DJ Console Rmx MIDI", "Hercules DJ Console Rmx MIDI"].iter().any(|label| name.eq_ignore_ascii_case(label))
-            || self == Self::MixtrackProFx && ["Mixtrack Pro FX MIDI 1", "Numark Mixtrack Pro FX MIDI 1"].iter().any(|label| name.eq_ignore_ascii_case(label))
+            || self
+                .branded_label()
+                .is_some_and(|label| name.eq_ignore_ascii_case(label))
+            || self == Self::ConsoleRmx
+                && ["DJ Console Rmx MIDI", "Hercules DJ Console Rmx MIDI"]
+                    .iter()
+                    .any(|label| name.eq_ignore_ascii_case(label))
+            || self == Self::MixtrackProFx
+                && ["Mixtrack Pro FX MIDI 1", "Numark Mixtrack Pro FX MIDI 1"]
+                    .iter()
+                    .any(|label| name.eq_ignore_ascii_case(label))
     }
 }
 
@@ -802,11 +1021,23 @@ fn templates_claim_no_port_and_load() {
     for profile in templates {
         let model = profile.model();
         assert!(library_labels(profile).is_empty(), "{model}");
-        for name in [model.to_owned(), format!("MIDIIN ({model})"), format!("{model}:{model} MIDI 1 24:0")] {
-            assert_ne!(trial_profile(&name), Some(profile), "{name} selected a template automatically");
+        for name in [
+            model.to_owned(),
+            format!("MIDIIN ({model})"),
+            format!("{model}:{model} MIDI 1 24:0"),
+        ] {
+            assert_ne!(
+                trial_profile(&name),
+                Some(profile),
+                "{name} selected a template automatically"
+            );
         }
-        let map = crate::midi_map::MidiMap::load(model, Some(profile.csv()), None).unwrap_or_else(|()| panic!("{model}"));
-        assert!(map.rejected == 0 && map.live_inputs().count() >= 6, "{model}");
+        let map = crate::midi_map::MidiMap::load(model, Some(profile.csv()), None)
+            .unwrap_or_else(|()| panic!("{model}"));
+        assert!(
+            map.rejected == 0 && map.live_inputs().count() >= 6,
+            "{model}"
+        );
     }
 }
 
@@ -816,13 +1047,19 @@ fn nanokontrol2_template_routes_configured_ccs_without_claiming_a_connection() {
     use crate::midi_map::{MidiMap, Val};
 
     let model = "Korg nanoKONTROL2";
-    let profile = TrialProfile::templates().find(|p| p.model() == model).unwrap();
+    let profile = TrialProfile::templates()
+        .find(|p| p.model() == model)
+        .unwrap();
     for port in [model, "nanoKONTROL2", "MIDIIN (nanoKONTROL2)"] {
         assert_eq!(trial_profile(port), None);
     }
     let csv = CsvFile::parse(profile.csv()).unwrap();
     for row in csv.rows() {
-        assert!(crate::midi::mapped_input_acts(model, row), "unknown action {}", row.name);
+        assert!(
+            crate::midi::mapped_input_acts(model, row),
+            "unknown action {}",
+            row.name
+        );
     }
     let mut map = MidiMap::load(model, Some(profile.csv()), None).unwrap();
     assert_eq!(map.rejected, 0);
@@ -838,14 +1075,26 @@ fn nanokontrol2_template_routes_configured_ccs_without_claiming_a_connection() {
     ] {
         let e = map.input_at(0xb000 | u16::from(cc)).unwrap();
         assert_eq!((e.name.as_str(), e.deck), (name, deck));
-        assert_eq!(map.handle(&[0xb0, cc, 0], 0.0).unwrap().val.unit(), Some(0.0));
-        assert_eq!(map.handle(&[0xb0, cc, 127], 1.0).unwrap().val.unit(), Some(1.0));
+        assert_eq!(
+            map.handle(&[0xb0, cc, 0], 0.0).unwrap().val.unit(),
+            Some(0.0)
+        );
+        assert_eq!(
+            map.handle(&[0xb0, cc, 127], 1.0).unwrap().val.unit(),
+            Some(1.0)
+        );
     }
     for (cc, name, deck) in [(32, "PlayPause", 1), (49, "Cue", 2), (71, "PAD4_HotCue", 2)] {
         let e = map.input_at(0xb000 | u16::from(cc)).unwrap();
         assert_eq!((e.name.as_str(), e.deck), (name, deck));
-        assert_eq!(map.handle(&[0xb0, cc, 127], 2.0).unwrap().val, Val::On(true, 127));
-        assert_eq!(map.handle(&[0xb0, cc, 0], 3.0).unwrap().val, Val::On(false, 0));
+        assert_eq!(
+            map.handle(&[0xb0, cc, 127], 2.0).unwrap().val,
+            Val::On(true, 127)
+        );
+        assert_eq!(
+            map.handle(&[0xb0, cc, 0], 3.0).unwrap().val,
+            Val::On(false, 0)
+        );
     }
     assert!(map.handle(&[0xb1, 32, 127], 4.0).is_none());
     assert!(map.handle(&[0xb0, 41, 127], 4.0).is_none());
@@ -857,26 +1106,45 @@ fn launchpad_mini_mk3_template_routes_programmer_grid_only() {
     use crate::midi_map::{MidiMap, Val};
 
     let model = "Novation Launchpad Mini MK3";
-    let profile = TrialProfile::templates().find(|p| p.model() == model).unwrap();
-    for port in [model, "LPMiniMK3 MIDI", "LPMiniMK3 DAW", "MIDIIN2 (LPMiniMK3)"] {
+    let profile = TrialProfile::templates()
+        .find(|p| p.model() == model)
+        .unwrap();
+    for port in [
+        model,
+        "LPMiniMK3 MIDI",
+        "LPMiniMK3 DAW",
+        "MIDIIN2 (LPMiniMK3)",
+    ] {
         assert_eq!(trial_profile(port), None);
     }
     let csv = CsvFile::parse(profile.csv()).unwrap();
     for row in csv.rows() {
-        assert!(crate::midi::mapped_input_acts(model, row), "unknown action {}", row.name);
+        assert!(
+            crate::midi::mapped_input_acts(model, row),
+            "unknown action {}",
+            row.name
+        );
     }
     let mut map = MidiMap::load(model, Some(profile.csv()), None).unwrap();
     assert_eq!(map.rejected, 0);
     assert_eq!(map.live_inputs().count(), 24);
     assert!(map.outputs.is_empty());
     for (note, name, deck) in [
-        (81, "PAD1_HotCue", 1), (78, "PAD8_HotCue", 2),
-        (61, "PlayPause", 1), (68, "4BeatLoop", 2),
+        (81, "PAD1_HotCue", 1),
+        (78, "PAD8_HotCue", 2),
+        (61, "PlayPause", 1),
+        (68, "4BeatLoop", 2),
     ] {
         let e = map.input_at(0x9000 | u16::from(note)).unwrap();
         assert_eq!((e.name.as_str(), e.deck), (name, deck));
-        assert_eq!(map.handle(&[0x90, note, 127], 0.0).unwrap().val, Val::On(true, 127));
-        assert_eq!(map.handle(&[0x90, note, 0], 1.0).unwrap().val, Val::On(false, 0));
+        assert_eq!(
+            map.handle(&[0x90, note, 127], 0.0).unwrap().val,
+            Val::On(true, 127)
+        );
+        assert_eq!(
+            map.handle(&[0x90, note, 0], 1.0).unwrap().val,
+            Val::On(false, 0)
+        );
     }
     assert!(map.handle(&[0xb0, 89, 127], 2.0).is_none());
     assert!(map.handle(&[0x90, 11, 127], 2.0).is_none());
@@ -886,13 +1154,21 @@ fn launchpad_mini_mk3_template_routes_programmer_grid_only() {
 #[cfg(test)]
 #[test]
 fn sq1_template_replays_two_sampler_lanes_but_ignores_transport() {
-    use crate::midi::{Act, mapped_input_acts, registry};
+    use crate::midi::{mapped_input_acts, registry, Act};
     use crate::midi_map::{MidiMap, Val};
 
     let name = "Korg SQ-1";
-    let profile = TrialProfile::templates().find(|p| p.model() == name).unwrap();
+    let profile = TrialProfile::templates()
+        .find(|p| p.model() == name)
+        .unwrap();
     assert_eq!(profile.template_menu_label(), "Korg SQ-1 · Recordbox");
-    for port in [name, "SQ-1", "SQ-1 MIDI IN", "MIDIIN (SQ-1)", "SQ-1:SQ-1 MIDI 1 32:0"] {
+    for port in [
+        name,
+        "SQ-1",
+        "SQ-1 MIDI IN",
+        "MIDIIN (SQ-1)",
+        "SQ-1:SQ-1 MIDI 1 32:0",
+    ] {
         assert!(trial_profile(port).is_none(), "{port} must not auto-claim");
     }
     let csv = CsvFile::parse(profile.csv()).unwrap();
@@ -907,14 +1183,29 @@ fn sq1_template_replays_two_sampler_lanes_but_ignores_transport() {
         for i in 0..8u8 {
             let slot = lane * 8 + i;
             let note = 48 + i;
-            for (status, vel, pressed) in [(0x90 + lane, 64, true), (0x90 + lane, 0, false), (0x80 + lane, 12, false)] {
+            for (status, vel, pressed) in [
+                (0x90 + lane, 64, true),
+                (0x90 + lane, 0, false),
+                (0x80 + lane, 12, false),
+            ] {
                 let edge = map.handle(&[status, note, vel], 1.0).unwrap();
-                assert_eq!(registry().get(edge.tag).unwrap().act, Act::SequenceSamplerPad(slot));
-                assert_eq!((edge.deck, edge.val), (0, Val::On(pressed, if pressed { 64 } else { 0 })));
+                assert_eq!(
+                    registry().get(edge.tag).unwrap().act,
+                    Act::SequenceSamplerPad(slot)
+                );
+                assert_eq!(
+                    (edge.deck, edge.val),
+                    (0, Val::On(pressed, if pressed { 64 } else { 0 }))
+                );
             }
         }
     }
-    for msg in [[0x90, 47, 64], [0x91, 56, 64], [0x92, 48, 64], [0xb0, 48, 64]] {
+    for msg in [
+        [0x90, 47, 64],
+        [0x91, 56, 64],
+        [0x92, 48, 64],
+        [0xb0, 48, 64],
+    ] {
         assert!(map.handle(&msg, 2.0).is_none());
     }
     for status in [0xf8, 0xfa, 0xfb, 0xfc, 0xfe] {
@@ -929,7 +1220,10 @@ pub(crate) fn library_labels(profile: TrialProfile) -> &'static [&'static str] {
 
 fn win_primary_label(name: &str) -> Option<&str> {
     let (prefix, rest) = name.split_once('(')?;
-    prefix.eq_ignore_ascii_case("MIDIIN ").then_some(rest)?.strip_suffix(')')
+    prefix
+        .eq_ignore_ascii_case("MIDIIN ")
+        .then_some(rest)?
+        .strip_suffix(')')
 }
 
 #[cfg(test)]
@@ -945,27 +1239,62 @@ fn hercules_primary_model_headers_and_output_claims_stay_with_their_endpoint() {
         for label in [brand, canonical] {
             std::fs::write(dir.path().join(mapping_name(label)), empty_user_file(label)).unwrap();
         }
-        for primary in [canonical, brand, &format!("MIDIIN ({brand})"), &alsa, &truncated] {
+        for primary in [
+            canonical,
+            brand,
+            &format!("MIDIIN ({brand})"),
+            &alsa,
+            &truncated,
+        ] {
             assert_eq!(trial_profile(primary), Some(profile), "{primary}");
             assert!(factory_matches(primary, canonical), "{primary}");
             assert!(device_matches(primary, brand), "{primary}");
-            let preferred = if primary.contains(brand) { brand } else { canonical };
-            assert_eq!(factory_file(dir.path(), primary), Some(dir.path().join(mapping_name(preferred))), "{primary}");
+            let preferred = if primary.contains(brand) {
+                brand
+            } else {
+                canonical
+            };
+            assert_eq!(
+                factory_file(dir.path(), primary),
+                Some(dir.path().join(mapping_name(preferred))),
+                "{primary}"
+            );
         }
-        let candidates = vec![format!("MIDIOUT2 ({canonical})"), format!("MIDIOUT ({canonical})")];
-        assert_eq!(paired_output(&format!("MIDIIN ({canonical})"), &candidates), Some(1));
+        let candidates = vec![
+            format!("MIDIOUT2 ({canonical})"),
+            format!("MIDIOUT ({canonical})"),
+        ];
+        assert_eq!(
+            paired_output(&format!("MIDIIN ({canonical})"), &candidates),
+            Some(1)
+        );
         assert_eq!(paired_output(&alsa, &[alsa.clone(), alsa.clone()]), None);
-        for wrong in [format!("{canonical} MK2"), format!("{canonical} 2"), format!("{canonical}:{canonical} MIDI 1 51:1"),
-            format!("{canonical}:MIDI 2 51:0"), format!("MIDIIN2 ({canonical})"), format!("MIDIOUT ({canonical})"),
-            format!("{brand}:{} 52:0", &kernel_label[..29]), format!("DJControl:{canonical} MIDI 1 51:0")] {
+        for wrong in [
+            format!("{canonical} MK2"),
+            format!("{canonical} 2"),
+            format!("{canonical}:{canonical} MIDI 1 51:1"),
+            format!("{canonical}:MIDI 2 51:0"),
+            format!("MIDIIN2 ({canonical})"),
+            format!("MIDIOUT ({canonical})"),
+            format!("{brand}:{} 52:0", &kernel_label[..29]),
+            format!("DJControl:{canonical} MIDI 1 51:0"),
+        ] {
             assert_eq!(trial_profile(&wrong), None, "{wrong}");
             assert!(!factory_matches(&wrong, canonical), "{wrong}");
             assert!(!factory_matches(&wrong, brand), "{wrong}");
         }
     }
-    for sibling in ["DJ Control Instinct", "DJControl Instinct", "DJControl Inpulse 300", "DJControl Inpulse 200 MK2"] {
+    for sibling in [
+        "DJ Control Instinct",
+        "DJControl Instinct",
+        "DJControl Inpulse 300",
+        "DJControl Inpulse 200 MK2",
+    ] {
         // A sibling may have its own library profile, never a hand-made one of another model.
-        assert!(!trial_profile(sibling).is_some_and(|p| TrialProfile::ALL.contains(&p)), "{sibling}");
+        assert!(
+            !trial_profile(sibling).is_some_and(|p| TrialProfile::ALL.contains(&p)),
+            "{sibling}"
+        );
     }
 }
 
@@ -975,7 +1304,9 @@ fn original_rmx_matches_the_named_primary_endpoint_only() {
     let profile = TrialProfile::ConsoleRmx;
     let model = profile.model();
     for name in [
-        "DJ Console RMX", "Hercules DJ Console Rmx", "DJ Console Rmx MIDI",
+        "DJ Console RMX",
+        "Hercules DJ Console Rmx",
+        "DJ Console Rmx MIDI",
         "MIDIIN (Hercules DJ Console RMX MIDI)",
         "Hercules DJ Console RMX:Hercules DJ Console RMX MIDI 1 24:0",
     ] {
@@ -983,9 +1314,14 @@ fn original_rmx_matches_the_named_primary_endpoint_only() {
         assert!(factory_matches(name, model), "{name}");
     }
     for name in [
-        "DJ Console Rmx2", "DJ Console Rmx 2", "Hercules DJ Console Rmx 2",
-        "DJControl Inpulse Rmx", "MIDIIN2 (DJ Console Rmx)", "MIDIOUT (DJ Console Rmx)",
-        "Hercules:Hercules DJ Console Rmx 24:0", "DJ Console Rmx:DJ Console Rmx MIDI 1 24:1",
+        "DJ Console Rmx2",
+        "DJ Console Rmx 2",
+        "Hercules DJ Console Rmx 2",
+        "DJControl Inpulse Rmx",
+        "MIDIIN2 (DJ Console Rmx)",
+        "MIDIOUT (DJ Console Rmx)",
+        "Hercules:Hercules DJ Console Rmx 24:0",
+        "DJ Console Rmx:DJ Console Rmx MIDI 1 24:1",
         "DJ Console Rmx:MIDI 2 24:0",
     ] {
         assert_ne!(trial_profile(name), Some(profile), "{name}");
@@ -1037,7 +1373,13 @@ fn mixtrack_pro_fx_matches_only_its_primary_input() {
 
 /// Players whose MIDI channel, chosen on the unit, is its deck (#145). Two identical units
 /// can share a profile because their messages never overlap unless the user picks one channel.
-const CHANNEL_ADDRESSED_PLAYERS: [&str; 5] = ["CDJ-2000", "CDJ-2000NXS", "CDJ-2000NXS2", "CDJ-3000", "CDJ-3000X"];
+const CHANNEL_ADDRESSED_PLAYERS: [&str; 5] = [
+    "CDJ-2000",
+    "CDJ-2000NXS",
+    "CDJ-2000NXS2",
+    "CDJ-3000",
+    "CDJ-3000X",
+];
 
 // WinMM can prepend an instance number to the primary port of a second identical device
 // (the original Rmx, a second CDJ). That establishes its hardware profile, not its saved
@@ -1052,7 +1394,9 @@ fn numbered_primary(port: &str) -> Option<(&str, TrialProfile)> {
         return Some((label, TrialProfile::ConsoleRmx));
     }
     TrialProfile::all()
-        .find(|profile| CHANNEL_ADDRESSED_PLAYERS.contains(&profile.model()) && profile.primary_label(model))
+        .find(|profile| {
+            CHANNEL_ADDRESSED_PLAYERS.contains(&profile.model()) && profile.primary_label(model)
+        })
         .map(|profile| (label, profile))
 }
 
@@ -1064,9 +1408,11 @@ fn truncated_alsa_primary(client: &str, endpoint: &str) -> bool {
     if endpoint.len() != WIDTH || client.len() >= WIDTH || client.len() + SUFFIX.len() <= WIDTH {
         return false;
     }
-    endpoint.split_at_checked(client.len()).is_some_and(|(model, tail)| {
-        model.eq_ignore_ascii_case(client) && tail.eq_ignore_ascii_case(&SUFFIX[..tail.len()])
-    })
+    endpoint
+        .split_at_checked(client.len())
+        .is_some_and(|(model, tail)| {
+            model.eq_ignore_ascii_case(client) && tail.eq_ignore_ascii_case(&SUFFIX[..tail.len()])
+        })
 }
 
 pub fn trial_profile(name: &str) -> Option<TrialProfile> {
@@ -1075,47 +1421,102 @@ pub fn trial_profile(name: &str) -> Option<TrialProfile> {
     }
     TrialProfile::all().find(|profile| {
         let wrapper = win_primary_label(name).is_some_and(|label| profile.primary_label(label));
-        profile.primary_label(name) || wrapper || alsa_endpoint(name).is_some_and(|(client, port, _, id)| {
-            let suffix = port.len().saturating_sub(" MIDI 1".len());
-            id == 0 && profile.primary_label(client)
-                && (profile.primary_label(port) || port.eq_ignore_ascii_case("MIDI 1")
-                    || truncated_alsa_primary(client, port)
-                    || port.get(suffix..).is_some_and(|s| s.eq_ignore_ascii_case(" MIDI 1"))
-                        && port.get(..suffix).is_some_and(|label| profile.primary_label(label)))
-        })
+        profile.primary_label(name)
+            || wrapper
+            || alsa_endpoint(name).is_some_and(|(client, port, _, id)| {
+                let suffix = port.len().saturating_sub(" MIDI 1".len());
+                id == 0
+                    && profile.primary_label(client)
+                    && (profile.primary_label(port)
+                        || port.eq_ignore_ascii_case("MIDI 1")
+                        || truncated_alsa_primary(client, port)
+                        || port
+                            .get(suffix..)
+                            .is_some_and(|s| s.eq_ignore_ascii_case(" MIDI 1"))
+                            && port
+                                .get(..suffix)
+                                .is_some_and(|label| profile.primary_label(label)))
+            })
     })
 }
 
 #[cfg(test)]
 #[test]
 fn branded_pioneer_midi_detection_keeps_models_and_secondary_ports_separate() {
-    for model in ["DDJ-200", "DDJ-400", "DDJ-800", "DDJ-1000", "DDJ-GRV6", "OPUS-QUAD",
-        "DDJ-FLX2", "DDJ-FLX4", "DDJ-FLX6", "DDJ-FLX10", "XDJ-RX3", "XDJ-AZ",
-        "DDJ-RB", "DDJ-REV1", "XDJ-XZ", "DDJ-SB3", "DDJ-1000SRT"] {
+    for model in [
+        "DDJ-200",
+        "DDJ-400",
+        "DDJ-800",
+        "DDJ-1000",
+        "DDJ-GRV6",
+        "OPUS-QUAD",
+        "DDJ-FLX2",
+        "DDJ-FLX4",
+        "DDJ-FLX6",
+        "DDJ-FLX10",
+        "XDJ-RX3",
+        "XDJ-AZ",
+        "DDJ-RB",
+        "DDJ-REV1",
+        "XDJ-XZ",
+        "DDJ-SB3",
+        "DDJ-1000SRT",
+    ] {
         let brand = format!("Pioneer DJ {model}");
-        for port in [brand.clone(), format!("MIDIIN ({brand})"), format!("{brand}:{brand} MIDI 1 51:0")] {
-            assert_eq!(trial_profile(&port).map(TrialProfile::model), Some(model), "{port}");
+        for port in [
+            brand.clone(),
+            format!("MIDIIN ({brand})"),
+            format!("{brand}:{brand} MIDI 1 51:0"),
+        ] {
+            assert_eq!(
+                trial_profile(&port).map(TrialProfile::model),
+                Some(model),
+                "{port}"
+            );
             assert_eq!(imported_model(&port), Some(model), "{port}");
             assert!(device_matches(&port, model), "{port}");
         }
-        for port in [format!("MIDIIN2 ({brand})"), format!("MIDIOUT ({brand})"), format!("{brand}:{brand} MIDI 2 51:1"), format!("{brand}X")] {
-            assert_ne!(trial_profile(&port).map(TrialProfile::model), Some(model), "{port}");
+        for port in [
+            format!("MIDIIN2 ({brand})"),
+            format!("MIDIOUT ({brand})"),
+            format!("{brand}:{brand} MIDI 2 51:1"),
+            format!("{brand}X"),
+        ] {
+            assert_ne!(
+                trial_profile(&port).map(TrialProfile::model),
+                Some(model),
+                "{port}"
+            );
             assert_eq!(imported_model(&port), None, "{port}");
             assert!(!factory_matches(&port, model), "{port}");
         }
     }
-    for port in ["MIDIIN (Pioneer DJ XDJ-RX3 MIDI)", "XDJ-RX3:Pioneer DJ XDJ-RX3 MIDI 1 56:0"] {
+    for port in [
+        "MIDIIN (Pioneer DJ XDJ-RX3 MIDI)",
+        "XDJ-RX3:Pioneer DJ XDJ-RX3 MIDI 1 56:0",
+    ] {
         assert_eq!(trial_profile(port), Some(TrialProfile::Rx3), "{port}");
         assert_eq!(imported_model(port), Some("XDJ-RX3"), "{port}");
     }
     assert_ne!(trial_profile("Pioneer DJ XDJ-RX2"), Some(TrialProfile::Rx3));
-    for (port, model) in [("XDJ-AZ MIDI", "XDJ-AZ"), ("MIDIIN (XDJ-XZ (1))", "XDJ-XZ"),
-        ("MIDIIN (AlphaTheta DDJ-FLX4)", "DDJ-FLX4"), ("Pioneer DJ DDJ-FLX6-GT", "DDJ-FLX6")] {
+    for (port, model) in [
+        ("XDJ-AZ MIDI", "XDJ-AZ"),
+        ("MIDIIN (XDJ-XZ (1))", "XDJ-XZ"),
+        ("MIDIIN (AlphaTheta DDJ-FLX4)", "DDJ-FLX4"),
+        ("Pioneer DJ DDJ-FLX6-GT", "DDJ-FLX6"),
+    ] {
         assert_eq!(trial_profile(port).map(TrialProfile::model), Some(model));
         assert_eq!(imported_model(port), Some(model));
     }
-    for port in ["XDJ-XZ (2)", "Pioneer DJ XDJ-XZ (2)", "XDJ-XZ:XDJ-XZ (2) 24:0",
-        "MIDIIN2 (XDJ-XZ)", "DDJ-REV7", "DDJ-RB2", "XDJ-AZ:XDJ-RX3 MIDI 1 51:0"] {
+    for port in [
+        "XDJ-XZ (2)",
+        "Pioneer DJ XDJ-XZ (2)",
+        "XDJ-XZ:XDJ-XZ (2) 24:0",
+        "MIDIIN2 (XDJ-XZ)",
+        "DDJ-REV7",
+        "DDJ-RB2",
+        "XDJ-AZ:XDJ-RX3 MIDI 1 51:0",
+    ] {
         assert_eq!(trial_profile(port), None, "{port}");
         assert_eq!(imported_model(port), None, "{port}");
     }
@@ -1125,20 +1526,36 @@ fn branded_pioneer_midi_detection_keeps_models_and_secondary_ports_separate() {
 #[test]
 fn mixtrack_generation_never_inherits_its_predecessors_factory_file() {
     let dir = tempfile::tempdir().unwrap();
-    for older in ["Mixtrack", "Mixtrack Pro", "Numark Mixtrack", "Numark Mixtrack Pro"] {
+    for older in [
+        "Mixtrack",
+        "Mixtrack Pro",
+        "Numark Mixtrack",
+        "Numark Mixtrack Pro",
+    ] {
         let label = format!("{older} 3");
         let old = dir.path().join(mapping_name(older));
         std::fs::write(old, empty_user_file(older)).unwrap();
-        let ports = [label.clone(), format!("MIDIIN ({label})"), format!("{label}:{label} MIDI 1 24:0")];
+        let ports = [
+            label.clone(),
+            format!("MIDIIN ({label})"),
+            format!("{label}:{label} MIDI 1 24:0"),
+        ];
         for port in &ports {
-            assert_eq!(trial_profile(port).map(TrialProfile::model), Some("Mixtrack (Pro) 3"));
+            assert_eq!(
+                trial_profile(port).map(TrialProfile::model),
+                Some("Mixtrack (Pro) 3")
+            );
             assert!(!factory_matches(port, older), "{port}");
             assert_eq!(factory_file(dir.path(), port), None, "{port}");
         }
         let current = dir.path().join(mapping_name(&label));
         std::fs::write(&current, empty_user_file(&label)).unwrap();
         for port in &ports {
-            assert_eq!(factory_file(dir.path(), port).as_ref(), Some(&current), "{port}");
+            assert_eq!(
+                factory_file(dir.path(), port).as_ref(),
+                Some(&current),
+                "{port}"
+            );
         }
     }
     assert!(factory_matches("DDJ-FLX4 2", "DDJ-FLX4"));
@@ -1149,25 +1566,56 @@ fn mixtrack_generation_never_inherits_its_predecessors_factory_file() {
 fn trial_accepts_only_unambiguous_primary_inputs() {
     for profile in TrialProfile::ALL {
         let model = profile.model();
-        for name in [model.to_owned(), format!("MIDIIN ({model})"),
-            format!("{model}:{model} MIDI 1 24:0"), format!("{model}:MIDI 1 134:0")] {
+        for name in [
+            model.to_owned(),
+            format!("MIDIIN ({model})"),
+            format!("{model}:{model} MIDI 1 24:0"),
+            format!("{model}:MIDI 1 134:0"),
+        ] {
             assert_eq!(trial_profile(&name), Some(profile), "{name}");
             assert!(device_matches(&name, model), "{name}");
         }
-        for name in [format!("Virtual {model}"), format!("MIDIOUT ({model})"), format!("MIDIIN2 ({model})"),
-            format!("{model}:{model} MIDI 2 24:0"), format!("{model}:{model} MIDI 1 24:1"), format!("Other:{model} MIDI 1 24:0")] {
+        for name in [
+            format!("Virtual {model}"),
+            format!("MIDIOUT ({model})"),
+            format!("MIDIIN2 ({model})"),
+            format!("{model}:{model} MIDI 2 24:0"),
+            format!("{model}:{model} MIDI 1 24:1"),
+            format!("Other:{model} MIDI 1 24:0"),
+        ] {
             assert_eq!(trial_profile(&name), None, "{name}");
-            assert!(!factory_matches(&name, model), "secondary endpoint inherited a primary mapping: {name}");
+            assert!(
+                !factory_matches(&name, model),
+                "secondary endpoint inherited a primary mapping: {name}"
+            );
         }
     }
-    for name in ["XDJ-RX", "XDJ-RX2", "XDJ-RX30", "OPUS-QUAD 2", "OPUS-QUAD PRO", "DDJ-GRV", "DDJ-GRV60", "DDJ-GRV6 CTRL"] {
+    for name in [
+        "XDJ-RX",
+        "XDJ-RX2",
+        "XDJ-RX30",
+        "OPUS-QUAD 2",
+        "OPUS-QUAD PRO",
+        "DDJ-GRV",
+        "DDJ-GRV60",
+        "DDJ-GRV6 CTRL",
+    ] {
         assert_eq!(trial_profile(name), None);
     }
-    for name in ["DDJ-GRV6 Midi1", "DDJ-GRV6 MIDI 1", "MIDIIN (DDJ-GRV6 MIDI1)", "DDJ-GRV6:DDJ-GRV6 MIDI1 24:0"] {
+    for name in [
+        "DDJ-GRV6 Midi1",
+        "DDJ-GRV6 MIDI 1",
+        "MIDIIN (DDJ-GRV6 MIDI1)",
+        "DDJ-GRV6:DDJ-GRV6 MIDI1 24:0",
+    ] {
         assert_eq!(trial_profile(name), Some(TrialProfile::Grv6), "{name}");
         assert!(device_matches(name, "DDJ-GRV6"), "{name}");
     }
-    for name in ["DDJ-GRV6 MIDI2", "MIDIIN2 (DDJ-GRV6 MIDI1)", "DDJ-GRV6:DDJ-GRV6 MIDI1 24:1"] {
+    for name in [
+        "DDJ-GRV6 MIDI2",
+        "MIDIIN2 (DDJ-GRV6 MIDI1)",
+        "DDJ-GRV6:DDJ-GRV6 MIDI1 24:1",
+    ] {
         assert_eq!(trial_profile(name), None, "{name}");
     }
 }
@@ -1183,7 +1631,9 @@ pub fn legacy_file(dir: &Path, device: &str) -> Option<PathBuf> {
     let Some(key) = alsa_key(&header_name(device)) else {
         let path = dir.join(format!("{}.midi.csv", legacy_stem(device)));
         // Reserved names such as CON.midi.csv can open a device on Windows.
-        if cfg!(windows) && path.file_name()? != std::ffi::OsStr::new(&mapping_name(device)) { return None; }
+        if cfg!(windows) && path.file_name()? != std::ffi::OsStr::new(&mapping_name(device)) {
+            return None;
+        }
         return Some(path);
     };
     let old_dir = dir.join("recordbox-overrides");
@@ -1194,27 +1644,47 @@ pub fn legacy_file(dir: &Path, device: &str) -> Option<PathBuf> {
     let legacy_prefix = legacy_stem(labels);
     let mut found = None;
     for folder in [dir, old_dir.as_path()] {
-        let Ok(entries) = std::fs::read_dir(folder) else { continue };
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            if !name.ends_with(".midi.csv") || !(name.starts_with(&prefix) || name.starts_with(&legacy_prefix)) { continue; }
-            if !entry.file_type().is_ok_and(|ty| ty.is_file()) { continue; }
+            if !name.ends_with(".midi.csv")
+                || !(name.starts_with(&prefix) || name.starts_with(&legacy_prefix))
+            {
+                continue;
+            }
+            if !entry.file_type().is_ok_and(|ty| ty.is_file()) {
+                continue;
+            }
             let path = entry.path();
-            let Ok(bytes) = read_file(&path) else { continue };
-            let Ok(csv) = validate_import(device, &bytes) else { continue };
-            if bare_header(&csv) || alsa_key(&csv.device).as_ref() != Some(&key) { continue; }
+            let Ok(bytes) = read_file(&path) else {
+                continue;
+            };
+            let Ok(csv) = validate_import(device, &bytes) else {
+                continue;
+            };
+            if bare_header(&csv) || alsa_key(&csv.device).as_ref() != Some(&key) {
+                continue;
+            }
             // A previous imported file can carry a model-only header. Only a raw
             // address header matching its historical filename identifies a port.
-            let Some((_, address)) = csv.device.rsplit_once(' ') else { continue };
+            let Some((_, address)) = csv.device.rsplit_once(' ') else {
+                continue;
+            };
             let old_port = format!("{labels} {address}");
             let old_path = if folder == dir {
                 dir.join(format!("{}.midi.csv", legacy_stem(&old_port)))
             } else {
                 hashed_file(dir, &file_stem(&old_port), &old_port)
             };
-            if path != old_path { continue; }
-            if found.is_some() { return None; }
+            if path != old_path {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
             found = Some(path);
         }
     }
@@ -1228,28 +1698,53 @@ const IMPORT_LABELS: &[&[&str]] = &[
     &["DDJ-400", "Pioneer DDJ-400", "Pioneer DJ DDJ-400"],
     &["DDJ-800", "Pioneer DDJ-800", "Pioneer DJ DDJ-800"],
     &["DDJ-1000", "Pioneer DDJ-1000", "Pioneer DJ DDJ-1000"],
-    &["DDJ-GRV6", "DDJ-GRV6 MIDI1", "DDJ-GRV6 MIDI 1", "Pioneer DJ DDJ-GRV6", "AlphaTheta DDJ-GRV6"],
+    &[
+        "DDJ-GRV6",
+        "DDJ-GRV6 MIDI1",
+        "DDJ-GRV6 MIDI 1",
+        "Pioneer DJ DDJ-GRV6",
+        "AlphaTheta DDJ-GRV6",
+    ],
     &["XDJ-AN"],
-    &["OPUS-QUAD", "OPUS-QUAD MIDI", "Pioneer OPUS-QUAD", "Pioneer DJ OPUS-QUAD", "Pioneer DJ OPUS-QUAD MIDI"],
+    &[
+        "OPUS-QUAD",
+        "OPUS-QUAD MIDI",
+        "Pioneer OPUS-QUAD",
+        "Pioneer DJ OPUS-QUAD",
+        "Pioneer DJ OPUS-QUAD MIDI",
+    ],
     &["XDJ-RR", "Pioneer DJ XDJ-RR", "Pioneer DJ XDJ-RR MIDI"],
     &["XDJ-RX2", "Pioneer DJ XDJ-RX2", "Pioneer DJ XDJ-RX2 MIDI"],
-    &["XDJ-RX3", "XDJ-RX3 MIDI", "Pioneer XDJ-RX3", "Pioneer DJ XDJ-RX3", "Pioneer DJ XDJ-RX3 MIDI"],
+    &[
+        "XDJ-RX3",
+        "XDJ-RX3 MIDI",
+        "Pioneer XDJ-RX3",
+        "Pioneer DJ XDJ-RX3",
+        "Pioneer DJ XDJ-RX3 MIDI",
+    ],
 ];
 
 fn import_family(label: &str) -> Option<&'static [&'static str]> {
     // The manifest is the single source of primary port names for library DDJs
     // and XDJs. Its first label is the canonical device used by action routing.
-    IMPORT_LABELS.iter().copied().chain(
-        library::LIBRARY.iter()
-            .filter(|p| p.model.starts_with("DDJ-") || p.model.starts_with("XDJ-"))
-            .map(|p| p.labels)
-    ).find(|labels| labels.iter().any(|s| s.eq_ignore_ascii_case(label)))
+    IMPORT_LABELS
+        .iter()
+        .copied()
+        .chain(
+            library::LIBRARY
+                .iter()
+                .filter(|p| p.model.starts_with("DDJ-") || p.model.starts_with("XDJ-"))
+                .map(|p| p.labels),
+        )
+        .find(|labels| labels.iter().any(|s| s.eq_ignore_ascii_case(label)))
 }
 
 fn primary_import(port: &str) -> Option<(&str, &'static [&'static str])> {
     if let Some((client, endpoint, _, id)) = alsa_endpoint(port) {
         let labels = import_family(client)?;
-        if id != 0 { return None; }
+        if id != 0 {
+            return None;
+        }
         if endpoint.eq_ignore_ascii_case("MIDI 1") || truncated_alsa_primary(client, endpoint) {
             return Some((client, labels));
         }
@@ -1259,7 +1754,10 @@ fn primary_import(port: &str) -> Option<(&str, &'static [&'static str])> {
             Some(suffix) if suffix.eq_ignore_ascii_case(" MIDI 1") => endpoint.get(..end)?,
             _ => endpoint,
         };
-        return labels.iter().any(|s| s.eq_ignore_ascii_case(label)).then_some((label, labels));
+        return labels
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(label))
+            .then_some((label, labels));
     }
     let label = win_primary_label(port).unwrap_or(port);
     Some((label, import_family(label)?))
@@ -1270,7 +1768,8 @@ pub(crate) fn imported_model(port: &str) -> Option<&'static str> {
 }
 
 fn known_primary_label(label: &str) -> bool {
-    import_family(label).is_some() || TrialProfile::all().any(|profile| profile.primary_label(label))
+    import_family(label).is_some()
+        || TrialProfile::all().any(|profile| profile.primary_label(label))
 }
 
 fn names_for_mapping(port: &str) -> Vec<&str> {
@@ -1278,12 +1777,16 @@ fn names_for_mapping(port: &str) -> Vec<&str> {
     if let Some((label, _)) = numbered_primary(port) {
         // Same numbered primary port, with or without the WinMM wrapper.
         // Never inherit the unnumbered label or another numbered instance.
-        if label != port { names.push(label); }
+        if label != port {
+            names.push(label);
+        }
         return names;
     }
     if let Some((label, family)) = primary_import(port) {
         for candidate in std::iter::once(label).chain(family.iter().copied()) {
-            if !names.iter().any(|s| s.eq_ignore_ascii_case(candidate)) { names.push(candidate); }
+            if !names.iter().any(|s| s.eq_ignore_ascii_case(candidate)) {
+                names.push(candidate);
+            }
         }
         return names;
     }
@@ -1291,29 +1794,48 @@ fn names_for_mapping(port: &str) -> Vec<&str> {
     // never inherit a primary-port factory map, including for built-in families.
     let profile = trial_profile(port);
     if let Some((client, _, _, id)) = alsa_endpoint(port) {
-        if id != 0 || (profile.is_none() && known_primary_label(client)) { return names; }
+        if id != 0 || (profile.is_none() && known_primary_label(client)) {
+            return names;
+        }
     }
     if let Some(profile) = profile {
-        let advertised = win_primary_label(port).or_else(|| alsa_endpoint(port).map(|(client, _, _, _)| client));
+        let advertised =
+            win_primary_label(port).or_else(|| alsa_endpoint(port).map(|(client, _, _, _)| client));
         // Drivers may expose a short or branded name. Prefer the connected
         // device's own spelling when both corresponding mapping files exist.
         // CDJ and DJM profiles list aliases for one model. Other library
         // profiles can group distinct devices under a common controller map.
-        let aliases = if profile.model().starts_with("CDJ-") || profile.model().starts_with("DJM-") {
+        let aliases = if profile.model().starts_with("CDJ-") || profile.model().starts_with("DJM-")
+        {
             library_labels(profile)
         } else {
             &[]
         };
-        for name in advertised.into_iter().chain([profile.model()]).chain(profile.branded_label()).chain(aliases.iter().copied()) {
-            if !names.iter().any(|s| s.eq_ignore_ascii_case(name)) { names.push(name); }
+        for name in advertised
+            .into_iter()
+            .chain([profile.model()])
+            .chain(profile.branded_label())
+            .chain(aliases.iter().copied())
+        {
+            if !names.iter().any(|s| s.eq_ignore_ascii_case(name)) {
+                names.push(name);
+            }
         }
     }
     if let Some((client, endpoint, _, _)) = alsa_endpoint(port) {
-        if endpoint.eq_ignore_ascii_case(client) || endpoint.strip_suffix(" MIDI 1").is_some_and(|p| p.eq_ignore_ascii_case(client)) ||
-            endpoint == "MIDI 1" {
-            if !names.contains(&client) { names.push(client); }
-        } else if endpoint.starts_with(client) && !known_primary_label(endpoint)
-            && !duplicate_base(endpoint).is_some_and(known_primary_label) {
+        if endpoint.eq_ignore_ascii_case(client)
+            || endpoint
+                .strip_suffix(" MIDI 1")
+                .is_some_and(|p| p.eq_ignore_ascii_case(client))
+            || endpoint == "MIDI 1"
+        {
+            if !names.contains(&client) {
+                names.push(client);
+            }
+        } else if endpoint.starts_with(client)
+            && !known_primary_label(endpoint)
+            && !duplicate_base(endpoint).is_some_and(known_primary_label)
+        {
             // A generic vendor client cannot identify a particular controller.
             names.push(endpoint);
         }
@@ -1322,32 +1844,54 @@ fn names_for_mapping(port: &str) -> Vec<&str> {
 }
 
 pub fn device_matches(port: &str, header: &str) -> bool {
-    names_for_mapping(port).iter().any(|name| header.eq_ignore_ascii_case(&header_name(name)))
+    names_for_mapping(port)
+        .iter()
+        .any(|name| header.eq_ignore_ascii_case(&header_name(name)))
         || alsa_key(header).is_some_and(|key| Some(key) == alsa_key(&header_name(port)))
 }
 
 fn duplicate_base(name: &str) -> Option<&str> {
     let (base, number) = name.rsplit_once(' ')?;
-    if !number.parse::<u8>().is_ok_and(|n| (2..=16).contains(&n)) { return None; }
+    if !number.parse::<u8>().is_ok_and(|n| (2..=16).contains(&n)) {
+        return None;
+    }
     // A generation number is part of the device identity. The older sibling's
     // factory file must not displace a stock Mixtrack (Pro) 3 mapping.
-    if trial_profile(name).is_some() { return None; }
-    if TrialProfile::ALL.iter().any(|p| p.branded_label().is_some() && p.primary_label(base)) { return None; }
-    if base.to_ascii_uppercase().ends_with(" MIDI") && known_primary_label(base) { return None; }
+    if trial_profile(name).is_some() {
+        return None;
+    }
+    if TrialProfile::ALL
+        .iter()
+        .any(|p| p.branded_label().is_some() && p.primary_label(base))
+    {
+        return None;
+    }
+    if base.to_ascii_uppercase().ends_with(" MIDI") && known_primary_label(base) {
+        return None;
+    }
     Some(base)
 }
 
 pub fn factory_matches(port: &str, header: &str) -> bool {
-    device_matches(port, header) || names_for_mapping(port).into_iter().filter_map(duplicate_base).any(|n| n.eq_ignore_ascii_case(header))
+    device_matches(port, header)
+        || names_for_mapping(port)
+            .into_iter()
+            .filter_map(duplicate_base)
+            .any(|n| n.eq_ignore_ascii_case(header))
 }
 
 fn named_file(dir: &Path, name: &str) -> Option<PathBuf> {
     let filename = mapping_name(name);
     let path = dir.join(&filename);
-    if path.is_file() { return Some(path); }
+    if path.is_file() {
+        return Some(path);
+    }
     // A Windows or Mac mapping folder can be copied onto a case-sensitive filesystem.
     let mut entries = std::fs::read_dir(dir).ok()?.flatten().filter(|e| {
-        e.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case(&filename)) && e.path().is_file()
+        e.file_name()
+            .to_str()
+            .is_some_and(|n| n.eq_ignore_ascii_case(&filename))
+            && e.path().is_file()
     });
     let first = entries.next()?;
     entries.next().is_none().then(|| first.path())
@@ -1356,26 +1900,43 @@ fn named_file(dir: &Path, name: &str) -> Option<PathBuf> {
 pub fn factory_file(dir: &Path, port: &str) -> Option<PathBuf> {
     let names = names_for_mapping(port);
     for name in &names {
-        if let Some(p) = named_file(dir, name) { return Some(p); }
+        if let Some(p) = named_file(dir, name) {
+            return Some(p);
+        }
     }
     // rekordbox's duplicate-unit convention, e.g. "DDJ-FLX4 2".
     for name in names {
         if let Some(base) = duplicate_base(name) {
-            if let Some(p) = named_file(dir, base) { return Some(p); }
+            if let Some(p) = named_file(dir, base) {
+                return Some(p);
+            }
         }
     }
     None
 }
 
 pub fn native_user_dirs() -> Vec<PathBuf> {
-    if let Some(dir) = std::env::var_os("RECORDBOX_MIDI_USER_DIR").filter(|p| !p.is_empty()) { return vec![dir.into()]; }
-    let Some(root) = dirs::data_dir() else { return Vec::new() };
-    ["Pioneer/rekordbox6/MidiMappings", "Pioneer/rekordbox/MidiMappings", "AlphaTheta/rekordbox/MidiMappings"]
-        .iter().map(|sub| root.join(sub)).collect()
+    if let Some(dir) = std::env::var_os("RECORDBOX_MIDI_USER_DIR").filter(|p| !p.is_empty()) {
+        return vec![dir.into()];
+    }
+    let Some(root) = dirs::data_dir() else {
+        return Vec::new();
+    };
+    [
+        "Pioneer/rekordbox6/MidiMappings",
+        "Pioneer/rekordbox/MidiMappings",
+        "AlphaTheta/rekordbox/MidiMappings",
+    ]
+    .iter()
+    .map(|sub| root.join(sub))
+    .collect()
 }
 
 pub fn native_user_files(dirs: &[PathBuf], port: &str) -> Vec<PathBuf> {
-    names_for_mapping(port).into_iter().flat_map(|name| dirs.iter().filter_map(move |d| named_file(d, name))).collect()
+    names_for_mapping(port)
+        .into_iter()
+        .flat_map(|name| dirs.iter().filter_map(move |d| named_file(d, name)))
+        .collect()
 }
 
 #[cfg(any(windows, test))]
@@ -1387,7 +1948,11 @@ fn windows_factory_dirs(program_files: &Path) -> Vec<PathBuf> {
             for item in entries.flatten() {
                 let name = item.file_name().to_string_lossy().to_ascii_lowercase();
                 if let Some(version) = name.strip_prefix("rekordbox ") {
-                    if let Ok(parts) = version.split('.').map(str::parse::<u32>).collect::<Result<Vec<_>, _>>() {
+                    if let Ok(parts) = version
+                        .split('.')
+                        .map(str::parse::<u32>)
+                        .collect::<Result<Vec<_>, _>>()
+                    {
                         installations.push((parts, item.path()));
                     }
                 }
@@ -1396,22 +1961,51 @@ fn windows_factory_dirs(program_files: &Path) -> Vec<PathBuf> {
         installations.push((vec![], base));
     }
     installations.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    installations.into_iter().flat_map(|(_, dir)| ["MidiMappings", "Data/MidiMappings", "Resources/MidiMappings", "Data/Resources/MidiMappings"].map(|s| dir.join(s)))
-        .filter(|d| d.is_dir()).collect()
+    installations
+        .into_iter()
+        .flat_map(|(_, dir)| {
+            [
+                "MidiMappings",
+                "Data/MidiMappings",
+                "Resources/MidiMappings",
+                "Data/Resources/MidiMappings",
+            ]
+            .map(|s| dir.join(s))
+        })
+        .filter(|d| d.is_dir())
+        .collect()
 }
 
 pub fn factory_dirs() -> Vec<PathBuf> {
-    if let Some(dir) = ["RECORDBOX_MIDI_FACTORY_DIR", "PREPDECK_MIDI_FACTORY"].into_iter().find_map(|k| std::env::var_os(k).filter(|p| !p.is_empty())) {
+    if let Some(dir) = ["RECORDBOX_MIDI_FACTORY_DIR", "PREPDECK_MIDI_FACTORY"]
+        .into_iter()
+        .find_map(|k| std::env::var_os(k).filter(|p| !p.is_empty()))
+    {
         return vec![dir.into()];
     }
     #[cfg(windows)]
-    { return ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"].into_iter().filter_map(std::env::var_os)
-        .flat_map(|root| windows_factory_dirs(Path::new(&root))).collect(); }
+    {
+        return ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .flat_map(|root| windows_factory_dirs(Path::new(&root)))
+            .collect();
+    }
     #[cfg(target_os = "macos")]
-    { return ["/Applications/rekordbox 7/rekordbox.app", "/Applications/rekordbox 6/rekordbox.app", "/Applications/rekordbox.app"]
-        .iter().map(|p| Path::new(p).join("Contents/Resources/MidiMappings")).collect(); }
+    {
+        return [
+            "/Applications/rekordbox 7/rekordbox.app",
+            "/Applications/rekordbox 6/rekordbox.app",
+            "/Applications/rekordbox.app",
+        ]
+        .iter()
+        .map(|p| Path::new(p).join("Contents/Resources/MidiMappings"))
+        .collect();
+    }
     #[cfg(not(any(windows, target_os = "macos")))]
-    { Vec::new() }
+    {
+        Vec::new()
+    }
 }
 
 /// A complete mapping has one device header and can contain comments or empty separators.
@@ -1419,12 +2013,22 @@ pub fn factory_dirs() -> Vec<PathBuf> {
 /// in the CSV without creating a binding or sending any packet to those addresses.
 pub(crate) fn reserved_indicator(raw: &str) -> bool {
     let mut c = raw.split(',');
-    if c.next() != Some("") || c.next() != Some("") || c.next() != Some("Indicator") { return false; }
-    if !c.by_ref().take(5).all(str::is_empty) { return false; }
+    if c.next() != Some("") || c.next() != Some("") || c.next() != Some("Indicator") {
+        return false;
+    }
+    if !c.by_ref().take(5).all(str::is_empty) {
+        return false;
+    }
     let Some(code) = c.next() else { return false };
-    if code.len() != 4 || u16::from_str_radix(code,16).is_err() { return false; }
-    if !c.by_ref().take(4).all(str::is_empty) { return false; }
-    c.next().is_some_and(|opts| opts.split(';').any(|o| o == "RO")) && c.next().is_some()
+    if code.len() != 4 || u16::from_str_radix(code, 16).is_err() {
+        return false;
+    }
+    if !c.by_ref().take(4).all(str::is_empty) {
+        return false;
+    }
+    c.next()
+        .is_some_and(|opts| opts.split(';').any(|o| o == "RO"))
+        && c.next().is_some()
 }
 
 /// Factory DDJ-WeGO4 and XDJ-AERO files declare a few controls with a function, a type and
@@ -1433,31 +2037,49 @@ pub(crate) fn reserved_indicator(raw: &str) -> bool {
 pub(crate) fn unnamed_control(raw: &str) -> bool {
     let cells: Vec<&str> = raw.split(',').collect();
     let code = |cell: &&str| cell.len() <= 4 && cell.bytes().all(|b| b.is_ascii_hexdigit());
-    cells.len() >= 15 && cells[0].is_empty() && !cells[1].trim().is_empty() && !cells[2].trim().is_empty()
-        && cells[3..13].iter().all(code) && cells[3..13].iter().any(|cell| !cell.is_empty())
+    cells.len() >= 15
+        && cells[0].is_empty()
+        && !cells[1].trim().is_empty()
+        && !cells[2].trim().is_empty()
+        && cells[3..13].iter().all(code)
+        && cells[3..13].iter().any(|cell| !cell.is_empty())
 }
 
 pub fn parse_mapping(bytes: &[u8]) -> std::io::Result<CsvFile> {
     use std::io::{Error, ErrorKind::InvalidData};
-    let file = CsvFile::parse(bytes).map_err(|_| Error::new(InvalidData, "Expected a version 1 MIDI mapping CSV."))?;
-    let bad_header = || Error::new(InvalidData, "Expected one MIDI mapping header: @file,1,<device name>.");
+    let file = CsvFile::parse(bytes)
+        .map_err(|_| Error::new(InvalidData, "Expected a version 1 MIDI mapping CSV."))?;
+    let bad_header = || {
+        Error::new(
+            InvalidData,
+            "Expected one MIDI mapping header: @file,1,<device name>.",
+        )
+    };
     let mut header_seen = false;
     // Inspect the original header bytes as well as the parsed rows. A broken
     // UTF-8 device label must not be silently replaced and routed to another port.
     let body = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     let raw_lines = body.split(|&byte| byte == b'\n');
     for (index, (line, raw)) in file.lines.iter().zip(raw_lines).enumerate() {
-        if line.raw.trim_start().starts_with('#') || line.raw.chars().all(|c| c == ',' || c.is_whitespace()) {
+        if line.raw.trim_start().starts_with('#')
+            || line.raw.chars().all(|c| c == ',' || c.is_whitespace())
+        {
             continue;
         }
         let mut fields = line.raw.split(',');
-        if fields.next().is_some_and(|k| k.eq_ignore_ascii_case("@file")) {
+        if fields
+            .next()
+            .is_some_and(|k| k.eq_ignore_ascii_case("@file"))
+        {
             let version = fields.next();
             let label = fields.next().unwrap_or_default();
             // Some factory files pad the header to the row width. A nonempty
             // fourth field is not padding and cannot be part of a device label.
-            if header_seen || version.map(str::trim) != Some("1") || label.trim().is_empty()
-                || label.chars().any(char::is_control) || fields.any(|f| !f.trim().is_empty())
+            if header_seen
+                || version.map(str::trim) != Some("1")
+                || label.trim().is_empty()
+                || label.chars().any(char::is_control)
+                || fields.any(|f| !f.trim().is_empty())
                 || std::str::from_utf8(raw).is_err()
             {
                 return Err(bad_header());
@@ -1465,8 +2087,14 @@ pub fn parse_mapping(bytes: &[u8]) -> std::io::Result<CsvFile> {
             header_seen = true;
         } else if !header_seen {
             return Err(bad_header());
-        } else if line.row.is_none() && !reserved_indicator(&line.raw) && !unnamed_control(&line.raw) {
-            return Err(Error::new(InvalidData, format!("Invalid MIDI mapping row on line {}.", index + 1)));
+        } else if line.row.is_none()
+            && !reserved_indicator(&line.raw)
+            && !unnamed_control(&line.raw)
+        {
+            return Err(Error::new(
+                InvalidData,
+                format!("Invalid MIDI mapping row on line {}.", index + 1),
+            ));
         }
     }
     if !header_seen {
@@ -1478,7 +2106,10 @@ pub fn parse_mapping(bytes: &[u8]) -> std::io::Result<CsvFile> {
 pub fn validate_import(port: &str, bytes: &[u8]) -> std::io::Result<CsvFile> {
     let file = parse_mapping(bytes)?;
     if !device_matches(port, &file.device) {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "The mapping belongs to a different MIDI device."));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "The mapping belongs to a different MIDI device.",
+        ));
     }
     Ok(file)
 }
@@ -1487,39 +2118,77 @@ pub fn validate_import(port: &str, bytes: &[u8]) -> std::io::Result<CsvFile> {
 /// three-field header and Windows CRLF. Don't write a file we cannot re-import.
 pub fn validate_export(port: &str, bytes: &[u8]) -> std::io::Result<()> {
     if !bytes.starts_with(empty_user_file(port).as_bytes()) {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid MIDI export header for the selected device."));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Invalid MIDI export header for the selected device.",
+        ));
     }
     validate_import(port, bytes).map(|_| ())
 }
 
 /// Old recordbox versions wrote a bare header automatically at first connect.
 pub fn bare_header(file: &CsvFile) -> bool {
-    file.lines.iter().all(|line| line.raw.trim().is_empty() || line.raw.split(',').next().is_some_and(|f| f.eq_ignore_ascii_case("@file")))
+    file.lines.iter().all(|line| {
+        line.raw.trim().is_empty()
+            || line
+                .raw
+                .split(',')
+                .next()
+                .is_some_and(|f| f.eq_ignore_ascii_case("@file"))
+    })
 }
 
 pub fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
     use std::io::{Error, ErrorKind::InvalidData, Read};
     const LIMIT: u64 = 8 * 1024 * 1024;
-    if !std::fs::metadata(path)?.is_file() { return Err(Error::new(InvalidData, "Expected a regular MIDI mapping file.")); }
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(Error::new(
+            InvalidData,
+            "Expected a regular MIDI mapping file.",
+        ));
+    }
     let file = std::fs::File::open(path)?;
     let mut bytes = Vec::new();
     file.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > LIMIT { return Err(Error::new(InvalidData, "MIDI mapping exceeds 8 MiB.")); }
+    if bytes.len() as u64 > LIMIT {
+        return Err(Error::new(InvalidData, "MIDI mapping exceeds 8 MiB."));
+    }
     Ok(bytes)
 }
 
-pub fn atomic_write<'a>(path: &Path, bytes: &[u8], create_parent: bool, protected_dirs: impl Iterator<Item = &'a PathBuf>) -> std::io::Result<()> {
+pub fn atomic_write<'a>(
+    path: &Path,
+    bytes: &[u8],
+    create_parent: bool,
+    protected_dirs: impl Iterator<Item = &'a PathBuf>,
+) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind, Write};
     let full = std::path::absolute(path)?;
-    let parent = full.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput, "Missing mapping file name."))?;
-    let existing = parent.ancestors().find(|p| p.exists()).ok_or_else(|| Error::new(ErrorKind::NotFound, "Missing mapping directory."))?;
-    let destination = existing.canonicalize()?.join(full.strip_prefix(existing).map_err(Error::other)?);
+    let parent = full
+        .parent()
+        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "Missing mapping file name."))?;
+    let existing = parent
+        .ancestors()
+        .find(|p| p.exists())
+        .ok_or_else(|| Error::new(ErrorKind::NotFound, "Missing mapping directory."))?;
+    let destination = existing
+        .canonicalize()?
+        .join(full.strip_prefix(existing).map_err(Error::other)?);
     let target = path.canonicalize().ok();
-    if protected_dirs.filter_map(|dir| dir.canonicalize().ok())
-        .any(|dir| destination.starts_with(&dir) || target.as_ref().is_some_and(|p| p.starts_with(&dir))) {
-        return Err(Error::new(ErrorKind::PermissionDenied, "The original Rekordbox mapping folder is read-only in recordbox."));
+    if protected_dirs
+        .filter_map(|dir| dir.canonicalize().ok())
+        .any(|dir| {
+            destination.starts_with(&dir) || target.as_ref().is_some_and(|p| p.starts_with(&dir))
+        })
+    {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "The original Rekordbox mapping folder is read-only in recordbox.",
+        ));
     }
-    if create_parent { std::fs::create_dir_all(parent)?; }
+    if create_parent {
+        std::fs::create_dir_all(parent)?;
+    }
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
@@ -1538,23 +2207,36 @@ pub fn paired_output(input: &str, outputs: &[String]) -> Option<usize> {
         let input = input.to_ascii_lowercase();
         if let Some(rest) = input.strip_prefix("midiin") {
             if let Some((number, device)) = rest.split_once(" (") {
-                if number.chars().all(|c| c.is_ascii_digit()) && device.ends_with(')') && device.len() > 1 {
+                if number.chars().all(|c| c.is_ascii_digit())
+                    && device.ends_with(')')
+                    && device.len() > 1
+                {
                     return Some(format!("midiout{number} ({device}"));
                 }
             }
         }
         for (from, to) in [(" input", " output"), (" in", " out"), (" (in)", " (out)")] {
-            if let Some(base) = input.strip_suffix(from).filter(|s| !s.trim().is_empty()) { return Some(format!("{base}{to}")); }
+            if let Some(base) = input.strip_suffix(from).filter(|s| !s.trim().is_empty()) {
+                return Some(format!("{base}{to}"));
+            }
         }
         None
     }
-    let exact: Vec<_> = outputs.iter().enumerate().filter_map(|(i, n)| (n == input).then_some(i)).collect();
-    if !exact.is_empty() { return unique(exact.into_iter()); }
+    let exact: Vec<_> = outputs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| (n == input).then_some(i))
+        .collect();
+    if !exact.is_empty() {
+        return unique(exact.into_iter());
+    }
     let alsa = alsa_endpoint(input);
     let other = counterpart(alsa.map(|(_, leaf, _, _)| leaf).unwrap_or(input))?;
     unique(outputs.iter().enumerate().filter_map(|(i, n)| {
         let matched = match (alsa, alsa_endpoint(n)) {
-            (Some((client, _, id, _)), Some((out_client, leaf, out_id, _))) => id == out_id && client == out_client && leaf.eq_ignore_ascii_case(&other),
+            (Some((client, _, id, _)), Some((out_client, leaf, out_id, _))) => {
+                id == out_id && client == out_client && leaf.eq_ignore_ascii_case(&other)
+            }
             (None, None) => n.eq_ignore_ascii_case(&other),
             _ => false,
         };
@@ -1567,16 +2249,30 @@ mod tests {
 
     #[test]
     fn controls_without_a_name_keep_their_bytes_and_bind_nothing() {
-        let unnamed = [",Example+Shift,Rotary,B001,,,,,,,,,,,", ",Example,Button,9001,0,1,2,3,,,,,,,"];
-        let text = format!("@file,1,Test\r\nPlay,Play,Button,900B,0,1,,,,,,,,,\r\n{}\r\n{}\r\n", unnamed[0], unnamed[1]);
+        let unnamed = [
+            ",Example+Shift,Rotary,B001,,,,,,,,,,,",
+            ",Example,Button,9001,0,1,2,3,,,,,,,",
+        ];
+        let text = format!(
+            "@file,1,Test\r\nPlay,Play,Button,900B,0,1,,,,,,,,,\r\n{}\r\n{}\r\n",
+            unnamed[0], unnamed[1]
+        );
         let file = parse_mapping(text.as_bytes()).unwrap();
         assert_eq!(file.rows().count(), 1);
         assert_eq!(file.to_bytes(), text.as_bytes());
         assert!(unnamed.iter().all(|line| unnamed_control(line)));
         // A function, a type and at least one valid code are required.
-        for invalid in [",,Button,9001,,,,,,,,,,,", ",Example,,9001,,,,,,,,,,,", ",Example,Button,,,,,,,,,,,,", ",Example,Button,90ZZ,,,,,,,,,,,", ",Example,Button,9001"] {
+        for invalid in [
+            ",,Button,9001,,,,,,,,,,,",
+            ",Example,,9001,,,,,,,,,,,",
+            ",Example,Button,,,,,,,,,,,,",
+            ",Example,Button,90ZZ,,,,,,,,,,,",
+            ",Example,Button,9001",
+        ] {
             assert!(!unnamed_control(invalid), "{invalid}");
-            let err = parse_mapping(format!("@file,1,Test\n{invalid}").as_bytes()).err().unwrap();
+            let err = parse_mapping(format!("@file,1,Test\n{invalid}").as_bytes())
+                .err()
+                .unwrap();
             assert!(err.to_string().contains("line 2"), "{invalid}");
         }
     }
@@ -1584,17 +2280,29 @@ mod tests {
     #[test]
     fn deck_cells_are_offsets_full_codes_or_absent() {
         // Base and deck offsets: the offset goes into the status byte.
-        let r = Row::parse("PlayPause,PlayPause,Button,900B,0,1,2,3,900B,0,1,,,Fast;Priority=50,Play/Pause").unwrap();
-        assert_eq!(r.input, [None, Some(0x900B), Some(0x910B), Some(0x920B), Some(0x930B)]);
+        let r = Row::parse(
+            "PlayPause,PlayPause,Button,900B,0,1,2,3,900B,0,1,,,Fast;Priority=50,Play/Pause",
+        )
+        .unwrap();
+        assert_eq!(
+            r.input,
+            [None, Some(0x900B), Some(0x910B), Some(0x920B), Some(0x930B)]
+        );
         assert_eq!(r.output, [None, Some(0x900B), Some(0x910B), None, None]);
         assert_eq!(r.kind, Kind::Button);
         assert!(r.opts.fast && r.opts.priority == 50 && !r.opts.ro);
         // Pads: channel offsets 7, 9, 11, 13.
         let r = Row::parse("PAD1_HotCue,PAD1,Pad,9000,7,9,11,13,9000,7,9,11,13,Fast,").unwrap();
-        assert_eq!(r.input, [None, Some(0x9700), Some(0x9900), Some(0x9B00), Some(0x9D00)]);
+        assert_eq!(
+            r.input,
+            [None, Some(0x9700), Some(0x9900), Some(0x9B00), Some(0x9D00)]
+        );
         // No base: full codes per deck.
         let r = Row::parse("Load,Load,Button,,9646,9647,9648,9649,,,,,,,").unwrap();
-        assert_eq!(r.input, [None, Some(0x9646), Some(0x9647), Some(0x9648), Some(0x9649)]);
+        assert_eq!(
+            r.input,
+            [None, Some(0x9646), Some(0x9647), Some(0x9648), Some(0x9649)]
+        );
         // Base alone: one mapping without a deck.
         let r = Row::parse("CrossFader,CrossFader,KnobSliderHiRes,B61F,,,,,,,,,,,").unwrap();
         assert_eq!(r.input, [Some(0xB61F), None, None, None, None]);
@@ -1603,10 +2311,16 @@ mod tests {
         let r = Row::parse("JogTimestamp,JogTimestamp,JogTimestamp,E0,0,1,,,,,,,,RO,").unwrap();
         assert_eq!(r.input, [None, Some(0xE0), Some(0xE1), None, None]);
         // Unknown type text is a Button; fewer than 15 fields, an empty name or a '#' is no row.
-        assert_eq!(Row::parse("X,Y,Whatever,9001,,,,,,,,,,,").unwrap().kind, Kind::Button);
+        assert_eq!(
+            Row::parse("X,Y,Whatever,9001,,,,,,,,,,,").unwrap().kind,
+            Kind::Button
+        );
         assert!(Row::parse("X,Y,Button,9001").is_none());
         assert!(Row::parse(",,,,,,,,,,,,,,").is_none());
-        assert!(Row::parse("#WheelSearch,WheelSearch,JogRotate,B026,0,1,,,,,,,,RO,Pitch Bend").is_none());
+        assert!(
+            Row::parse("#WheelSearch,WheelSearch,JogRotate,B026,0,1,,,,,,,,RO,Pitch Bend")
+                .is_none()
+        );
         // More than 15 fields: the first 15 count, the rest is kept.
         let r = Row::parse("A,B,Button,9001,,,,,,,,,,,c,x,y,z,w").unwrap();
         assert_eq!(r.comment, "c");
@@ -1616,8 +2330,24 @@ mod tests {
     #[test]
     fn options_parse_and_are_written_in_rekordboxs_order() {
         let o = Opts::parse("Dual;Priority=100;Max=16383;Min=1;Value=130;Blink=500;fast;RO");
-        assert_eq!(o, Opts { ro: true, fast: true, dual: true, blink: 500, value: 130, min: 1, max: 16383, priority: 100, ..Opts::default() });
-        assert_eq!(o.text(), "RO;Fast;Blink=500;Value=130;Min=1;Max=16383;Priority=100;Dual;");
+        assert_eq!(
+            o,
+            Opts {
+                ro: true,
+                fast: true,
+                dual: true,
+                blink: 500,
+                value: 130,
+                min: 1,
+                max: 16383,
+                priority: 100,
+                ..Opts::default()
+            }
+        );
+        assert_eq!(
+            o.text(),
+            "RO;Fast;Blink=500;Value=130;Min=1;Max=16383;Priority=100;Dual;"
+        );
         assert_eq!(Opts::parse(""), Opts::default());
         assert_eq!(Opts::default().text(), "");
         // Unknown names are skipped; a name with an empty value counts as 1.
@@ -1631,7 +2361,10 @@ mod tests {
         assert_eq!(options.jog_signed_split, 100);
         assert_eq!(Opts::parse(&options.text()), options);
         for value in ["0", "128", "-1", "abc"] {
-            assert_eq!(Opts::parse(&format!("JogSignedSplit={value}")).jog_signed_split, 0);
+            assert_eq!(
+                Opts::parse(&format!("JogSignedSplit={value}")).jog_signed_split,
+                0
+            );
         }
     }
 
@@ -1643,8 +2376,14 @@ mod tests {
         assert_eq!(f.device, "My Device");
         assert_eq!(f.rows().count(), 2);
         assert_eq!(f.to_bytes(), src.to_vec());
-        assert_eq!(CsvFile::parse(b"PlayPause,PlayPause,Button,900B,,,,,,,,,,,\r\n"), Err(CsvError::NotSupported));
-        assert_eq!(CsvFile::parse(b"@file,2,X\r\n"), Err(CsvError::NotSupported));
+        assert_eq!(
+            CsvFile::parse(b"PlayPause,PlayPause,Button,900B,,,,,,,,,,,\r\n"),
+            Err(CsvError::NotSupported)
+        );
+        assert_eq!(
+            CsvFile::parse(b"@file,2,X\r\n"),
+            Err(CsvError::NotSupported)
+        );
     }
 
     /// Minimal synthetic cases built from the four observed Windows export shapes.
@@ -1653,23 +2392,99 @@ mod tests {
     fn windows_rekordbox_map_headers_import_export_and_import_again() {
         use crate::midi_map::MidiMap;
         let cases = [
-            ("loopMIDI Port", vec![("FX1-1", "", Kind::KnobSlider, 0, Some(0xbd40), None, "")]),
-            ("FAD.9", vec![
-                ("ChannelFader", "", Kind::KnobSlider, 1, Some(0xb010), None, "Fast;"),
-                ("ChannelFader", "", Kind::KnobSlider, 4, Some(0xb011), None, "Fast;"),
-                ("NoFunction", "", Kind::Button, 4, Some(0xb012), Some(0xb012), ""),
-                ("NoFunction", "", Kind::Button, 0, Some(0xb013), Some(0xb013), ""),
-            ]),
-            ("2- Hercules DJ Console Rmx MIDI", vec![
-                ("PlayPause", "", Kind::Button, 1, Some(0xb021), Some(0xb021), "Fast;Blink=1000;Priority=50;"),
-                ("LoopHalf", "", Kind::Button, 2, Some(0xb031), Some(0xb030), "Fast;"),
-            ]),
-            ("Hercules DJ Console Rmx MIDI", vec![
-                ("LoopHalf", "", Kind::Button, 1, Some(0xb022), None, "Fast;"),
-                ("LoopHalf", "", Kind::Button, 1, None, Some(0xb024), "Fast;"),
-                ("NoFunction", "SlipReverse", Kind::Button, 2, Some(0xb025), Some(0xb025), "Fast;"),
-                ("NoFunction", "", Kind::Button, 1, Some(0xb026), None, "Fast;"),
-            ]),
+            (
+                "loopMIDI Port",
+                vec![("FX1-1", "", Kind::KnobSlider, 0, Some(0xbd40), None, "")],
+            ),
+            (
+                "FAD.9",
+                vec![
+                    (
+                        "ChannelFader",
+                        "",
+                        Kind::KnobSlider,
+                        1,
+                        Some(0xb010),
+                        None,
+                        "Fast;",
+                    ),
+                    (
+                        "ChannelFader",
+                        "",
+                        Kind::KnobSlider,
+                        4,
+                        Some(0xb011),
+                        None,
+                        "Fast;",
+                    ),
+                    (
+                        "NoFunction",
+                        "",
+                        Kind::Button,
+                        4,
+                        Some(0xb012),
+                        Some(0xb012),
+                        "",
+                    ),
+                    (
+                        "NoFunction",
+                        "",
+                        Kind::Button,
+                        0,
+                        Some(0xb013),
+                        Some(0xb013),
+                        "",
+                    ),
+                ],
+            ),
+            (
+                "2- Hercules DJ Console Rmx MIDI",
+                vec![
+                    (
+                        "PlayPause",
+                        "",
+                        Kind::Button,
+                        1,
+                        Some(0xb021),
+                        Some(0xb021),
+                        "Fast;Blink=1000;Priority=50;",
+                    ),
+                    (
+                        "LoopHalf",
+                        "",
+                        Kind::Button,
+                        2,
+                        Some(0xb031),
+                        Some(0xb030),
+                        "Fast;",
+                    ),
+                ],
+            ),
+            (
+                "Hercules DJ Console Rmx MIDI",
+                vec![
+                    ("LoopHalf", "", Kind::Button, 1, Some(0xb022), None, "Fast;"),
+                    ("LoopHalf", "", Kind::Button, 1, None, Some(0xb024), "Fast;"),
+                    (
+                        "NoFunction",
+                        "SlipReverse",
+                        Kind::Button,
+                        2,
+                        Some(0xb025),
+                        Some(0xb025),
+                        "Fast;",
+                    ),
+                    (
+                        "NoFunction",
+                        "",
+                        Kind::Button,
+                        1,
+                        Some(0xb026),
+                        None,
+                        "Fast;",
+                    ),
+                ],
+            ),
         ];
         let live = |map: &MidiMap| {
             let mut input: Vec<_> = map.live_inputs().map(|i| i.e.clone()).collect();
@@ -1687,21 +2502,46 @@ mod tests {
                 let mut output = [None; 5];
                 input[deck] = i;
                 output[deck] = o;
-                source.push_str(&Row::new(action, function, kind, input, output, Opts::parse(options), "").line());
+                source.push_str(
+                    &Row::new(
+                        action,
+                        function,
+                        kind,
+                        input,
+                        output,
+                        Opts::parse(options),
+                        "",
+                    )
+                    .line(),
+                );
                 source.push_str("\r\n");
             }
             let imported = validate_import(port, source.as_bytes()).unwrap();
             assert_eq!(imported.to_bytes(), source.as_bytes());
             let map = MidiMap::load(port, None, Some(source.as_bytes())).unwrap();
             let export = map.save_text();
-            assert_eq!(export.split_once("\r\n").unwrap().0, expected_header.trim_end());
+            assert_eq!(
+                export.split_once("\r\n").unwrap().0,
+                expected_header.trim_end()
+            );
             assert!(!export.replace("\r\n", "").contains('\n'));
             assert!(validate_export(port, export.as_bytes()).is_ok());
-            assert_eq!(live(&map), live(&MidiMap::load(port, None, Some(export.as_bytes())).unwrap()));
+            assert_eq!(
+                live(&map),
+                live(&MidiMap::load(port, None, Some(export.as_bytes())).unwrap())
+            );
             assert!(validate_import("Unrelated port", export.as_bytes()).is_err());
         }
-        assert!(validate_import("Hercules DJ Console Rmx MIDI", b"@file,1,2- Hercules DJ Console Rmx MIDI\r\n").is_err());
-        assert!(validate_import("2- Hercules DJ Console Rmx MIDI", b"@file,1,Hercules DJ Console Rmx MIDI\r\n").is_err());
+        assert!(validate_import(
+            "Hercules DJ Console Rmx MIDI",
+            b"@file,1,2- Hercules DJ Console Rmx MIDI\r\n"
+        )
+        .is_err());
+        assert!(validate_import(
+            "2- Hercules DJ Console Rmx MIDI",
+            b"@file,1,Hercules DJ Console Rmx MIDI\r\n"
+        )
+        .is_err());
     }
 
     #[test]
@@ -1715,7 +2555,10 @@ mod tests {
             assert!(device_matches(port, numbered));
             assert!(!device_matches(port, plain));
             assert!(!device_matches(port, "3- Hercules DJ Console Rmx MIDI"));
-            assert_ne!(local_file(Path::new("mappings"), port), local_file(Path::new("mappings"), plain));
+            assert_ne!(
+                local_file(Path::new("mappings"), port),
+                local_file(Path::new("mappings"), plain)
+            );
         }
         assert!(!device_matches(plain, numbered));
         assert!(trial_profile("MIDIIN2 (2- Hercules DJ Console Rmx MIDI)").is_none());
@@ -1724,12 +2567,22 @@ mod tests {
 
     #[test]
     fn template_labels_distinguish_the_two_korg_mappings_without_claiming_ports() {
-        let labels: Vec<_> = TrialProfile::templates().map(TrialProfile::template_menu_label).collect();
-        assert!(labels.iter().any(|label| label == "Korg nanoKONTROL2 · Recordbox"));
+        let labels: Vec<_> = TrialProfile::templates()
+            .map(TrialProfile::template_menu_label)
+            .collect();
+        assert!(labels
+            .iter()
+            .any(|label| label == "Korg nanoKONTROL2 · Recordbox"));
         assert!(labels.iter().any(|label| label == "nanoKONTROL · Mixxx"));
         assert!(trial_profile("Korg nanoKONTROL2").is_none());
         assert!(trial_profile("nanoKONTROL").is_none());
-        assert_eq!(labels.iter().collect::<std::collections::BTreeSet<_>>().len(), labels.len());
+        assert_eq!(
+            labels
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            labels.len()
+        );
     }
 
     #[test]
@@ -1755,20 +2608,68 @@ mod tests {
         let mixed = b"@file,1,FAD.9\r\nJogScratch,,JogRotate,,B023,,,,,,,,,,\r\nJogScratch,,JogRotate,,,B123,,,,,,,,JogSigned;,\r\n";
         let map = crate::midi_map::MidiMap::load("FAD.9", None, Some(mixed)).unwrap();
         let exported = map.save_text();
-        let mut restored = crate::midi_map::MidiMap::load("FAD.9", None, Some(exported.as_bytes())).unwrap();
+        let mut restored =
+            crate::midi_map::MidiMap::load("FAD.9", None, Some(exported.as_bytes())).unwrap();
         use crate::midi_map::Val;
-        assert_eq!(restored.handle(&[0xb0, 0x23, 65], 1.0).unwrap().val, Val::Jog { delta: 1, t_ms: 1.0 });
-        assert_eq!(restored.handle(&[0xb1, 0x23, 127], 1.0).unwrap().val, Val::Jog { delta: -1, t_ms: 1.0 });
+        assert_eq!(
+            restored.handle(&[0xb0, 0x23, 65], 1.0).unwrap().val,
+            Val::Jog {
+                delta: 1,
+                t_ms: 1.0
+            }
+        );
+        assert_eq!(
+            restored.handle(&[0xb1, 0x23, 127], 1.0).unwrap().val,
+            Val::Jog {
+                delta: -1,
+                t_ms: 1.0
+            }
+        );
     }
 
     #[test]
     fn the_users_file_is_written_as_rekordbox_writes_it() {
-        let e = |name: &str, kind: Kind, deck: u8, code: u16, opts: Opts| Entry { name: name.into(), function: name.into(), kind, deck, code, opts, comment: String::new(), user: true };
-        let fast = Opts { fast: true, blink: 1000, priority: 50, ..Default::default() };
-        let ins = vec![e("PlayPause", Kind::Button, 1, 0x900B, fast), e("PlayPause", Kind::Button, 2, 0x910B, fast), e("CrossFader", Kind::KnobSlider, 0, 0xB61F, Opts { fast: true, ..Default::default() }), e("NoFunction", Kind::Button, 1, 0x9010, Opts::default())];
-        let mut outs = vec![e("PlayPause", Kind::Button, 1, 0x900B, fast), e("PlayPause", Kind::Button, 2, 0x910B, fast), e("TempoUp", Kind::Indicator, 1, 0x9034, Opts::default())];
+        let e = |name: &str, kind: Kind, deck: u8, code: u16, opts: Opts| Entry {
+            name: name.into(),
+            function: name.into(),
+            kind,
+            deck,
+            code,
+            opts,
+            comment: String::new(),
+            user: true,
+        };
+        let fast = Opts {
+            fast: true,
+            blink: 1000,
+            priority: 50,
+            ..Default::default()
+        };
+        let ins = vec![
+            e("PlayPause", Kind::Button, 1, 0x900B, fast),
+            e("PlayPause", Kind::Button, 2, 0x910B, fast),
+            e(
+                "CrossFader",
+                Kind::KnobSlider,
+                0,
+                0xB61F,
+                Opts {
+                    fast: true,
+                    ..Default::default()
+                },
+            ),
+            e("NoFunction", Kind::Button, 1, 0x9010, Opts::default()),
+        ];
+        let mut outs = vec![
+            e("PlayPause", Kind::Button, 1, 0x900B, fast),
+            e("PlayPause", Kind::Button, 2, 0x910B, fast),
+            e("TempoUp", Kind::Indicator, 1, 0x9034, Opts::default()),
+        ];
         // A factory entry (not changed by the user) is not written.
-        outs.push(Entry { user: false, ..e("Sync", Kind::Button, 1, 0x9058, Opts::default()) });
+        outs.push(Entry {
+            user: false,
+            ..e("Sync", Kind::Button, 1, 0x9058, Opts::default())
+        });
         let text = save_delta("My Device", &ins, &outs);
         assert_eq!(
             text,
@@ -1787,14 +2688,21 @@ mod tests {
             o2.extend(b);
         }
         let norm = |v: &[Entry]| {
-            let mut k: Vec<(String, u8, u16, Kind, Opts)> = v.iter().filter(|e| e.user).map(|e| (e.name.clone(), e.deck, e.code, e.kind, e.opts)).collect();
+            let mut k: Vec<(String, u8, u16, Kind, Opts)> = v
+                .iter()
+                .filter(|e| e.user)
+                .map(|e| (e.name.clone(), e.deck, e.code, e.kind, e.opts))
+                .collect();
             k.sort_by(|a, b| (&a.0, a.1, a.2).cmp(&(&b.0, b.1, b.2)));
             k
         };
         assert_eq!(norm(&i2), norm(&ins));
         assert_eq!(norm(&o2), norm(&outs));
         // Two codes of one function on the same deck take two lines.
-        let two = vec![e("PlayPause", Kind::Button, 1, 0x900B, fast), e("PlayPause", Kind::Button, 1, 0x900E, fast)];
+        let two = vec![
+            e("PlayPause", Kind::Button, 1, 0x900B, fast),
+            e("PlayPause", Kind::Button, 1, 0x900E, fast),
+        ];
         assert_eq!(save_delta("D", &two, &[]).lines().count(), 3);
         assert_eq!(export_name("XDJ-XZ (1)/a:b"), "XDJ-XZ (1)_a_b.csv");
         assert_eq!(mapping_name("Studio/A:B"), "Studio_A_B.midi.csv");
@@ -1815,21 +2723,31 @@ mod tests {
     #[test]
     #[ignore = "requires RECORDBOX_TEST_MIDI_7219_DIR pointing to the native 7.2.19 mapping collection"]
     fn native_7219_factory_corpus() {
-        let dir = std::env::var_os("RECORDBOX_TEST_MIDI_7219_DIR").expect("Set the 7.2.19 MIDI fixture directory");
+        let dir = std::env::var_os("RECORDBOX_TEST_MIDI_7219_DIR")
+            .expect("Set the 7.2.19 MIDI fixture directory");
         check_factory_files(Path::new(&dir), true);
     }
 
     fn check_factory_files(dir: &Path, compare_7219_counts: bool) {
         let rd = std::fs::read_dir(dir).unwrap();
-        let (mut files, mut rows, mut canonical, mut entries_n, mut bare_lf) = (0usize, 0usize, 0, 0, 0);
+        let (mut files, mut rows, mut canonical, mut entries_n, mut bare_lf) =
+            (0usize, 0usize, 0, 0, 0);
         // Mapping files rekordbox added after 7.2.19 (the version the counts were taken from).
         const NEWER_FILES: [&str; 1] = ["DJM-A7"];
         let mut newer: Vec<(String, usize)> = vec![];
         let mut kinds: std::collections::HashMap<&'static str, usize> = Default::default();
         for ent in rd.flatten() {
             let p = ent.path();
-            let Some(fname) = p.file_name().and_then(|n| n.to_str()).map(|s| s.to_string()) else { continue };
-            let Some(port) = fname.strip_suffix(".midi.csv") else { continue };
+            let Some(fname) = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|s| s.to_string())
+            else {
+                continue;
+            };
+            let Some(port) = fname.strip_suffix(".midi.csv") else {
+                continue;
+            };
             let bytes = std::fs::read(&p).unwrap();
             let f = CsvFile::parse(&bytes).unwrap_or_else(|e| panic!("{fname}: {e:?}"));
             files += 1;
@@ -1837,23 +2755,50 @@ mod tests {
                 newer.push((port.to_string(), f.rows().count()));
             }
             assert_eq!(f.to_bytes(), bytes, "{fname} does not write back unchanged");
-            assert!(f.device.eq_ignore_ascii_case(port), "{fname}: @file names {}", f.device);
+            assert!(
+                f.device.eq_ignore_ascii_case(port),
+                "{fname}: @file names {}",
+                f.device
+            );
             bare_lf += f.lines.iter().filter(|l| l.end == "\n").count();
             let (mut ins, mut outs) = (vec![], vec![]);
             for r in f.rows() {
                 rows += 1;
                 *kinds.entry(r.kind.text()).or_default() += 1;
                 // The type text is one of the vocabulary (or one of the four rows without one).
-                assert!(r.cells[2].is_empty() || Kind::from_text(&r.cells[2]).text() == r.cells[2] || r.cells[2].starts_with(port.split(' ').next().unwrap_or("")) || r.kind == Kind::Button, "{fname}: type {}", r.cells[2]);
+                assert!(
+                    r.cells[2].is_empty()
+                        || Kind::from_text(&r.cells[2]).text() == r.cells[2]
+                        || r.cells[2].starts_with(port.split(' ').next().unwrap_or(""))
+                        || r.kind == Kind::Button,
+                    "{fname}: type {}",
+                    r.cells[2]
+                );
                 assert_eq!(Opts::parse(&r.opts.text()), r.opts, "{fname}: {}", r.line());
                 if r.opts.text().trim_end_matches(';') == r.cells[13].trim_end_matches(';') {
                     canonical += 1;
                 }
                 // The same row in rekordbox's own layout (full codes) means the same codes.
-                let again = Row::parse(&Row::new(&r.name, &r.function, r.kind, r.input, r.output, r.opts, &r.comment).line());
+                let again = Row::parse(
+                    &Row::new(
+                        &r.name,
+                        &r.function,
+                        r.kind,
+                        r.input,
+                        r.output,
+                        r.opts,
+                        &r.comment,
+                    )
+                    .line(),
+                );
                 if r.kind != Kind::JogTimestamp && !r.comment.contains(',') {
                     let again = again.unwrap_or_else(|| panic!("{fname}: {}", r.line()));
-                    assert_eq!((again.input, again.output, again.opts, again.kind), (r.input, r.output, r.opts, r.kind), "{fname}: {}", r.line());
+                    assert_eq!(
+                        (again.input, again.output, again.opts, again.kind),
+                        (r.input, r.output, r.opts, r.kind),
+                        "{fname}: {}",
+                        r.line()
+                    );
                 }
                 let (a, b) = entries(r, true);
                 ins.extend(a);
@@ -1863,7 +2808,10 @@ mod tests {
             // Saved as a user file and read again: the same set of (name, deck, code, type, options).
             let saved = save_delta(&f.device, &ins, &outs);
             assert!(saved.starts_with(&format!("@file,1,{}\r\n", f.device)));
-            assert!(!saved.replace("\r\n", "").contains('\n'), "{fname}: bare LF in the saved file");
+            assert!(
+                !saved.replace("\r\n", "").contains('\n'),
+                "{fname}: bare LF in the saved file"
+            );
             let g = CsvFile::parse(saved.as_bytes()).unwrap();
             let (mut i2, mut o2) = (vec![], vec![]);
             for r in g.rows() {
@@ -1872,7 +2820,11 @@ mod tests {
                 o2.extend(b);
             }
             let norm = |v: &[Entry]| {
-                let mut k: Vec<(String, u8, u16, u8, Opts)> = v.iter().filter(|e| e.kind != Kind::JogTimestamp).map(|e| (e.name.clone(), e.deck, e.code, e.kind.switch_type(), e.opts)).collect();
+                let mut k: Vec<(String, u8, u16, u8, Opts)> = v
+                    .iter()
+                    .filter(|e| e.kind != Kind::JogTimestamp)
+                    .map(|e| (e.name.clone(), e.deck, e.code, e.kind.switch_type(), e.opts))
+                    .collect();
                 k.sort_by(|a, b| (&a.0, a.1, a.2, a.3).cmp(&(&b.0, b.1, b.2, b.3)));
                 k.dedup();
                 k
@@ -1884,10 +2836,23 @@ mod tests {
         // rekordbox 7.2.19 shipped 69 files with 13,505 rows; 7.2.20 (installed on this machine
         // on 2026-11-27) adds DJM-A7.midi.csv (12 rows). Every file found was checked above;
         // the 7.2.19 set must still be there unchanged in size.
-        if !compare_7219_counts { return; }
-        assert!(files >= 69, "{files} mapping files: fewer than rekordbox 7.2.19 shipped");
-        assert_eq!(files - newer.len(), 69, "files added after 7.2.19 other than {NEWER_FILES:?}");
-        assert_eq!(rows - newer.iter().map(|x| x.1).sum::<usize>(), 13505, "rows of the 7.2.19 files");
+        if !compare_7219_counts {
+            return;
+        }
+        assert!(
+            files >= 69,
+            "{files} mapping files: fewer than rekordbox 7.2.19 shipped"
+        );
+        assert_eq!(
+            files - newer.len(),
+            69,
+            "files added after 7.2.19 other than {NEWER_FILES:?}"
+        );
+        assert_eq!(
+            rows - newer.iter().map(|x| x.1).sum::<usize>(),
+            13505,
+            "rows of the 7.2.19 files"
+        );
     }
 
     #[test]
@@ -1897,7 +2862,11 @@ mod tests {
         let old = "Deck:Deck MIDI 1 24:0";
         let now = "Deck:Deck MIDI 1 43:0";
         assert_eq!(local_file(dir, old), local_file(dir, now));
-        for different in ["Deck:Deck MIDI 1 43:1", "Deck:Knobs 43:0", "Other:Deck MIDI 1 43:0"] {
+        for different in [
+            "Deck:Deck MIDI 1 43:1",
+            "Deck:Knobs 43:0",
+            "Other:Deck MIDI 1 43:0",
+        ] {
             assert_ne!(local_file(dir, different), local_file(dir, now));
             assert!(!device_matches(different, old));
         }
@@ -1909,13 +2878,20 @@ mod tests {
         assert_eq!(legacy_file(dir, now).as_ref(), Some(&old_hash));
         assert!(!local_file(dir, now).exists(), "recovery must be read-only");
         let old_plain = dir.join(format!("{}.midi.csv", legacy_stem(old)));
-        for unusable in [empty_user_file(old), format!("{}broken", empty_user_file(old)),
-            format!("{}# generic model", empty_user_file("Deck"))] {
+        for unusable in [
+            empty_user_file(old),
+            format!("{}broken", empty_user_file(old)),
+            format!("{}# generic model", empty_user_file("Deck")),
+        ] {
             std::fs::write(&old_plain, unusable).unwrap();
             assert_eq!(legacy_file(dir, now).as_ref(), Some(&old_hash));
         }
         std::fs::write(&old_plain, &saved).unwrap();
-        assert_eq!(legacy_file(dir, now), None, "two eligible histories are ambiguous");
+        assert_eq!(
+            legacy_file(dir, now),
+            None,
+            "two eligible histories are ambiguous"
+        );
         assert_eq!(std::fs::read(&old_hash).unwrap(), saved.as_bytes());
         assert_eq!(std::fs::read(&old_plain).unwrap(), saved.as_bytes());
     }
@@ -1930,7 +2906,11 @@ mod tests {
             let full = format!("{client} MIDI 1");
             let leaf = &full[..31];
             let port = format!("{client}:{leaf} 24:0");
-            assert_eq!(trial_profile(&port).map(TrialProfile::model), Some(model), "{port}");
+            assert_eq!(
+                trial_profile(&port).map(TrialProfile::model),
+                Some(model),
+                "{port}"
+            );
             assert!(device_matches(&port, client));
             assert!(device_matches(&port, model));
             let tmp = tempfile::tempdir().unwrap();
@@ -1964,8 +2944,14 @@ mod tests {
             ("Pioneer:Pioneer DJ DDJ-400 24:0", "Pioneer DJ DDJ-400"),
             ("Pioneer:Pioneer DJ DDJ-400 2 24:0", "Pioneer DJ DDJ-400"),
             ("Pioneer:Pioneer DJ XDJ-RX2 24:0", "Pioneer DJ XDJ-RX2"),
-            ("Pioneer:Pioneer CDJ-2000nexus2 24:1", "Pioneer CDJ-2000nexus2"),
-            ("Hercules:Hercules DJControl Inpulse 200 24:0", "Hercules DJControl Inpulse 200"),
+            (
+                "Pioneer:Pioneer CDJ-2000nexus2 24:1",
+                "Pioneer CDJ-2000nexus2",
+            ),
+            (
+                "Hercules:Hercules DJControl Inpulse 200 24:0",
+                "Hercules DJControl Inpulse 200",
+            ),
             ("Pioneer DJM-750:DJM-750-K 24:1", "DJM-750-K"),
         ] {
             assert_eq!(trial_profile(port), None, "{port}");
@@ -1996,12 +2982,25 @@ mod tests {
             let dir = tmp.path();
             let alternate = dir.join(mapping_name(alias));
             std::fs::write(&alternate, empty_user_file(alias)).unwrap();
-            for port in [model.to_owned(), format!("MIDIIN ({model})"), format!("{model}:MIDI 1 24:0")] {
+            for port in [
+                model.to_owned(),
+                format!("MIDIIN ({model})"),
+                format!("{model}:MIDI 1 24:0"),
+            ] {
                 assert!(device_matches(&port, alias), "{port}");
-                assert_eq!(factory_file(dir, &port).as_ref(), Some(&alternate), "{port}");
+                assert_eq!(
+                    factory_file(dir, &port).as_ref(),
+                    Some(&alternate),
+                    "{port}"
+                );
             }
-            for other in [sibling.to_owned(), format!("{model}X"), format!("MIDIIN2 ({model})"),
-                format!("{model}:{alias} 24:1"), format!("{model}:{sibling} 24:0")] {
+            for other in [
+                sibling.to_owned(),
+                format!("{model}X"),
+                format!("MIDIIN2 ({model})"),
+                format!("{model}:{alias} 24:1"),
+                format!("{model}:{sibling} 24:0"),
+            ] {
                 assert!(!device_matches(&other, alias), "{other}");
                 assert_eq!(factory_file(dir, &other), None, "{other}");
             }
@@ -2014,7 +3013,10 @@ mod tests {
             let custom = dir.join(mapping_name(&wrapped));
             std::fs::write(&custom, empty_user_file(&wrapped)).unwrap();
             assert_eq!(factory_file(dir, &wrapped).as_ref(), Some(&custom));
-            assert_eq!(native_user_files(&[dir.to_owned()], &wrapped), vec![custom, alternate, canonical]);
+            assert_eq!(
+                native_user_files(&[dir.to_owned()], &wrapped),
+                vec![custom, alternate, canonical]
+            );
             assert_ne!(local_file(dir, alias), local_file(dir, model));
         }
         assert!(!device_matches("Mixtrack 3", "Mixtrack Pro 3"));
@@ -2027,8 +3029,16 @@ mod tests {
         let alias = "Pioneer CDJ-2000nexus2";
         let numbered = "2- Pioneer CDJ-2000nexus2";
         let port = "MIDIIN (2- Pioneer CDJ-2000nexus2)";
-        assert_eq!(trial_profile(port).map(TrialProfile::model), Some("CDJ-2000NXS2"));
-        for other in [alias, "CDJ-2000NXS2", "2- CDJ-2000NXS2", "3- Pioneer CDJ-2000nexus2"] {
+        assert_eq!(
+            trial_profile(port).map(TrialProfile::model),
+            Some("CDJ-2000NXS2")
+        );
+        for other in [
+            alias,
+            "CDJ-2000NXS2",
+            "2- CDJ-2000NXS2",
+            "3- Pioneer CDJ-2000nexus2",
+        ] {
             std::fs::write(dir.join(mapping_name(other)), empty_user_file(other)).unwrap();
             assert!(!device_matches(port, other));
             assert_ne!(local_file(dir, port), local_file(dir, other));
@@ -2043,13 +3053,43 @@ mod tests {
     #[test]
     fn midi_names_resolve_without_crossing_device_or_port_boundaries() {
         let names = |s: &[&str]| s.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-        assert_eq!(paired_output("DDJ-FLX4", &names(&["Other", "DDJ-FLX4"])), Some(1));
-        assert_eq!(paired_output("Controller MIDI In", &names(&["Controller MIDI Out", "Other MIDI Out"])), Some(0));
-        assert_eq!(paired_output("MIDIIN2 (Controller)", &names(&["MIDIOUT (Controller)", "MIDIOUT2 (Controller)"])), Some(1));
-        assert_eq!(paired_output("Deck:Deck In 24:0", &names(&["Deck:Deck Out 25:0", "Deck:Deck Out 24:1"])), Some(1));
+        assert_eq!(
+            paired_output("DDJ-FLX4", &names(&["Other", "DDJ-FLX4"])),
+            Some(1)
+        );
+        assert_eq!(
+            paired_output(
+                "Controller MIDI In",
+                &names(&["Controller MIDI Out", "Other MIDI Out"])
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            paired_output(
+                "MIDIIN2 (Controller)",
+                &names(&["MIDIOUT (Controller)", "MIDIOUT2 (Controller)"])
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            paired_output(
+                "Deck:Deck In 24:0",
+                &names(&["Deck:Deck Out 25:0", "Deck:Deck Out 24:1"])
+            ),
+            Some(1)
+        );
         // Two midir virtual fixtures are separate ALSA clients even with identical labels.
-        assert_eq!(paired_output("test:recordbox controller 128:0", &names(&["test:recordbox controller 129:0"])), None);
-        assert_eq!(paired_output("Deck In", &names(&["Deck Out", "DECK OUT"])), None);
+        assert_eq!(
+            paired_output(
+                "test:recordbox controller 128:0",
+                &names(&["test:recordbox controller 129:0"])
+            ),
+            None
+        );
+        assert_eq!(
+            paired_output("Deck In", &names(&["Deck Out", "DECK OUT"])),
+            None
+        );
         assert_eq!(paired_output("Deck", &names(&["Deck", "Deck"])), None);
         assert_eq!(paired_output("Deck", &names(&["Other"])), None);
         assert!(device_matches("DDJ-FLX4:DDJ-FLX4 MIDI 1 24:0", "DDJ-FLX4"));
@@ -2089,17 +3129,29 @@ mod tests {
         assert_eq!(std::fs::read(legacy).unwrap(), b"@file,1,Studio/A\n");
         let native = temp.path().join("original");
         std::fs::create_dir(&native).unwrap();
-        assert!(atomic_write(&native.join("sub/map.csv"), b"data", true, std::iter::once(&native)).is_err());
+        assert!(atomic_write(
+            &native.join("sub/map.csv"),
+            b"data",
+            true,
+            std::iter::once(&native)
+        )
+        .is_err());
         assert!(!native.join("sub").exists());
     }
 
     #[test]
     fn installed_windows_mapping_directories_are_sorted_by_version_number() {
         let temp = tempfile::tempdir().unwrap();
-        let old = temp.path().join("rekordbox/rekordbox 7.2.9/Data/MidiMappings");
-        let new = temp.path().join("rekordbox/rekordbox 7.2.10/Data/MidiMappings");
+        let old = temp
+            .path()
+            .join("rekordbox/rekordbox 7.2.9/Data/MidiMappings");
+        let new = temp
+            .path()
+            .join("rekordbox/rekordbox 7.2.10/Data/MidiMappings");
         let unrelated = temp.path().join("Pioneer/Other application/MidiMappings");
-        for p in [&old, &new, &unrelated] { std::fs::create_dir_all(p).unwrap(); }
+        for p in [&old, &new, &unrelated] {
+            std::fs::create_dir_all(p).unwrap();
+        }
         assert_eq!(windows_factory_dirs(temp.path()), vec![new, old]);
     }
 

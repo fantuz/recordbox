@@ -71,7 +71,14 @@ pub struct DeckPadState {
 
 impl Default for DeckPadState {
     fn default() -> DeckPadState {
-        DeckPadState { scroll: [None; 21], slicer: Default::default(), censor: Default::default(), jump_down: None, user_sampler: None, user_held: None }
+        DeckPadState {
+            scroll: [None; 21],
+            slicer: Default::default(),
+            censor: Default::default(),
+            jump_down: None,
+            user_sampler: None,
+            user_held: None,
+        }
     }
 }
 
@@ -98,7 +105,9 @@ impl KeyboardState {
 impl Deck {
     pub fn keyboard_cue(&self) -> Option<&Cue> {
         let slot = self.keyboard.cue?;
-        self.cues.iter().find(|c| c.kind == CueKind::Hot && c.slot == slot)
+        self.cues
+            .iter()
+            .find(|c| c.kind == CueKind::Hot && c.slot == slot)
     }
 
     pub fn keyboard_selecting(&self) -> bool {
@@ -123,12 +132,23 @@ pub struct PadsState {
 
 impl Default for PadsState {
     fn default() -> PadsState {
-        PadsState { deck: Default::default(), editor_open: false, editor_user: 0, rects: [eframe::egui::Rect::NOTHING; 4], c4: false, tables: false, templates: None }
+        PadsState {
+            deck: Default::default(),
+            editor_open: false,
+            editor_user: 0,
+            rects: [eframe::egui::Rect::NOTHING; 4],
+            c4: false,
+            tables: false,
+            templates: None,
+        }
     }
 }
 
 fn encode_beats(b: &[(u16, u16); 4]) -> String {
-    b.iter().map(|x| format!("{}/{}", x.0, x.1)).collect::<Vec<_>>().join(",")
+    b.iter()
+        .map(|x| format!("{}/{}", x.0, x.1))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn decode_beats(s: &str) -> [(u16, u16); 4] {
@@ -169,7 +189,13 @@ impl App {
     }
 
     pub fn pad_select_ctx(&self) -> SelectCtx {
-        SelectCtx { external: false, pc_mix: false, loaded: self.deck.track.is_some(), has_grid: self.deck.beats.len() >= 2, pos: self.pos() }
+        SelectCtx {
+            external: false,
+            pc_mix: false,
+            loaded: self.deck.track.is_some(),
+            has_grid: self.deck.beats.len() >= 2,
+            pos: self.pos(),
+        }
     }
 
     /// Choose a pad mode for the active deck (the pull-down, a keyboard shortcut). Refused
@@ -228,7 +254,9 @@ impl App {
     /// shows and the track has a grid), and the censor follows the loaded track.
     pub fn pads_tick(&mut self) {
         let mode = self.pad_mode();
-        let want = mode == PadMode::Slicer && self.deck.track.is_some() && self.deck.beats.len() > SLICER_UNITS + 1;
+        let want = mode == PadMode::Slicer
+            && self.deck.track.is_some()
+            && self.deck.beats.len() > SLICER_UNITS + 1;
         let (active, track) = (self.pdr().slicer.active, self.pdr().slicer.track);
         if active && (!want || track != self.deck.track) {
             self.slicer_deactivate();
@@ -254,7 +282,9 @@ impl App {
             return;
         }
         // Shared with the controller worker (#117).
-        if let Some(cue) = self.deck_action(|v, s, mem| crate::deck_actions::pad_beat_jump(v, s, mem, id)) {
+        if let Some(cue) =
+            self.deck_action(|v, s, mem| crate::deck_actions::pad_beat_jump(v, s, mem, id))
+        {
             self.deck.cue_point = cue;
         }
     }
@@ -318,10 +348,13 @@ impl App {
     }
 
     fn pad_keyboard_value(&mut self, key: i32) -> bool {
-        if self.deck_options.disable_play || self.deck.track.is_none() || self.deck.audio.is_none() {
+        if self.deck_options.disable_play || self.deck.track.is_none() || self.deck.audio.is_none()
+        {
             return false;
         }
-        let Some(cue) = self.deck.keyboard_cue().map(|c| c.slot) else { return false };
+        let Some(cue) = self.deck.keyboard_cue().map(|c| c.slot) else {
+            return false;
+        };
         self.pad_key_value(key);
         if key_semis(key).is_none() {
             return false;
@@ -340,7 +373,12 @@ impl App {
         if self.deck.track.is_none() || self.deck.audio.is_none() {
             return;
         }
-        if self.deck.cues.iter().any(|c| c.kind == CueKind::Hot && c.slot == slot) {
+        if self
+            .deck
+            .cues
+            .iter()
+            .any(|c| c.kind == CueKind::Hot && c.slot == slot)
+        {
             self.deck.keyboard.cue = Some(slot);
             self.deck.keyboard.edit = false;
         } else {
@@ -353,7 +391,11 @@ impl App {
     }
 
     pub(crate) fn keyboard_page_for(&self, n: u8, straight: bool) -> u8 {
-        let pages = if straight { self.prefs.pads.keyboard_page_scale1 } else { self.prefs.pads.keyboard_page };
+        let pages = if straight {
+            self.prefs.pads.keyboard_page_scale1
+        } else {
+            self.prefs.pads.keyboard_page
+        };
         pages[n as usize].clamp(1, 5)
     }
 
@@ -362,25 +404,44 @@ impl App {
     }
 
     pub(crate) fn step_keyboard_page_for(&mut self, n: u8, step: i8, straight: bool) {
-        if self.deck_of(n).audio.is_none() { return; }
+        if self.deck_of(n).audio.is_none() {
+            return;
+        }
         let current = self.keyboard_page_for(n, straight);
         let next = current.saturating_add_signed(step).clamp(1, 5);
-        if current == next { return; }
-        let pages = if straight { &mut self.prefs.pads.keyboard_page_scale1 } else { &mut self.prefs.pads.keyboard_page };
+        if current == next {
+            return;
+        }
+        let pages = if straight {
+            &mut self.prefs.pads.keyboard_page_scale1
+        } else {
+            &mut self.prefs.pads.keyboard_page
+        };
         pages[n as usize] = next;
         self.save_prefs();
     }
 
     pub(crate) fn key_shift_page_for(&self, n: u8, straight: bool) -> u8 {
-        let pages = if straight { self.prefs.pads.key_shift_page_scale1 } else { self.prefs.pads.key_shift_page };
+        let pages = if straight {
+            self.prefs.pads.key_shift_page_scale1
+        } else {
+            self.prefs.pads.key_shift_page
+        };
         pages[usize::from(n)].clamp(1, 5)
     }
 
     pub(crate) fn step_key_shift_page_for(&mut self, n: u8, step: i8, straight: bool) {
-        let pages = if straight { &mut self.prefs.pads.key_shift_page_scale1 } else { &mut self.prefs.pads.key_shift_page };
+        let pages = if straight {
+            &mut self.prefs.pads.key_shift_page_scale1
+        } else {
+            &mut self.prefs.pads.key_shift_page
+        };
         let page = &mut pages[usize::from(n)];
         let next = (*page).clamp(1, 5).saturating_add_signed(step).clamp(1, 5);
-        if *page != next { *page = next; self.save_prefs(); }
+        if *page != next {
+            *page = next;
+            self.save_prefs();
+        }
     }
 
     /// A physical pad or computer shortcut first selects the key cue, then plays pitches.
@@ -393,7 +454,10 @@ impl App {
             self.pad_key_cue(i32::from(slot));
             return false;
         }
-        let pos = key_pad_pos(self.keyboard_page_for(self.px.active, straight), usize::from(slot));
+        let pos = key_pad_pos(
+            self.keyboard_page_for(self.px.active, straight),
+            usize::from(slot),
+        );
         self.pad_keyboard_value(key_at_in(pos, straight))
     }
 
@@ -432,7 +496,11 @@ impl App {
 
     fn slicer_grid(&mut self) -> Arc<Vec<f64>> {
         let g = &self.deck.beats;
-        let sig = (g.len(), g.first().map(|b| b.time.to_bits()).unwrap_or(0), g.last().map(|b| b.time.to_bits()).unwrap_or(0));
+        let sig = (
+            g.len(),
+            g.first().map(|b| b.time.to_bits()).unwrap_or(0),
+            g.last().map(|b| b.time.to_bits()).unwrap_or(0),
+        );
         if self.pdr().slicer.sig != sig {
             let v: Vec<f64> = self.deck.beats.iter().map(|b| b.time).collect();
             let s = &mut self.pd().slicer;
@@ -518,7 +586,11 @@ impl App {
         let (rolling, sr, pos) = {
             let st = self.player.state.lock();
             let sr = st.audio.as_ref().map(|a| a.sr as f64).unwrap_or(44100.0);
-            (st.pads.slicer.rolling() || st.pads.slicer.bg.is_some(), sr, st.pos / sr)
+            (
+                st.pads.slicer.rolling() || st.pads.slicer.bg.is_some(),
+                sr,
+                st.pos / sr,
+            )
         };
         let _ = sr;
         let s = &self.pdr().slicer;
@@ -542,12 +614,21 @@ impl App {
         if !self.pdr().slicer.active || pad >= SLICER_UNITS as u8 {
             return;
         }
-        let Some(sel) = slicer_stack(&mut self.pd().slicer.held, pad, down) else { return };
+        let Some(sel) = slicer_stack(&mut self.pd().slicer.held, pad, down) else {
+            return;
+        };
         let quantize = self.prefs.quantize;
-        let (grid, start, unit, roll) = (self.slicer_grid(), self.pdr().slicer.start, self.slicer_unit(), self.slicer_roll());
+        let (grid, start, unit, roll) = (
+            self.slicer_grid(),
+            self.pdr().slicer.start,
+            self.slicer_unit(),
+            self.slicer_roll(),
+        );
         let dur = self.deck.duration;
         let mut st = self.player.state.lock();
-        let Some(sr) = st.audio.as_ref().map(|a| a.sr as f64) else { return };
+        let Some(sr) = st.audio.as_ref().map(|a| a.sr as f64) else {
+            return;
+        };
         let pos = st.pos;
         let playing = st.playing;
         let sl = &mut st.pads.slicer;
@@ -555,7 +636,9 @@ impl App {
             Some(k) => {
                 let from = start + k as f64 * unit;
                 let a = beat_time(&grid, from) * sr;
-                let b = (beat_time(&grid, from + roll).min(if dur > 0.0 { dur } else { f64::MAX }) * sr).max(a + 2.0);
+                let b = (beat_time(&grid, from + roll).min(if dur > 0.0 { dur } else { f64::MAX })
+                    * sr)
+                    .max(a + 2.0);
                 if sl.bg.is_none() {
                     sl.bg = Some(pos);
                 }
@@ -633,7 +716,8 @@ impl App {
 
     pub fn slicer_set_roll(&mut self, ri: usize) {
         let n = (self.px.active as usize).min(3);
-        self.prefs.pads.slicer_roll[n] = slicer_clamp_roll(self.prefs.pads.slicer_length[n] as usize, ri) as u8;
+        self.prefs.pads.slicer_roll[n] =
+            slicer_clamp_roll(self.prefs.pads.slicer_length[n] as usize, ri) as u8;
         self.save_prefs();
     }
 
@@ -659,7 +743,10 @@ impl App {
         }
         let st = self.player.state.lock();
         let sr = st.audio.as_ref().map(|a| a.sr as f64).unwrap_or(44100.0);
-        (slicer_section(&s.b, st.pos / sr), st.pads.slicer.roll.is_some())
+        (
+            slicer_section(&s.b, st.pos / sr),
+            st.pads.slicer.roll.is_some(),
+        )
     }
 
     /// Slicer Capture (`SamplerControlPanel::deviceSlicerCapture` 0x100b0d83c): the eight
@@ -671,7 +758,9 @@ impl App {
             return false;
         }
         let b = s.b;
-        let Some(audio) = self.deck.audio.clone() else { return false };
+        let Some(audio) = self.deck.audio.clone() else {
+            return false;
+        };
         let bank = (self.prefs.sampler.slicer_bank.clamp(1, 4) - 1) as usize;
         let slots: Vec<usize> = (0..8).map(|i| bank * 16 + i).collect();
         if self.prefs.sampler.load_lock && slots.iter().any(|i| self.sampler_loaded(*i)) {
@@ -692,12 +781,18 @@ impl App {
                 continue;
             }
             let suffix = format!("_capture_s{}", i + 1);
-            let samples = crate::sampler_ext::capture_samples(&audio.samples[f0 * 2..f1 * 2], audio.sr);
-            let Ok(path) = crate::sampler_ext::save_capture_iter(&dir, &title, &suffix, audio.sr, samples) else {
+            let samples =
+                crate::sampler_ext::capture_samples(&audio.samples[f0 * 2..f1 * 2], audio.sr);
+            let Ok(path) =
+                crate::sampler_ext::save_capture_iter(&dir, &title, &suffix, audio.sr, samples)
+            else {
                 self.toast_err("The captured slices could not be written.");
                 return false;
             };
-            let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let name = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
             self.sampler_load_file(slots[i], path.to_string_lossy().to_string(), name, bpm);
             made += 1;
         }
@@ -737,7 +832,11 @@ impl App {
                     }
                 }
             }
-            if let Ok((e, k)) = self.db.conn.query_row("SELECT enabled, effect FROM active_censor_content WHERE track_id=?1", [id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))) {
+            if let Ok((e, k)) = self.db.conn.query_row(
+                "SELECT enabled, effect FROM active_censor_content WHERE track_id=?1",
+                [id],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            ) {
                 on = e != 0;
                 kind = k.clamp(0, 3) as u8;
             }
@@ -753,7 +852,13 @@ impl App {
     }
 
     fn censor_save_content(&mut self) {
-        let (Some(id), on, kind) = (self.pdr().censor.track, self.pdr().censor.on, self.pdr().censor.kind) else { return };
+        let (Some(id), on, kind) = (
+            self.pdr().censor.track,
+            self.pdr().censor.on,
+            self.pdr().censor.kind,
+        ) else {
+            return;
+        };
         crate::db::logged(self.db.conn.execute("INSERT OR REPLACE INTO active_censor_content(track_id, enabled, effect) VALUES(?1, ?2, ?3)", rusqlite::params![id, on as i64, kind as i64]), "insert active_censor_content");
     }
 
@@ -761,14 +866,23 @@ impl App {
     pub fn censor_push(&mut self) {
         let (on, kind) = (self.pdr().censor.on, self.pdr().censor.kind as usize);
         let beats = &self.deck.beats;
-        let fallback = self.deck.track.and_then(|id| self.track(id)).map(|t| t.bpm).unwrap_or(0.0);
+        let fallback = self
+            .deck
+            .track
+            .and_then(|id| self.track(id))
+            .map(|t| t.bpm)
+            .unwrap_or(0.0);
         let spans: Vec<(f64, f64, f32)> = self
             .pdr()
             .censor
             .regions
             .iter()
             .map(|r| {
-                let bpm = if beats.is_empty() { fallback } else { crate::player_ext::bpm_at(beats, r.a) };
+                let bpm = if beats.is_empty() {
+                    fallback
+                } else {
+                    crate::player_ext::bpm_at(beats, r.a)
+                };
                 let beat = if bpm > 0.0 { 60.0 / bpm } else { 0.5 };
                 (r.a, r.b, (r.beat(kind) * beat) as f32)
             })
@@ -779,14 +893,26 @@ impl App {
         let (sr, need_ring) = {
             let st = self.player.state.lock();
             let sr = st.audio.as_ref().map(|a| a.sr as f64).unwrap_or(44100.0);
-            (sr, on && !spans.is_empty() && st.pads.censor.needs_history(rate))
+            (
+                sr,
+                on && !spans.is_empty() && st.pads.censor.needs_history(rate),
+            )
         };
-        let ring = if need_ring { crate::pad_audio::CensorAudio::new_ring(rate) } else { None };
-        let regions = Arc::new(spans.into_iter().map(|(a, b, beat_secs)| CensorSpan {
-            a: a * sr,
-            b: b * sr,
-            beat_secs,
-        }).collect());
+        let ring = if need_ring {
+            crate::pad_audio::CensorAudio::new_ring(rate)
+        } else {
+            None
+        };
+        let regions = Arc::new(
+            spans
+                .into_iter()
+                .map(|(a, b, beat_secs)| CensorSpan {
+                    a: a * sr,
+                    b: b * sr,
+                    beat_secs,
+                })
+                .collect(),
+        );
         let retired = {
             let mut st = self.player.state.lock();
             let c = &mut st.pads.censor;
@@ -819,7 +945,11 @@ impl App {
 
     /// A time on the deck's SNAP lattice with Q on (`addRange` quantizes with type 0).
     fn censor_q(&self, t: f64) -> f64 {
-        if self.performance() { self.quantize_action(t, crate::deck::QType::Snap) } else { self.quantized(t) }
+        if self.performance() {
+            self.quantize_action(t, crate::deck::QType::Snap)
+        } else {
+            self.quantized(t)
+        }
     }
 
     /// IN (`onIn` 0x101084534). While IN adjust runs: it ends and the in point is saved.
@@ -873,12 +1003,25 @@ impl App {
                 return true;
             }
         }
-        let (Some(a), Some(track)) = (self.pdr().censor.pending_in, self.deck.track) else { return false };
-        let sr = self.deck.audio.as_ref().map(|x| x.sr as f64).unwrap_or(44100.0);
+        let (Some(a), Some(track)) = (self.pdr().censor.pending_in, self.deck.track) else {
+            return false;
+        };
+        let sr = self
+            .deck
+            .audio
+            .as_ref()
+            .map(|x| x.sr as f64)
+            .unwrap_or(44100.0);
         let mut b = self.censor_q(self.pos());
         if self.prefs.quantize && (b - a).abs() < 1e-6 && self.deck.beats.len() >= 2 {
-            let unit = if self.performance() { self.quantize_unit(crate::deck::QType::Snap) } else { 1.0 / self.prefs.quantize_div.max(1) as f64 };
-            b = crate::deck::grid_pos(&self.deck.beats, a).and_then(|p| crate::deck::grid_time(&self.deck.beats, p + unit)).unwrap_or(a + self.beat_len() * unit);
+            let unit = if self.performance() {
+                self.quantize_unit(crate::deck::QType::Snap)
+            } else {
+                1.0 / self.prefs.quantize_div.max(1) as f64
+            };
+            b = crate::deck::grid_pos(&self.deck.beats, a)
+                .and_then(|p| crate::deck::grid_time(&self.deck.beats, p + unit))
+                .unwrap_or(a + self.beat_len() * unit);
         }
         if self.prefs.quantize {
             b -= 1.0 / sr;
@@ -892,7 +1035,12 @@ impl App {
         let saved = crate::db::try_ui_write(&self.db.conn, || {
             let inserted = self.db.conn.execute(
                 "INSERT INTO active_censor(track_id, in_ms, out_ms, params) VALUES(?1, ?2, ?3, ?4)",
-                rusqlite::params![track, a * 1000.0, b * 1000.0, encode_beats(&CENSOR_DEFAULT_BEATS)],
+                rusqlite::params![
+                    track,
+                    a * 1000.0,
+                    b * 1000.0,
+                    encode_beats(&CENSOR_DEFAULT_BEATS)
+                ],
             )?;
             anyhow::ensure!(inserted == 1, "The censor region was not saved.");
             Ok(self.db.conn.last_insert_rowid())
@@ -904,7 +1052,12 @@ impl App {
                 return false;
             }
         };
-        let r = CensorRegion { id, a, b, beats: CENSOR_DEFAULT_BEATS };
+        let r = CensorRegion {
+            id,
+            a,
+            b,
+            beats: CENSOR_DEFAULT_BEATS,
+        };
         let c = &mut self.pd().censor;
         c.regions.push(r);
         c.regions.sort_by(|x, y| x.a.total_cmp(&y.a));
@@ -942,9 +1095,17 @@ impl App {
     pub fn censor_end_adjust(&mut self) {
         let i = self.pdr().censor.adjust_i;
         self.pd().censor.adjust = 0;
-        let Some(r) = self.pdr().censor.regions.get(i).cloned() else { return };
+        let Some(r) = self.pdr().censor.regions.get(i).cloned() else {
+            return;
+        };
         if r.id > 0 {
-            crate::db::logged(self.db.conn.execute("UPDATE active_censor SET in_ms=?1, out_ms=?2 WHERE id=?3", rusqlite::params![r.a * 1000.0, r.b * 1000.0, r.id]), "update active_censor");
+            crate::db::logged(
+                self.db.conn.execute(
+                    "UPDATE active_censor SET in_ms=?1, out_ms=?2 WHERE id=?3",
+                    rusqlite::params![r.a * 1000.0, r.b * 1000.0, r.id],
+                ),
+                "update active_censor",
+            );
         }
     }
 
@@ -1011,7 +1172,16 @@ impl App {
         let t = self.pos();
         let kind = self.pdr().censor.kind as usize;
         let regions = &self.pdr().censor.regions;
-        let Some(i) = censor_at(regions, t).or_else(|| regions.iter().position(|r| r.a >= t)).or(if regions.is_empty() { None } else { Some(regions.len() - 1) }) else { return };
+        let Some(i) = censor_at(regions, t)
+            .or_else(|| regions.iter().position(|r| r.a >= t))
+            .or(if regions.is_empty() {
+                None
+            } else {
+                Some(regions.len() - 1)
+            })
+        else {
+            return;
+        };
         let cur = regions[i].beats[kind];
         let new = censor_beat_step(kind, cur, right);
         if new == cur {
@@ -1023,7 +1193,13 @@ impl App {
             (r.id, encode_beats(&r.beats))
         };
         if id > 0 {
-            crate::db::logged(self.db.conn.execute("UPDATE active_censor SET params=?1 WHERE id=?2", rusqlite::params![text, id]), "update active_censor");
+            crate::db::logged(
+                self.db.conn.execute(
+                    "UPDATE active_censor SET params=?1 WHERE id=?2",
+                    rusqlite::params![text, id],
+                ),
+                "update active_censor",
+            );
         }
         self.censor_push();
     }
@@ -1033,8 +1209,17 @@ impl App {
         let t = self.pos();
         let c = &self.pdr().censor;
         let kind = c.kind as usize;
-        let r = censor_at(&c.regions, t).or_else(|| c.regions.iter().position(|r| r.a >= t)).or(if c.regions.is_empty() { None } else { Some(c.regions.len() - 1) });
-        fraction_text(r.map(|i| c.regions[i].beats[kind]).unwrap_or(CENSOR_DEFAULT_BEATS[kind]))
+        let r = censor_at(&c.regions, t)
+            .or_else(|| c.regions.iter().position(|r| r.a >= t))
+            .or(if c.regions.is_empty() {
+                None
+            } else {
+                Some(c.regions.len() - 1)
+            });
+        fraction_text(
+            r.map(|i| c.regions[i].beats[kind])
+                .unwrap_or(CENSOR_DEFAULT_BEATS[kind]),
+        )
     }
 
     // ------------------------------------------------------------------ USER 1..8
@@ -1045,8 +1230,20 @@ impl App {
         if self.pads.templates.is_none() {
             self.pads.templates = Some((0..8).map(user_template).collect());
         }
-        let mut items = self.pads.templates.as_ref().map(|t| t[u].clone()).unwrap_or_default();
-        items.resize(16, PadItem { function: String::new(), value: String::new(), key: None });
+        let mut items = self
+            .pads
+            .templates
+            .as_ref()
+            .map(|t| t[u].clone())
+            .unwrap_or_default();
+        items.resize(
+            16,
+            PadItem {
+                function: String::new(),
+                value: String::new(),
+                key: None,
+            },
+        );
         if let Some(over) = self.prefs.pads.user.get(u) {
             for (i, o) in over.iter().enumerate().take(16) {
                 if let Some(it) = o.as_ref().and_then(|l| parse_pad_line(l)) {
@@ -1085,7 +1282,10 @@ impl App {
             UserAct::BeatJump(b, forward) => {
                 let id = match b {
                     None => 0,
-                    Some(b) => (2..24).step_by(2).find(|i| jump_beats(*i).is_some_and(|x| (x - b).abs() < 1e-9)).unwrap_or(8),
+                    Some(b) => (2..24)
+                        .step_by(2)
+                        .find(|i| jump_beats(*i).is_some_and(|x| (x - b).abs() < 1e-9))
+                        .unwrap_or(8),
                 } + forward as u8;
                 self.pad_beat_jump(id);
             }
@@ -1165,7 +1365,13 @@ impl App {
 
     pub(crate) fn toggle_cue_point_active_loop(&mut self) {
         let cp = self.deck.cue_point;
-        if let Some(mut cue) = self.deck.cues.iter().find(|c| c.kind == CueKind::Memory && c.end.is_some() && (c.start - cp).abs() < 0.005).cloned() {
+        if let Some(mut cue) = self
+            .deck
+            .cues
+            .iter()
+            .find(|c| c.kind == CueKind::Memory && c.end.is_some() && (c.start - cp).abs() < 0.005)
+            .cloned()
+        {
             cue.active_loop = !cue.active_loop;
             self.update_cue(cue);
         }
@@ -1196,13 +1402,17 @@ impl App {
             return;
         }
         let idx = self.prefs.sampler.bank.min(3) as usize * 16 + pad;
-        let Some(slot) = self.prefs.sampler.slots.get(idx).cloned().flatten() else { return };
+        let Some(slot) = self.prefs.sampler.slots.get(idx).cloned().flatten() else {
+            return;
+        };
         if slot.track <= 0 {
             return;
         }
         let before = self.deck.track;
         self.load_track_here(slot.track);
-        if self.deck.track != Some(slot.track) || (before == Some(slot.track) && self.deck.audio.is_none()) {
+        if self.deck.track != Some(slot.track)
+            || (before == Some(slot.track) && self.deck.audio.is_none())
+        {
             return;
         }
         if !slot.looped && slot.offset_ms > 0.0 {
@@ -1242,7 +1452,13 @@ impl App {
         let sr = st.audio.as_ref().map(|a| a.sr as f64).unwrap_or(44100.0);
         let secs = |f: f64| (f / sr * 1000.0).round() / 1000.0;
         let sl = &st.pads.slicer;
-        let hot: Vec<char> = self.deck.cues.iter().filter(|c| c.kind == CueKind::Hot).map(|c| (b'A' + c.slot as u8) as char).collect();
+        let hot: Vec<char> = self
+            .deck
+            .cues
+            .iter()
+            .filter(|c| c.kind == CueKind::Hot)
+            .map(|c| (b'A' + c.slot as u8) as char)
+            .collect();
         format!(
             "deck {} mode {} | playing {} pos {:.3}s loop {:?} key {:+} MT {} | jump page {} | slicer on {} loop-mode {} start-beat {} length {} roll {} held {:?} roll {:?} waiting {:?} bg {:?} starts {} | censor on {} fx {} regions {:?} in {:?} active {:?} adjust {} | key cue {:?} hot {:?} | tempo {:+.2}% padfx held {:?} | last message {:?}",
             n + 1,
@@ -1289,8 +1505,13 @@ mod tests {
             let fade = rate as usize / 1000;
             let samples = [0.5, -0.25].repeat(10 * fade);
             let path = crate::sampler_ext::save_capture_iter(
-                dir.path(), "slice", "_capture_s1", rate, crate::sampler_ext::capture_samples(&samples, rate),
-            ).unwrap();
+                dir.path(),
+                "slice",
+                "_capture_s1",
+                rate,
+                crate::sampler_ext::capture_samples(&samples, rate),
+            )
+            .unwrap();
             let wav = std::fs::read(path).unwrap();
             assert_eq!(wav.len(), 44 + samples.len() * 2);
             let pcm = |frame: usize, ch: usize| {
@@ -1309,14 +1530,21 @@ mod tests {
             }
         }
         let quiet = [0.25 / 32767.0, 0.0].repeat(8192);
-        let wav = crate::player_ext::wav16_from_iter(48_000, 2, crate::sampler_ext::capture_samples(&quiet, 48_000));
+        let wav = crate::player_ext::wav16_from_iter(
+            48_000,
+            2,
+            crate::sampler_ext::capture_samples(&quiet, 48_000),
+        );
         let mut sum = 0;
         for frame in wav[44..].chunks_exact(4) {
             assert_eq!(&frame[2..], &[0, 0]);
             sum += i16::from_le_bytes([frame[0], frame[1]]) as i32;
         }
         assert!((1800..2300).contains(&sum), "lost sub-LSB detail: {sum}");
-        assert_eq!(crate::sampler_ext::capture_samples(&[1.0; 4], 48_000).collect::<Vec<_>>(), [1.0; 4]);
+        assert_eq!(
+            crate::sampler_ext::capture_samples(&[1.0; 4], 48_000).collect::<Vec<_>>(),
+            [1.0; 4]
+        );
     }
 
     #[test]

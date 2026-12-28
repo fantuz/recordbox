@@ -411,20 +411,35 @@ fn reports_legacy_windows_spellings_without_creating_removal_candidates_or_mergi
     let library = profile.path().join("recordbox.db");
     let db = Db::open(&library).unwrap();
     let paths = [
-        r"C:\Music\Mix.wav", "c:/Music/Mix.wav", "/C:/Music/Mix.wav",
-        r"\\NAS\Set\Tune.ogg", "//NAS/Set/Tune.ogg",
-        "C:/Music/mix.wav", "C:/Music/é.ogg", "C:/Music/e\u{301}.ogg",
-        r"\\?\C:\Music\Mix.wav", r"C:\Music\..\Mix.wav", "/C:/Music/../Mix.wav",
+        r"C:\Music\Mix.wav",
+        "c:/Music/Mix.wav",
+        "/C:/Music/Mix.wav",
+        r"\\NAS\Set\Tune.ogg",
+        "//NAS/Set/Tune.ogg",
+        "C:/Music/mix.wav",
+        "C:/Music/é.ogg",
+        "C:/Music/e\u{301}.ogg",
+        r"\\?\C:\Music\Mix.wav",
+        r"C:\Music\..\Mix.wav",
+        "/C:/Music/../Mix.wav",
     ];
     for path in paths {
         // These are already-existing legacy rows, not newly imported files.
-        db.conn.execute("INSERT INTO tracks(path) VALUES(?1)", [path]).unwrap();
+        db.conn
+            .execute("INSERT INTO tracks(path) VALUES(?1)", [path])
+            .unwrap();
     }
     let report = review_path_cancellable(&library, false, &false.into()).unwrap();
     assert_eq!(report.rows.len(), paths.len());
-    let marked: std::collections::HashSet<_> = report.rows.iter()
-        .filter(|row| row.explanation().contains("Possible Windows path spelling match"))
-        .map(|row| row.path.as_str()).collect();
+    let marked: std::collections::HashSet<_> = report
+        .rows
+        .iter()
+        .filter(|row| {
+            row.explanation()
+                .contains("Possible Windows path spelling match")
+        })
+        .map(|row| row.path.as_str())
+        .collect();
     assert_eq!(marked, paths[..5].iter().copied().collect());
     assert!(report.rows.iter().all(|row| row.candidate.is_none()));
     assert_eq!(db.all_tracks().unwrap().len(), paths.len());
@@ -432,11 +447,15 @@ fn reports_legacy_windows_spellings_without_creating_removal_candidates_or_mergi
 }
 
 #[test]
-fn standalone_scan_does_not_pin_wal_during_file_inspection_but_preserves_callers_transaction() -> Result<()> {
+fn standalone_scan_does_not_pin_wal_during_file_inspection_but_preserves_callers_transaction(
+) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let library = dir.path().join("recordbox.db");
     let db = Db::open(&library)?;
-    let id = db.insert_track(&Track { path: "/fictional/Set.wav".into(), ..Track::default() })?;
+    let id = db.insert_track(&Track {
+        path: "/fictional/Set.wav".into(),
+        ..Track::default()
+    })?;
     let writer = Connection::open(&library)?;
     writer.busy_timeout(std::time::Duration::ZERO)?;
     let observed = std::cell::Cell::new(None);
@@ -449,19 +468,43 @@ fn standalone_scan_does_not_pin_wal_during_file_inspection_but_preserves_callers
         modified: None,
     };
     let report = scan_with_inspector(&db, false, None, &false.into(), |_| {
-        writer.execute("UPDATE tracks SET title='Concurrent change' WHERE id=?1", [id]).unwrap();
-        observed.set(Some(writer.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0)).unwrap()));
+        writer
+            .execute(
+                "UPDATE tracks SET title='Concurrent change' WHERE id=?1",
+                [id],
+            )
+            .unwrap();
+        observed.set(Some(
+            writer
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap(),
+        ));
         finding()
     })?;
-    assert_eq!(observed.get(), Some(0), "the independent writer must be able to finish checkpointing");
-    assert_eq!(report.rows[0].title, "", "use the original coherent catalog snapshot");
+    assert_eq!(
+        observed.get(),
+        Some(0),
+        "the independent writer must be able to finish checkpointing"
+    );
+    assert_eq!(
+        report.rows[0].title, "",
+        "use the original coherent catalog snapshot"
+    );
     assert_eq!(db.track(id).unwrap().title, "Concurrent change");
 
     let tx = db.conn.unchecked_transaction()?;
-    scan_with_inspector(&db, false, Some(&BTreeSet::from([id])), &false.into(), |_| {
-        assert!(!db.conn.is_autocommit());
-        finding()
-    })?;
+    scan_with_inspector(
+        &db,
+        false,
+        Some(&BTreeSet::from([id])),
+        &false.into(),
+        |_| {
+            assert!(!db.conn.is_autocommit());
+            finding()
+        },
+    )?;
     assert!(!db.conn.is_autocommit());
     tx.commit()?;
     Ok(())

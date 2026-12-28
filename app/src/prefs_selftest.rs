@@ -57,10 +57,20 @@ fn plan() -> Vec<Step> {
 
 /// The first place where two debug dumps differ, a little of each.
 fn diff(a: &str, b: &str) -> String {
-    let i = a.bytes().zip(b.bytes()).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
-    let start = a[..i].rfind(|c: char| c == ',' || c == '{').map(|j| j + 1).unwrap_or(i.saturating_sub(40));
+    let i = a
+        .bytes()
+        .zip(b.bytes())
+        .position(|(x, y)| x != y)
+        .unwrap_or(a.len().min(b.len()));
+    let start = a[..i]
+        .rfind(|c: char| c == ',' || c == '{')
+        .map(|j| j + 1)
+        .unwrap_or(i.saturating_sub(40));
     let cut = |s: &str| {
-        let end = s[i..].find(|c: char| c == ',' || c == '}').map(|j| i + j).unwrap_or(s.len().min(i + 40));
+        let end = s[i..]
+            .find(|c: char| c == ',' || c == '}')
+            .map(|j| i + j)
+            .unwrap_or(s.len().min(i + 40));
         s.get(start..end).unwrap_or("").trim().to_string()
     };
     format!("{} -> {}", cut(a), cut(b))
@@ -78,13 +88,19 @@ impl App {
             // (The run is only ever started on a throwaway data folder: begin from the defaults
             // so that every click has the same effect each time.)
             self.prefs = Prefs::default();
-            Run { steps: plan(), ..Default::default() }
+            Run {
+                steps: plan(),
+                ..Default::default()
+            }
         });
         if run.done {
             return;
         }
         let Some(step) = run.steps.get(run.at).cloned() else {
-            eprintln!("prefs selftest: done, {} controls clicked, {} changed a setting", run.clicked, run.changed);
+            eprintln!(
+                "prefs selftest: done, {} controls clicked, {} changed a setting",
+                run.clicked, run.changed
+            );
             run.done = true;
             return;
         };
@@ -96,30 +112,69 @@ impl App {
                 if let Step::Mode(m) = &step {
                     self.prefs.app_mode = *m;
                     self.dialogs.prefs_tab = rb::VIEW;
-                    eprintln!("prefs selftest: == {} mode: categories {:?}", Mode::of(*m).name(), rb::categories(Mode::of(*m)).iter().map(|c| rb::category_name(*c)).collect::<Vec<_>>());
+                    eprintln!(
+                        "prefs selftest: == {} mode: categories {:?}",
+                        Mode::of(*m).name(),
+                        rb::categories(Mode::of(*m))
+                            .iter()
+                            .map(|c| rb::category_name(*c))
+                            .collect::<Vec<_>>()
+                    );
                     run.at += 1;
                     return;
                 }
                 let trace = crate::ui_prefs_item::TRACE.lock().controls.clone();
                 let trace = Holder { controls: trace };
-                let shell = |name: &str| trace.controls.iter().find(|c| c.0 == "#shell" && c.2 == name).map(|c| (c.3.center(), name.to_string()));
+                let shell = |name: &str| {
+                    trace
+                        .controls
+                        .iter()
+                        .find(|c| c.0 == "#shell" && c.2 == name)
+                        .map(|c| (c.3.center(), name.to_string()))
+                };
                 run.target = match &step {
                     Step::Mode(m) => {
                         self.prefs.app_mode = *m;
                         self.dialogs.prefs_tab = rb::VIEW;
-                        eprintln!("prefs selftest: == {} mode: categories {:?}", Mode::of(*m).name(), rb::categories(Mode::of(*m)).iter().map(|c| rb::category_name(*c)).collect::<Vec<_>>());
+                        eprintln!(
+                            "prefs selftest: == {} mode: categories {:?}",
+                            Mode::of(*m).name(),
+                            rb::categories(Mode::of(*m))
+                                .iter()
+                                .map(|c| rb::category_name(*c))
+                                .collect::<Vec<_>>()
+                        );
                         run.at += 1;
                         return;
                     }
                     Step::Category(c) => shell(rb::category_name(*c)),
                     Step::Tab(c, i) => shell(rb::tabs(*c, mode)[*i]),
                     Step::Control => {
-                        let visible = |r: &egui::Rect| r.min.y > 44.0 && r.max.y < 750.0 && r.min.x > 160.0;
-                        let of = |kind: &str| trace.controls.iter().filter(|c| c.0 != "#shell" && c.1 == kind && visible(&c.3)).collect::<Vec<_>>();
-                        let pick = of("switch").first().copied().or(of("check").first().copied()).or(of("radio").get(1).copied());
-                        let pick = pick.or(trace.controls.iter().find(|c| c.2.starts_with("keycat:") && visible(&c.3)));
+                        let visible =
+                            |r: &egui::Rect| r.min.y > 44.0 && r.max.y < 750.0 && r.min.x > 160.0;
+                        let of = |kind: &str| {
+                            trace
+                                .controls
+                                .iter()
+                                .filter(|c| c.0 != "#shell" && c.1 == kind && visible(&c.3))
+                                .collect::<Vec<_>>()
+                        };
+                        let pick = of("switch")
+                            .first()
+                            .copied()
+                            .or(of("check").first().copied())
+                            .or(of("radio").get(1).copied());
+                        let pick = pick.or(trace
+                            .controls
+                            .iter()
+                            .find(|c| c.2.starts_with("keycat:") && visible(&c.3)));
                         let pick = pick.or(of("combo").first().copied());
-                        pick.map(|c| (egui::pos2(c.3.min.x + 8.0, c.3.center().y), format!("{} [{}] \"{}\"", c.0, c.1, c.2.replace('\n', " "))))
+                        pick.map(|c| {
+                            (
+                                egui::pos2(c.3.min.x + 8.0, c.3.center().y),
+                                format!("{} [{}] \"{}\"", c.0, c.1, c.2.replace('\n', " ")),
+                            )
+                        })
                     }
                 };
                 match &run.target {
@@ -128,14 +183,24 @@ impl App {
                         run.before = format!("{:?}", self.prefs);
                         run.sub = 1;
                         if matches!(step, Step::Control) {
-                            let items = crate::ui_prefs_item::TRACE.lock().items.iter().map(|i| format!("{}={}", i.0, i.1)).collect::<Vec<_>>().join(" ");
+                            let items = crate::ui_prefs_item::TRACE
+                                .lock()
+                                .items
+                                .iter()
+                                .map(|i| format!("{}={}", i.0, i.1))
+                                .collect::<Vec<_>>()
+                                .join(" ");
                             if !items.is_empty() {
                                 eprintln!("prefs selftest:     items: {items}");
                             }
                         }
                     }
                     None => {
-                        let pending = crate::ui_prefs_item::TRACE.lock().items.iter().any(|i| i.0 == "Pending");
+                        let pending = crate::ui_prefs_item::TRACE
+                            .lock()
+                            .items
+                            .iter()
+                            .any(|i| i.0 == "Pending");
                         if pending {
                             eprintln!("prefs selftest:     (this tab's page comes from another track of the rebuild: nothing to click yet)");
                         } else {
@@ -147,24 +212,47 @@ impl App {
             }
             1 | 2 => {
                 if let Some((p, _)) = &run.target {
-                    raw.events.push(egui::Event::PointerButton { pos: *p, button: egui::PointerButton::Primary, pressed: run.sub == 1, modifiers: Default::default() });
+                    raw.events.push(egui::Event::PointerButton {
+                        pos: *p,
+                        button: egui::PointerButton::Primary,
+                        pressed: run.sub == 1,
+                        modifiers: Default::default(),
+                    });
                 }
                 run.sub += 1;
             }
             3 => {
                 // (A dropdown that the click opened is closed again.)
-                raw.events.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+                raw.events.push(egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                });
                 run.sub = 4;
             }
             _ => {
                 let after = format!("{:?}", self.prefs);
                 let name = run.target.as_ref().map(|t| t.1.clone()).unwrap_or_default();
                 match &step {
-                    Step::Category(c) => eprintln!("prefs selftest: category {} -> open: {}", name, if self.dialogs.prefs_tab == *c { "yes" } else { "NO" }),
+                    Step::Category(c) => eprintln!(
+                        "prefs selftest: category {} -> open: {}",
+                        name,
+                        if self.dialogs.prefs_tab == *c {
+                            "yes"
+                        } else {
+                            "NO"
+                        }
+                    ),
                     Step::Tab(c, i) => {
                         let key = egui::Id::new(format!("prefs_subtab_{c}"));
                         let cur = raw_tab(self, key);
-                        eprintln!("prefs selftest:   tab {} -> open: {}", name, if cur == Some(*i) { "yes" } else { "NO" });
+                        eprintln!(
+                            "prefs selftest:   tab {} -> open: {}",
+                            name,
+                            if cur == Some(*i) { "yes" } else { "NO" }
+                        );
                     }
                     Step::Control => {
                         run.clicked += 1;

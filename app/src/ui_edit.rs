@@ -44,7 +44,20 @@ pub struct EditPrefs {
 
 impl Default for EditPrefs {
     fn default() -> Self {
-        EditPrefs { show_browser: true, loop_mode: true, show_tool: true, pad_tab: 0, no_render_tip: false, recent: vec![], render_show: true, render_format: 1, render_rate: 44100, render_aac_bps: 192_000, render_flac_level: 5, render_dir: String::new() }
+        EditPrefs {
+            show_browser: true,
+            loop_mode: true,
+            show_tool: true,
+            pad_tab: 0,
+            no_render_tip: false,
+            recent: vec![],
+            render_show: true,
+            render_format: 1,
+            render_rate: 44100,
+            render_aac_bps: 192_000,
+            render_flac_level: 5,
+            render_dir: String::new(),
+        }
     }
 }
 
@@ -64,7 +77,10 @@ impl Project {
     /// The name in the project bar: the file's name, or "New Project" until it is saved.
     pub fn name(&self) -> String {
         match &self.file {
-            Some(f) => f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+            Some(f) => f
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default(),
             None => "New Project".into(),
         }
     }
@@ -93,18 +109,29 @@ pub struct RenderDlg {
 pub enum Modal {
     /// "Save changes made to the project?" Yes / No / Cancel.
     SavePrompt(Pending),
-    Alert { title: String, text: String },
+    Alert {
+        title: String,
+        text: String,
+    },
     /// A project written by a newer version: OK / Cancel.
     ConfirmNewer(PathBuf, Box<ProjectData>),
     /// The one-time tip before the first save; then the save goes on.
-    RenderTip { save_as: bool, then: Option<Pending>, dont_show: bool },
+    RenderTip {
+        save_as: bool,
+        then: Option<Pending>,
+        dont_show: bool,
+    },
     Render(RenderDlg),
     Rendering,
     /// "Are you sure you want to stop playing and switch to EDIT mode?"
     ConfirmStop,
 }
 
-type Loading = (i64, crossbeam_channel::Receiver<Result<Arc<Decoded>, String>>, Option<(PathBuf, ProjectData)>);
+type Loading = (
+    i64,
+    crossbeam_channel::Receiver<Result<Arc<Decoded>, String>>,
+    Option<(PathBuf, ProjectData)>,
+);
 
 /// A pointer gesture in progress on the enlarged waveform or the palette.
 #[derive(Clone, Debug, PartialEq)]
@@ -112,13 +139,21 @@ pub enum Gesture {
     None,
     /// Selecting: the beat under the press, where it was pressed, and the range selected at
     /// that moment when the press was inside it (it can then be dragged to the palette).
-    Select { anchor: f64, from: egui::Pos2, inside: Option<(f64, f64)>, moved: bool },
+    Select {
+        anchor: f64,
+        from: egui::Pos2,
+        inside: Option<(f64, f64)>,
+        moved: bool,
+    },
     /// The selected range being dragged out of the waveform.
     DragSelection,
     /// A palette entry being dragged.
     DragPalette(u32),
     /// The bar ruler being dragged (view start at the press, press x).
-    Scroll { start: f64, x: f32 },
+    Scroll {
+        start: f64,
+        x: f32,
+    },
 }
 
 pub struct EditState {
@@ -156,7 +191,27 @@ pub struct EditState {
 
 impl Default for EditState {
     fn default() -> Self {
-        EditState { project: None, loading: None, zoom: ZOOM_DEFAULT, view_start: 0.0, gesture: Gesture::None, modal: None, palette_delete: false, renaming: None, zoom_ctrl_open: true, job: None, quit_ok: false, map: Default::default(), wave_cache: Default::default(), queue: vec![], menu: None, menu_shown: vec![], edited: None, attr_filter: None, attr_popup: false }
+        EditState {
+            project: None,
+            loading: None,
+            zoom: ZOOM_DEFAULT,
+            view_start: 0.0,
+            gesture: Gesture::None,
+            modal: None,
+            palette_delete: false,
+            renaming: None,
+            zoom_ctrl_open: true,
+            job: None,
+            quit_ok: false,
+            map: Default::default(),
+            wave_cache: Default::default(),
+            queue: vec![],
+            menu: None,
+            menu_shown: vec![],
+            edited: None,
+            attr_filter: None,
+            attr_popup: false,
+        }
     }
 }
 
@@ -191,12 +246,19 @@ pub fn is_edit(app: &App) -> bool {
 impl EditState {
     /// The quantize unit in beats right now.
     pub fn unit(&self) -> u32 {
-        self.project.as_ref().map(|p| p.session.quantize.unit(self.zoom)).unwrap_or(1)
+        self.project
+            .as_ref()
+            .map(|p| p.session.quantize.unit(self.zoom))
+            .unwrap_or(1)
     }
     /// Points per beat of the enlarged waveform: the zoom table's number is waveform frames
     /// (1/150 s) per point.
     pub fn pt_per_beat(&self) -> f32 {
-        let bpm = self.project.as_ref().map(|p| p.session.cur.bpm).unwrap_or(120.0);
+        let bpm = self
+            .project
+            .as_ref()
+            .map(|p| p.session.cur.bpm)
+            .unwrap_or(120.0);
         (150.0 / ZOOM_TABLE[self.zoom.clamp(1, 15)] as f64 * 60.0 / bpm) as f32
     }
     /// Change the zoom step keeping the beat at `anchor_x` points from the left where it is.
@@ -245,31 +307,65 @@ pub fn new_score(t: &Track, grid: &BeatGrid, cues: &[Cue], duration: f64) -> Sco
     let beats = grid.beats(duration);
     let org: Vec<(f64, f64)> = beats.iter().map(|b| (b.bpm, b.time * 1000.0)).collect();
     // The analysed beat k is a bar line when its number in the bar is 1.
-    let off = beats.first().map(|b| (5 - b.beat.clamp(1, 4) as i32) % 4).unwrap_or(0);
+    let off = beats
+        .first()
+        .map(|b| (5 - b.beat.clamp(1, 4) as i32) % 4)
+        .unwrap_or(0);
     let g = SongGrid::new(org, off, (duration + 1.0) * 1000.0, t.bpm);
     let cue = |c: &Cue, id: i32| CueLoop {
         cue_id: id,
         pos_in: g.ms_to_ppq(c.start * 1000.0),
-        pos_out: c.end.filter(|e| *e > c.start).map(|e| g.ms_to_ppq(e * 1000.0)).unwrap_or(NOT_LOOP),
-        appended: CueAppended { db_cue_id: c.id, status: i32::from(c.active_loop), color: c.color, comment: c.comment.clone(), loop_numer: 0, loop_denom: 0, color_table: 0 },
+        pos_out: c
+            .end
+            .filter(|e| *e > c.start)
+            .map(|e| g.ms_to_ppq(e * 1000.0))
+            .unwrap_or(NOT_LOOP),
+        appended: CueAppended {
+            db_cue_id: c.id,
+            status: i32::from(c.active_loop),
+            color: c.color,
+            comment: c.comment.clone(),
+            loop_numer: 0,
+            loop_denom: 0,
+            color_table: 0,
+        },
     };
     let prepared = Prepared {
-        hot: cues.iter().filter(|c| c.kind == CueKind::Hot).map(|c| cue(c, c.slot)).collect(),
-        memory: cues.iter().filter(|c| c.kind == CueKind::Memory).enumerate().map(|(i, c)| cue(c, i as i32)).collect(),
+        hot: cues
+            .iter()
+            .filter(|c| c.kind == CueKind::Hot)
+            .map(|c| cue(c, c.slot))
+            .collect(),
+        memory: cues
+            .iter()
+            .filter(|c| c.kind == CueKind::Memory)
+            .enumerate()
+            .map(|(i, c)| cue(c, i as i32))
+            .collect(),
         censor: vec![],
     };
     ScoreSet::new(t.id, t.bpm, g, prepared)
 }
 
 fn alert(app: &mut App, title: &str, text: impl Into<String>) {
-    app.edit.modal = Some(Modal::Alert { title: title.into(), text: text.into() });
+    app.edit.modal = Some(Modal::Alert {
+        title: title.into(),
+        text: text.into(),
+    });
 }
 
-fn decode_in_background(app: &App, path: String) -> crossbeam_channel::Receiver<Result<Arc<Decoded>, String>> {
+fn decode_in_background(
+    app: &App,
+    path: String,
+) -> crossbeam_channel::Receiver<Result<Arc<Decoded>, String>> {
     let (tx, rx) = crossbeam_channel::bounded(1);
     let ctx = app.ctx.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(crate::audio::decode_file(&path).map(Arc::new).map_err(|e| e.to_string()));
+        let _ = tx.send(
+            crate::audio::decode_file(&path)
+                .map(Arc::new)
+                .map_err(|e| e.to_string()),
+        );
         ctx.request_repaint();
     });
     rx
@@ -284,11 +380,23 @@ fn start_load(app: &mut App, id: i64, project: Option<(PathBuf, ProjectData)>) {
     if app.deck_options.disable_load {
         return app.toast_err("Deck loading is disabled for this session (--disable-load).");
     }
-    let Some(t) = app.track(id).cloned() else { return };
+    let Some(t) = app.track(id).cloned() else {
+        return;
+    };
     let has_grid = app.db.grid(id).map(|g| !g.is_empty()).unwrap_or(false) || project.is_some();
     if let Err((is_alert, msg)) = load_check(&t, has_grid) {
         if project.is_some() {
-            alert(app, "Project load error", format!("{msg}\n\nFile Name: {}\nTitle: {}\nArtist: {}\nAlbum: {}", t.file_name(), t.display_title(), t.artist, t.album));
+            alert(
+                app,
+                "Project load error",
+                format!(
+                    "{msg}\n\nFile Name: {}\nTitle: {}\nArtist: {}\nAlbum: {}",
+                    t.file_name(),
+                    t.display_title(),
+                    t.artist,
+                    t.album
+                ),
+            );
         } else if is_alert {
             alert(app, "Load error", msg);
         } else {
@@ -299,8 +407,15 @@ fn start_load(app: &mut App, id: i64, project: Option<(PathBuf, ProjectData)>) {
     app.edit.loading = Some((id, decode_in_background(app, t.path.clone()), project));
 }
 
-fn finish_load(app: &mut App, id: i64, audio: Arc<Decoded>, project: Option<(PathBuf, ProjectData)>) {
-    let Some(t) = app.track(id).cloned() else { return };
+fn finish_load(
+    app: &mut App,
+    id: i64,
+    audio: Arc<Decoded>,
+    project: Option<(PathBuf, ProjectData)>,
+) {
+    let Some(t) = app.track(id).cloned() else {
+        return;
+    };
     unload(app);
     let (session, file, song) = match project {
         Some((path, mut data)) => {
@@ -320,7 +435,11 @@ fn finish_load(app: &mut App, id: i64, audio: Arc<Decoded>, project: Option<(Pat
         None => {
             let grid = app.db.grid(id).unwrap_or_default();
             let cues = app.db.cues(id).unwrap_or_default();
-            (EditSession::new(new_score(&t, &grid, &cues, audio.duration())), None, None)
+            (
+                EditSession::new(new_score(&t, &grid, &cues, audio.duration())),
+                None,
+                None,
+            )
         }
     };
     if !session.cur.is_valid() {
@@ -340,10 +459,21 @@ fn finish_load(app: &mut App, id: i64, audio: Arc<Decoded>, project: Option<(Pat
         for v in e.pals.iter_mut() {
             v.audio = Some(audio.clone());
         }
-        e.gain = if t.gain_db.is_finite() { 10f32.powf(t.gain_db / 20.0).min(4.0) } else { 1.0 };
+        e.gain = if t.gain_db.is_finite() {
+            10f32.powf(t.gain_db / 20.0).min(4.0)
+        } else {
+            1.0
+        };
     }
     app.edit.wave_cache.clear();
-    app.edit.project = Some(Project { session, wave: app.db.wave(id).map(Arc::new), track: t, audio, file, song });
+    app.edit.project = Some(Project {
+        session,
+        wave: app.db.wave(id).map(Arc::new),
+        track: t,
+        audio,
+        file,
+        song,
+    });
     app.edit.zoom = ZOOM_DEFAULT;
     app.edit.view_start = 0.0;
     app.edit.gesture = Gesture::None;
@@ -372,7 +502,9 @@ pub fn unload(app: &mut App) {
 }
 
 fn poll_loading(app: &mut App) {
-    let Some((id, rx, _)) = &app.edit.loading else { return };
+    let Some((id, rx, _)) = &app.edit.loading else {
+        return;
+    };
     let id = *id;
     if let Ok(r) = rx.try_recv() {
         let (_, _, project) = app.edit.loading.take().unwrap();
@@ -388,10 +520,26 @@ fn poll_loading(app: &mut App) {
 fn project_data(p: &Project) -> ProjectData {
     let song = match &p.song {
         // (Saved under this library's track id: the reader matches the file path first.)
-        Some(s) => SongRef { id: p.track.id, ..s.clone() },
-        None => SongRef { id: p.track.id, uuid: String::new(), title: p.track.display_title(), artist: p.track.artist.clone(), album: p.track.album.clone(), filepath: p.track.path.clone() },
+        Some(s) => SongRef {
+            id: p.track.id,
+            ..s.clone()
+        },
+        None => SongRef {
+            id: p.track.id,
+            uuid: String::new(),
+            title: p.track.display_title(),
+            artist: p.track.artist.clone(),
+            album: p.track.album.clone(),
+            filepath: p.track.path.clone(),
+        },
     };
-    ProjectData { version: proj::FILE_VERSION, song, score: (*p.session.cur).clone(), palettes: p.session.palettes.clone(), quantize: p.session.quantize }
+    ProjectData {
+        version: proj::FILE_VERSION,
+        song,
+        score: (*p.session.cur).clone(),
+        palettes: p.session.palettes.clone(),
+        quantize: p.session.quantize,
+    }
 }
 
 /// The save panel (or, in a scripted run, the file named by PREPDECK_EDIT_SAVE).
@@ -403,21 +551,44 @@ fn choose_save_file(p: &Project, save_as: bool) -> Option<PathBuf> {
     let _ = std::fs::create_dir_all(&dir);
     let name = proj::default_file(&dir, &p.track.display_title());
     rfd::FileDialog::new()
-        .set_title(if save_as { "Save project file as" } else { "Save project file" })
+        .set_title(if save_as {
+            "Save project file as"
+        } else {
+            "Save project file"
+        })
         .add_filter("rekordbox project", &[proj::EXT])
         .set_directory(&dir)
-        .set_file_name(name.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())
+        .set_file_name(
+            name.file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default(),
+        )
         .save_file()
-        .map(|f| if f.extension().is_none() { f.with_extension(proj::EXT) } else { f })
+        .map(|f| {
+            if f.extension().is_none() {
+                f.with_extension(proj::EXT)
+            } else {
+                f
+            }
+        })
 }
 
 /// Save the project; `then` runs afterwards when it worked. Returns whether it was saved
 /// now (false also when a tip or a panel is in the way or was cancelled).
 pub fn save_project(app: &mut App, save_as: bool, then: Option<Pending>) -> bool {
-    let Some(p) = &app.edit.project else { return false };
+    let Some(p) = &app.edit.project else {
+        return false;
+    };
     let needs_file = p.file.is_none() || save_as;
-    if p.file.is_none() && !app.prefs.edit.no_render_tip && !matches!(app.edit.modal, Some(Modal::RenderTip { .. })) {
-        app.edit.modal = Some(Modal::RenderTip { save_as, then, dont_show: false });
+    if p.file.is_none()
+        && !app.prefs.edit.no_render_tip
+        && !matches!(app.edit.modal, Some(Modal::RenderTip { .. }))
+    {
+        app.edit.modal = Some(Modal::RenderTip {
+            save_as,
+            then,
+            dont_show: false,
+        });
         return false;
     }
     let path = if needs_file {
@@ -453,7 +624,9 @@ fn open_file(app: &mut App, path: &Path) {
             proj::prune_recent(&mut app.prefs.edit.recent);
             alert(app, "Project load error", e.message());
         }
-        Ok(data) if data.version > proj::FILE_VERSION => app.edit.modal = Some(Modal::ConfirmNewer(path.to_path_buf(), Box::new(data))),
+        Ok(data) if data.version > proj::FILE_VERSION => {
+            app.edit.modal = Some(Modal::ConfirmNewer(path.to_path_buf(), Box::new(data)))
+        }
         Ok(data) => open_data(app, path.to_path_buf(), data),
     }
 }
@@ -461,11 +634,23 @@ fn open_file(app: &mut App, path: &Path) {
 /// Find the project's track in the collection (by file path, else by id and title) and load it.
 pub fn open_data(app: &mut App, path: PathBuf, data: ProjectData) {
     let s = &data.song;
-    let found = app.tracks.iter().find(|t| t.path == s.filepath).or_else(|| app.tracks.iter().find(|t| t.id == s.id && t.display_title() == s.title)).map(|t| t.id);
+    let found = app
+        .tracks
+        .iter()
+        .find(|t| t.path == s.filepath)
+        .or_else(|| {
+            app.tracks
+                .iter()
+                .find(|t| t.id == s.id && t.display_title() == s.title)
+        })
+        .map(|t| t.id);
     match found {
         Some(id) => start_load(app, id, Some((path, data))),
         None => {
-            let file = Path::new(&s.filepath).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+            let file = Path::new(&s.filepath)
+                .file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_default();
             let text = format!(
                 "The following track has been deleted from the library.\n\nFile Name: {file}\nTitle: {}\nArtist: {}\nAlbum: {}\n\n*If the library has been backed up, you can return the library to the state before backup from [File] menu > [Library] > [Restore Library].",
                 s.title, s.artist, s.album
@@ -479,7 +664,13 @@ pub fn open_data(app: &mut App, path: PathBuf, data: ProjectData) {
 
 /// Do `what`, asking "Save changes made to the project?" first when there are changes.
 pub fn request(app: &mut App, what: Pending) {
-    if app.edit.project.as_ref().map(|p| p.session.modified()).unwrap_or(false) {
+    if app
+        .edit
+        .project
+        .as_ref()
+        .map(|p| p.session.modified())
+        .unwrap_or(false)
+    {
         app.edit.modal = Some(Modal::SavePrompt(what));
     } else {
         run_pending(app, what);
@@ -492,7 +683,9 @@ pub fn run_pending(app: &mut App, what: Pending) {
         Pending::OpenFile(f) => open_file(app, &f),
         Pending::OpenDialog => {
             let dir = proj::project_dir();
-            let mut d = rfd::FileDialog::new().set_title("Select project file").add_filter("rekordbox project", &[proj::EXT]);
+            let mut d = rfd::FileDialog::new()
+                .set_title("Select project file")
+                .add_filter("rekordbox project", &[proj::EXT]);
             if dir.is_dir() {
                 d = d.set_directory(&dir);
             }
@@ -522,7 +715,12 @@ pub fn intercept_load(app: &mut App, id: i64) -> bool {
         return false;
     }
     // (PREPDECK_SHOT_VIEW=edit is the screen with nothing loaded.)
-    if app.screenshot.is_some() && std::env::var("PREPDECK_SHOT_VIEW").map(|v| v.trim_start_matches("light,").to_string()).map(|v| v == "edit" || v == "edittools" || v == "editpads").unwrap_or(false) {
+    if app.screenshot.is_some()
+        && std::env::var("PREPDECK_SHOT_VIEW")
+            .map(|v| v.trim_start_matches("light,").to_string())
+            .map(|v| v == "edit" || v == "edittools" || v == "editpads")
+            .unwrap_or(false)
+    {
         return true;
     }
     load_track(app, id);
@@ -576,7 +774,13 @@ pub fn shot_view(app: &mut App, name: &str) -> bool {
 /// Poll editor jobs and queued menu actions once per application frame. Only the main
 /// window handles a request to quit; closing the detached browser reattaches it.
 pub(crate) fn needs_quit_confirmation(app: &App) -> bool {
-    is_edit(app) && !app.edit.quit_ok && app.edit.project.as_ref().is_some_and(|p| p.session.modified())
+    is_edit(app)
+        && !app.edit.quit_ok
+        && app
+            .edit
+            .project
+            .as_ref()
+            .is_some_and(|p| p.session.modified())
 }
 
 pub fn frame(app: &mut App, ctx: &egui::Context) {
@@ -598,7 +802,8 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
         e.muted = m;
     }
     // The window's close button: ask about unsaved changes first.
-    if ctx.input(|i| i.viewport().close_requested()) && needs_quit_confirmation(app)
+    if ctx.input(|i| i.viewport().close_requested())
+        && needs_quit_confirmation(app)
         && crate::shutdown::active_library_write(app).is_none()
     {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -613,7 +818,9 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
         let edit = EDIT.lock();
         edit.main.playing || edit.any_pal_playing()
     };
-    if moving { app.repaint_playback(ctx); }
+    if moving {
+        app.repaint_playback(ctx);
+    }
 }
 
 /// EDIT mode's keys: those of the mapping chosen in Preferences > Keyboard (rekordbox's
@@ -633,7 +840,9 @@ pub(crate) fn keys(app: &mut App, ctx: &egui::Context) {
         }
     });
     out.dedup();
-    for command in out { run(app, command); }
+    for command in out {
+        run(app, command);
+    }
 }
 
 /// `menus::handle`: menu items that mean something else in EDIT mode, and the editor's own.
@@ -643,7 +852,11 @@ pub fn menu_command(app: &mut App, id: &str) -> bool {
         return true;
     }
     if let Some(i) = id.strip_prefix("ed_recent_") {
-        if let Some(f) = i.parse::<usize>().ok().and_then(|i| app.prefs.edit.recent.get(i).cloned()) {
+        if let Some(f) = i
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| app.prefs.edit.recent.get(i).cloned())
+        {
             app.edit.queue.push(Cmd::OpenRecent(PathBuf::from(f)));
             if !is_edit(app) {
                 app.set_app_mode(MODE_EDIT);
@@ -685,8 +898,12 @@ pub fn can(app: &App, c: &Cmd) -> bool {
     let p = app.edit.project.as_ref();
     match c {
         Cmd::Edit(e) => p.map(|p| p.session.can_edit(*e)).unwrap_or(false),
-        Cmd::Select(s) => p.map(|p| p.session.can_select(*s, app.edit.unit())).unwrap_or(false),
-        Cmd::AddToPalette => p.map(|p| p.session.selection.range().is_some()).unwrap_or(false),
+        Cmd::Select(s) => p
+            .map(|p| p.session.can_select(*s, app.edit.unit()))
+            .unwrap_or(false),
+        Cmd::AddToPalette => p
+            .map(|p| p.session.selection.range().is_some())
+            .unwrap_or(false),
         Cmd::PlayPause => p.is_some() && !app.deck_options.disable_play,
         Cmd::Head | Cmd::ZoomIn | Cmd::ZoomOut | Cmd::ZoomReset | Cmd::Unload => p.is_some(),
         Cmd::NewProject | Cmd::Save | Cmd::SaveAs | Cmd::Render => p.is_some(),
@@ -702,7 +919,16 @@ pub fn sync_engine(app: &mut App) {
     let old = {
         let mut e = EDIT.lock();
         let m = &mut e.main;
-        let old = if m.score.as_ref().map(|s| !Arc::ptr_eq(s, &cur)).unwrap_or(true) { m.score.replace(cur.clone()) } else { None };
+        let old = if m
+            .score
+            .as_ref()
+            .map(|s| !Arc::ptr_eq(s, &cur))
+            .unwrap_or(true)
+        {
+            m.score.replace(cur.clone())
+        } else {
+            None
+        };
         m.loop_on = app.prefs.edit.loop_mode;
         if m.loop_range != range {
             m.loop_range = range;
@@ -740,7 +966,10 @@ pub fn run(app: &mut App, c: Cmd) {
         Cmd::AddToPalette => add_to_palette(app),
         Cmd::PlayPause => {
             let p = app.edit.project.as_ref().unwrap();
-            let (len, start) = (p.session.cur.len(), p.session.selection.point().unwrap_or(0.0));
+            let (len, start) = (
+                p.session.cur.len(),
+                p.session.selection.point().unwrap_or(0.0),
+            );
             let mut e = EDIT.lock();
             if e.main.playing {
                 e.main.playing = false;
@@ -766,7 +995,13 @@ pub fn run(app: &mut App, c: Cmd) {
             // Zoom holds the select point where it is when it is on screen, else the middle.
             let w = app.edit.map.wave.width().max(1.0);
             let ppb = app.edit.pt_per_beat();
-            let sel = app.edit.project.as_ref().and_then(|p| p.session.selection.point()).map(|b| ((b - app.edit.view_start) as f32) * ppb).filter(|x| *x >= 0.0 && *x <= w);
+            let sel = app
+                .edit
+                .project
+                .as_ref()
+                .and_then(|p| p.session.selection.point())
+                .map(|b| ((b - app.edit.view_start) as f32) * ppb)
+                .filter(|x| *x >= 0.0 && *x <= w);
             let z = match c {
                 Cmd::ZoomIn => app.edit.zoom.saturating_sub(1),
                 Cmd::ZoomOut => app.edit.zoom + 1,
@@ -793,8 +1028,12 @@ pub fn run(app: &mut App, c: Cmd) {
 
 /// The selected range as a palette entry, named after the track with its bar position.
 pub fn add_to_palette(app: &mut App) {
-    let Some(p) = app.edit.project.as_mut() else { return };
-    let Some((a, _)) = p.session.selection.range() else { return };
+    let Some(p) = app.edit.project.as_mut() else {
+        return;
+    };
+    let Some((a, _)) = p.session.selection.range() else {
+        return;
+    };
     let (bar, beat) = p.session.cur.bar_beat(a as i64);
     let name = format!("{} {bar}.{beat}", p.track.display_title());
     if let Err(msg) = p.session.add_to_palette(&name) {
@@ -812,9 +1051,19 @@ pub fn seek(app: &mut App, beat: f64) {
 
 /// Play or stop a palette entry from `from` beats into it.
 pub fn palette_play(app: &mut App, id: u32, from: Option<f64>) {
-    if app.deck_options.disable_play { return; }
+    if app.deck_options.disable_play {
+        return;
+    }
     let Some(p) = &app.edit.project else { return };
-    let Some(clip) = p.session.palettes.iter().find(|c| c.id == id).map(|c| c.clip.clone()) else { return };
+    let Some(clip) = p
+        .session
+        .palettes
+        .iter()
+        .find(|c| c.id == id)
+        .map(|c| c.clip.clone())
+    else {
+        return;
+    };
     let old = {
         let mut e = EDIT.lock();
         if e.pal_playing(id) && from.is_none() {
@@ -869,7 +1118,11 @@ pub fn render_dir(app: &App) -> PathBuf {
     if std::env::var("PREPDECK_DATA").is_ok() {
         return crate::db::data_dir().join("Edit Rendered");
     }
-    dirs::audio_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from(".")).join("recordbox").join("Edit Rendered")
+    dirs::audio_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("recordbox")
+        .join("Edit Rendered")
 }
 
 pub fn open_render(app: &mut App) {
@@ -882,14 +1135,22 @@ pub fn open_render(app: &mut App) {
         Some(_) => p.name(),
         None => p.track.display_title(),
     };
-    app.edit.modal = Some(Modal::Render(RenderDlg { track, artist: p.track.artist.clone() }));
+    app.edit.modal = Some(Modal::Render(RenderDlg {
+        track,
+        artist: p.track.artist.clone(),
+    }));
 }
 
 /// The dialog's Render button.
 pub fn start_render(app: &mut App, dlg: RenderDlg) {
     let Some(p) = &app.edit.project else { return };
     let e = &app.prefs.edit;
-    let opt = render::Options { format: e.render_format.min(3), rate: e.render_rate, aac_bps: e.render_aac_bps, flac_level: e.render_flac_level.min(8) };
+    let opt = render::Options {
+        format: e.render_format.min(3),
+        rate: e.render_rate,
+        aac_bps: e.render_aac_bps,
+        flac_level: e.render_flac_level.min(8),
+    };
     let dir = render_dir(app);
     if app.prefs.edit.render_dir.is_empty() {
         let _ = std::fs::create_dir_all(&dir);
@@ -905,7 +1166,11 @@ pub fn start_render(app: &mut App, dlg: RenderDlg) {
                 Ok(None) => break,
                 Ok(Some(_)) => {}
                 Err(error) => {
-                    alert(app, "Render Audio", format!("Cannot check the output name. {error}"));
+                    alert(
+                        app,
+                        "Render Audio",
+                        format!("Cannot check the output name. {error}"),
+                    );
                     return;
                 }
             }
@@ -915,7 +1180,13 @@ pub fn start_render(app: &mut App, dlg: RenderDlg) {
     }
     EDIT.lock().main.playing = false;
     let show = app.prefs.edit.render_show;
-    match render::start(p.audio.clone(), p.session.cur.clone(), path, opt, Some(app.ctx.clone())) {
+    match render::start(
+        p.audio.clone(),
+        p.session.cur.clone(),
+        path,
+        opt,
+        Some(app.ctx.clone()),
+    ) {
         Ok(job) => {
             app.edit.job = Some((job, dlg, show));
             app.edit.modal = Some(Modal::Rendering);
@@ -925,7 +1196,9 @@ pub fn start_render(app: &mut App, dlg: RenderDlg) {
 }
 
 fn poll_render(app: &mut App) {
-    let Some((job, _, _)) = &app.edit.job else { return };
+    let Some((job, _, _)) = &app.edit.job else {
+        return;
+    };
     let Ok(r) = job.rx.try_recv() else { return };
     let (_, dlg, show) = app.edit.job.take().unwrap();
     if matches!(app.edit.modal, Some(Modal::Rendering)) {
@@ -933,8 +1206,15 @@ fn poll_render(app: &mut App) {
     }
     match r {
         Ok(path) => match import_render(app, &path, &dlg, show) {
-            Ok(()) => app.toast(format!("Rendered \"{}\" and added it to the collection.", path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())),
-            Err(error) => app.toast_err(format!("The audio file was rendered, but the collection was not updated. {error:#}")),
+            Ok(()) => app.toast(format!(
+                "Rendered \"{}\" and added it to the collection.",
+                path.file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            )),
+            Err(error) => app.toast_err(format!(
+                "The audio file was rendered, but the collection was not updated. {error:#}"
+            )),
         },
         // (An empty message: cancelled.)
         Err(msg) if msg.is_empty() => {}
@@ -959,10 +1239,18 @@ pub fn edited_set(app: &mut App) -> &std::collections::HashSet<i64> {
     if app.edit.edited.is_none() {
         let mut set = std::collections::HashSet::new();
         // (Stem exports, `stem_of_<id>`, count as tracks recordbox made from another: stem_export.rs.)
-        if let Ok(mut st) = app.db.conn.prepare("SELECT key FROM settings WHERE substr(key, 1, 8) IN ('edit_of_', 'stem_of_')") {
+        if let Ok(mut st) = app
+            .db
+            .conn
+            .prepare("SELECT key FROM settings WHERE substr(key, 1, 8) IN ('edit_of_', 'stem_of_')")
+        {
             if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
                 for k in rows.flatten() {
-                    if let Some(id) = k.strip_prefix("edit_of_").or_else(|| k.strip_prefix("stem_of_")).and_then(|v| v.parse::<i64>().ok()) {
+                    if let Some(id) = k
+                        .strip_prefix("edit_of_")
+                        .or_else(|| k.strip_prefix("stem_of_"))
+                        .and_then(|v| v.parse::<i64>().ok())
+                    {
                         set.insert(id);
                     }
                 }
@@ -975,8 +1263,15 @@ pub fn edited_set(app: &mut App) -> &std::collections::HashSet<i64> {
 
 /// The Attribute filter lets this track through (call `edited_set` once before filtering).
 pub fn attribute_pass(app: &App, id: i64) -> bool {
-    let Some((edited, none)) = app.edit.attr_filter else { return true };
-    let is_edited = app.edit.edited.as_ref().map(|s| s.contains(&id)).unwrap_or(false);
+    let Some((edited, none)) = app.edit.attr_filter else {
+        return true;
+    };
+    let is_edited = app
+        .edit
+        .edited
+        .as_ref()
+        .map(|s| s.contains(&id))
+        .unwrap_or(false);
     attr_ok(Some((edited, none)), is_edited, app.cue_tools.has_type(id))
 }
 
@@ -996,13 +1291,28 @@ pub fn attribute_icon(p: &egui::Painter, o: egui::Pos2, k: f32, col: egui::Color
     for (x0, y0, x1, y1) in [(0.0, 0.0, 2.0, 16.0), (4.0, 4.0, 6.0, 12.0)] {
         p.rect_filled(egui::Rect::from_min_max(at(x0, y0), at(x1, y1)), 0.0, col);
     }
-    for pts in [vec![(13.0, 15.0), (9.0, 11.0), (15.0, 5.0), (19.0, 9.0)], vec![(12.0, 3.0), (14.0, 3.0), (14.0, 4.029), (12.0, 5.979)], vec![(8.0, 1.0), (10.0, 1.0), (10.0, 8.0), (8.0, 10.0)], vec![(12.0, 16.0), (8.0, 16.0), (8.0, 12.0)]] {
-        p.add(egui::Shape::convex_polygon(pts.into_iter().map(|(x, y)| at(x, y)).collect(), col, egui::Stroke::NONE));
+    for pts in [
+        vec![(13.0, 15.0), (9.0, 11.0), (15.0, 5.0), (19.0, 9.0)],
+        vec![(12.0, 3.0), (14.0, 3.0), (14.0, 4.029), (12.0, 5.979)],
+        vec![(8.0, 1.0), (10.0, 1.0), (10.0, 8.0), (8.0, 10.0)],
+        vec![(12.0, 16.0), (8.0, 16.0), (8.0, 12.0)],
+    ] {
+        p.add(egui::Shape::convex_polygon(
+            pts.into_iter().map(|(x, y)| at(x, y)).collect(),
+            col,
+            egui::Stroke::NONE,
+        ));
     }
 }
 
 /// The attribute icons of a row (EDIT, Track Type) in `cell`, with their tooltips.
-pub fn attribute_icons(app: &mut App, p: &egui::Painter, cell: egui::Rect, id: i64, tips: &mut Vec<&'static str>) {
+pub fn attribute_icons(
+    app: &mut App,
+    p: &egui::Painter,
+    cell: egui::Rect,
+    id: i64,
+    tips: &mut Vec<&'static str>,
+) {
     use egui::vec2;
     let edited = edited_set(app).contains(&id);
     app.track_types_ready();
@@ -1013,21 +1323,50 @@ pub fn attribute_icons(app: &mut App, p: &egui::Painter, cell: egui::Rect, id: i
     if edited {
         // (At 75 %: 14 x 12 pt in the 30 pt cell.)
         attribute_icon(p, egui::pos2(x, cy - 6.0), 0.75, col);
-        tips.push(if crate::stem_export::is_stem_track(app, id) { "Stem track exported from another track." } else { "Tracks created in EDIT mode." });
+        tips.push(if crate::stem_export::is_stem_track(app, id) {
+            "Stem track exported from another track."
+        } else {
+            "Tracks created in EDIT mode."
+        });
         x += 16.0;
     }
     match ty {
         Some(1) => {
             // sampler.svg: an arrow, 10 x 9.
             let o = egui::pos2(x, cy - 4.5);
-            p.add(egui::Shape::convex_polygon(vec![o + vec2(5.195, 0.0), o + vec2(9.996, 4.5), o + vec2(5.195, 8.996)], col, egui::Stroke::NONE));
-            p.rect_filled(egui::Rect::from_min_max(o + vec2(0.0, 4.0), o + vec2(5.2, 5.0)), 0.0, col);
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    o + vec2(5.195, 0.0),
+                    o + vec2(9.996, 4.5),
+                    o + vec2(5.195, 8.996),
+                ],
+                col,
+                egui::Stroke::NONE,
+            ));
+            p.rect_filled(
+                egui::Rect::from_min_max(o + vec2(0.0, 4.0), o + vec2(5.2, 5.0)),
+                0.0,
+                col,
+            );
         }
         Some(2) => {
             // samplerLoop.svg: a loop with an arrow, 12 x 8.
             let o = egui::pos2(x, cy - 4.0);
-            p.rect_stroke(egui::Rect::from_min_max(o + vec2(3.0, 1.5), o + vec2(10.8, 6.4)), 1.4, egui::Stroke::new(1.4_f32, col), egui::StrokeKind::Middle);
-            p.add(egui::Shape::convex_polygon(vec![o + vec2(3.05, 0.87), o + vec2(5.7, 4.93), o + vec2(0.4, 4.93)], col, egui::Stroke::NONE));
+            p.rect_stroke(
+                egui::Rect::from_min_max(o + vec2(3.0, 1.5), o + vec2(10.8, 6.4)),
+                1.4,
+                egui::Stroke::new(1.4_f32, col),
+                egui::StrokeKind::Middle,
+            );
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    o + vec2(3.05, 0.87),
+                    o + vec2(5.7, 4.93),
+                    o + vec2(0.4, 4.93),
+                ],
+                col,
+                egui::Stroke::NONE,
+            ));
         }
         _ => {}
     }
@@ -1035,37 +1374,74 @@ pub fn attribute_icons(app: &mut App, p: &egui::Painter, cell: egui::Rect, id: i
 
 /// The Attribute cell of the list header: a click opens the filter list. Returns true when
 /// the click was taken. `cell`: the header's attribute cell.
-pub fn attribute_header(app: &mut App, ui: &mut egui::Ui, resp: &egui::Response, cell: egui::Rect) -> bool {
+pub fn attribute_header(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    resp: &egui::Response,
+    cell: egui::Rect,
+) -> bool {
     use egui::{vec2, Align2, RichText};
     let on = app.edit.attr_filter.is_some();
-    crate::icons_src::funnel(ui.painter(), egui::pos2(cell.center().x, cell.center().y - 1.0), if on { crate::theme::TILE_ON.c() } else { crate::theme::DIM.c() });
-    let hit = resp.clicked() && resp.interact_pointer_pos().map(|pp| cell.contains(pp)).unwrap_or(false);
+    crate::icons_src::funnel(
+        ui.painter(),
+        egui::pos2(cell.center().x, cell.center().y - 1.0),
+        if on {
+            crate::theme::TILE_ON.c()
+        } else {
+            crate::theme::DIM.c()
+        },
+    );
+    let hit = resp.clicked()
+        && resp
+            .interact_pointer_pos()
+            .map(|pp| cell.contains(pp))
+            .unwrap_or(false);
     if hit {
         app.edit.attr_popup = !app.edit.attr_popup;
         edited_set(app);
     }
     if app.edit.attr_popup {
         let mut close = false;
-        let area = egui::Area::new(egui::Id::new("attr_filter_list")).order(egui::Order::Foreground).fixed_pos(cell.left_bottom() + vec2(0.0, 2.0)).show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).fill(crate::theme::hex(0x202020)).show(ui, |ui| {
-                ui.set_min_width(170.0);
-                let (mut all, (mut ed, mut none)) = (app.edit.attr_filter.is_none(), app.edit.attr_filter.unwrap_or((true, true)));
-                let mut changed = false;
-                changed |= ui.checkbox(&mut all, RichText::new("Select all").size(11.5)).changed();
-                if changed {
-                    ed = all;
-                    none = all;
-                }
-                let c1 = ui.checkbox(&mut ed, RichText::new("Edited Tracks").size(11.5)).changed();
-                let c2 = ui.checkbox(&mut none, RichText::new("No Attribute").size(11.5)).changed();
-                if changed || c1 || c2 {
-                    app.edit.attr_filter = if ed && none { None } else { Some((ed, none)) };
-                    app.list_dirty = true;
-                }
+        let area = egui::Area::new(egui::Id::new("attr_filter_list"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(cell.left_bottom() + vec2(0.0, 2.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(crate::theme::hex(0x202020))
+                    .show(ui, |ui| {
+                        ui.set_min_width(170.0);
+                        let (mut all, (mut ed, mut none)) = (
+                            app.edit.attr_filter.is_none(),
+                            app.edit.attr_filter.unwrap_or((true, true)),
+                        );
+                        let mut changed = false;
+                        changed |= ui
+                            .checkbox(&mut all, RichText::new("Select all").size(11.5))
+                            .changed();
+                        if changed {
+                            ed = all;
+                            none = all;
+                        }
+                        let c1 = ui
+                            .checkbox(&mut ed, RichText::new("Edited Tracks").size(11.5))
+                            .changed();
+                        let c2 = ui
+                            .checkbox(&mut none, RichText::new("No Attribute").size(11.5))
+                            .changed();
+                        if changed || c1 || c2 {
+                            app.edit.attr_filter = if ed && none { None } else { Some((ed, none)) };
+                            app.list_dirty = true;
+                        }
+                    });
             });
-        });
         let _ = Align2::LEFT_TOP;
-        if !hit && ui.input(|i| i.pointer.any_pressed()) && !area.response.rect.contains(ui.input(|i| i.pointer.interact_pos().unwrap_or_default())) {
+        if !hit
+            && ui.input(|i| i.pointer.any_pressed())
+            && !area
+                .response
+                .rect
+                .contains(ui.input(|i| i.pointer.interact_pos().unwrap_or_default()))
+        {
             close = true;
         }
         if close {
@@ -1088,15 +1464,44 @@ pub fn cues_for_render(s: &ScoreSet, track_id: i64) -> Vec<Cue> {
     let mut out = vec![];
     let mut used = std::collections::HashSet::new();
     let mut hot = s.prepared.hot.clone();
-    hot.sort_by(|a, b| a.pos_in.partial_cmp(&b.pos_in).unwrap_or(std::cmp::Ordering::Equal));
+    hot.sort_by(|a, b| {
+        a.pos_in
+            .partial_cmp(&b.pos_in)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     for c in hot.iter().filter(|c| c.pos_in >= 0.0 && c.pos_in <= len) {
         if !used.insert(c.cue_id) {
             continue;
         }
-        out.push(Cue { id: 0, track_id, kind: CueKind::Hot, slot: c.cue_id, start: secs(c.pos_in), end: c.is_loop().then(|| secs(c.pos_out.min(len))), color: c.appended.color, comment: c.appended.comment.clone(), active_loop: c.appended.status != 0 && c.is_loop() });
+        out.push(Cue {
+            id: 0,
+            track_id,
+            kind: CueKind::Hot,
+            slot: c.cue_id,
+            start: secs(c.pos_in),
+            end: c.is_loop().then(|| secs(c.pos_out.min(len))),
+            color: c.appended.color,
+            comment: c.appended.comment.clone(),
+            active_loop: c.appended.status != 0 && c.is_loop(),
+        });
     }
-    for c in s.prepared.memory.iter().filter(|c| c.pos_in >= 0.0 && c.pos_in <= len) {
-        out.push(Cue { id: 0, track_id, kind: CueKind::Memory, slot: -1, start: secs(c.pos_in), end: c.is_loop().then(|| secs(c.pos_out.min(len))), color: c.appended.color, comment: c.appended.comment.clone(), active_loop: c.appended.status != 0 && c.is_loop() });
+    for c in s
+        .prepared
+        .memory
+        .iter()
+        .filter(|c| c.pos_in >= 0.0 && c.pos_in <= len)
+    {
+        out.push(Cue {
+            id: 0,
+            track_id,
+            kind: CueKind::Memory,
+            slot: -1,
+            start: secs(c.pos_in),
+            end: c.is_loop().then(|| secs(c.pos_out.min(len))),
+            color: c.appended.color,
+            comment: c.appended.comment.clone(),
+            active_loop: c.appended.status != 0 && c.is_loop(),
+        });
     }
     out
 }
@@ -1121,7 +1526,10 @@ fn save_render(
         crate::db::atomic_edit(&db.conn, || {
             // The name may have been claimed during rendering. Never replace
             // the source, locked grids or cues on an existing library entry.
-            anyhow::ensure!(file != src.path && db.track_by_path_checked(&file)?.is_none(), "The output path already belongs to a track.");
+            anyhow::ensure!(
+                file != src.path && db.track_by_path_checked(&file)?.is_none(),
+                "The output path already belongs to a track."
+            );
             t.id = db.insert_track(&t)?;
             let id = t.id;
             anyhow::ensure!(id != src.id, "The output cannot replace the source track.");
@@ -1167,18 +1575,33 @@ fn save_render(
 }
 
 fn import_render(app: &mut App, path: &Path, dlg: &RenderDlg, show: bool) -> anyhow::Result<()> {
-    let p = app.edit.project.as_ref().ok_or_else(|| anyhow::anyhow!("The project is no longer open."))?;
+    let p = app
+        .edit
+        .project
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("The project is no longer open."))?;
     let mut linked = app.matching_of(p.track.id);
     linked.push(p.track.id);
-    let tags: Vec<_> = app.track_tags.get(&p.track.id).into_iter().flatten().copied().collect();
+    let tags: Vec<_> = app
+        .track_tags
+        .get(&p.track.id)
+        .into_iter()
+        .flatten()
+        .copied()
+        .collect();
     let id = save_render(&app.db, path, &p.track, &p.session.cur, dlg, &tags, &linked)?;
-    app.edit.edited.get_or_insert_with(Default::default).insert(id);
+    app.edit
+        .edited
+        .get_or_insert_with(Default::default)
+        .insert(id);
     app.reload_tracks();
     app.reload_tags();
     app.refresh_cue_counts(id);
     match app.db.track_matches() {
         Ok(matches) => app.ext.matches = matches,
-        Err(error) => app.toast_err(format!("Render saved. Could not refresh matching tracks. {error:#}")),
+        Err(error) => app.toast_err(format!(
+            "Render saved. Could not refresh matching tracks. {error:#}"
+        )),
     }
 
     // Waveform, gain and the rest come from the normal analysis of the new file (its grid,
@@ -1204,7 +1627,11 @@ fn import_render(app: &mut App, path: &Path, dlg: &RenderDlg, show: bool) -> any
 
 /// The editor's items in the native menu bar (File and Edit), added to what `menus.rs` built.
 pub(crate) struct MenuItems {
-    items: Vec<(&'static str, muda::MenuItem, Option<muda::accelerator::Accelerator>)>,
+    items: Vec<(
+        &'static str,
+        muda::MenuItem,
+        Option<muda::accelerator::Accelerator>,
+    )>,
     recent: muda::Submenu,
     recent_shown: Vec<String>,
     accel_on: bool,
@@ -1217,17 +1644,52 @@ pub fn attach_menu(app: &mut App) {
     let cmd = Modifiers::META;
     let defs: [(&'static str, &str, Option<Accelerator>, u8); 8] = [
         ("ed_open", "Open project", None, 0),
-        ("ed_save", "Save", Some(Accelerator::new(cmd, Code::KeyS)), 0),
+        (
+            "ed_save",
+            "Save",
+            Some(Accelerator::new(cmd, Code::KeyS)),
+            0,
+        ),
         ("ed_save_as", "Save as", None, 0),
-        ("ed_render", "Render audio files", Some(Accelerator::new(cmd, Code::KeyR)), 0),
-        ("ed_clone", "Clone", Some(Accelerator::new(cmd, Code::KeyD)), 1),
-        ("ed_paste", "Paste over", Some(Accelerator::new(cmd, Code::KeyP)), 1),
+        (
+            "ed_render",
+            "Render audio files",
+            Some(Accelerator::new(cmd, Code::KeyR)),
+            0,
+        ),
+        (
+            "ed_clone",
+            "Clone",
+            Some(Accelerator::new(cmd, Code::KeyD)),
+            1,
+        ),
+        (
+            "ed_paste",
+            "Paste over",
+            Some(Accelerator::new(cmd, Code::KeyP)),
+            1,
+        ),
         ("ed_delete", "Delete", None, 1),
-        ("ed_clear", "Clear", Some(Accelerator::new(cmd, Code::Backspace)), 1),
+        (
+            "ed_clear",
+            "Clear",
+            Some(Accelerator::new(cmd, Code::Backspace)),
+            1,
+        ),
     ];
     let recent = Submenu::with_id("ed_recent", "Open a recently edited project", true);
     let mut items = vec![];
-    let subs: Vec<Submenu> = menu.items().into_iter().filter_map(|k| if let MenuItemKind::Submenu(s) = k { Some(s) } else { None }).collect();
+    let subs: Vec<Submenu> = menu
+        .items()
+        .into_iter()
+        .filter_map(|k| {
+            if let MenuItemKind::Submenu(s) = k {
+                Some(s)
+            } else {
+                None
+            }
+        })
+        .collect();
     // The items are put into File and Edit by `refill_menu`, each time the menu bar is laid
     // out for a mode (menus.rs): rekordbox shows them in EDIT mode only.
     for (id, label, acc, _) in defs.iter() {
@@ -1238,10 +1700,20 @@ pub fn attach_menu(app: &mut App) {
     if let Some(app_menu) = subs.first() {
         if let Some(MenuItemKind::Predefined(q)) = app_menu.items().into_iter().last() {
             let _ = app_menu.remove(&q);
-            let _ = app_menu.append(&MenuItem::with_id("ed_quit", "Quit recordbox", true, Some(Accelerator::new(cmd, Code::KeyQ))));
+            let _ = app_menu.append(&MenuItem::with_id(
+                "ed_quit",
+                "Quit recordbox",
+                true,
+                Some(Accelerator::new(cmd, Code::KeyQ)),
+            ));
         }
     }
-    app.edit.menu = Some(MenuItems { items, recent, recent_shown: vec![String::from("\u{0}")], accel_on: false });
+    app.edit.menu = Some(MenuItems {
+        items,
+        recent,
+        recent_shown: vec![String::from("\u{0}")],
+        accel_on: false,
+    });
 }
 
 /// Put EDIT mode's items into the File and Edit menus after the menu bar was laid out for a
@@ -1253,8 +1725,20 @@ pub fn refill_menu(app: &App, edit_mode: bool) {
     if !edit_mode {
         return;
     }
-    let (Some(menu), Some(m)) = (&app.menu, &app.edit.menu) else { return };
-    let subs: Vec<Submenu> = menu.items().into_iter().filter_map(|k| if let MenuItemKind::Submenu(s) = k { Some(s) } else { None }).collect();
+    let (Some(menu), Some(m)) = (&app.menu, &app.edit.menu) else {
+        return;
+    };
+    let subs: Vec<Submenu> = menu
+        .items()
+        .into_iter()
+        .filter_map(|k| {
+            if let MenuItemKind::Submenu(s) = k {
+                Some(s)
+            } else {
+                None
+            }
+        })
+        .collect();
     let item = |id: &str| m.items.iter().find(|i| i.0 == id).map(|i| &i.1);
     if let Some(file) = subs.iter().find(|s| s.text() == "File") {
         let _ = file.prepend(&PredefinedMenuItem::separator());
@@ -1280,19 +1764,28 @@ fn sync_menu(app: &mut App) {
         return;
     }
     let edit = is_edit(app);
-    let want: Vec<bool> = ["ed_open", "ed_save", "ed_save_as", "ed_render", "ed_clone", "ed_paste", "ed_delete", "ed_clear"]
-        .iter()
-        .map(|id| {
-            edit && match *id {
-                "ed_open" => true,
-                "ed_save" | "ed_save_as" | "ed_render" => app.edit.project.is_some(),
-                "ed_clone" => can(app, &Cmd::Edit(EditCmd::Clone)),
-                "ed_paste" => can(app, &Cmd::Edit(EditCmd::Paste)),
-                "ed_delete" => can(app, &Cmd::Edit(EditCmd::Delete)),
-                _ => can(app, &Cmd::Edit(EditCmd::Clear)),
-            }
-        })
-        .collect();
+    let want: Vec<bool> = [
+        "ed_open",
+        "ed_save",
+        "ed_save_as",
+        "ed_render",
+        "ed_clone",
+        "ed_paste",
+        "ed_delete",
+        "ed_clear",
+    ]
+    .iter()
+    .map(|id| {
+        edit && match *id {
+            "ed_open" => true,
+            "ed_save" | "ed_save_as" | "ed_render" => app.edit.project.is_some(),
+            "ed_clone" => can(app, &Cmd::Edit(EditCmd::Clone)),
+            "ed_paste" => can(app, &Cmd::Edit(EditCmd::Paste)),
+            "ed_delete" => can(app, &Cmd::Edit(EditCmd::Delete)),
+            _ => can(app, &Cmd::Edit(EditCmd::Clear)),
+        }
+    })
+    .collect();
     let recent = app.prefs.edit.recent.clone();
     let m = app.edit.menu.as_mut().unwrap();
     if app.edit.menu_shown != want {
@@ -1314,8 +1807,16 @@ fn sync_menu(app: &mut App) {
             }
         }
         for (i, f) in recent.iter().enumerate() {
-            let name = Path::new(f).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            let _ = m.recent.append(&muda::MenuItem::with_id(format!("ed_recent_{i}"), name, true, None));
+            let name = Path::new(f)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let _ = m.recent.append(&muda::MenuItem::with_id(
+                format!("ed_recent_{i}"),
+                name,
+                true,
+                None,
+            ));
         }
         m.recent.set_enabled(!recent.is_empty());
         m.recent_shown = recent;
@@ -1332,7 +1833,10 @@ mod tests {
         assert!(!attr_ok(Some((true, false)), false, false));
         // No Attribute only: neither edited nor a sampler type.
         assert!(attr_ok(Some((false, true)), false, false));
-        assert!(!attr_ok(Some((false, true)), true, false) && !attr_ok(Some((false, true)), false, true));
+        assert!(
+            !attr_ok(Some((false, true)), true, false)
+                && !attr_ok(Some((false, true)), false, true)
+        );
         // Nothing ticked: nothing passes.
         assert!(!attr_ok(Some((false, false)), true, false));
     }
@@ -1340,7 +1844,14 @@ mod tests {
     use super::*;
 
     fn track() -> Track {
-        Track { id: 9, path: "/x.wav".into(), title: "T".into(), bpm: 120.0, analyzed: 1, ..Default::default() }
+        Track {
+            id: 9,
+            path: "/x.wav".into(),
+            title: "T".into(),
+            bpm: 120.0,
+            analyzed: 1,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -1355,7 +1866,10 @@ mod tests {
         std::fs::write(&source.path, &audio)?;
         source.id = db.insert_track(&source)?;
         let score = new_score(&source, &BeatGrid::constant(0.0, 120.0, 1), &[], 2.0);
-        let dlg = RenderDlg { track: "Edit".into(), artist: "Artist".into() };
+        let dlg = RenderDlg {
+            track: "Edit".into(),
+            artist: "Artist".into(),
+        };
         let tag = db.add_mytag(0, "Saved")?;
         let save = || save_render(&db, &path, &source, &score, &dlg, &[tag], &[source.id]);
         db.conn.execute_batch(
@@ -1369,14 +1883,27 @@ mod tests {
         db.conn.execute_batch("DROP TRIGGER refuse_link")?;
         let id = save()?;
         assert_eq!(db.track(id).unwrap().title, "Edit");
-        assert_eq!(db.setting_checked(&edited_key(id))?, Some(source.id.to_string()));
+        assert_eq!(
+            db.setting_checked(&edited_key(id))?,
+            Some(source.id.to_string())
+        );
         assert!(db.grid_checked(id)?.is_some());
         assert!(db.track_tags()?[&id].contains(&tag));
         assert!(db.track_matches()?[&id].contains(&source.id));
-        db.conn.execute("UPDATE tracks SET grid_locked=1 WHERE id=?1", [id])?;
+        db.conn
+            .execute("UPDATE tracks SET grid_locked=1 WHERE id=?1", [id])?;
         let changes = db.conn.total_changes();
         assert!(save().is_err());
-        assert!(save_render(&db, Path::new(&source.path), &source, &score, &dlg, &[], &[]).is_err());
+        assert!(save_render(
+            &db,
+            Path::new(&source.path),
+            &source,
+            &score,
+            &dlg,
+            &[],
+            &[]
+        )
+        .is_err());
         assert_eq!(db.conn.total_changes(), changes);
         assert!(db.track(id).unwrap().grid_locked);
         assert_eq!(std::fs::read(&path)?, audio);
@@ -1391,14 +1918,29 @@ mod tests {
         let f = dir.join("a.wav");
         std::fs::write(&f, b"x").unwrap();
         let mut t = track();
-        assert_eq!(load_check(&t, true), Err((false, "Load error. The file cannot be found.")));
+        assert_eq!(
+            load_check(&t, true),
+            Err((false, "Load error. The file cannot be found."))
+        );
         t.path = f.to_string_lossy().to_string();
         assert!(load_check(&t, true).is_ok());
         t.analyzed = 0;
-        assert!(load_check(&t, true).unwrap_err().1.starts_with("Tracks that have not been analyzed"));
+        assert!(load_check(&t, true)
+            .unwrap_err()
+            .1
+            .starts_with("Tracks that have not been analyzed"));
         t.analyzed = 1;
-        assert!(load_check(&t, false).unwrap_err().1.starts_with("The tracks without grids"));
-        for (bpm, ok) in [(39.99, false), (40.0, true), (499.0, true), (499.01, false), (0.0, false)] {
+        assert!(load_check(&t, false)
+            .unwrap_err()
+            .1
+            .starts_with("The tracks without grids"));
+        for (bpm, ok) in [
+            (39.99, false),
+            (40.0, true),
+            (499.0, true),
+            (499.01, false),
+            (0.0, false),
+        ] {
             t.bpm = bpm;
             assert_eq!(load_check(&t, true).is_ok(), ok, "{bpm}");
         }
@@ -1411,30 +1953,83 @@ mod tests {
         // First beat at 0.25 s, beat 3 of its bar; 10 s long.
         let grid = BeatGrid::constant(0.25, 120.0, 3);
         let cues = vec![
-            Cue { id: 5, track_id: 9, kind: CueKind::Hot, slot: 2, start: 2.25, end: None, color: 7, comment: "drop".into(), active_loop: false },
-            Cue { id: 6, track_id: 9, kind: CueKind::Hot, slot: 0, start: 4.25, end: Some(6.25), color: 1, comment: String::new(), active_loop: true },
-            Cue { id: 7, track_id: 9, kind: CueKind::Memory, slot: -1, start: 0.5, end: None, color: 0, comment: String::new(), active_loop: false },
+            Cue {
+                id: 5,
+                track_id: 9,
+                kind: CueKind::Hot,
+                slot: 2,
+                start: 2.25,
+                end: None,
+                color: 7,
+                comment: "drop".into(),
+                active_loop: false,
+            },
+            Cue {
+                id: 6,
+                track_id: 9,
+                kind: CueKind::Hot,
+                slot: 0,
+                start: 4.25,
+                end: Some(6.25),
+                color: 1,
+                comment: String::new(),
+                active_loop: true,
+            },
+            Cue {
+                id: 7,
+                track_id: 9,
+                kind: CueKind::Memory,
+                slot: -1,
+                start: 0.5,
+                end: None,
+                color: 0,
+                comment: String::new(),
+                active_loop: false,
+            },
         ];
         let s = new_score(&t, &grid, &cues, 10.0);
         assert!(s.is_valid());
         // Beats at 0.25, 0.75 ... 9.75 s (20), one added in front (-0.25 s), and enough at
         // the end to reach 11 s (duration + 1 s).
-        assert_eq!((s.song_grid.org_beats.len(), s.song_grid.pre, s.song_grid.post), (20, 1, 3));
+        assert_eq!(
+            (
+                s.song_grid.org_beats.len(),
+                s.song_grid.pre,
+                s.song_grid.post
+            ),
+            (20, 1, 3)
+        );
         assert_eq!(s.len(), 23.0);
         // The beat at 0.25 s is beat 3 of its bar, so bar lines are the analysed beats 2, 6 ...
         // and the timeline beats 3, 7 ...
         assert_eq!((s.song_grid.org_bar_offset, s.bar_offset), (2, 3));
         // 2.25 s is the 5th analysed beat: timeline beat 5 (one beat was added in front).
         let h = &s.prepared.hot;
-        assert_eq!((h[0].cue_id, h[0].pos_in, h[0].is_loop(), h[0].appended.db_cue_id, h[0].appended.color), (2, 5.0, false, 5, 7));
-        assert_eq!((h[1].pos_in, h[1].pos_out, h[1].appended.status), (9.0, 13.0, 1));
+        assert_eq!(
+            (
+                h[0].cue_id,
+                h[0].pos_in,
+                h[0].is_loop(),
+                h[0].appended.db_cue_id,
+                h[0].appended.color
+            ),
+            (2, 5.0, false, 5, 7)
+        );
+        assert_eq!(
+            (h[1].pos_in, h[1].pos_out, h[1].appended.status),
+            (9.0, 13.0, 1)
+        );
         assert_eq!(s.prepared.memory[0].pos_in, 1.5);
         // Rendered back: beats on the constant grid are seconds again; a slot cloned by an
         // edit keeps its first copy.
         let mut e = s.clone();
         assert!(e.duplicate(4.0, 8.0));
         let out = cues_for_render(&e, 77);
-        let hot: Vec<(i32, f64, Option<f64>)> = out.iter().filter(|c| c.kind == CueKind::Hot).map(|c| (c.slot, c.start, c.end)).collect();
+        let hot: Vec<(i32, f64, Option<f64>)> = out
+            .iter()
+            .filter(|c| c.kind == CueKind::Hot)
+            .map(|c| (c.slot, c.start, c.end))
+            .collect();
         assert_eq!(hot, vec![(2, 2.5, None), (0, 6.5, Some(8.5))]);
         assert!(out.iter().all(|c| c.track_id == 77));
         assert_eq!(out.iter().filter(|c| c.kind == CueKind::Memory).count(), 1);

@@ -366,7 +366,10 @@ fn a_size_match_under_two_roots_never_selects_the_first_copy() -> Result<()> {
         Remap::parse("D:", r"F:\".into())?,
     ];
     for choices in [remaps.clone(), [remaps[1].clone(), remaps[0].clone()]] {
-        let cx = Context { remaps: &choices, ..own(&sampler) };
+        let cx = Context {
+            remaps: &choices,
+            ..own(&sampler)
+        };
         let audit = classify(vec![target.clone(), foreign.clone()], &cx, &probe);
         assert_eq!(row(&audit, "1").class, Class::Unverified);
         assert_eq!(row(&audit, "2").class, Class::OtherComputer);
@@ -376,7 +379,10 @@ fn a_size_match_under_two_roots_never_selects_the_first_copy() -> Result<()> {
         }
         let csv = to_csv(&audit.rows);
         let mut lines = csv.split_terminator("\r\n");
-        assert!(lines.next().unwrap().ends_with(",Multiple matching paths,Sampler match"));
+        assert!(lines
+            .next()
+            .unwrap()
+            .ends_with(",Multiple matching paths,Sampler match"));
         // Both rows must report the ambiguity and leave the Sampler evidence blank.
         assert_eq!(lines.filter(|line| line.ends_with(",yes,")).count(), 2);
         let json: serde_json::Value = serde_json::from_str(&to_json(&audit, &audit.rows)?)?;
@@ -386,8 +392,13 @@ fn a_size_match_under_two_roots_never_selects_the_first_copy() -> Result<()> {
 
     // Three ways to find E count once. G fails the size check.
     probe.volumes = vec![r"E:\".into(), r"G:\".into()];
-    probe.mapped.insert(target.path.clone(), r"E:\Sets\mix.wav".into());
-    let cx = Context { remaps: &remaps[..1], ..own(&sampler) };
+    probe
+        .mapped
+        .insert(target.path.clone(), r"E:\Sets\mix.wav".into());
+    let cx = Context {
+        remaps: &remaps[..1],
+        ..own(&sampler)
+    };
     let single = classify(vec![target.clone()], &cx, &probe);
     assert_eq!(row(&single, "1").class, Class::Relocatable);
     assert!(!row(&single, "1").ambiguous);
@@ -418,7 +429,10 @@ fn cloud_candidates_preserve_service_identity_and_prefer_the_exact_original() {
     let audit = classify(vec![e.clone()], &cx, &exact);
     let r = row(&audit, "1");
     assert_eq!(r.class, Class::CloudLocalCopy);
-    assert_eq!(r.found.as_deref().map(Path::new), Some(Path::new(&e.original)));
+    assert_eq!(
+        r.found.as_deref().map(Path::new),
+        Some(Path::new(&e.original))
+    );
     assert!(!r.ambiguous);
 }
 
@@ -739,15 +753,24 @@ fn sampler_copy_cautions_preserve_slot_and_twin_identity() -> Result<()> {
     let sampler = HashSet::from(["1".to_string()]);
     let entries = vec![
         sized(entry("1", r"C:\Pads\Kick.wav"), 4096),
-        sized(cloud("2", "/contents_x/upload.wav", "c:/pads/kick.wav"), 4096),
-        sized(cloud("3", "/contents_x/unknownartist/unknownalbum/KICK.WAV", ""), 4096),
+        sized(
+            cloud("2", "/contents_x/upload.wav", "c:/pads/kick.wav"),
+            4096,
+        ),
+        sized(
+            cloud("3", "/contents_x/unknownartist/unknownalbum/KICK.WAV", ""),
+            4096,
+        ),
         sized(cloud("4", "/contents_x/kick.wav", ""), 4100),
         cloud("5", "/contents_x/kick.wav", ""),
         sized(entry("6", "D:/other/kick.wav"), 4096),
     ];
     let audit = classify(entries, &own(&sampler), &Fake::new(Host::Windows));
     assert!(row(&audit, "1").sampler_slot);
-    assert_eq!(row(&audit, "2").sampler_match, Some(SamplerMatch::SharedPath));
+    assert_eq!(
+        row(&audit, "2").sampler_match,
+        Some(SamplerMatch::SharedPath)
+    );
     let copy = row(&audit, "3");
     assert_eq!(copy.sampler_match, Some(SamplerMatch::NameAndSize));
     assert!(copy.flags().contains(&text::FLAG_SAMPLER_FILE));

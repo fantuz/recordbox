@@ -112,14 +112,17 @@ fn shazam_track_url<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String
     let serde_json::Value::String(url) = serde_json::Value::deserialize(input)? else {
         return Ok(None);
     };
-    let valid = url.strip_prefix("https://www.shazam.com/song/")
+    let valid = url
+        .strip_prefix("https://www.shazam.com/song/")
         .and_then(|path| path.split_once('/'))
         .is_some_and(|(id, slug)| {
             !id.starts_with('0')
                 && id.bytes().all(|b| b.is_ascii_digit())
                 && id.parse::<u64>().is_ok()
                 && slug.len() <= 200
-                && slug.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                && slug
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
                 && slug.bytes().any(|b| b.is_ascii_alphanumeric())
         });
     Ok(valid.then_some(url))
@@ -127,16 +130,25 @@ fn shazam_track_url<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String
 
 fn validate_text(value: &Option<String>) -> Result<()> {
     ensure!(
-        value.as_deref().is_none_or(|s| s.len() <= MAX_TEXT_BYTES && !s.chars().any(char::is_control)),
+        value
+            .as_deref()
+            .is_none_or(|s| s.len() <= MAX_TEXT_BYTES && !s.chars().any(char::is_control)),
         "OneTagger returned invalid file inspection text"
     );
     Ok(())
 }
 
 fn decode(bytes: &[u8], options: InspectionOptions) -> Result<InspectionReport> {
-    ensure!(bytes.len() <= MAX_REPLY_BYTES, "OneTagger file inspection reply exceeds 64 KiB");
-    let report: InspectionReport = serde_json::from_slice(bytes).context("Invalid OneTagger file inspection reply")?;
-    ensure!(report.schema == 1, "Unsupported OneTagger file inspection schema");
+    ensure!(
+        bytes.len() <= MAX_REPLY_BYTES,
+        "OneTagger file inspection reply exceeds 64 KiB"
+    );
+    let report: InspectionReport =
+        serde_json::from_slice(bytes).context("Invalid OneTagger file inspection reply")?;
+    ensure!(
+        report.schema == 1,
+        "Unsupported OneTagger file inspection schema"
+    );
     ensure!(
         options.recognize != matches!(report.recognition, Recognition::NotRequested)
             && options.check_audio != matches!(report.audio, AudioCheck::NotChecked),
@@ -152,17 +164,33 @@ fn decode(bytes: &[u8], options: InspectionOptions) -> Result<InspectionReport> 
         let identity = &hit.identity;
         identity.validate()?;
         ensure!(
-            identity.artist.as_deref().is_some_and(|s| !s.trim().is_empty())
-                && identity.title.as_deref().is_some_and(|s| !s.trim().is_empty()),
+            identity
+                .artist
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+                && identity
+                    .title
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty()),
             "OneTagger returned an incomplete Shazam match"
         );
     }
     match &report.audio {
-        AudioCheck::Decoded { frames, sample_rate, channels, .. } => {
-            ensure!(*frames > 0 && *sample_rate > 0 && *channels > 0, "OneTagger returned invalid decoded audio measurements");
+        AudioCheck::Decoded {
+            frames,
+            sample_rate,
+            channels,
+            ..
+        } => {
+            ensure!(
+                *frames > 0 && *sample_rate > 0 && *channels > 0,
+                "OneTagger returned invalid decoded audio measurements"
+            );
         }
         AudioCheck::Failed { detail } => ensure!(
-            detail.as_deref().is_none_or(|s| s.chars().count() <= 256 && !s.chars().any(char::is_control)),
+            detail
+                .as_deref()
+                .is_none_or(|s| s.chars().count() <= 256 && !s.chars().any(char::is_control)),
             "OneTagger returned an invalid audio check failure detail"
         ),
         AudioCheck::NotChecked => {}
@@ -181,7 +209,11 @@ pub(crate) fn inspect_file(
     options: InspectionOptions,
     cancel: &AtomicBool,
 ) -> Result<InspectionReport> {
-    let timeout = if options.check_audio { Duration::from_secs(300) } else { Duration::from_secs(75) };
+    let timeout = if options.check_audio {
+        Duration::from_secs(300)
+    } else {
+        Duration::from_secs(75)
+    };
     inspect_with_timeout(cli, path, options, cancel, timeout)
 }
 
@@ -193,7 +225,10 @@ fn inspect_with_timeout(
     timeout: Duration,
 ) -> Result<InspectionReport> {
     ensure!(!cancel.load(Ordering::Acquire), "File inspection cancelled");
-    ensure!(!path.as_os_str().is_empty(), "The track has no audio file path");
+    ensure!(
+        !path.as_os_str().is_empty(),
+        "The track has no audio file path"
+    );
     // The player opens relative paths in recordbox's working directory. Resolve them
     // before starting the CLI in its own empty directory.
     let path = std::path::absolute(path).context("Could not resolve the audio file path")?;
@@ -203,7 +238,10 @@ fn inspect_with_timeout(
     input.write_all(b"\n")?;
     input.rewind()?;
     let mut command = cli_command(cli)?;
-    command.current_dir(dir.path()).stdin(input).args(["inspect-file", "--json"]);
+    command
+        .current_dir(dir.path())
+        .stdin(input)
+        .args(["inspect-file", "--json"]);
     if options.recognize {
         command.arg("--recognize");
     }
@@ -211,7 +249,11 @@ fn inspect_with_timeout(
         command.arg("--check-audio");
     }
     let _recognition_slot = if options.recognize {
-        Some(SHAZAM_INSPECTION.lock().map_err(|_| anyhow::anyhow!("Shazam inspection stopped unexpectedly"))?)
+        Some(
+            SHAZAM_INSPECTION
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Shazam inspection stopped unexpectedly"))?,
+        )
     } else {
         None
     };
@@ -220,7 +262,10 @@ fn inspect_with_timeout(
     if status.code() == Some(2) {
         bail!("This OneTagger CLI does not support the requested file inspection");
     }
-    ensure!(status.success(), "OneTagger could not inspect this audio file. Check that its location is accessible.");
+    ensure!(
+        status.success(),
+        "OneTagger could not inspect this audio file. Check that its location is accessible."
+    );
     decode(&bytes, options)
 }
 
@@ -248,13 +293,29 @@ mod tests {
         let mut reply = tags_only();
         let parse = |value: &Value, opts| decode(&serde_json::to_vec(value).unwrap(), opts);
         let local = InspectionOptions::default();
-        let all = InspectionOptions { recognize: true, check_audio: true };
-        assert!(matches!(parse(&reply, local).unwrap().embedded, Embedded::Read(EmbeddedTags { identity: FileIdentity { title: None, .. }, .. })));
+        let all = InspectionOptions {
+            recognize: true,
+            check_audio: true,
+        };
+        assert!(matches!(
+            parse(&reply, local).unwrap().embedded,
+            Embedded::Read(EmbeddedTags {
+                identity: FileIdentity { title: None, .. },
+                ..
+            })
+        ));
         assert!(parse(&reply, all).is_err());
         reply["embedded"] = json!({"status":"unreadable"});
         reply["recognition"] = json!({"status":"matched","artist":"A","title":"T"});
         reply["audio"] = json!({"status":"decoded","frames":44100,"sample_rate":44100,"channels":2,"checksum_verified":false});
-        assert!(matches!(parse(&reply, all).unwrap().audio, AudioCheck::Decoded { frames: 44100, checksum_verified: false, .. }));
+        assert!(matches!(
+            parse(&reply, all).unwrap().audio,
+            AudioCheck::Decoded {
+                frames: 44100,
+                checksum_verified: false,
+                ..
+            }
+        ));
         assert!(parse(&reply, local).is_err());
         for field in ["frames", "sample_rate", "channels", "checksum_verified"] {
             let mut missing = reply.clone();
@@ -264,7 +325,10 @@ mod tests {
         reply["audio"]["frames"] = json!(0);
         assert!(parse(&reply, all).is_err());
         reply["audio"] = json!({"status":"failed","detail":"Corrupt frame"});
-        assert!(matches!(parse(&reply, all).unwrap().audio, AudioCheck::Failed { .. }));
+        assert!(matches!(
+            parse(&reply, all).unwrap().audio,
+            AudioCheck::Failed { .. }
+        ));
         reply["recognition"]["artist"] = json!("  ");
         assert!(parse(&reply, all).is_err());
         for status in ["no_match", "unavailable"] {
@@ -277,12 +341,17 @@ mod tests {
 
     #[test]
     fn optional_shazam_evidence_keeps_legacy_matches_and_filters_each_field() {
-        let options = InspectionOptions { recognize: true, check_audio: false };
+        let options = InspectionOptions {
+            recognize: true,
+            check_audio: false,
+        };
         let mut reply = tags_only();
         reply["recognition"] = json!({"status":"matched","artist":"A","title":"T"});
         let parse = |reply: &Value| {
             let report = decode(&serde_json::to_vec(reply).unwrap(), options).unwrap();
-            let Recognition::Matched(hit) = report.recognition else { panic!("Missing Shazam match"); };
+            let Recognition::Matched(hit) = report.recognition else {
+                panic!("Missing Shazam match");
+            };
             assert_eq!(hit.identity.artist.as_deref(), Some("A"));
             assert_eq!(hit.identity.title.as_deref(), Some("T"));
             hit
@@ -300,8 +369,13 @@ mod tests {
         assert_eq!(valid.primary_genre.as_deref(), Some(genre.as_str()));
         assert_eq!(valid.track_url.as_deref(), Some(link));
 
-        for optional_genre in [json!("é".repeat(65)), json!("Dance\tPop"), json!("Dance\u{202e}"),
-            json!("  "), json!(["Dance"])] {
+        for optional_genre in [
+            json!("é".repeat(65)),
+            json!("Dance\tPop"),
+            json!("Dance\u{202e}"),
+            json!("  "),
+            json!(["Dance"]),
+        ] {
             reply["recognition"]["primary_genre"] = optional_genre;
             let hit = parse(&reply);
             assert!(hit.primary_genre.is_none());
@@ -334,7 +408,8 @@ mod tests {
             assert!(hit.track_url.is_none(), "accepted {invalid:?}");
             assert_eq!(hit.primary_genre.as_deref(), Some("Dance"));
         }
-        reply["recognition"]["track_url"] = json!(format!("https://www.shazam.com/song/1/{}", "a".repeat(201)));
+        reply["recognition"]["track_url"] =
+            json!(format!("https://www.shazam.com/song/1/{}", "a".repeat(201)));
         assert!(parse(&reply).track_url.is_none());
         reply["recognition"]["track_url"] = json!({"id":1});
         assert!(parse(&reply).track_url.is_none());
@@ -342,9 +417,13 @@ mod tests {
 
     #[test]
     fn checks_utf8_byte_limits_for_identity_and_unicode_scalar_limits_for_failure_details() {
-        let opts = InspectionOptions { recognize: true, check_audio: true };
+        let opts = InspectionOptions {
+            recognize: true,
+            check_audio: true,
+        };
         let mut reply = tags_only();
-        reply["recognition"] = json!({"status":"matched", "artist":"é".repeat(256), "title":"Title"});
+        reply["recognition"] =
+            json!({"status":"matched", "artist":"é".repeat(256), "title":"Title"});
         reply["audio"] = json!({"status":"failed", "detail":"曲".repeat(256)});
         let parse = |r: &Value| decode(&serde_json::to_vec(r).unwrap(), opts);
         assert!(parse(&reply).is_ok());
@@ -366,7 +445,10 @@ mod tests {
         let relative = Path::new("collection/$(title); 音楽.flac");
         for recognize in [false, true] {
             for check_audio in [false, true] {
-                let opts = InspectionOptions { recognize, check_audio };
+                let opts = InspectionOptions {
+                    recognize,
+                    check_audio,
+                };
                 let mut reply = tags_only();
                 let mut flags = vec!["inspect-file", "--json"];
                 if recognize {
@@ -381,7 +463,10 @@ mod tests {
                 let cli = fake_cli(dir.path(), &body);
                 inspect_file(&cli, relative, opts, &AtomicBool::new(false)).unwrap();
                 let input = std::fs::read(dir.path().join("inspect cli.input")).unwrap();
-                assert_eq!(serde_json::from_slice::<Value>(&input).unwrap(), json!({"path": std::path::absolute(relative).unwrap()}));
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&input).unwrap(),
+                    json!({"path": std::path::absolute(relative).unwrap()})
+                );
             }
         }
     }
@@ -395,7 +480,15 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let run = |body, timeout| {
             let cli = fake_cli(dir.path(), body);
-            inspect_with_timeout(&cli, Path::new("audio.flac"), InspectionOptions::default(), &cancel, timeout).unwrap_err().to_string()
+            inspect_with_timeout(
+                &cli,
+                Path::new("audio.flac"),
+                InspectionOptions::default(),
+                &cancel,
+                timeout,
+            )
+            .unwrap_err()
+            .to_string()
         };
         assert!(run("yes x | head -c 70000", Duration::from_secs(10)).contains("64 KiB"));
         assert!(run("exec sleep 30", Duration::from_millis(100)).contains("timed out"));
@@ -403,8 +496,13 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| cancel_when_cli_is_ready(&cli, &cancel));
             let error = inspect_with_timeout(
-                &cli, Path::new("audio.flac"), InspectionOptions::default(), &cancel, Duration::from_secs(20),
-            ).unwrap_err();
+                &cli,
+                Path::new("audio.flac"),
+                InspectionOptions::default(),
+                &cancel,
+                Duration::from_secs(20),
+            )
+            .unwrap_err();
             assert!(error.to_string().contains("cancelled"), "{error}");
         });
     }

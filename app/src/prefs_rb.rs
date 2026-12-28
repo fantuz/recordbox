@@ -71,10 +71,16 @@ pub fn category_name(c: u8) -> &'static str {
 /// 0x10136ff30; the Lighting and Edit lists are read from its branches, not from a capture).
 pub fn categories(mode: Mode) -> &'static [u8] {
     match mode {
-        Mode::Export => &[PLAN, CLOUD, VIEW, AUDIO, ANALYSIS, DJ_SYSTEM, KEYBOARD, ADVANCED, EXTENSIONS],
-        Mode::Performance => &[PLAN, CLOUD, VIEW, AUDIO, ANALYSIS, CONTROLLER, KEYBOARD, ADVANCED, DVS, EXTENSIONS],
+        Mode::Export => &[
+            PLAN, CLOUD, VIEW, AUDIO, ANALYSIS, DJ_SYSTEM, KEYBOARD, ADVANCED, EXTENSIONS,
+        ],
+        Mode::Performance => &[
+            PLAN, CLOUD, VIEW, AUDIO, ANALYSIS, CONTROLLER, KEYBOARD, ADVANCED, DVS, EXTENSIONS,
+        ],
         Mode::Lighting => &[PLAN, CLOUD, VIEW, AUDIO, ANALYSIS, CONTROLLER, EXTENSIONS],
-        Mode::Edit => &[PLAN, CLOUD, VIEW, AUDIO, ANALYSIS, CONTROLLER, KEYBOARD, ADVANCED, EXTENSIONS],
+        Mode::Edit => &[
+            PLAN, CLOUD, VIEW, AUDIO, ANALYSIS, CONTROLLER, KEYBOARD, ADVANCED, EXTENSIONS,
+        ],
     }
 }
 
@@ -85,8 +91,24 @@ pub fn tabs(category: u8, mode: Mode) -> &'static [&'static str] {
         VIEW => &["Display Type", "Layout", "Color"],
         AUDIO => &["Configuration", "Input/Output"],
         ANALYSIS => &["Track Analysis", "CUE Analysis"],
-        DJ_SYSTEM => &["General", "Category", "Sort", "Column", "My Settings", "Device", "Others"],
-        CONTROLLER => &["Deck", "Mixer", "Effect", "Sampler", "Recordings", "MIX POINT LINK", "Others"],
+        DJ_SYSTEM => &[
+            "General",
+            "Category",
+            "Sort",
+            "Column",
+            "My Settings",
+            "Device",
+            "Others",
+        ],
+        CONTROLLER => &[
+            "Deck",
+            "Mixer",
+            "Effect",
+            "Sampler",
+            "Recordings",
+            "MIX POINT LINK",
+            "Others",
+        ],
         KEYBOARD => &["Keyboard"],
         DVS => &["DVS"],
         EXTENSIONS => match mode {
@@ -321,7 +343,8 @@ pub struct RbPrefs {
     /// mapping's name. Index 0: Export / Performance / Lighting, 1: Edit.
     pub key_mapping: [String; 2],
     /// User mappings: name -> (command id in hex -> key text as rekordbox writes it).
-    pub key_mappings: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    pub key_mappings:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     // ---- Shell
     /// What the header showed in each mode when it was last left (`ShowPanel_*`, layouts).
     pub shell: [ModeShell; 4],
@@ -439,7 +462,9 @@ pub const SPEC: &[(&str, i64, fn(&RbPrefs) -> i64)] = &[
     ("HotCueColorType", 4, |p| p.hot_cue_color as i64),
     ("SamplerColorType", 1, |p| p.sampler_color as i64),
     ("DeckNeedleLock", 1, |p| p.needle_lock as i64),
-    ("DeckMemoryCueCallLock", 1, |p| p.memory_cue_call_lock as i64),
+    ("DeckMemoryCueCallLock", 1, |p| {
+        p.memory_cue_call_lock as i64
+    }),
     ("DeckLoadingStartPosition", 0, |p| p.load_start_cue as i64),
     ("AutoCueLeveldB", 5, |p| p.auto_cue_level as i64),
     ("AutoCueEnableDeck1", 0, |p| p.auto_cue_deck[0] as i64),
@@ -455,35 +480,63 @@ pub const SPEC: &[(&str, i64, fn(&RbPrefs) -> i64)] = &[
     ("EqualizerType", 1, |p| p.eq_type as i64),
     ("CrossFaderCurve", 16, |p| p.crossfader_curve as i64),
     ("HeadRoomLevel", 4, |p| p.headroom as i64),
-    ("DeckQuantizeMode", 2, |p| if p.quantize_jump_before { 2 } else { 1 }),
-    ("InputQuantizeStatus", 2, |p| if p.q_hot_cue.on { 2 } else { 1 }),
+    ("DeckQuantizeMode", 2, |p| {
+        if p.quantize_jump_before {
+            2
+        } else {
+            1
+        }
+    }),
+    (
+        "InputQuantizeStatus",
+        2,
+        |p| if p.q_hot_cue.on { 2 } else { 1 },
+    ),
     ("InputQuantizeBeat", 6, |p| p.q_loop.beat as i64),
     ("DeckQuantizeInOneGo", 0, |p| p.quantize_in_one_go as i64),
     ("AbletonLinkStartStopSync", 0, |p| p.link_start_stop as i64),
     ("AbletonLinkShowWindow", 0, |p| p.link_show_window as i64),
     ("EnableDVSFunction", 1, |p| p.dvs_enable as i64),
-    ("DvsWaveViewBpmScaleMode", 0, |p| p.dvs_fixed_bpm_scale as i64),
+    ("DvsWaveViewBpmScaleMode", 0, |p| {
+        p.dvs_fixed_bpm_scale as i64
+    }),
     ("DvsVinylLeadInSongHead", 0, |p| p.dvs_lead_in as i64),
-    ("bridgeConvertiTunesGrouping", 0, |p| p.itunes_grouping_to_label as i64),
+    ("bridgeConvertiTunesGrouping", 0, |p| {
+        p.itunes_grouping_to_label as i64
+    }),
     ("OverwriteSyncList", 1, |p| p.itunes_overwrite_sync as i64),
     ("bridgeExportBeatGrid", 1, |p| p.xml_beatgrid as i64),
-    ("AutoRelocateSelectMusicFolder", 1, |p| p.relocate_music as i64),
-    ("AutoRelocateSelectMovieFolder", 1, |p| p.relocate_video as i64),
-    ("AutoRelocateSelectDesktopFolder", 1, |p| p.relocate_desktop as i64),
-    ("AutoRelocateSelectUserFolder", 0, |p| p.relocate_user as i64),
+    ("AutoRelocateSelectMusicFolder", 1, |p| {
+        p.relocate_music as i64
+    }),
+    ("AutoRelocateSelectMovieFolder", 1, |p| {
+        p.relocate_video as i64
+    }),
+    ("AutoRelocateSelectDesktopFolder", 1, |p| {
+        p.relocate_desktop as i64
+    }),
+    ("AutoRelocateSelectUserFolder", 0, |p| {
+        p.relocate_user as i64
+    }),
     ("autoReExport", 0, |p| p.auto_export as i64),
     ("CacheTrackList", 1, |p| p.cache_track_list as i64),
     ("ContextMenu", 1, |p| p.long_press_menu as i64),
     ("TaglistLoadOption", 0, |p| p.tag_list_on_load as i64),
     ("TaglistDoNotSaveOption", 0, |p| p.tag_list_on_exit as i64),
-    ("EnabledInlineEditWithDblClick", 0, |p| p.inline_edit_dblclick as i64),
+    ("EnabledInlineEditWithDblClick", 0, |p| {
+        p.inline_edit_dblclick as i64
+    }),
     ("playedTime", 60, |p| p.played_time as i64),
     ("DeckQuantize", 5, |p| p.deck_quantize as i64),
     ("useLinkMonitor", 0, |p| p.link_monitor as i64),
     ("PartLayout", 0, |p| p.part_layout as i64),
     ("CustomPartLayout", 5, |p| p.custom_part_layout as i64),
-    ("IncreaseMemoryPartAnalysis", 0, |p| p.part_more_memory as i64),
-    ("ApplyMultithreadingPartAnalysis", 1, |p| p.part_multithread as i64),
+    ("IncreaseMemoryPartAnalysis", 0, |p| {
+        p.part_more_memory as i64
+    }),
+    ("ApplyMultithreadingPartAnalysis", 1, |p| {
+        p.part_multithread as i64
+    }),
     ("GrooveCircuitEnable", 0, |p| p.groove_circuit as i64),
     ("DrumSwapSlotLoadLock", 1, |p| p.drum_swap_lock as i64),
     ("ShowTitleToDrumSwapSlot", 1, |p| p.drum_swap_title as i64),
@@ -569,7 +622,13 @@ impl RbPrefs {
 
 /// Saved preferences from before the folder checkboxes searched only the user's listed folders.
 pub fn legacy_library_preferences() -> RbPrefs {
-    RbPrefs { relocate_music: false, relocate_video: false, relocate_desktop: false, relocate_user: true, ..Default::default() }
+    RbPrefs {
+        relocate_music: false,
+        relocate_video: false,
+        relocate_desktop: false,
+        relocate_user: true,
+        ..Default::default()
+    }
 }
 
 /// The folders Auto Relocate searches: the ticked standard folders and, when "Specified user
@@ -599,28 +658,100 @@ mod tests {
     fn preexisting_relocation_folders_keep_their_scope() {
         let json = r#"{"relocate_folders":["/old/collection"]}"#;
         let prefs: crate::app::Prefs = serde_json::from_str(json).unwrap();
-        assert_eq!(relocate_roots(&prefs), [std::path::PathBuf::from("/old/collection")]);
+        assert_eq!(
+            relocate_roots(&prefs),
+            [std::path::PathBuf::from("/old/collection")]
+        );
 
         let mut saved = prefs.clone();
         saved.rb.relocate_user = false;
-        let saved: crate::app::Prefs = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        let saved: crate::app::Prefs =
+            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
         assert!(relocate_roots(&saved).is_empty());
     }
 
     #[test]
     fn categories_and_tabs_follow_the_mode() {
-        let names = |m| categories(m).iter().map(|c| category_name(*c)).collect::<Vec<_>>();
-        assert_eq!(names(Mode::Export), ["PLAN", "CLOUD", "View", "Audio", "Analysis", "DJ System", "Keyboard", "Advanced", "Extensions"]);
-        assert_eq!(names(Mode::Performance), ["PLAN", "CLOUD", "View", "Audio", "Analysis", "Controller", "Keyboard", "Advanced", "DVS", "Extensions"]);
-        assert_eq!(names(Mode::Edit), ["PLAN", "CLOUD", "View", "Audio", "Analysis", "Controller", "Keyboard", "Advanced", "Extensions"]);
+        let names = |m| {
+            categories(m)
+                .iter()
+                .map(|c| category_name(*c))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(Mode::Export),
+            [
+                "PLAN",
+                "CLOUD",
+                "View",
+                "Audio",
+                "Analysis",
+                "DJ System",
+                "Keyboard",
+                "Advanced",
+                "Extensions"
+            ]
+        );
+        assert_eq!(
+            names(Mode::Performance),
+            [
+                "PLAN",
+                "CLOUD",
+                "View",
+                "Audio",
+                "Analysis",
+                "Controller",
+                "Keyboard",
+                "Advanced",
+                "DVS",
+                "Extensions"
+            ]
+        );
+        assert_eq!(
+            names(Mode::Edit),
+            [
+                "PLAN",
+                "CLOUD",
+                "View",
+                "Audio",
+                "Analysis",
+                "Controller",
+                "Keyboard",
+                "Advanced",
+                "Extensions"
+            ]
+        );
         assert!(!categories(Mode::Export).contains(&CONTROLLER));
         assert_eq!(tabs(EXTENSIONS, Mode::Export), ["STEMS"]);
         assert_eq!(tabs(EXTENSIONS, Mode::Edit), ["STEMS"]);
-        assert_eq!(tabs(CONTROLLER, Mode::Performance), ["Deck", "Mixer", "Effect", "Sampler", "Recordings", "MIX POINT LINK", "Others"]);
-        assert_eq!(tabs(ADVANCED, Mode::Export), ["Database", "Browse", "Recordings", "Others"]);
-        assert_eq!(tabs(ADVANCED, Mode::Performance), ["Database", "Browse", "Others"]);
-        assert_eq!(tabs(EXTENSIONS, Mode::Performance), ["STEMS", "Video", "Lighting"]);
-        assert!(tab_out_of_scope(EXTENSIONS, "Video").is_some() && tab_out_of_scope(EXTENSIONS, "STEMS").is_none());
+        assert_eq!(
+            tabs(CONTROLLER, Mode::Performance),
+            [
+                "Deck",
+                "Mixer",
+                "Effect",
+                "Sampler",
+                "Recordings",
+                "MIX POINT LINK",
+                "Others"
+            ]
+        );
+        assert_eq!(
+            tabs(ADVANCED, Mode::Export),
+            ["Database", "Browse", "Recordings", "Others"]
+        );
+        assert_eq!(
+            tabs(ADVANCED, Mode::Performance),
+            ["Database", "Browse", "Others"]
+        );
+        assert_eq!(
+            tabs(EXTENSIONS, Mode::Performance),
+            ["STEMS", "Video", "Lighting"]
+        );
+        assert!(
+            tab_out_of_scope(EXTENSIONS, "Video").is_some()
+                && tab_out_of_scope(EXTENSIONS, "STEMS").is_none()
+        );
         for m in [Mode::Export, Mode::Performance, Mode::Lighting, Mode::Edit] {
             for c in categories(m) {
                 assert!(!category_name(*c).is_empty());
@@ -628,7 +759,10 @@ mod tests {
             }
         }
         // The app's mode numbers: 0 EXPORT, 1 PERFORMANCE, 2 EDIT (there is no LIGHTING mode).
-        assert_eq!((Mode::of(0), Mode::of(1), Mode::of(2)), (Mode::Export, Mode::Performance, Mode::Edit));
+        assert_eq!(
+            (Mode::of(0), Mode::of(1), Mode::of(2)),
+            (Mode::Export, Mode::Performance, Mode::Edit)
+        );
     }
 
     #[test]
@@ -641,9 +775,15 @@ mod tests {
         }
         // The same against the traced table, where the checkout has it (the specs are not
         // part of the public tree).
-        let path = std::env::var("PREPDECK_SPEC_DIR").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../checks/re-7.2.19").to_string());
-        let Ok(tsv) = std::fs::read_to_string(std::path::Path::new(&path).join("preferences-skins-settings.tsv")) else {
-            eprintln!("settings table not found under {path}: compared with the built-in list only");
+        let path = std::env::var("PREPDECK_SPEC_DIR").unwrap_or_else(|_| {
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../checks/re-7.2.19").to_string()
+        });
+        let Ok(tsv) = std::fs::read_to_string(
+            std::path::Path::new(&path).join("preferences-skins-settings.tsv"),
+        ) else {
+            eprintln!(
+                "settings table not found under {path}: compared with the built-in list only"
+            );
             return;
         };
         let mut table = std::collections::HashMap::new();
@@ -675,7 +815,10 @@ mod tests {
                     assert_eq!(*n, rb, "{key}: the traced default is {n}");
                 }
             }
-            assert!(rb == ours || !why.is_empty(), "{key}: recordbox's default {ours} differs from rekordbox's {rb} without a reason");
+            assert!(
+                rb == ours || !why.is_empty(),
+                "{key}: recordbox's default {ours} differs from rekordbox's {rb} without a reason"
+            );
         }
         eprintln!("{checked} defaults equal the traced table; no plain integer default traced for {missing:?}");
         assert!(checked >= 45, "only {checked} keys found in the table");
@@ -694,20 +837,37 @@ mod tests {
         p.rb.pad_fx_colors.insert("ECHO".into(), 7);
         p.rb.export_name = "booth mac".into();
         p.rb.key_mapping = ["0000000000010".into(), String::new()];
-        p.rb.key_mappings.entry("mine".into()).or_default().insert("3006".into(), "spacebar".into());
-        p.rb.shell[1] = ModeShell { saved: true, fx: true, sampler: false, four_decks: true, player_layout: 0, browser_only: false };
+        p.rb.key_mappings
+            .entry("mine".into())
+            .or_default()
+            .insert("3006".into(), "spacebar".into());
+        p.rb.shell[1] = ModeShell {
+            saved: true,
+            fx: true,
+            sampler: false,
+            four_decks: true,
+            player_layout: 0,
+            browser_only: false,
+        };
         p.rb.last_page[1] = (CONTROLLER, 6);
         let s = serde_json::to_string(&p).unwrap();
         let q: crate::app::Prefs = serde_json::from_str(&s).unwrap();
         assert_eq!(q.rb, p.rb);
         // A prefs.json written before these settings existed, and one with only some of them.
-        let old: crate::app::Prefs = serde_json::from_str(r#"{"key_alnum":true,"app_mode":1,"eq_isolator":true}"#).unwrap();
+        let old: crate::app::Prefs =
+            serde_json::from_str(r#"{"key_alnum":true,"app_mode":1,"eq_isolator":true}"#).unwrap();
         // This library predates the folder checkboxes and had no configured search roots.
         assert!(relocate_roots(&old).is_empty());
-        assert_eq!(old.rb, RbPrefs {
-            relocate_music: false, relocate_video: false, relocate_desktop: false, relocate_user: true,
-            ..RbPrefs::default()
-        });
+        assert_eq!(
+            old.rb,
+            RbPrefs {
+                relocate_music: false,
+                relocate_video: false,
+                relocate_desktop: false,
+                relocate_user: true,
+                ..RbPrefs::default()
+            }
+        );
         assert!(old.key_alnum && old.eq_isolator && old.app_mode == 1);
         let part: crate::app::Prefs = serde_json::from_str(r#"{"rb":{"needle_lock":false,"snap":{"on":false,"beat":3},"unknown_later_setting":5}}"#).unwrap();
         assert!(!part.rb.needle_lock && !part.rb.snap.on && part.rb.snap.beat == 3);

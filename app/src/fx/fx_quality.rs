@@ -68,7 +68,11 @@ fn rack_for_with(kind: Kind, level: f32, choose: fn(&mut UnitParams)) -> Box<Rac
     let mut unit = UnitParams::new();
     unit.assign[0] = true;
     unit.single = info_of(kind).single_id >= 0;
-    let slot = SlotParams { on: true, level, ..SlotParams::new(kind) };
+    let slot = SlotParams {
+        on: true,
+        level,
+        ..SlotParams::new(kind)
+    };
     if unit.single {
         unit.one = slot;
     } else {
@@ -93,11 +97,22 @@ fn slot_mut(rack: &mut Rack) -> &mut SlotParams {
 }
 
 /// Render `frames` of the tone (or silence) through the rack in `block`-frame calls.
-fn run(rack: &mut Rack, at: &mut usize, frames: usize, block: usize, silent: bool, out: &mut Vec<f32>) {
+fn run(
+    rack: &mut Rack,
+    at: &mut usize,
+    frames: usize,
+    block: usize,
+    silent: bool,
+    out: &mut Vec<f32>,
+) {
     let mut done = 0;
     while done < frames {
         let n = block.min(frames - done);
-        let mut buf = if silent { vec![0.0; n * 2] } else { tone(n, *at) };
+        let mut buf = if silent {
+            vec![0.0; n * 2]
+        } else {
+            tone(n, *at)
+        };
         rack.process(0, &mut buf, RATE);
         out.extend_from_slice(&buf);
         *at += n;
@@ -107,7 +122,9 @@ fn run(rack: &mut Rack, at: &mut usize, frames: usize, block: usize, silent: boo
 
 fn d2_peak(x: &[f32]) -> f32 {
     let l: Vec<f32> = x.iter().step_by(2).copied().collect();
-    l.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(0.0, f32::max)
+    l.windows(3)
+        .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
+        .fold(0.0, f32::max)
 }
 
 fn rms(x: &[f32]) -> f32 {
@@ -139,7 +156,8 @@ fn all_beat_fx_depth_positions_and_rapid_turns() {
                 let mut rack = rack_for(info.kind, level);
                 let index = if rack.units[0].params.single { 3 } else { 0 };
                 if live {
-                    rack.units[0].channels[0].as_mut().unwrap().slots[index].live_delta_energy = Some((0.0, 0));
+                    rack.units[0].channels[0].as_mut().unwrap().slots[index].live_delta_energy =
+                        Some((0.0, 0));
                 } else {
                     rack.units[0].params.live_depth = None;
                 }
@@ -147,13 +165,21 @@ fn all_beat_fx_depth_positions_and_rapid_turns() {
                 let mut out = Vec::new();
                 run(&mut rack, &mut at, ms(2500), BLOCK, false, &mut out);
                 assert_eq!(out.len(), dry.len());
-                assert!(out.iter().all(|v| v.is_finite()), "{} at {level}", info.name);
+                assert!(
+                    out.iter().all(|v| v.is_finite()),
+                    "{} at {level}",
+                    info.name
+                );
                 let delta: Vec<_> = out.iter().zip(&dry).map(|(x, d)| x - d).collect();
                 let delta_rms = rms(&delta);
                 if !live {
                     reference_delta = delta_rms;
                     if level == 0.5 {
-                        assert!(reference_delta > 1e-6, "{} needs a stronger reference", info.name);
+                        assert!(
+                            reference_delta > 1e-6,
+                            "{} needs a stronger reference",
+                            info.name
+                        );
                     }
                 }
                 let mut metrics = serde_json::json!({
@@ -162,25 +188,35 @@ fn all_beat_fx_depth_positions_and_rapid_turns() {
                 });
                 if live {
                     let (energy, count) = rack.units[0].channels[0].as_mut().unwrap().slots[index]
-                        .live_delta_energy.take().unwrap();
+                        .live_delta_energy
+                        .take()
+                        .unwrap();
                     assert_eq!(count, delta.len(), "{}", info.name);
                     let before = (energy / count as f64).sqrt();
-                    assert!(before.is_finite() && before > 1e-6, "{} needs an audible live signal", info.name);
+                    assert!(
+                        before.is_finite() && before > 1e-6,
+                        "{} needs an audible live signal",
+                        info.name
+                    );
                     // Measure the output after the whole rack. The input meter
                     // observes the signal, without changing any gains or samples.
-                    let after = (delta.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>() / count as f64).sqrt();
+                    let after = (delta.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>()
+                        / count as f64)
+                        .sqrt();
                     let ratio = after / before;
                     let target = f64::from(level * level);
-                    assert!((target - 0.001..=target + 0.001).contains(&ratio),
-                        "{} at {level} live RMS ratio {ratio} vs {target}", info.name);
+                    assert!(
+                        (target - 0.001..=target + 0.001).contains(&ratio),
+                        "{} at {level} live RMS ratio {ratio} vs {target}",
+                        info.name
+                    );
                     metrics["pre_blend_delta_rms"] = before.into();
                     metrics["blend_rms_ratio"] = ratio.into();
                     if reference_delta > 1e-6 {
                         metrics["preset_rms_ratio"] = (delta_rms / reference_delta).into();
                     }
-                    let gains = |r: &Rack| {
-                        r.units[0].channels[0].as_ref().unwrap().slots[index].live_gains
-                    };
+                    let gains =
+                        |r: &Rack| r.units[0].channels[0].as_ref().unwrap().slots[index].live_gains;
                     let state = gains(&rack);
                     assert_eq!(state[2].cur, level * level, "{}", info.name);
                     metrics["live_sound"] = serde_json::json!(rack.units[0].params.live_sound);
@@ -202,7 +238,11 @@ fn all_beat_fx_depth_positions_and_rapid_turns() {
                             previous = next;
                         }
                     }
-                    assert!(max_step > 0.0 && max_step < 0.0064, "{} {max_step}", info.name);
+                    assert!(
+                        max_step > 0.0 && max_step < 0.0064,
+                        "{} {max_step}",
+                        info.name
+                    );
                     metrics["max_depth_step"] = max_step.into();
                 }
                 pair.push(metrics);
@@ -220,7 +260,11 @@ fn all_beat_fx_depth_positions_and_rapid_turns() {
         });
         let dir = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("fx-depth.json"), serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+        std::fs::write(
+            dir.join("fx-depth.json"),
+            serde_json::to_vec_pretty(&report).unwrap(),
+        )
+        .unwrap();
     }
 }
 
@@ -271,7 +315,10 @@ fn quality_with(kind: Kind, choose: fn(&mut UnitParams)) -> (Quality, bool) {
         let (mut ta, mut tb, mut oa, mut ob) = (0, 0, Vec::new(), Vec::new());
         run(&mut a, &mut ta, ms(1000), 64, false, &mut oa);
         run(&mut b, &mut tb, ms(1000), 512, false, &mut ob);
-        oa.iter().zip(&ob).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
+        oa.iter()
+            .zip(&ob)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max)
     };
     let q = Quality {
         wet_db: db(wet_on / dry_rms),
@@ -293,9 +340,15 @@ fn reverb_and_helix_transitions_stay_smooth_without_cutting_the_reverb_tail() {
     let _fp = ab_shipped_fp();
     let (reverb, finite) = quality(Kind::Reverb);
     assert!(finite && reverb.off_click_db <= 6.0, "{reverb:?}");
-    assert!(reverb.tail_db > 7.2, "return faded with the send: {reverb:?}");
+    assert!(
+        reverb.tail_db > 7.2,
+        "return faded with the send: {reverb:?}"
+    );
     let (helix, finite) = quality(Kind::Helix);
-    assert!(finite && helix.level_step_db <= 6.0 && helix.off_click_db <= 6.0, "{helix:?}");
+    assert!(
+        finite && helix.level_step_db <= 6.0 && helix.off_click_db <= 6.0,
+        "{helix:?}"
+    );
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -307,16 +360,28 @@ struct Baseline {
 /// Why `now` exceeds `base`, if it does.
 fn regressions(base: &Quality, now: &Quality) -> Vec<String> {
     let mut out = Vec::new();
-    for (what, b, n) in [("ON click", base.on_click_db, now.on_click_db), ("LEVEL step click", base.level_step_db, now.level_step_db), ("OFF click", base.off_click_db, now.off_click_db)] {
+    for (what, b, n) in [
+        ("ON click", base.on_click_db, now.on_click_db),
+        ("LEVEL step click", base.level_step_db, now.level_step_db),
+        ("OFF click", base.off_click_db, now.off_click_db),
+    ] {
         if n > b + CLICK_TOLERANCE_DB {
-            out.push(format!("{what} {n:.1} dB > baseline {b:.1} dB + {CLICK_TOLERANCE_DB}"));
+            out.push(format!(
+                "{what} {n:.1} dB > baseline {b:.1} dB + {CLICK_TOLERANCE_DB}"
+            ));
         }
     }
     if (now.wet_db - base.wet_db).abs() > WET_TOLERANCE_DB {
-        out.push(format!("wet level {:.1} dB, baseline {:.1} dB (+/- {WET_TOLERANCE_DB})", now.wet_db, base.wet_db));
+        out.push(format!(
+            "wet level {:.1} dB, baseline {:.1} dB (+/- {WET_TOLERANCE_DB})",
+            now.wet_db, base.wet_db
+        ));
     }
     if now.tail_db < base.tail_db - TAIL_TOLERANCE_DB {
-        out.push(format!("tail {:.1} dB < baseline {:.1} dB - {TAIL_TOLERANCE_DB} (cut short?)", now.tail_db, base.tail_db));
+        out.push(format!(
+            "tail {:.1} dB < baseline {:.1} dB - {TAIL_TOLERANCE_DB} (cut short?)",
+            now.tail_db, base.tail_db
+        ));
     }
     if now.block_diff > base.block_diff * BLOCK_RATIO + BLOCK_TOLERANCE {
         out.push(format!("64- vs 512-frame difference {:.2e} > baseline {:.2e} x {BLOCK_RATIO} + {BLOCK_TOLERANCE:e}", now.block_diff, base.block_diff));
@@ -326,28 +391,160 @@ fn regressions(base: &Quality, now: &Quality) -> Vec<String> {
 
 /// The echo figures committed before the #180 decision (LEVEL also scaled feedback).
 const ECHO_BASELINE_BEFORE_180: [(&str, Kind, Quality); 6] = [
-    ("ECHO", Kind::Echo, Quality { wet_db: -11.06391, on_click_db: 0.0020281875, level_step_db: 6.230879, off_click_db: 7.68427, tail_db: 12.534381, block_diff: 0.0 }),
-    ("PING_PONG", Kind::PingPong, Quality { wet_db: -11.045079, on_click_db: 0.0020281875, level_step_db: 6.230879, off_click_db: 7.68427, tail_db: 12.596215, block_diff: 0.04991126 }),
-    ("LOW_CUT_ECHO", Kind::LowCutEcho, Quality { wet_db: -12.453575, on_click_db: 0.0020281875, level_step_db: 5.3586, off_click_db: 6.8518143, tail_db: 12.5345335, block_diff: 0.0 }),
-    ("UP_ECHO", Kind::UpEcho, Quality { wet_db: -13.036052, on_click_db: 0.0020281875, level_step_db: 5.4753156, off_click_db: 4.1927986, tail_db: -15.200938, block_diff: 0.0 }),
-    ("DOWN_ECHO", Kind::DownEcho, Quality { wet_db: -13.054955, on_click_db: 0.0020281875, level_step_db: 4.569686, off_click_db: 3.3932865, tail_db: -17.379608, block_diff: 0.10562978 }),
-    ("PITCH_ECHO", Kind::PitchEcho, Quality { wet_db: -12.958231, on_click_db: 0.0020281875, level_step_db: 3.5949097, off_click_db: 3.4704394, tail_db: 8.622702, block_diff: 0.0 }),
+    (
+        "ECHO",
+        Kind::Echo,
+        Quality {
+            wet_db: -11.06391,
+            on_click_db: 0.0020281875,
+            level_step_db: 6.230879,
+            off_click_db: 7.68427,
+            tail_db: 12.534381,
+            block_diff: 0.0,
+        },
+    ),
+    (
+        "PING_PONG",
+        Kind::PingPong,
+        Quality {
+            wet_db: -11.045079,
+            on_click_db: 0.0020281875,
+            level_step_db: 6.230879,
+            off_click_db: 7.68427,
+            tail_db: 12.596215,
+            block_diff: 0.04991126,
+        },
+    ),
+    (
+        "LOW_CUT_ECHO",
+        Kind::LowCutEcho,
+        Quality {
+            wet_db: -12.453575,
+            on_click_db: 0.0020281875,
+            level_step_db: 5.3586,
+            off_click_db: 6.8518143,
+            tail_db: 12.5345335,
+            block_diff: 0.0,
+        },
+    ),
+    (
+        "UP_ECHO",
+        Kind::UpEcho,
+        Quality {
+            wet_db: -13.036052,
+            on_click_db: 0.0020281875,
+            level_step_db: 5.4753156,
+            off_click_db: 4.1927986,
+            tail_db: -15.200938,
+            block_diff: 0.0,
+        },
+    ),
+    (
+        "DOWN_ECHO",
+        Kind::DownEcho,
+        Quality {
+            wet_db: -13.054955,
+            on_click_db: 0.0020281875,
+            level_step_db: 4.569686,
+            off_click_db: 3.3932865,
+            tail_db: -17.379608,
+            block_diff: 0.10562978,
+        },
+    ),
+    (
+        "PITCH_ECHO",
+        Kind::PitchEcho,
+        Quality {
+            wet_db: -12.958231,
+            on_click_db: 0.0020281875,
+            level_step_db: 3.5949097,
+            off_click_db: 3.4704394,
+            tail_db: 8.622702,
+            block_diff: 0.0,
+        },
+    ),
 ];
 
 /// The SPIRAL figures committed before the soft loop limit (rekordbox's hard clip), which
 /// rekordbox parity must reproduce.
 const SPIRAL_FIGURES_HARD_CLIP: [(&str, Kind, Quality); 3] = [
-    ("SPIRAL", Kind::Spiral, Quality { wet_db: -32.896393, on_click_db: 0.0020281875, level_step_db: 4.3690495, off_click_db: 4.4100943, tail_db: 16.597393, block_diff: 0.0015284866 }),
-    ("SPIRAL_UP", Kind::SpiralUp, Quality { wet_db: -26.918224, on_click_db: 0.0020281875, level_step_db: 9.478578, off_click_db: 17.348158, tail_db: -6.0182614, block_diff: 0.0132186115 }),
-    ("SPIRAL_DOWN", Kind::SpiralDown, Quality { wet_db: -31.29094, on_click_db: -0.048979484, level_step_db: 0.34418923, off_click_db: 1.292242, tail_db: -2.0320175, block_diff: 0.03037709 }),
+    (
+        "SPIRAL",
+        Kind::Spiral,
+        Quality {
+            wet_db: -32.896393,
+            on_click_db: 0.0020281875,
+            level_step_db: 4.3690495,
+            off_click_db: 4.4100943,
+            tail_db: 16.597393,
+            block_diff: 0.0015284866,
+        },
+    ),
+    (
+        "SPIRAL_UP",
+        Kind::SpiralUp,
+        Quality {
+            wet_db: -26.918224,
+            on_click_db: 0.0020281875,
+            level_step_db: 9.478578,
+            off_click_db: 17.348158,
+            tail_db: -6.0182614,
+            block_diff: 0.0132186115,
+        },
+    ),
+    (
+        "SPIRAL_DOWN",
+        Kind::SpiralDown,
+        Quality {
+            wet_db: -31.29094,
+            on_click_db: -0.048979484,
+            level_step_db: 0.34418923,
+            off_click_db: 1.292242,
+            tail_db: -2.0320175,
+            block_diff: 0.03037709,
+        },
+    ),
 ];
 
 /// The REVERB figures committed before interpolated reads (rekordbox's whole-frame reads
 /// at 48 kHz), which rekordbox parity must reproduce.
 const REVERB_FIGURES_WHOLE_FRAME_READS: [(&str, Kind, Quality); 3] = [
-    ("REVERB", Kind::Reverb, Quality { wet_db: -19.887407, on_click_db: 0.0020281875, level_step_db: -0.08199704, off_click_db: 0.63597196, tail_db: 10.184382, block_diff: 0.026362732 }),
-    ("REVERB_UP", Kind::ReverbUp, Quality { wet_db: -26.69013, on_click_db: 0.0020281875, level_step_db: 18.9063, off_click_db: 21.303236, tail_db: -13.115328, block_diff: 0.0 }),
-    ("REVERB_DOWN", Kind::ReverbDown, Quality { wet_db: -18.219341, on_click_db: 0.003744375, level_step_db: 3.312779, off_click_db: 1.5311134, tail_db: -9.71859, block_diff: 0.005887702 }),
+    (
+        "REVERB",
+        Kind::Reverb,
+        Quality {
+            wet_db: -19.887407,
+            on_click_db: 0.0020281875,
+            level_step_db: -0.08199704,
+            off_click_db: 0.63597196,
+            tail_db: 10.184382,
+            block_diff: 0.026362732,
+        },
+    ),
+    (
+        "REVERB_UP",
+        Kind::ReverbUp,
+        Quality {
+            wet_db: -26.69013,
+            on_click_db: 0.0020281875,
+            level_step_db: 18.9063,
+            off_click_db: 21.303236,
+            tail_db: -13.115328,
+            block_diff: 0.0,
+        },
+    ),
+    (
+        "REVERB_DOWN",
+        Kind::ReverbDown,
+        Quality {
+            wet_db: -18.219341,
+            on_click_db: 0.003744375,
+            level_step_db: 3.312779,
+            off_click_db: 1.5311134,
+            tail_db: -9.71859,
+            block_diff: 0.005887702,
+        },
+    ),
 ];
 
 #[test]
@@ -369,17 +566,29 @@ fn rekordbox_parity_reproduces_the_hard_spiral_clip_and_improved_bends_softly() 
 /// click and tail figures now measure the ringing tail, so the pre-change tables can't hold
 /// them (the tail must only be longer than before).
 fn rings_out_since_258(kind: Kind) -> bool {
-    matches!(kind, Kind::UpEcho | Kind::DownEcho | Kind::ReverbUp | Kind::ReverbDown)
+    matches!(
+        kind,
+        Kind::UpEcho | Kind::DownEcho | Kind::ReverbUp | Kind::ReverbDown
+    )
 }
 
 /// Whether figure `what` of `kind` still has to match its pre-change value; a tail that rings
 /// out now may only have grown.
-fn still_matches(kind: Kind, what: &str, before: f32, now: f32, failures: &mut Vec<String>, name: &str) -> bool {
+fn still_matches(
+    kind: Kind,
+    what: &str,
+    before: f32,
+    now: f32,
+    failures: &mut Vec<String>,
+    name: &str,
+) -> bool {
     if !rings_out_since_258(kind) || !matches!(what, "OFF click" | "tail") {
         return true;
     }
     if what == "tail" && now < before {
-        failures.push(format!("{name}: tail {now:.2} dB, shorter than before the change ({before:.2} dB)"));
+        failures.push(format!(
+            "{name}: tail {now:.2} dB, shorter than before the change ({before:.2} dB)"
+        ));
     }
     false
 }
@@ -392,15 +601,26 @@ fn parity_reproduces(figures: &[(&str, Kind, Quality)]) {
     for &(name, kind, before) in figures {
         let (q, finite) = quality_with(kind, |u| u.live_sound.rekordbox_parity = true);
         assert!(finite, "{name}");
-        for (what, b, n) in [("ON click", before.on_click_db, q.on_click_db), ("LEVEL step click", before.level_step_db, q.level_step_db), ("OFF click", before.off_click_db, q.off_click_db), ("wet", before.wet_db, q.wet_db), ("tail", before.tail_db, q.tail_db)] {
+        for (what, b, n) in [
+            ("ON click", before.on_click_db, q.on_click_db),
+            ("LEVEL step click", before.level_step_db, q.level_step_db),
+            ("OFF click", before.off_click_db, q.off_click_db),
+            ("wet", before.wet_db, q.wet_db),
+            ("tail", before.tail_db, q.tail_db),
+        ] {
             if still_matches(kind, what, b, n, &mut failures, name) && (n - b).abs() > 0.05 {
-                failures.push(format!("{name} with parity: {what} {n:.2} dB, before the change {b:.2} dB"));
+                failures.push(format!(
+                    "{name} with parity: {what} {n:.2} dB, before the change {b:.2} dB"
+                ));
             }
         }
         // (Block-size dependence may only have fallen: since #258's eased send a fresh turn no
         // longer depends on where the block starts.)
         if q.block_diff > before.block_diff + 1e-4 {
-            failures.push(format!("{name} with parity: block difference {:.2e}, before the change {:.2e}", q.block_diff, before.block_diff));
+            failures.push(format!(
+                "{name} with parity: block difference {:.2e}, before the change {:.2e}",
+                q.block_diff, before.block_diff
+            ));
         }
         let render = |choose: fn(&mut UnitParams)| {
             let mut rack = rack_for_with(kind, 0.7, choose);
@@ -411,7 +631,9 @@ fn parity_reproduces(figures: &[(&str, Kind, Quality)]) {
         let improved = render(|_| {});
         let parity = render(|u| u.live_sound.rekordbox_parity = true);
         if improved == parity {
-            failures.push(format!("{name}: the improved default sounds exactly like parity"));
+            failures.push(format!(
+                "{name}: the improved default sounds exactly like parity"
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -428,13 +650,24 @@ fn the_earlier_echo_law_reproduces_the_figures_from_before_the_decision() {
     for (name, kind, before) in ECHO_BASELINE_BEFORE_180 {
         let (q, finite) = quality_with(kind, |u| u.live_sound.echo_decay_follows_level = true);
         assert!(finite, "{name}");
-        for (what, b, n) in [("ON click", before.on_click_db, q.on_click_db), ("LEVEL step click", before.level_step_db, q.level_step_db), ("OFF click", before.off_click_db, q.off_click_db), ("wet", before.wet_db, q.wet_db), ("tail", before.tail_db, q.tail_db)] {
+        for (what, b, n) in [
+            ("ON click", before.on_click_db, q.on_click_db),
+            ("LEVEL step click", before.level_step_db, q.level_step_db),
+            ("OFF click", before.off_click_db, q.off_click_db),
+            ("wet", before.wet_db, q.wet_db),
+            ("tail", before.tail_db, q.tail_db),
+        ] {
             if still_matches(kind, what, b, n, &mut failures, name) && (n - b).abs() > 0.05 {
-                failures.push(format!("{name}: {what} {n:.2} dB, before the decision {b:.2} dB"));
+                failures.push(format!(
+                    "{name}: {what} {n:.2} dB, before the decision {b:.2} dB"
+                ));
             }
         }
         if q.block_diff > before.block_diff + 1e-4 {
-            failures.push(format!("{name}: block difference {:.2e}, before {:.2e}", q.block_diff, before.block_diff));
+            failures.push(format!(
+                "{name}: block difference {:.2e}, before {:.2e}",
+                q.block_diff, before.block_diff
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -443,7 +676,10 @@ fn the_earlier_echo_law_reproduces_the_figures_from_before_the_decision() {
 #[test]
 fn fx_quality_matches_the_committed_baseline() {
     let _fp = ab_shipped_fp();
-    let mut now = Baseline { rate: RATE, kinds: Default::default() };
+    let mut now = Baseline {
+        rate: RATE,
+        kinds: Default::default(),
+    };
     let mut failures = Vec::new();
     for info in INFO.iter() {
         let (q, finite) = quality(info.kind);
@@ -460,7 +696,10 @@ fn fx_quality_matches_the_committed_baseline() {
     }
     if let Some(path) = std::env::var_os("RECORDBOX_FX_BASELINE_WRITE") {
         std::fs::write(&path, &json).unwrap();
-        println!("wrote the FX quality baseline to {}", std::path::Path::new(&path).display());
+        println!(
+            "wrote the FX quality baseline to {}",
+            std::path::Path::new(&path).display()
+        );
         assert!(failures.is_empty(), "{failures:#?}");
         return;
     }
@@ -475,7 +714,11 @@ fn fx_quality_matches_the_committed_baseline() {
             failures.push(format!("{name}: {why}"));
         }
         // Improvements pass; say so, so the baseline can be tightened with the change.
-        for (what, b, n) in [("ON click", b.on_click_db, q.on_click_db), ("LEVEL step click", b.level_step_db, q.level_step_db), ("OFF click", b.off_click_db, q.off_click_db)] {
+        for (what, b, n) in [
+            ("ON click", b.on_click_db, q.on_click_db),
+            ("LEVEL step click", b.level_step_db, q.level_step_db),
+            ("OFF click", b.off_click_db, q.off_click_db),
+        ] {
             if n < b - 3.0 {
                 println!("{name}: {what} improved from {b:.1} to {n:.1} dB; consider regenerating the baseline");
             }
@@ -489,33 +732,69 @@ fn fx_quality_matches_the_committed_baseline() {
     for (name, floor) in TAIL_FLOORS_DB {
         if let Some(q) = now.kinds.get(name) {
             if q.tail_db < floor {
-                failures.push(format!("{name}: tail {:.1} dB < its kept floor {floor:.1} dB (cut short?)", q.tail_db));
+                failures.push(format!(
+                    "{name}: tail {:.1} dB < its kept floor {floor:.1} dB (cut short?)",
+                    q.tail_db
+                ));
             }
         }
     }
-    assert!(failures.is_empty(), "Beat FX quality left the committed baseline (fx/fx_quality_baseline.json):\n{}", failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "Beat FX quality left the committed baseline (fx/fx_quality_baseline.json):\n{}",
+        failures.join("\n")
+    );
 }
 
 #[test]
 fn the_quality_guard_flags_clicks_cut_tails_level_and_block_changes() {
-    let base = Quality { wet_db: -10.0, on_click_db: 3.0, level_step_db: 6.0, off_click_db: 2.0, tail_db: 10.0, block_diff: 0.0 };
+    let base = Quality {
+        wet_db: -10.0,
+        on_click_db: 3.0,
+        level_step_db: 6.0,
+        off_click_db: 2.0,
+        tail_db: 10.0,
+        block_diff: 0.0,
+    };
     assert!(regressions(&base, &base).is_empty());
-    let within = Quality { on_click_db: 4.4, wet_db: -10.9, tail_db: 7.5, block_diff: 9e-4, ..base };
+    let within = Quality {
+        on_click_db: 4.4,
+        wet_db: -10.9,
+        tail_db: 7.5,
+        block_diff: 9e-4,
+        ..base
+    };
     assert!(regressions(&base, &within).is_empty());
-    let click = Quality { off_click_db: 40.0, ..base };
+    let click = Quality {
+        off_click_db: 40.0,
+        ..base
+    };
     assert_eq!(regressions(&base, &click).len(), 1);
-    let cut = Quality { tail_db: -20.0, ..base };
+    let cut = Quality {
+        tail_db: -20.0,
+        ..base
+    };
     assert_eq!(regressions(&base, &cut).len(), 1);
-    let louder = Quality { wet_db: -7.0, ..base };
+    let louder = Quality {
+        wet_db: -7.0,
+        ..base
+    };
     assert_eq!(regressions(&base, &louder).len(), 1);
-    let blocky = Quality { block_diff: 0.01, ..base };
+    let blocky = Quality {
+        block_diff: 0.01,
+        ..base
+    };
     assert_eq!(regressions(&base, &blocky).len(), 1);
 }
 
 fn ns_per_frame(rack: &mut Rack, at: &mut usize, buffers: usize, silent: bool) -> (f64, f64) {
     let mut t = Vec::with_capacity(buffers);
     for _ in 0..buffers {
-        let mut buf = if silent { vec![0.0; BLOCK * 2] } else { tone(BLOCK, *at) };
+        let mut buf = if silent {
+            vec![0.0; BLOCK * 2]
+        } else {
+            tone(BLOCK, *at)
+        };
         let s = Instant::now();
         rack.process(0, std::hint::black_box(&mut buf), RATE);
         t.push(s.elapsed().as_nanos() as f64 / BLOCK as f64);
@@ -546,14 +825,21 @@ fn fx_ab_bench() {
         run(&mut rack, &mut at, ms(200), BLOCK, true, &mut skip);
         let (off_p50, _) = ns_per_frame(&mut rack, &mut at, 200, true);
         if silent_p50 > on_p50 * SILENT_RATIO_LIMIT {
-            slow.push(format!("{}: {silent_p50:.0} ns/frame on silence vs {on_p50:.0} while playing", info.name));
+            slow.push(format!(
+                "{}: {silent_p50:.0} ns/frame on silence vs {on_p50:.0} while playing",
+                info.name
+            ));
         }
         println!(
             "FXAB kind={kind:?} name={} single={} finite={finite} wet_db={:.1} on_click_db={:.1} level_step_db={:.1} off_click_db={:.1} tail_db={:.1} block_diff={:.2e} cpu_on_p50_ns={on_p50:.1} cpu_on_p99_ns={on_p99:.1} cpu_silent_on_p50_ns={silent_p50:.1} cpu_silent_on_p99_ns={silent_p99:.1} cpu_off_p50_ns={off_p50:.1}",
             name_of(info), info.single_id >= 0, q.wet_db, q.on_click_db, q.level_step_db, q.off_click_db, q.tail_db, q.block_diff
         );
     }
-    assert!(slow.is_empty(), "silence costs more than {SILENT_RATIO_LIMIT}x playing (denormals?):\n{}", slow.join("\n"));
+    assert!(
+        slow.is_empty(),
+        "silence costs more than {SILENT_RATIO_LIMIT}x playing (denormals?):\n{}",
+        slow.join("\n")
+    );
 }
 
 /// #148: does switching a Beat FX on make the track quieter? For every kind on the live
@@ -565,19 +851,37 @@ fn fx_ab_bench() {
 fn fx_engagement_loudness_report() {
     let _fp = ab_shipped_fp();
     let dry = rms(&tone(RATE as usize, 0));
-    println!("FXLOUD kind | level | steady output vs dry (dB) | quietest 10 ms after ON vs dry (dB)");
+    println!(
+        "FXLOUD kind | level | steady output vs dry (dB) | quietest 10 ms after ON vs dry (dB)"
+    );
     for info in INFO.iter() {
         for level in [0.25f32, 0.5] {
             let mut rack = rack_for(info.kind, level);
             slot_mut(&mut rack).on = false;
             let (mut at, mut out) = (0usize, Vec::new());
-            run(&mut rack, &mut at, RATE as usize / 2, BLOCK, false, &mut out);
+            run(
+                &mut rack,
+                &mut at,
+                RATE as usize / 2,
+                BLOCK,
+                false,
+                &mut out,
+            );
             slot_mut(&mut rack).on = true;
             let mut on = Vec::new();
             run(&mut rack, &mut at, RATE as usize * 3, BLOCK, false, &mut on);
             let steady = rms(&on[on.len() - RATE as usize * 2..]);
-            let dip = on[..ms(200) * 2].chunks(ms(10) * 2).map(rms).fold(f32::MAX, f32::min);
-            println!("FXLOUD {} | {:.0}% | {:+.1} | {:+.1}", name_of(info), level * 100.0, db(steady / dry), db(dip / dry));
+            let dip = on[..ms(200) * 2]
+                .chunks(ms(10) * 2)
+                .map(rms)
+                .fold(f32::MAX, f32::min);
+            println!(
+                "FXLOUD {} | {:.0}% | {:+.1} | {:+.1}",
+                name_of(info),
+                level * 100.0,
+                db(steady / dry),
+                db(dip / dry)
+            );
         }
     }
 }

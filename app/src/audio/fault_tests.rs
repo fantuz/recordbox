@@ -386,17 +386,35 @@ fn late_stage_panic_keeps_the_master(source: u8) {
         let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             render(&mut out, &mut streams, &mut gain);
         }));
-        assert!(rendered.is_ok(), "source {source}, buffer {buffer}: a panic escaped the mix");
-        assert!(out.iter().any(|v| v.abs() > 0.1), "source {source}, buffer {buffer}: the master went silent");
+        assert!(
+            rendered.is_ok(),
+            "source {source}, buffer {buffer}: a panic escaped the mix"
+        );
+        assert!(
+            out.iter().any(|v| v.abs() > 0.1),
+            "source {source}, buffer {buffer}: the master went silent"
+        );
         assert!(out.iter().all(|v| v.is_finite()));
     }
-    assert_eq!(SOURCE_FAULTS.load(SeqCst), 1 << source, "source {source} was not taken out");
-    assert_eq!(FX_BYPASSED.load(SeqCst), bypassed, "a late-stage fault bypassed the effects");
+    assert_eq!(
+        SOURCE_FAULTS.load(SeqCst),
+        1 << source,
+        "source {source} was not taken out"
+    );
+    assert_eq!(
+        FX_BYPASSED.load(SeqCst),
+        bypassed,
+        "a late-stage fault bypassed the effects"
+    );
     // Taken out: the stage is skipped, so the injected panic no longer runs and the decks play on.
     assert!(SOURCE_PANICS.load(SeqCst) > 0);
     let before = SOURCE_PANICS.load(SeqCst);
     render(&mut out, &mut streams, &mut gain);
-    assert_eq!(SOURCE_PANICS.load(SeqCst), before, "a taken-out stage still ran");
+    assert_eq!(
+        SOURCE_PANICS.load(SeqCst),
+        before,
+        "a taken-out stage still ran"
+    );
     assert!(out.iter().any(|v| v.abs() > 0.1));
 }
 
@@ -842,10 +860,19 @@ fn square_decks_limit_both_outputs_and_record_the_selected_master_stage() {
     const CHILD: &str = "RECORDBOX_SQUARE_OUTPUT_TEST";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["square_decks_limit_both_outputs_and_record_the_selected_master_stage", "--nocapture"])
-            .env(CHILD, "1").output().unwrap();
-        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "output fixture failed\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            .args([
+                "square_decks_limit_both_outputs_and_record_the_selected_master_stage",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "output fixture failed\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         return;
     }
     let mut audio = sine(100.0, 1.0);
@@ -858,7 +885,13 @@ fn square_decks_limit_both_outputs_and_record_the_selected_master_stage() {
         let mut streams = StreamDecks::new();
         let mut gain = MasterGain::default();
         let (mut out, mut cue) = ([0.0f32; FRAMES * 2], [0.0f32; FRAMES * 2]);
-        for (post, volume) in [(false, 1.0), (false, 0.0), (true, 0.25), (true, 0.0), (true, 1.0)] {
+        for (post, volume) in [
+            (false, 1.0),
+            (false, 0.0),
+            (true, 0.25),
+            (true, 0.0),
+            (true, 1.0),
+        ] {
             crate::recorder::arm_test_source(post);
             take_master_peak();
             for deck in &decks {
@@ -869,7 +902,17 @@ fn square_decks_limit_both_outputs_and_record_the_selected_master_stage() {
             }
             let mut saved = [0.0f32; FRAMES * 2];
             for _ in 0..12 {
-                render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut streams, None, &mut gain, None);
+                render_cue(
+                    &decks,
+                    &mut out,
+                    &mut cue,
+                    2,
+                    RATE,
+                    &mut streams,
+                    None,
+                    &mut gain,
+                    None,
+                );
                 assert_eq!(crate::recorder::engine().ring.pop(&mut saved), saved.len());
                 for bus in [&out, &cue] {
                     let mut float = [0.0f32; FRAMES * 2];
@@ -893,10 +936,15 @@ fn square_decks_limit_both_outputs_and_record_the_selected_master_stage() {
             }
             if post {
                 assert!(saved.iter().zip(&out).all(|(s, o)| (s - o).abs() < 1e-5));
-                if volume == 0.25 { assert!(peak(&saved) > 0.1 && peak(&saved) < 0.7); }
+                if volume == 0.25 {
+                    assert!(peak(&saved) > 0.1 && peak(&saved) < 0.7);
+                }
             } else if volume == 0.0 {
                 assert_eq!(peak(&out), 0.0);
-                assert!(peak(&saved) > 0.5, "REC OUT must remain independent of master mute");
+                assert!(
+                    peak(&saved) > 0.5,
+                    "REC OUT must remain independent of master mute"
+                );
             }
         }
     }
@@ -916,22 +964,48 @@ fn active_censor_matches_the_meter_cue_direct_and_independent_stem_paths() {
             data[6 * N + i] = 0.4;
         }
         let mut state = PlayState {
-            audio: Some(Arc::new(Decoded { sr: SR, samples, raw_frames: N, damaged: 0, truncated: false })),
+            audio: Some(Arc::new(Decoded {
+                sr: SR,
+                samples,
+                raw_frames: N,
+                damaged: 0,
+                truncated: false,
+            })),
             stems: split.then(|| Arc::new(crate::stems::Stems { len: N, data })),
             stem_fx: [true, true, true, false],
-            playing: true, strip: 1, cue_gain: 1.0, cfx_color: 0.5, gain: 1.0, volume: 1.0,
-            trim: 1.0, ch_fader: 1.0, fader: 1.0, tempo: 1.0,
+            playing: true,
+            strip: 1,
+            cue_gain: 1.0,
+            cfx_color: 0.5,
+            gain: 1.0,
+            volume: 1.0,
+            trim: 1.0,
+            ch_fader: 1.0,
+            fader: 1.0,
+            tempo: 1.0,
             ..Default::default()
         };
         state.pads.censor.arm();
         state.pads.censor.on = true;
-        state.pads.censor.regions = Arc::new(vec![CensorSpan { a: 2048.0, b: 4096.0, beat_secs: 1.0 }]);
+        state.pads.censor.regions = Arc::new(vec![CensorSpan {
+            a: 2048.0,
+            b: 4096.0,
+            beat_secs: 1.0,
+        }]);
         assert_eq!(state.selective_fx(), split);
-        assert!(!state.split_rack(), "censor history must stay on the whole deck");
+        assert!(
+            !state.split_rack(),
+            "censor history must stay on the whole deck"
+        );
         for i in 0..22 {
             let (mut out, mut cue, mut dry) = ([0.0; 512], [0.0; 512], [0.0; 512]);
             let mut wait = audio_wait_budget(256, SR);
-            let mut route = DeckRoute { dry: state.split_rack().then_some(&mut dry[..]), silent: false, index: 0, wait: &mut wait };
+            let mut route = DeckRoute {
+                dry: state.split_rack().then_some(&mut dry[..]),
+                silent: false,
+                index: 0,
+                wait: &mut wait,
+            };
             if direct {
                 render_deck_cue_on::<true>(&mut state, &mut out, &mut [], 2, SR, &mut route);
             } else {
@@ -941,13 +1015,19 @@ fn active_censor_matches_the_meter_cue_direct_and_independent_stem_paths() {
             if (10..15).contains(&i) {
                 assert_eq!(state.pads.censor.active, Some(0));
                 for path in [&out[..], &cue, &dry, &state.peak] {
-                    assert!(peak(path) < 1.0e-4, "original escaped, direct={direct}, split={split}, peak={}", peak(path));
+                    assert!(
+                        peak(path) < 1.0e-4,
+                        "original escaped, direct={direct}, split={split}, peak={}",
+                        peak(path)
+                    );
                 }
             }
             if i == 21 {
                 assert!(peak(&state.peak) > 0.2);
                 assert!(peak(&out) > 0.2);
-                if !direct { assert!(peak(&cue) > 0.2); }
+                if !direct {
+                    assert!(peak(&cue) > 0.2);
+                }
             }
         }
     }
@@ -1002,9 +1082,18 @@ fn active_censor_releases_for_reverse_and_starts_fresh_on_return() {
                 };
                 let (_, calls) = crate::rt_guard::forbid_alloc(|| {
                     if direct {
-                        render_deck_cue_on::<true>(&mut state, &mut out, &mut [], 2, SR, &mut route);
+                        render_deck_cue_on::<true>(
+                            &mut state,
+                            &mut out,
+                            &mut [],
+                            2,
+                            SR,
+                            &mut route,
+                        );
                     } else {
-                        render_deck_cue_on::<false>(&mut state, &mut out, &mut cue, 2, SR, &mut route);
+                        render_deck_cue_on::<false>(
+                            &mut state, &mut out, &mut cue, 2, SR, &mut route,
+                        );
                     }
                 });
                 assert_eq!(calls, 0);
@@ -1069,13 +1158,27 @@ fn active_censor_monitor_probe() {
     let mut master = vec![0.0; 960_000 * 2];
     let mut cue = vec![0.0; master.len()];
     let mut meter = String::from("start_ms,peak_l,peak_r\n");
-    for (i, (out, phones)) in master.chunks_exact_mut(960).zip(cue.chunks_exact_mut(960)).enumerate() {
+    for (i, (out, phones)) in master
+        .chunks_exact_mut(960)
+        .zip(cue.chunks_exact_mut(960))
+        .enumerate()
+    {
         {
             let mut deck = states[0].lock();
             deck.ch_fader = if (300..600).contains(&i) { 0.0 } else { 1.0 };
             deck.cue_gain = if (700..1000).contains(&i) { 0.0 } else { 0.5 };
         }
-        render_cue(&states, out, phones, 2, RATE, &mut stream, None, &mut gain, None);
+        render_cue(
+            &states,
+            out,
+            phones,
+            2,
+            RATE,
+            &mut stream,
+            None,
+            &mut gain,
+            None,
+        );
         // Observe the actual channel meter independently of both audio captures.
         let [l, r] = states[0].lock().peak;
         meter.push_str(&format!("{},{l},{r}\n", i * 10));

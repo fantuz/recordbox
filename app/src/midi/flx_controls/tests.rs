@@ -27,22 +27,69 @@ const STOCK_FLX10: &[u8] = include_bytes!("../profiles/authored/DDJ-FLX10.csv");
 #[test]
 fn bundled_flx_profiles_use_published_addresses() {
     for (model, bytes, entries) in [
-        ("DDJ-FLX2", STOCK_FLX2, &[(0x912a, "PadModeSelect"), (0x9917, "PAD8_PadFx1"), (0x9a37, "PAD8_Sampler+Shift")][..]),
-        ("DDJ-FLX4", STOCK_FLX4, &[(0x916f, "KeyShift"), (0x9917, "PAD8_PadFx1"), (0x9a37, "PAD8_Sampler+Shift")][..]),
-        ("DDJ-FLX6", STOCK_FLX6, &[(0x936f, "SampleScratch"), (0x9d77, "PAD8_SampleScratch"), (0x9e77, "PAD8_SampleScratch+Shift")][..]),
-        ("DDJ-FLX10", STOCK_FLX10, &[(0x9649, "ForwardAndLoad"), (0x9324, "PageLeft_PadMode1"), (0x9233, "PageRight_PadMode8"), (0x9d7f, "PAD16_PadMode8"), (0x9a08, "PAD9_PadMode1+Shift")][..]),
+        (
+            "DDJ-FLX2",
+            STOCK_FLX2,
+            &[
+                (0x912a, "PadModeSelect"),
+                (0x9917, "PAD8_PadFx1"),
+                (0x9a37, "PAD8_Sampler+Shift"),
+            ][..],
+        ),
+        (
+            "DDJ-FLX4",
+            STOCK_FLX4,
+            &[
+                (0x916f, "KeyShift"),
+                (0x9917, "PAD8_PadFx1"),
+                (0x9a37, "PAD8_Sampler+Shift"),
+            ][..],
+        ),
+        (
+            "DDJ-FLX6",
+            STOCK_FLX6,
+            &[
+                (0x936f, "SampleScratch"),
+                (0x9d77, "PAD8_SampleScratch"),
+                (0x9e77, "PAD8_SampleScratch+Shift"),
+            ][..],
+        ),
+        (
+            "DDJ-FLX10",
+            STOCK_FLX10,
+            &[
+                (0x9649, "ForwardAndLoad"),
+                (0x9324, "PageLeft_PadMode1"),
+                (0x9233, "PageRight_PadMode8"),
+                (0x9d7f, "PAD16_PadMode8"),
+                (0x9a08, "PAD9_PadMode1+Shift"),
+            ][..],
+        ),
     ] {
         let map = MidiMap::load(model, Some(bytes), None).unwrap();
         assert_eq!(map.rejected, 0, "{model}");
         for &(wire, action) in entries {
-            assert_eq!(map.input_at(wire).unwrap().name, action, "{model} {wire:04X}");
+            assert_eq!(
+                map.input_at(wire).unwrap().name,
+                action,
+                "{model} {wire:04X}"
+            );
         }
     }
     let two = MidiMap::load("DDJ-FLX2", Some(STOCK_FLX2), None).unwrap();
-    assert!(two.outputs_at(0x9178).iter().any(|e| e.name == "PadModeSelect"));
-    assert!(!two.outputs_at(0x912a).iter().any(|e| e.name == "PadModeSelect"));
+    assert!(two
+        .outputs_at(0x9178)
+        .iter()
+        .any(|e| e.name == "PadModeSelect"));
+    assert!(!two
+        .outputs_at(0x912a)
+        .iter()
+        .any(|e| e.name == "PadModeSelect"));
     let six = MidiMap::load("DDJ-FLX6", Some(STOCK_FLX6), None).unwrap();
-    assert!(six.outputs_at(0x916b).iter().any(|e| e.name == "SampleScratch"));
+    assert!(six
+        .outputs_at(0x916b)
+        .iter()
+        .any(|e| e.name == "SampleScratch"));
     assert_eq!(six.input_at(0x9950).unwrap().name, "PAD1_KeyShift");
 }
 
@@ -58,11 +105,17 @@ fn flx6_gt_only_shares_primary_endpoint_maps_and_prefers_its_own_file() {
     ] {
         assert_eq!(midi_csv::imported_model(port), Some("DDJ-FLX6"), "{port}");
         assert!(midi_csv::factory_matches(port, "DDJ-FLX6"));
-        assert_eq!(midi_csv::factory_file(folder.path(), port), Some(standard.clone()));
+        assert_eq!(
+            midi_csv::factory_file(folder.path(), port),
+            Some(standard.clone())
+        );
     }
     let specific = folder.path().join(midi_csv::mapping_name("DDJ-FLX6-GT"));
     std::fs::write(&specific, STOCK_FLX6).unwrap();
-    assert_eq!(midi_csv::factory_file(folder.path(), "DDJ-FLX6-GT"), Some(specific));
+    assert_eq!(
+        midi_csv::factory_file(folder.path(), "DDJ-FLX6-GT"),
+        Some(specific)
+    );
     for port in [
         "MIDIIN2 (DDJ-FLX6-GT)",
         "DDJ-FLX6-GT:DDJ-FLX6-GT MIDI 2 24:1",
@@ -86,7 +139,12 @@ PlayPause,Reassigned deck 1 Cue,Button,,900C,,,,,,,,,Fast;,\r\n";
     assert_eq!(map.input_at(0x900c).unwrap().name, "PlayPause");
     assert_eq!(map.input_at(0x910c).unwrap().name, "Cue");
     assert_eq!(map.input_at(0x930b).unwrap().name, "PlayPause");
-    let led = |m: &MidiMap| m.outputs_at(0x930b).into_iter().map(|e| (e.name, e.deck)).collect::<Vec<_>>();
+    let led = |m: &MidiMap| {
+        m.outputs_at(0x930b)
+            .into_iter()
+            .map(|e| (e.name, e.deck))
+            .collect::<Vec<_>>()
+    };
     assert_eq!(led(&map), led(&baseline));
     assert_eq!(led(&map), vec![("PlayPause".to_owned(), 4)]);
     assert_eq!(map.save_text().as_bytes(), DELTA);
@@ -117,7 +175,10 @@ fn numbered_banks_are_limited_to_primary_flx10_inputs_and_user_assignments() {
     assert!(layout_for("DDJ-FLX10:DDJ-FLX10 MIDI 2 24:1").is_none());
     for (i, mode) in DEFAULTS.iter().enumerate() {
         assert_ne!(reg.tag(mode), 0);
-        assert_eq!(default.tag(reg, &format!("PadMode{}", i + 1)), Some(reg.tag(mode)));
+        assert_eq!(
+            default.tag(reg, &format!("PadMode{}", i + 1)),
+            Some(reg.tag(mode))
+        );
     }
     for (row, canonical) in [
         ("PAD16_PadMode1+Shift", "PAD16_HotCue+Shift"),
@@ -148,9 +209,15 @@ fn numbered_banks_are_limited_to_primary_flx10_inputs_and_user_assignments() {
         assert_eq!(default.tag(reg, row), Some(0), "{row}");
     }
     let mut prefs = PadsPrefs::default();
-    prefs.editor_modes = vec![vec!["Sampler".into(), "User3".into()], vec!["PadFx2".into()]];
+    prefs.editor_modes = vec![
+        vec!["Sampler".into(), "User3".into()],
+        vec!["PadFx2".into()],
+    ];
     let changed = Layout::from_prefs(&prefs);
-    assert_eq!(changed.tag(reg, "PAD2_PadMode1"), Some(reg.tag("PAD2_Sampler")));
+    assert_eq!(
+        changed.tag(reg, "PAD2_PadMode1"),
+        Some(reg.tag("PAD2_Sampler"))
+    );
     assert_eq!(changed.tag(reg, "PAD2_PadMode2"), Some(0));
     prefs.editor_assign = 1;
     assert_eq!(
@@ -259,7 +326,10 @@ fn imported_pads_change_the_correct_deck_and_scratch_honors_gates_and_load_repla
     assert_eq!(app.prefs.fx.padfx.bank, [0, 1, 0, 0]);
     send(&mut app, &ten, [0x91, 0x1b, 127]);
     send(&mut app, &ten, [0x91, 0x2c, 127]);
-    assert_eq!(app.pads.deck[1].scroll[usize::from(PadMode::HotCue.value())], Some(1.0));
+    assert_eq!(
+        app.pads.deck[1].scroll[usize::from(PadMode::HotCue.value())],
+        Some(1.0)
+    );
     assert_eq!(app.deck_of(1).x.pad_page, 1);
     ten.set_led(registry().tag("PAD9_HotCue"), 2, Led::On);
     app.prefs.pads.editor_modes = vec![vec!["User8".to_owned()]];
@@ -275,7 +345,11 @@ fn imported_pads_change_the_correct_deck_and_scratch_honors_gates_and_load_repla
     assert_eq!(app.px.pad_mode[1], PadMode::Sampler.code());
 
     let path = std::path::Path::new(&profile).join("generated.wav");
-    std::fs::write(&path, crate::player_ext::wav16_bytes(44_100, 2, &vec![0.1; 44_100 * 2])).unwrap();
+    std::fs::write(
+        &path,
+        crate::player_ext::wav16_bytes(44_100, 2, &vec![0.1; 44_100 * 2]),
+    )
+    .unwrap();
     let track = crate::model::Track {
         path: path.to_string_lossy().into_owned(),
         duration: 1.0,
@@ -383,16 +457,22 @@ fn imported_pads_change_the_correct_deck_and_scratch_honors_gates_and_load_repla
     assert_eq!(app.px.active, 0);
     app.with_deck(1, |a| a.load_track_here(id));
     wait_loaded(&mut app);
-    let grv6 = controller("DDJ-GRV6", b"@file,1,DDJ-GRV6\n\
+    let grv6 = controller(
+        "DDJ-GRV6",
+        b"@file,1,DDJ-GRV6\n\
         PAD1_Keyboard,,Pad,,,9940,,,,,9940,,,,\n\
         PAD5_Keyboard,,Pad,,,9944,,,,,9944,,,,\n\
         PAD1_KeyShift,,Pad,,,9970,,,,,9970,,,,\n\
-        PAD5_KeyShift,,Pad,,,9974,,,,,9974,,,,\n");
+        PAD5_KeyShift,,Pad,,,9974,,,,,9974,,,,\n",
+    );
     mixed_pitch_pads(&mut app, &hub, &ten, &grv6, send);
 }
 
 fn mixed_pitch_pads(
-    app: &mut App, hub: &Arc<Hub>, flx: &Arc<Device>, grv: &Arc<Device>,
+    app: &mut App,
+    hub: &Arc<Hub>,
+    flx: &Arc<Device>,
+    grv: &Arc<Device>,
     send: impl Fn(&mut App, &Arc<Device>, [u8; 3]) -> Vec<[u8; 3]>,
 ) {
     app.midi.devices = vec![flx.name.clone(), grv.name.clone()];
@@ -431,7 +511,13 @@ fn mixed_pitch_pads(
     send(app, grv, [0x89, 0x40, 0]);
     assert!(!app.player.decks[1].lock().playing);
     send(app, flx, [0x91, 0x30, 127]);
-    assert_eq!((app.prefs.pads.keyboard_page[1], app.prefs.pads.keyboard_page_scale1[1]), (3, 3));
+    assert_eq!(
+        (
+            app.prefs.pads.keyboard_page[1],
+            app.prefs.pads.keyboard_page_scale1[1]
+        ),
+        (3, 3)
+    );
 
     send(app, flx, [0x91, 0x6f, 127]);
     send(app, flx, [0x99, 0x70, 127]);

@@ -1,31 +1,65 @@
 //! Authenticated, one-way stereo PCM for an explicitly started wired LAN session.
 //! The socket worker owns framing, packet ordering and rate correction. It exchanges
 //! interleaved stereo with the callback through the bounded audio bridge.
+//!
+//! RBM2: 2 ms packets of 24-bit PCM. The host resamples the guest's stream onto its own
+//! device clock through the band-limited kernel (`sinc`), steering the rate within
+//! ±1000 ppm, and keeps only as much audio queued as the link and both audio devices
+//! have shown they need, plus the margin of the host's receive buffer choice.
 
-use super::{bridge::AudioBridge, Role, PACKET_FRAMES};
+use super::{bridge::AudioBridge, ReceiveBuffer, Role, PACKET_FRAMES};
 use hmac::{Hmac, Mac};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use sha2::Sha256;
 use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-const MAGIC: &[u8; 4] = b"RBM1";
+const MAGIC: &[u8; 4] = b"RBM2";
 const HEADER: usize = 4 + 1 + 16 + 16 + 8;
 const TAG: usize = 32;
-const RATE: usize = 48_000; // Fixed for the RBM1 wire format.
+const RATE: usize = 48_000; // Fixed for the RBM2 wire format.
+/// 2 ms per packet, so a guest callback's audio leaves as soon as the callback has run.
 const FRAMES: usize = PACKET_FRAMES;
 const SAMPLES: usize = FRAMES * 2;
-const MAX_PACKET: usize = HEADER + SAMPLES * 2 + TAG;
+/// 24-bit big-endian PCM: no dither needed for a program feed.
+const SAMPLE_BYTES: usize = 3;
+const FULL_SCALE: f64 = 8_388_608.0;
+const MAX_PACKET: usize = HEADER + SAMPLES * SAMPLE_BYTES + TAG;
 const _: () = assert!(MAX_PACKET < 1200);
-const WINDOW: usize = 16;
+/// 64 ms of reordering.
+const WINDOW: usize = 32;
 const PING_EVERY: Duration = Duration::from_millis(100);
 const TIMEOUT: Duration = Duration::from_millis(650);
-const REORDER_WAIT: Duration = Duration::from_millis(6);
+const REORDER_WAIT: Duration = Duration::from_millis(3);
+/// Decoded guest audio waiting to be read onto the host's clock (85 ms), with the history the
+/// band-limited kernel needs on each side of a read.
+const FIFO_FRAMES: usize = 4_096;
+const REACH: usize = crate::sinc::HALF + 2;
+/// The rate steering stays within ±1000 ppm: well beyond two working sound cards' drift and
+/// far below an audible pitch change.
+const MAX_CORRECTION: f64 = 1e-3;
+/// Proportional and integral steering, per frame of level error: 1 ms of excess audio asks
+/// for 480 ppm, and the integral removes a constant drift's offset, critically damped.
+const KP: f64 = 1.0e-5;
+const KI: f64 = 1.2e-6;
+/// Two cascaded low-passes on the level error. Callbacks and packets make the level a
+/// sawtooth; what passes would phase-modulate the read position (sidebands on a high tone).
+const LEVEL_SMOOTHING_S: f64 = 0.2;
+/// The adaptive target, in frames of audio queued for the host callback plus audio waiting
+/// to be read: two packets (one may still be on its way when the callback runs) and the
+/// kernel's reach, plus half the host's longest callback; at most 64 ms.
+const FLOOR_FRAMES: f64 = (2 * FRAMES + REACH) as f64;
+const MAX_TARGET: f64 = 3_072.0;
+const ADAPT_EVERY: Duration = Duration::from_millis(250);
+/// The target falls by at most 0.5 ms per step (2 ms a second) and rises by at least 2 ms
+/// after a host callback runs dry.
+const MAX_FALL: f64 = 24.0;
+const MIN_RISE: f64 = 96.0;
 type Nonce = [u8; 16];
 type Key = [u8; 16];
 type PacketMac = Hmac<Sha256>;
@@ -49,6 +83,10 @@ pub(crate) struct Status {
     pub(crate) route_unavailable: bool,
     /// PCM frames already queued at the host. This excludes device latency.
     pub(crate) buffered_ms: u32,
+    /// What the host aims to keep queued: the adaptive target (host only, else zero).
+    pub(crate) target_ms: u32,
+    /// How much faster than its own clock the host reads the guest's audio (host only).
+    pub(crate) correction_ppm: i32,
     pub(crate) lost_packets: u64,
     pub(crate) round_trip_ms: Option<u32>,
 }
@@ -60,6 +98,8 @@ struct Shared {
     unverified_hello: AtomicBool,
     route_unavailable: AtomicBool,
     buffered_ms: AtomicU32,
+    target_ms: AtomicU32,
+    correction_ppm: AtomicI32,
     lost_packets: AtomicU64,
     // Measured locally with a monotonic clock. Zero means no measurement.
     rtt_us: AtomicU32,
@@ -74,6 +114,8 @@ impl Shared {
             unverified_hello: AtomicBool::new(false),
             route_unavailable: AtomicBool::new(false),
             buffered_ms: AtomicU32::new(0),
+            target_ms: AtomicU32::new(0),
+            correction_ppm: AtomicI32::new(0),
             lost_packets: AtomicU64::new(0),
             rtt_us: AtomicU32::new(0),
         }
@@ -98,6 +140,8 @@ impl Shared {
             unverified_hello: self.unverified_hello.load(Ordering::Relaxed),
             route_unavailable: self.route_unavailable.load(Ordering::Relaxed),
             buffered_ms: self.buffered_ms.load(Ordering::Relaxed),
+            target_ms: self.target_ms.load(Ordering::Relaxed),
+            correction_ppm: self.correction_ppm.load(Ordering::Relaxed),
             lost_packets: self.lost_packets.load(Ordering::Relaxed),
             round_trip_ms: (rtt_us != 0).then_some(rtt_us.div_ceil(1000)),
         }
@@ -161,6 +205,8 @@ impl Session {
             };
             io::Error::new(error.kind(), message)
         })?;
+        // The worker reads without blocking and waits for the next datagram itself
+        // (`Network::run`).
         socket.set_nonblocking(true)?;
         let SocketAddr::V4(address) = socket.local_addr()? else {
             return Err(io::Error::other("LAN mix needs an IPv4 adapter"));
@@ -176,6 +222,11 @@ impl Session {
             .name("recordbox-lan-mix".into())
             .spawn(move || {
                 crate::applog::info(format!("LAN Mix {role:?}: session started"));
+                // Windows sleeps in 15.6 ms steps unless the process asks for 1 ms, which
+                // would turn the guest's 1 ms send cadence into bursts the host must buffer.
+                #[cfg(windows)]
+                let _timer = TimerPeriod::request();
+                crate::sinc::warm();
                 let network = Network {
                     socket,
                     key,
@@ -188,11 +239,13 @@ impl Session {
                     bridge.set_transmit(false);
                     result
                 } else {
-                    let result = network.run(Host::new());
+                    let result = network.run(Host::new(bridge.receive_buffer()));
                     bridge.flush_received();
                     result
                 };
                 state.buffered_ms.store(0, Ordering::Relaxed);
+                state.target_ms.store(0, Ordering::Relaxed);
+                state.correction_ppm.store(0, Ordering::Relaxed);
                 state.rtt_us.store(0, Ordering::Relaxed);
                 match result {
                     Ok(()) => {
@@ -249,9 +302,73 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
         self.worker.thread().unpark();
-        // The worker owns the socket and will close it after its bounded polling step.
+        // The worker owns the socket and closes it after its wait (at most 10 ms). Unparking
+        // ends a Windows wait early.
         // Dropping the join handle never holds up the UI or an audio device change.
     }
+}
+
+/// Wait until the socket has a datagram or `wait` has passed. `poll` keeps millisecond
+/// timeouts and wakes as a datagram lands; a socket receive timeout (`SO_RCVTIMEO`) is
+/// rounded to the kernel's timer tick on Linux (8 ms measured), and Windows can add 500 ms.
+#[cfg(unix)]
+fn wait_readable(socket: &UdpSocket, wait: Duration) {
+    use std::os::fd::AsRawFd;
+    let mut fd = libc::pollfd {
+        fd: socket.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ms = wait.as_millis().clamp(1, 1_000) as libc::c_int;
+    // SAFETY: one valid pollfd for a socket this worker owns, for the length of the call.
+    unsafe { libc::poll(&mut fd, 1, ms) };
+}
+
+/// Windows: the worker holds a 1 ms system timer for the session (`TimerPeriod`).
+#[cfg(not(unix))]
+fn wait_readable(_: &UdpSocket, wait: Duration) {
+    thread::park_timeout(wait);
+}
+
+/// A 1 ms system timer for the life of a session (Windows; released on drop).
+#[cfg(windows)]
+struct TimerPeriod(bool);
+
+#[cfg(windows)]
+impl TimerPeriod {
+    fn request() -> Self {
+        use windows_sys::Win32::Media::{timeBeginPeriod, TIMERR_NOERROR};
+        // SAFETY: the WinMM call takes a period in milliseconds and no pointers.
+        Self(unsafe { timeBeginPeriod(1) } == TIMERR_NOERROR)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TimerPeriod {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: releases the one successful request this guard owns.
+            unsafe { windows_sys::Win32::Media::timeEndPeriod(1) };
+        }
+    }
+}
+
+fn encode_sample(sample: f32) -> [u8; SAMPLE_BYTES] {
+    let value = if sample.is_finite() {
+        (f64::from(sample) * FULL_SCALE)
+            .round()
+            .clamp(-FULL_SCALE, FULL_SCALE - 1.0) as i32
+    } else {
+        0
+    };
+    let bytes = value.to_be_bytes();
+    [bytes[1], bytes[2], bytes[3]]
+}
+
+fn decode_sample(bytes: &[u8]) -> f32 {
+    // Shift the 24 bits to the top and back to extend the sign.
+    let value = i32::from_be_bytes([bytes[0], bytes[1], bytes[2], 0]) >> 8;
+    (f64::from(value) / FULL_SCALE) as f32
 }
 
 fn validate_ip(ip: Ipv4Addr) -> io::Result<()> {
@@ -342,7 +459,12 @@ impl<'a> Packet<'a> {
             return None;
         }
         let kind = Kind::decode(input[4])?;
-        let end = HEADER + if kind == Kind::Audio { SAMPLES * 2 } else { 0 };
+        let end = HEADER
+            + if kind == Kind::Audio {
+                SAMPLES * SAMPLE_BYTES
+            } else {
+                0
+            };
         if input.len() != end + TAG {
             return None;
         }
@@ -377,10 +499,12 @@ impl<'a> Packet<'a> {
         out[5..21].copy_from_slice(&ids.guest);
         out[21..37].copy_from_slice(&ids.host);
         out[37..HEADER].copy_from_slice(&number.to_be_bytes());
-        let end = HEADER + samples.len() * 2;
-        for (sample, bytes) in samples.iter().zip(out[HEADER..end].chunks_exact_mut(2)) {
-            let pcm = (*sample * 32_768.0).round() as i16;
-            bytes.copy_from_slice(&pcm.to_be_bytes());
+        let end = HEADER + samples.len() * SAMPLE_BYTES;
+        for (sample, bytes) in samples
+            .iter()
+            .zip(out[HEADER..end].chunks_exact_mut(SAMPLE_BYTES))
+        {
+            bytes.copy_from_slice(&encode_sample(*sample));
         }
         let mut mac = PacketMac::new_from_slice(key).expect("valid HMAC key");
         mac.update(&out[..end]);
@@ -425,8 +549,9 @@ impl Network<'_> {
     fn run(&self, mut peer: impl Worker) -> io::Result<()> {
         let mut input = [0; MAX_PACKET + 1];
         while !self.shared.stop.load(Ordering::Acquire) {
-            // Bound work per wake even when an interface is busy.
-            for _ in 0..32 {
+            // Handle every datagram that has landed, then let the peer queue audio, send
+            // and keep time. A busy interface is bounded per wake.
+            for _ in 0..64 {
                 match self.socket.recv_from(&mut input) {
                     Ok((len, SocketAddr::V4(from))) if validate_ip(*from.ip()).is_ok() => {
                         if let Some(packet) = Packet::read(&input[..len], &self.key) {
@@ -449,8 +574,13 @@ impl Network<'_> {
                 }
             }
             peer.tick(self, Instant::now())?;
+            // Sleep until the next datagram lands, or 1 ms while connected (10 ms otherwise)
+            // to pace the guest's sending, heartbeats and timeouts.
             let connected = self.shared.phase.load(Ordering::Relaxed) == Phase::Connected as u8;
-            thread::park_timeout(Duration::from_millis(if connected { 1 } else { 10 }));
+            wait_readable(
+                &self.socket,
+                Duration::from_millis(if connected { 1 } else { 10 }),
+            );
         }
         peer.shutdown(self);
         Ok(())
@@ -543,11 +673,11 @@ struct Host {
 }
 
 impl Host {
-    fn new() -> Self {
+    fn new(buffer: ReceiveBuffer) -> Self {
         Host {
             pending: None,
             connected: None,
-            jitter: Jitter::new(),
+            jitter: Jitter::new(buffer),
         }
     }
 
@@ -670,7 +800,16 @@ impl Worker for Host {
         }
         if self.connected.is_some() {
             self.jitter.drain(net, now);
-            let buffered_ms = (net.bridge.received_samples() / 2 * 1000 / RATE) as u32;
+            if self.jitter.playout.adapt(net.bridge, now) {
+                let target_ms = (self.jitter.playout.target * 1000.0 / RATE as f64).round();
+                net.shared
+                    .target_ms
+                    .store(target_ms as u32, Ordering::Relaxed);
+            }
+            let ppm = ((self.jitter.playout.step - 1.0) * 1e6).round() as i32;
+            net.shared.correction_ppm.store(ppm, Ordering::Relaxed);
+            let buffered = self.jitter.playout.level(net.bridge);
+            let buffered_ms = (buffered * 1000.0 / RATE as f64).round() as u32;
             net.shared.buffered_ms.store(buffered_ms, Ordering::Relaxed);
         }
         Ok(())
@@ -791,7 +930,8 @@ impl Worker for Guest {
             net.send(self.host, kind, self.ids, self.heartbeat, &[])?;
         }
         // The audio device drives pacing. Never send a backlog that accumulated before pairing.
-        for _ in 0..4 {
+        // One callback of up to 4096 frames leaves in this tick.
+        for _ in 0..48 {
             let read = net.bridge.pop_sent(&mut self.samples[self.filled..]);
             if !self.accepted {
                 if read == 0 {
@@ -829,12 +969,11 @@ struct Jitter {
     wait_started: Option<Instant>,
     last_frame: [f32; 2],
     concealed: bool,
-    ratio_error: f64,
-    accumulated: f64,
+    playout: Playout,
 }
 
 impl Jitter {
-    fn new() -> Self {
+    fn new(buffer: ReceiveBuffer) -> Self {
         Self {
             next: 0,
             slots: std::array::from_fn(|_| None),
@@ -842,14 +981,20 @@ impl Jitter {
             wait_started: None,
             last_frame: [0.0; 2],
             concealed: false,
-            ratio_error: 0.0,
-            accumulated: 0.0,
+            playout: Playout::new(buffer),
         }
     }
 
+    /// Start a new run of packet numbers. The playout keeps what it has learned about the
+    /// link (its target and the drift steering) for a quick rejoin.
     fn reset(&mut self, next: u64) {
-        *self = Self::new();
         self.next = next;
+        self.slots = std::array::from_fn(|_| None);
+        self.stored = 0;
+        self.wait_started = None;
+        self.last_frame = [0.0; 2];
+        self.concealed = false;
+        self.playout.restart();
     }
 
     fn insert(&mut self, packet: &Packet<'_>, now: Instant, net: &Network<'_>) -> bool {
@@ -871,8 +1016,11 @@ impl Jitter {
             return false;
         }
         let mut samples = [0.0; SAMPLES];
-        for (out, src) in samples.iter_mut().zip(packet.audio.chunks_exact(2)) {
-            *out = f32::from(i16::from_be_bytes([src[0], src[1]])) * (1.0 / 32_768.0);
+        for (out, src) in samples
+            .iter_mut()
+            .zip(packet.audio.chunks_exact(SAMPLE_BYTES))
+        {
+            *out = decode_sample(src);
         }
         *slot = Some(Block {
             number: packet.number,
@@ -883,11 +1031,11 @@ impl Jitter {
         true
     }
 
+    /// Move every packet that is due into the playout stage, in order, then read what can be
+    /// read onto the host's clock.
     fn drain(&mut self, net: &Network<'_>, now: Instant) {
-        let target_frames = net.bridge.target_frames();
-        for _ in 0..4 {
-            let output_frames = net.bridge.received_samples() / 2;
-            if output_frames >= target_frames || self.stored == 0 {
+        for _ in 0..WINDOW {
+            if self.stored == 0 || !self.playout.has_room() {
                 break;
             }
             let slot = (self.next % WINDOW as u64) as usize;
@@ -920,17 +1068,7 @@ impl Jitter {
                     }
                 }
             }
-            let frames = self.frames_for(output_frames, target_frames);
-            let mut adjusted = [0.0; SAMPLES + 2];
-            let output = if frames == FRAMES {
-                &samples[..]
-            } else {
-                adapt_frames(&samples, &mut adjusted[..frames * 2]);
-                &adjusted[..frames * 2]
-            };
-            if !net.bridge.push_received(output) {
-                break;
-            }
+            self.playout.push(&samples);
             self.last_frame = [samples[SAMPLES - 2], samples[SAMPLES - 1]];
             self.concealed = !queued;
             if queued {
@@ -942,38 +1080,198 @@ impl Jitter {
             self.next += 1;
             self.wait_started = (self.stored > 0).then_some(now);
         }
-    }
-
-    /// Host output consumes at its own device clock. Trim or add occasional frames
-    /// to keep the FIFO near its target on independently clocked audio devices.
-    fn frames_for(&mut self, output_frames: usize, target_frames: usize) -> usize {
-        let available = (output_frames + self.stored * FRAMES) as f64;
-        let target = (target_frames + FRAMES / 2) as f64;
-        self.ratio_error += (available - target - self.ratio_error) * 0.02;
-        self.accumulated += (-self.ratio_error * 0.000003).clamp(-0.002, 0.002) * FRAMES as f64;
-        if self.accumulated >= 1.0 {
-            self.accumulated -= 1.0;
-            FRAMES + 1
-        } else if self.accumulated <= -1.0 {
-            self.accumulated += 1.0;
-            FRAMES - 1
-        } else {
-            FRAMES
-        }
+        self.playout.produce(net.bridge);
     }
 }
 
-fn adapt_frames(input: &[f32; SAMPLES], output: &mut [f32]) {
-    let scale = (FRAMES - 1) as f32 / (output.len() / 2 - 1) as f32;
-    for (frame, pair) in output.chunks_exact_mut(2).enumerate() {
-        let position = frame as f32 * scale;
-        let left = position.floor() as usize;
-        let right = (left + 1).min(FRAMES - 1);
-        let fraction = position - left as f32;
-        for channel in 0..2 {
-            let from = input[2 * left + channel];
-            pair[channel] = from + (input[2 * right + channel] - from) * fraction;
+/// The guest's stream, read onto the host's device clock.
+///
+/// Decoded frames wait in a ring with the band-limited kernel's history. Each output frame
+/// is read through `sinc` at a fractional position that advances by `step` source frames:
+/// 1.0 plus a correction of at most ±1000 ppm, steered so the audio queued for the host
+/// callback plus the audio waiting here stays at `target`. The step changes smoothly, so
+/// a drifting clock costs neither a jump nor a dull block.
+struct Playout {
+    fifo: Box<[[f32; 2]]>,
+    /// Frames written since the stream began (absolute).
+    written: u64,
+    /// The next output frame's source position (absolute, fractional).
+    read: f64,
+    step: f64,
+    /// Level error after the first and second low-pass, and its integral (frames,
+    /// frame·seconds).
+    smoothing: f64,
+    error: f64,
+    integral: f64,
+    /// Frames to keep queued plus waiting: the callback's floor plus `extra`, learned from
+    /// the link.
+    target: f64,
+    extra: f64,
+    margin: f64,
+    last_adapt: Option<Instant>,
+    underruns: u32,
+}
+
+impl Playout {
+    fn new(buffer: ReceiveBuffer) -> Self {
+        Self {
+            fifo: vec![[0.0; 2]; FIFO_FRAMES].into_boxed_slice(),
+            written: 0,
+            read: 0.0,
+            step: 1.0,
+            smoothing: 0.0,
+            error: 0.0,
+            integral: 0.0,
+            // Start safely above the need; a steady link brings it down within seconds.
+            target: (buffer.start_frames() + REACH) as f64,
+            extra: 2.0 * buffer.margin_frames() as f64,
+            margin: buffer.margin_frames() as f64,
+            last_adapt: None,
+            underruns: 0,
         }
+    }
+
+    /// A new stream: forget its frames, keep the learned target and drift steering.
+    fn restart(&mut self) {
+        self.written = 0;
+        self.read = 0.0;
+        self.smoothing = 0.0;
+        self.error = 0.0;
+    }
+
+    fn pending(&self) -> f64 {
+        (self.written as f64 - self.read).max(0.0)
+    }
+
+    /// Audio queued for the host callback plus audio waiting here, in frames.
+    fn level(&self, bridge: &AudioBridge) -> f64 {
+        (bridge.received_samples() / 2) as f64 + self.pending()
+    }
+
+    /// Whether one more packet fits without overwriting history a read may still use.
+    fn has_room(&self) -> bool {
+        let oldest = (self.read.floor() as u64).saturating_sub(REACH as u64);
+        self.written + FRAMES as u64 - oldest <= FIFO_FRAMES as u64
+    }
+
+    fn push(&mut self, block: &[f32; SAMPLES]) {
+        for pair in block.chunks_exact(2) {
+            self.fifo[(self.written % FIFO_FRAMES as u64) as usize] = [pair[0], pair[1]];
+            self.written += 1;
+        }
+    }
+
+    /// The lowest target that can play: two packets, the kernel's reach and half the host's
+    /// longest callback (the level falls by a whole callback, then refills).
+    fn floor(bridge: &AudioBridge) -> f64 {
+        (FLOOR_FRAMES + bridge.callback_frames() as f64 / 2.0).min(MAX_TARGET)
+    }
+
+    fn retarget(&mut self, bridge: &AudioBridge) {
+        self.target = (Self::floor(bridge) + self.extra).min(MAX_TARGET);
+    }
+
+    /// Read what can be read onto the host's clock and queue it for the callback. Before the
+    /// strip plays, queue only up to its start threshold.
+    fn produce(&mut self, bridge: &AudioBridge) {
+        const CHUNK: usize = 64;
+        self.retarget(bridge);
+        let playing = bridge.is_playing();
+        if !playing {
+            bridge.set_prime_samples(self.prime_samples());
+            // While the host's strip waits for its callback, keep only the newest audio it
+            // needs, so it starts at the target delay and packets never back up into a reset.
+            let start = self
+                .target
+                .max((bridge.priming_samples() / 2 + REACH) as f64);
+            let queued = (bridge.received_samples() / 2) as f64;
+            let keep = (start + FRAMES as f64 - queued).max((REACH + FRAMES) as f64);
+            if self.pending() > keep {
+                self.read = self.written as f64 - keep;
+            }
+        }
+        let level = self.level(bridge);
+        let mut out = [0.0f32; CHUNK * 2];
+        let mut produced = 0;
+        loop {
+            if !playing && bridge.received_samples() >= bridge.priming_samples() {
+                break;
+            }
+            let mut read = self.read;
+            let mut frames = 0;
+            while frames < CHUNK && read + REACH as f64 <= self.written as f64 {
+                let fifo = &self.fifo;
+                let (left, right) =
+                    crate::sinc::Read::new(self.written as usize, read, self.step, RATE as u32)
+                        .frames(|i| {
+                            let frame = fifo[i % FIFO_FRAMES];
+                            (frame[0], frame[1])
+                        });
+                out[2 * frames] = left;
+                out[2 * frames + 1] = right;
+                read += self.step;
+                frames += 1;
+            }
+            if frames == 0 || !bridge.push_received(&out[..2 * frames]) {
+                break;
+            }
+            self.read = read;
+            produced += frames;
+        }
+        if playing {
+            self.steer(level, produced);
+        }
+    }
+
+    /// Steer the step from the level error: proportional plus integral, with the integral
+    /// held while the correction is at its limit.
+    fn steer(&mut self, level: f64, frames: usize) {
+        if frames == 0 {
+            return;
+        }
+        let dt = frames as f64 / RATE as f64;
+        let a = (dt / LEVEL_SMOOTHING_S).min(1.0);
+        self.smoothing += (level - self.target - self.smoothing) * a;
+        self.error += (self.smoothing - self.error) * a;
+        let free = KP * self.error + KI * (self.integral + self.error * dt);
+        if free.abs() < MAX_CORRECTION {
+            self.integral += self.error * dt;
+        }
+        let correction = KP * self.error + KI * self.integral;
+        self.step = 1.0 + correction.clamp(-MAX_CORRECTION, MAX_CORRECTION);
+    }
+
+    /// The worker's start threshold for the strip, in samples.
+    fn prime_samples(&self) -> usize {
+        (self.target - REACH as f64).max(FRAMES as f64) as usize * 2
+    }
+
+    /// Every 250 ms: lower the target by the spare audio every host callback found above the
+    /// margin, less what the level still has to give back to reach the target; raise it after
+    /// a callback ran dry. Returns whether it ran.
+    fn adapt(&mut self, bridge: &AudioBridge, now: Instant) -> bool {
+        if self
+            .last_adapt
+            .is_some_and(|at| now.duration_since(at) < ADAPT_EVERY)
+        {
+            return false;
+        }
+        self.last_adapt = Some(now);
+        let underruns = bridge.underruns();
+        let low = bridge.take_low_water();
+        if underruns != self.underruns {
+            self.underruns = underruns;
+            self.extra += self.margin.max(MIN_RISE);
+        } else if let Some(low) = low {
+            let spare = (low / 2) as f64 - self.margin - self.error.max(0.0);
+            if spare > 0.0 {
+                self.extra -= spare.min(MAX_FALL);
+            }
+        }
+        self.extra = self.extra.clamp(0.0, MAX_TARGET);
+        self.retarget(bridge);
+        bridge.set_prime_samples(self.prime_samples());
+        true
     }
 }
 
@@ -1003,12 +1301,13 @@ mod tests {
     }
 
     fn observed_audio(guest: &AudioBridge, host: &AudioBridge, host_report: &Session) -> Duration {
-        let signal = input_signal();
+        // 5 ms device callbacks on both sides, in real time.
+        let signal: [f32; 480] = std::array::from_fn(|i| if i % 2 == 0 { 0.35 } else { -0.55 });
         let start = Instant::now();
         let mut next = start;
         while start.elapsed() < Duration::from_secs(1) {
             guest.tap_guest(&signal);
-            let mut output = [0.0; SAMPLES];
+            let mut output = [0.0; 480];
             host.mix_received(&mut output);
             if let Some(pair) = output.chunks_exact(2).find(|frame| frame[0] > 0.20) {
                 assert!(pair[1] < -0.30, "stereo channel identity was lost");
@@ -1044,8 +1343,7 @@ mod tests {
         assert_eq!(read.kind, Kind::Audio);
         assert_eq!(read.ids, ids);
         assert_eq!(read.number, 123);
-        let left = i16::from_be_bytes(read.audio[..2].try_into().unwrap());
-        assert!((f32::from(left) / 32_768.0 - audio[0]).abs() < 0.0001);
+        assert!((decode_sample(&read.audio[..SAMPLE_BYTES]) - audio[0]).abs() < 1e-6);
         assert!(Packet::read(&bytes[..size - 1], &key).is_none());
         assert!(Packet::read(&bytes[..size], &[4; 16]).is_none());
         bytes[HEADER] ^= 1;
@@ -1056,36 +1354,119 @@ mod tests {
     }
 
     #[test]
-    fn clock_correction_is_bounded_and_preserves_the_ends_of_stereo_blocks() {
-        let target = AudioBridge::new(Role::Host).target_frames();
-        assert_eq!(target, FRAMES * 4);
-        let mut clock = Jitter::new();
-        let lower: usize = (0..1000).map(|_| clock.frames_for(0, target)).sum();
-        assert!(
-            lower > 1000 * FRAMES,
-            "input shortage should slow sample consumption"
-        );
-        assert!(lower <= 1000 * FRAMES + 480);
-        let mut clock = Jitter::new();
-        let higher: usize = (0..1000)
-            .map(|_| clock.frames_for(target * 2, target))
-            .sum();
-        assert!(
-            higher < 1000 * FRAMES,
-            "excess input should speed sample consumption"
-        );
-        assert!(higher >= 1000 * FRAMES - 480);
-
-        let mut input = [0.0; SAMPLES];
-        input[..2].copy_from_slice(&[0.2, -0.9]);
-        input[SAMPLES - 2..].copy_from_slice(&[0.6, -0.4]);
-        for frames in [FRAMES - 1, FRAMES + 1] {
-            let mut output = vec![0.0; frames * 2];
-            adapt_frames(&input, &mut output);
-            assert_eq!(&output[..2], &input[..2]);
-            assert!((output[frames * 2 - 2] - input[SAMPLES - 2]).abs() < 0.0001);
-            assert!((output[frames * 2 - 1] - input[SAMPLES - 1]).abs() < 0.0001);
+    fn packets_carry_24_bit_pcm_in_2_ms_within_one_mtu() {
+        assert_eq!(FRAMES * 1000 / RATE, 2);
+        assert!(MAX_PACKET < 1200, "{MAX_PACKET} bytes");
+        let key = [5; 16];
+        let ids = Ids {
+            guest: [1; 16],
+            host: [2; 16],
+        };
+        let mut block = [0.0; SAMPLES];
+        for (i, sample) in block.iter_mut().enumerate() {
+            *sample = ((i as f32 * 0.731).sin() * 0.999_9) * if i % 2 == 0 { 1.0 } else { -1.0 };
         }
+        block[0] = 1.0;
+        block[1] = -1.0;
+        block[2] = f32::NAN;
+        let mut bytes = [0; MAX_PACKET];
+        let size = Packet::write(&mut bytes, &key, Kind::Audio, ids, 7, &block);
+        assert_eq!(size, MAX_PACKET);
+        let read = Packet::read(&bytes[..size], &key).unwrap();
+        let decoded: Vec<f32> = read
+            .audio
+            .chunks_exact(SAMPLE_BYTES)
+            .map(decode_sample)
+            .collect();
+        // Full scale stays within range, silence replaces a non-finite sample.
+        assert!(decoded[0] < 1.0 && decoded[0] > 0.999_999);
+        assert_eq!(decoded[1], -1.0);
+        assert_eq!(decoded[2], 0.0);
+        let worst = block[3..]
+            .iter()
+            .zip(&decoded[3..])
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        // Half a 24-bit step, plus f32 rounding: 16-bit PCM was 128 times coarser.
+        assert!(worst <= 0.6 / FULL_SCALE as f32, "worst error {worst:e}");
+    }
+
+    #[test]
+    fn drift_steering_is_bounded_and_points_the_right_way() {
+        let mut playout = Playout::new(ReceiveBuffer::Balanced);
+        for _ in 0..10_000 {
+            playout.steer(playout.target + 10_000.0, FRAMES);
+        }
+        assert!(
+            (playout.step - (1.0 + MAX_CORRECTION)).abs() < 1e-12,
+            "{}",
+            playout.step
+        );
+        for _ in 0..20_000 {
+            playout.steer(0.0, FRAMES);
+        }
+        assert!(
+            (playout.step - (1.0 - MAX_CORRECTION)).abs() < 1e-12,
+            "{}",
+            playout.step
+        );
+        let mut playout = Playout::new(ReceiveBuffer::Balanced);
+        playout.steer(playout.target, FRAMES);
+        assert_eq!(
+            playout.step, 1.0,
+            "on target, the samples are read as they are"
+        );
+    }
+
+    #[test]
+    fn the_buffer_target_falls_on_a_steady_link_and_rises_after_a_dry_callback() {
+        let bridge = AudioBridge::with_buffer(Role::Host, ReceiveBuffer::LowLatency);
+        let mut playout = Playout::new(ReceiveBuffer::LowLatency);
+        let mut now = Instant::now();
+        assert!(bridge.push_received(&[0.1; 2 * 400]));
+        let mut out = [0.0; 2 * 96];
+        // Spare audio the level still owes the target is not spare: no fall yet. The start
+        // keeps two margins above the 2 ms callback's floor.
+        playout.error = 1_000.0;
+        bridge.mix_received(&mut out);
+        assert!(bridge.push_received(&[0.1; 2 * 96]));
+        assert!(playout.adapt(&bridge, now));
+        let start = playout.target;
+        assert_eq!(start, Playout::floor(&bridge) + 2.0 * 48.0);
+        playout.error = 0.0;
+        // Every 2 ms host callback finds about 6 ms more than the 1 ms margin: the target
+        // comes down by at most 0.5 ms per step, and never below what the callback needs.
+        for _ in 0..40 {
+            bridge.mix_received(&mut out);
+            assert!(bridge.push_received(&[0.1; 2 * 96]));
+            now += ADAPT_EVERY;
+            assert!(playout.adapt(&bridge, now));
+            assert!(!playout.adapt(&bridge, now), "one step per 250 ms");
+        }
+        assert!(playout.target < start, "{} -> {}", start, playout.target);
+        assert_eq!(playout.target, FLOOR_FRAMES + 48.0);
+        let before = playout.target;
+        // A callback that runs dry raises the target by at least 2 ms at once.
+        let mut long = [0.0; 2 * 2048];
+        bridge.mix_received(&mut long);
+        now += ADAPT_EVERY;
+        playout.adapt(&bridge, now);
+        assert!(
+            playout.target >= before + MIN_RISE - 1e-9,
+            "{before} -> {}",
+            playout.target
+        );
+        // That long callback also raised the floor and the strip's start threshold.
+        assert!(playout.target >= Playout::floor(&bridge) + MIN_RISE);
+        assert!(
+            bridge.priming_samples() >= 3_900,
+            "{}",
+            bridge.priming_samples()
+        );
+        assert_eq!(
+            playout.prime_samples(),
+            ((playout.target - REACH as f64) as usize) * 2
+        );
     }
 
     #[test]
@@ -1219,8 +1600,259 @@ mod tests {
         observed_audio(&guest_port, &host_port, &host);
     }
 
+    /// The strongest component of `signal` more than 100 Hz from `tone_hz`, relative to the
+    /// tone, in dB (Blackman-Harris window over the whole signal).
+    fn strongest_spur_db(signal: &[f32], tone_hz: f64) -> f64 {
+        use rustfft::{num_complex::Complex, FftPlanner};
+        let n = signal.len();
+        let window = |i: usize| {
+            let x = 2.0 * std::f64::consts::PI * i as f64 / (n - 1) as f64;
+            0.35875 - 0.48829 * x.cos() + 0.14128 * (2.0 * x).cos() - 0.01168 * (3.0 * x).cos()
+        };
+        let mut bins: Vec<Complex<f64>> = signal
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| Complex::new(f64::from(v) * window(i), 0.0))
+            .collect();
+        FftPlanner::new().plan_fft_forward(n).process(&mut bins);
+        let hz = RATE as f64 / n as f64;
+        let level = |bin: &Complex<f64>| bin.norm();
+        let (mut tone, mut spur) = (0.0f64, 0.0f64);
+        for (k, bin) in bins.iter().enumerate().take(n / 2).skip(1) {
+            let f = k as f64 * hz;
+            if (f - tone_hz).abs() <= 100.0 {
+                tone = tone.max(level(bin));
+            } else if f >= 20.0 {
+                spur = spur.max(level(bin));
+            }
+        }
+        20.0 * (spur.max(1e-12) / tone).log10()
+    }
+
+    /// A 15 kHz tone from a guest whose clock runs 500 ppm slow against the host's: the
+    /// host's drift correction must not add audible components (#301, review of #303).
+    #[test]
+    fn a_drifting_host_keeps_a_high_tone_clean() {
+        const PERIOD: usize = 256;
+        const TONE: f64 = 15_000.0;
+        let bridge = AudioBridge::new(Role::Host);
+        let shared = Shared::new();
+        let net = Network {
+            socket: UdpSocket::bind(local()).unwrap(),
+            key: [7; 16],
+            bridge: &bridge,
+            shared: &shared,
+            role: Role::Host,
+        };
+        let ids = Ids {
+            guest: [3; 16],
+            host: [4; 16],
+        };
+        crate::sinc::warm();
+        let mut jitter = Jitter::new(ReceiveBuffer::Balanced);
+        let mut bytes = [0; MAX_PACKET];
+        let (mut phase, mut owed, mut number) = (0.0f64, 0.0f64, 0u64);
+        let mut captured = Vec::new();
+        for _ in 0..(RATE * 4 / PERIOD) {
+            owed += PERIOD as f64 * (1.0 - 500e-6);
+            while owed >= FRAMES as f64 {
+                owed -= FRAMES as f64;
+                let mut block = [0.0; SAMPLES];
+                for pair in block.chunks_exact_mut(2) {
+                    pair[0] = (0.5 * phase.sin()) as f32;
+                    pair[1] = (0.5 * phase.cos()) as f32;
+                    phase += 2.0 * std::f64::consts::PI * TONE / RATE as f64;
+                }
+                let len = Packet::write(&mut bytes, &net.key, Kind::Audio, ids, number, &block);
+                let packet = Packet::read(&bytes[..len], &net.key).unwrap();
+                assert!(jitter.insert(&packet, Instant::now(), &net));
+                number += 1;
+            }
+            jitter.drain(&net, Instant::now());
+            let mut out = [0.0; PERIOD * 2];
+            bridge.mix_received(&mut out);
+            captured.extend(out.chunks_exact(2).map(|frame| frame[0]));
+        }
+        let last = &captured[captured.len() - 65_536..];
+        let silent = last
+            .windows(64)
+            .filter(|w| w.iter().all(|v| *v == 0.0))
+            .count();
+        assert_eq!(silent, 0, "the drifting stream underran");
+        let spur = strongest_spur_db(last, TONE);
+        eprintln!("15 kHz tone under 500 ppm drift: strongest spur {spur:.1} dB");
+        assert!(
+            spur < -70.0,
+            "drift correction added a component at {spur:.1} dB"
+        );
+    }
+
+    /// The adaptive buffer on a steady link, without threads: each 5.3 ms the host callback
+    /// takes 256 frames, then the guest's 256 frames arrive as 2 ms packets.
+    #[test]
+    fn a_steady_link_settles_without_underruns_and_steers_toward_the_target() {
+        const PERIOD: usize = 256;
+        crate::sinc::warm();
+        for buffer in [ReceiveBuffer::LowLatency, ReceiveBuffer::Balanced] {
+            let bridge = AudioBridge::with_buffer(Role::Host, buffer);
+            let shared = Shared::new();
+            let net = Network {
+                socket: UdpSocket::bind(local()).unwrap(),
+                key: [5; 16],
+                bridge: &bridge,
+                shared: &shared,
+                role: Role::Host,
+            };
+            let ids = Ids {
+                guest: [1; 16],
+                host: [2; 16],
+            };
+            let mut jitter = Jitter::new(buffer);
+            let mut bytes = [0; MAX_PACKET];
+            let (mut owed, mut number) = (0, 0u64);
+            let start = Instant::now();
+            let steps = RATE * 6 / PERIOD;
+            let mut late_underruns = 0;
+            for step in 0..steps {
+                let now = start + Duration::from_micros((step * PERIOD * 1_000_000 / RATE) as u64);
+                let queued = bridge.received_samples() / 2;
+                let before = bridge.underruns();
+                bridge.mix_received(&mut [0.0; PERIOD * 2]);
+                let dry = bridge.underruns() != before;
+                owed += PERIOD;
+                while owed >= FRAMES {
+                    owed -= FRAMES;
+                    let len = Packet::write(
+                        &mut bytes,
+                        &net.key,
+                        Kind::Audio,
+                        ids,
+                        number,
+                        &[0.1; SAMPLES],
+                    );
+                    let packet = Packet::read(&bytes[..len], &net.key).unwrap();
+                    assert!(jitter.insert(&packet, now, &net));
+                    number += 1;
+                    jitter.drain(&net, now);
+                }
+                jitter.playout.adapt(&bridge, now);
+                let playout = &jitter.playout;
+                if dry || step < 12 || step % (RATE / 2 / PERIOD) == 0 {
+                    eprintln!(
+                        "  {buffer:?} step {step}: {}queued {queued}, level {:.0}, pending {:.0}, \
+                         target {:.0}, error {:.1}, step {:+.0} ppm, playing {}",
+                        if dry { "DRY: " } else { "" },
+                        playout.level(&bridge),
+                        playout.pending(),
+                        playout.target,
+                        playout.error,
+                        (playout.step - 1.0) * 1e6,
+                        bridge.is_playing()
+                    );
+                }
+                if dry && step > RATE / PERIOD {
+                    late_underruns += 1;
+                }
+            }
+            let playout = &jitter.playout;
+            let level = playout.level(&bridge);
+            assert_eq!(
+                late_underruns, 0,
+                "{buffer:?} ran dry after the first second"
+            );
+            assert!(
+                (level - playout.target).abs() < 2.0 * PERIOD as f64,
+                "{buffer:?} level {level:.0} against target {:.0}",
+                playout.target
+            );
+            assert!(
+                playout.target <= Playout::floor(&bridge) + 4.0 * buffer.margin_frames() as f64
+            );
+        }
+    }
+
+    /// The steady-state delay of a click from the guest's master to the host's mix over UDP
+    /// on loopback, with both "devices" running 256-frame callbacks in real time.
+    fn click_delay(buffer: ReceiveBuffer) -> (f64, Status) {
+        const PERIOD: usize = 256;
+        let host_port = AudioBridge::with_buffer(Role::Host, buffer);
+        let host = Session::host(local(), Arc::clone(&host_port)).unwrap();
+        let guest_port = AudioBridge::new(Role::Guest);
+        let guest = Session::guest(
+            None,
+            host.local_addr(),
+            host.pairing_code().unwrap(),
+            Arc::clone(&guest_port),
+        )
+        .unwrap();
+        wait_until(|| {
+            host.status().phase == Phase::Connected && guest.status().phase == Phase::Connected
+        });
+        let period = Duration::from_secs_f64(PERIOD as f64 / RATE as f64);
+        // Long enough for the adaptive buffer to settle.
+        let click_at = RATE * 7 / 2;
+        let start = Instant::now();
+        let mut found = None;
+        let mut status = host.status();
+        for step in 0..(RATE * 4 / PERIOD) {
+            let first = step * PERIOD;
+            let mut block = [0.0; PERIOD * 2];
+            for (i, pair) in block.chunks_exact_mut(2).enumerate() {
+                if (click_at..click_at + 8).contains(&(first + i)) {
+                    pair.copy_from_slice(&[0.9, 0.9]);
+                }
+            }
+            guest_port.tap_guest(&block);
+            let mut out = [0.0; PERIOD * 2];
+            let queued = host_port.received_samples() / 2;
+            let underruns = host_port.underruns();
+            host_port.mix_received(&mut out);
+            let dry = host_port.underruns() != underruns;
+            if dry || step % (RATE / 2 / PERIOD) == 0 {
+                let status = host.status();
+                eprintln!(
+                    "  {buffer:?} at {:.3} s: {}queued {queued} frames before the callback, \
+                     buffered {} ms, target {} ms, correction {} ppm, {} underruns",
+                    first as f64 / RATE as f64,
+                    if dry { "DRY: " } else { "" },
+                    status.buffered_ms,
+                    status.target_ms,
+                    status.correction_ppm,
+                    host_port.underruns()
+                );
+            }
+            if first + PERIOD > click_at && found.is_none() {
+                if let Some(i) = out.chunks_exact(2).position(|f| f[0] > 0.45) {
+                    found = Some((first + i).saturating_sub(click_at));
+                    status = host.status();
+                }
+            }
+            let due = start + period * (step as u32 + 1);
+            thread::sleep(due.saturating_duration_since(Instant::now()));
+        }
+        let frames = found.expect("the click never reached the host's mix");
+        (frames as f64 * 1000.0 / RATE as f64, status)
+    }
+
+    #[test]
+    fn steady_state_delay_of_a_click_over_udp_loopback() {
+        // One session at a time: two would share the machine's cores with each other.
+        for buffer in [ReceiveBuffer::LowLatency, ReceiveBuffer::Balanced] {
+            let (ms, status) = click_delay(buffer);
+            eprintln!(
+                "LAN steady-state click delay ({buffer:?}): {ms:.2} ms (buffered {} ms, \
+                 target {} ms, {} missing packets)",
+                status.buffered_ms, status.target_ms, status.lost_packets
+            );
+            // The adaptive buffer, a 2 ms packet and the queue for one 5.3 ms host callback;
+            // a loaded CI machine stays well inside this.
+            assert!(ms < 40.0, "{buffer:?} steady-state delay {ms:.2} ms");
+        }
+    }
+
     #[test]
     fn jitter_reorders_and_bounds_queued_packets() {
+        crate::sinc::warm();
         let bridge = AudioBridge::new(Role::Host);
         let shared = Shared::new();
         let net = Network {
@@ -1230,7 +1862,7 @@ mod tests {
             shared: &shared,
             role: Role::Host,
         };
-        let mut jitter = Jitter::new();
+        let mut jitter = Jitter::new(ReceiveBuffer::LowLatency);
         let mut bytes = [0; MAX_PACKET];
         let ids = Ids {
             guest: [1; 16],
@@ -1252,15 +1884,37 @@ mod tests {
         assert!(insert(&mut jitter, 1, 0.40));
         assert!(!insert(&mut jitter, 1, 0.90));
         jitter.drain(&net, now);
-        assert_eq!(bridge.received_samples(), 0);
+        assert_eq!(bridge.received_samples(), 0, "packet 0 is still awaited");
         assert!(insert(&mut jitter, 0, 0.20));
-        assert!(insert(&mut jitter, 2, 0.60));
+        for (number, constant) in [(3, 0.80), (2, 0.60), (4, 0.10)] {
+            assert!(insert(&mut jitter, number, constant));
+        }
         jitter.drain(&net, now);
-        for (index, expected) in [0.20, 0.40, 0.60].into_iter().enumerate() {
-            let mut out = [0.0; SAMPLES];
-            bridge.mix_received(&mut out);
-            let last = out[SAMPLES - 2];
-            assert!((last - expected).abs() < 0.02, "packet {index}: {last}");
+        // Before the strip plays, the host keeps only the newest audio its target needs: the
+        // start of this burst is dropped. The rest comes back exactly as sent and in order.
+        let queued = bridge.received_samples() / 2;
+        let skipped = jitter.playout.read as usize - queued;
+        assert!(skipped < FRAMES, "dropped {skipped} frames");
+        let sent = [0.20, 0.40, 0.60, 0.80, 0.10];
+        let expected = |frame: usize| sent[(skipped + frame) / FRAMES];
+        // The first callback fades the strip in over 96 frames.
+        let mut first = [0.0; SAMPLES * 2];
+        bridge.mix_received(&mut first);
+        for frame in FRAMES..2 * FRAMES {
+            for channel in 0..2 {
+                let got = first[2 * frame + channel];
+                assert!((got - expected(frame)).abs() < 1e-6, "frame {frame}: {got}");
+            }
+        }
+        let mut out = [0.0; SAMPLES];
+        jitter.drain(&net, now);
+        bridge.mix_received(&mut out);
+        for frame in 0..FRAMES {
+            let got = out[2 * frame];
+            assert!(
+                (got - expected(2 * FRAMES + frame)).abs() < 1e-6,
+                "frame {frame}: {got}"
+            );
         }
         assert!(!insert(&mut jitter, 2, 0.75));
         assert!(insert(&mut jitter, (WINDOW + 100) as u64, 0.20));
@@ -1272,6 +1926,7 @@ mod tests {
     #[test]
     fn extra_buffering_covers_a_short_burst_gap_and_keeps_stereo() {
         fn play(buffer: ReceiveBuffer) -> (Option<u64>, Vec<u64>) {
+            crate::sinc::warm();
             let bridge = AudioBridge::with_buffer(Role::Host, buffer);
             let shared = Shared::new();
             let net = Network {
@@ -1281,7 +1936,7 @@ mod tests {
                 shared: &shared,
                 role: Role::Host,
             };
-            let mut jitter = Jitter::new();
+            let mut jitter = Jitter::new(buffer);
             let mut bytes = [0; MAX_PACKET];
             let ids = Ids {
                 guest: [1; 16],
@@ -1294,13 +1949,16 @@ mod tests {
 
             for elapsed_ms in 0..=140 {
                 let now = start + Duration::from_millis(elapsed_ms);
-                for number in 0..=28 {
-                    let delay_ms = match number {
-                        2 => 7,
-                        13..=17 => 18,
-                        _ => 0,
+                for number in 0..=70u64 {
+                    let due = number * 2 + 2;
+                    let arrives = match number {
+                        // One packet 3 ms late, behind its successor.
+                        5 => due + 3,
+                        // An 18 ms stall: the held packets then arrive together, in order.
+                        32..=40 => 84,
+                        _ => due,
                     };
-                    if number * 5 + 2 + delay_ms != elapsed_ms {
+                    if arrives != elapsed_ms {
                         continue;
                     }
                     let len =
@@ -1311,7 +1969,7 @@ mod tests {
                 jitter.drain(&net, now);
                 if elapsed_ms % 10 == 0 {
                     // Measure the remote strip over an uninterrupted local signal.
-                    let mut output = [0.25; SAMPLES * 2];
+                    let mut output = [0.25; 960];
                     bridge.mix_received(&mut output);
                     let [left, right] = output[output.len() - 2..] else {
                         unreachable!()
@@ -1335,7 +1993,7 @@ mod tests {
             "extra buffering should add startup delay: {balanced_start:?} → {extra_start:?}"
         );
         assert!(
-            balanced_dry.contains(&80),
+            balanced_dry.iter().any(|at| (70..=90).contains(at)),
             "fixture should underrun balanced buffering: {balanced_dry:?}"
         );
         assert!(

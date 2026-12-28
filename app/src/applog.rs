@@ -3,11 +3,11 @@
 //! errors promptly when storage is healthy. Failed syncs are retried and reported after recovery;
 //! what survives a crash or power loss still depends on the OS, filesystem and hardware.
 //! Routine deck events use track IDs rather than paths or titles. Review diagnostics before sharing.
+use crossbeam_channel::{bounded, RecvTimeoutError, Sender};
 use parking_lot::Mutex;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use crossbeam_channel::{bounded, RecvTimeoutError, Sender};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -43,27 +43,39 @@ struct PendingLog {
 
 impl PendingLog {
     fn new(sender: Sender<LogRequest>) -> Self {
-        Self { sender, info: Default::default(), lost: AtomicU64::new(0) }
+        Self {
+            sender,
+            info: Default::default(),
+            lost: AtomicU64::new(0),
+        }
     }
 
     fn count_loss(&self, count: u64) {
-        let _ = self.lost.try_update(Ordering::Relaxed, Ordering::Relaxed, |lost| {
-            Some(lost.saturating_add(count))
-        });
+        let _ = self
+            .lost
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |lost| {
+                Some(lost.saturating_add(count))
+            });
     }
 
     fn send(&self, level: &'static str, message: String) {
         // Reserve before sending. A length check alone lets concurrent
         // producers all race for the last ordinary slot.
-        if level == "INFO" && self.info.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-            (n < INFO_LIMIT).then_some(n + 1)
-        }).is_err() {
+        if level == "INFO"
+            && self
+                .info
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    (n < INFO_LIMIT).then_some(n + 1)
+                })
+                .is_err()
+        {
             self.count_loss(1);
             return;
         }
         // Bound retained bytes as well as entry count without waiting on disk.
         const TRUNCATED: &str = " [truncated]";
-        let message = if message.len() > MAX_MESSAGE_BYTES || message.capacity() > MAX_MESSAGE_BYTES {
+        let message = if message.len() > MAX_MESSAGE_BYTES || message.capacity() > MAX_MESSAGE_BYTES
+        {
             if message.len() > MAX_MESSAGE_BYTES {
                 let end = message.floor_char_boundary(MAX_MESSAGE_BYTES - TRUNCATED.len());
                 format!("{}{TRUNCATED}", &message[..end])
@@ -73,8 +85,14 @@ impl PendingLog {
         } else {
             message
         };
-        if self.sender.try_send(LogRequest::Line(level, message)).is_err() {
-            if level == "INFO" { self.info.fetch_sub(1, Ordering::Relaxed); }
+        if self
+            .sender
+            .try_send(LogRequest::Line(level, message))
+            .is_err()
+        {
+            if level == "INFO" {
+                self.info.fetch_sub(1, Ordering::Relaxed);
+            }
             self.count_loss(1);
         }
     }
@@ -84,7 +102,11 @@ impl PendingLog {
     fn finish(&self, budget: Duration) {
         let deadline = Instant::now() + budget;
         let (done, wait) = bounded(1);
-        if self.sender.send_deadline(LogRequest::Close(done), deadline).is_ok() {
+        if self
+            .sender
+            .send_deadline(LogRequest::Close(done), deadline)
+            .is_ok()
+        {
             let _ = wait.recv_deadline(deadline);
         }
     }
@@ -92,7 +114,9 @@ impl PendingLog {
     fn handle(&self, log: &mut Log, request: LogRequest) {
         match request {
             LogRequest::Line(level, text) => {
-                if level == "INFO" { self.info.fetch_sub(1, Ordering::Relaxed); }
+                if level == "INFO" {
+                    self.info.fetch_sub(1, Ordering::Relaxed);
+                }
                 log.write(level, &text);
             }
             LogRequest::Close(done) => {
@@ -105,10 +129,15 @@ impl PendingLog {
 
     fn report(&self, log: &mut Log) {
         let lost = self.lost.swap(0, Ordering::Relaxed);
-        if lost != 0 && !log.write("WARN", &format!(
-            "App log queue was full; dropped {lost} diagnostic {}",
-            if lost == 1 { "entry" } else { "entries" },
-        )) {
+        if lost != 0
+            && !log.write(
+                "WARN",
+                &format!(
+                    "App log queue was full; dropped {lost} diagnostic {}",
+                    if lost == 1 { "entry" } else { "entries" },
+                ),
+            )
+        {
             // Disk/rotation failure must not erase the queue-loss count.
             self.count_loss(lost);
         }
@@ -142,33 +171,54 @@ struct SyncFailure {
 impl Log {
     fn open(dir: &Path) -> std::io::Result<Self> {
         std::fs::create_dir_all(dir)?;
-        let file = OpenOptions::new().create(true).append(true).open(dir.join(FILE))?;
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(FILE))?;
         let size = file.metadata()?.len();
         Ok(Self {
-            dir: dir.to_path_buf(), file, size, last_sync_attempt: Instant::now(),
-            dirty: false, sync_failure: None, dropped: 0, closing: false, closed: false,
+            dir: dir.to_path_buf(),
+            file,
+            size,
+            last_sync_attempt: Instant::now(),
+            dirty: false,
+            sync_failure: None,
+            dropped: 0,
+            closing: false,
+            closed: false,
         })
     }
 
     fn write(&mut self, level: &str, message: &str) -> bool {
-        if self.closing { return false; }
+        if self.closing {
+            return false;
+        }
         let end = message.floor_char_boundary(MAX_MESSAGE_BYTES.min(message.len()));
         // Preserve panic backtraces, but never let one unusually large message overrun a file.
-        let suffix = if end < message.len() { " [truncated]" } else { "" };
+        let suffix = if end < message.len() {
+            " [truncated]"
+        } else {
+            ""
+        };
         let line = format!(
             "{} {level} {}{suffix}\n",
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %z"),
             &message[..end],
         );
-        let recovery = (self.dropped != 0).then(|| format!(
-            "{} WARN App log recovered after dropping {} entr{}\n",
-            chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %z"), self.dropped,
-            if self.dropped == 1 { "y" } else { "ies" },
-        ));
+        let recovery = (self.dropped != 0).then(|| {
+            format!(
+                "{} WARN App log recovered after dropping {} entr{}\n",
+                chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %z"),
+                self.dropped,
+                if self.dropped == 1 { "y" } else { "ies" },
+            )
+        });
         let needed = line.len() + recovery.as_ref().map_or(0, String::len);
         if self.size.saturating_add(needed as u64) > MAX_BYTES {
             if let Err(error) = self.rotate() {
-                if self.dropped == 0 { eprintln!("Could not rotate the app log: {error}"); }
+                if self.dropped == 0 {
+                    eprintln!("Could not rotate the app log: {error}");
+                }
                 self.dropped = self.dropped.saturating_add(1);
                 return false;
             }
@@ -185,9 +235,12 @@ impl Log {
             self.dropped = 0;
         }
         let written = self.append(&line);
-        if !written { self.dropped = self.dropped.saturating_add(1); }
+        if !written {
+            self.dropped = self.dropped.saturating_add(1);
+        }
         let now = Instant::now();
-        if level != "INFO" || now.saturating_duration_since(self.last_sync_attempt) >= SYNC_INTERVAL {
+        if level != "INFO" || now.saturating_duration_since(self.last_sync_attempt) >= SYNC_INTERVAL
+        {
             self.sync_with(now, File::sync_data);
         }
         written
@@ -196,11 +249,18 @@ impl Log {
     fn append(&mut self, line: &str) -> bool {
         self.dirty = true;
         match self.file.write_all(line.as_bytes()) {
-            Ok(()) => { self.size += line.len() as u64; true }
+            Ok(()) => {
+                self.size += line.len() as u64;
+                true
+            }
             Err(error) => {
                 // write_all can have written only a prefix (e.g. disk full).
-                if let Ok(metadata) = self.file.metadata() { self.size = metadata.len(); }
-                if self.dropped == 0 { eprintln!("Could not write the app log: {error}"); }
+                if let Ok(metadata) = self.file.metadata() {
+                    self.size = metadata.len();
+                }
+                if self.dropped == 0 {
+                    eprintln!("Could not write the app log: {error}");
+                }
                 false
             }
         }
@@ -209,12 +269,16 @@ impl Log {
     /// Retain dirty state through a failed flush. While storage is failing, even a burst
     /// of warnings or rotation attempts may retry at most once per interval.
     fn sync_with(
-        &mut self, now: Instant, sync_file: impl FnOnce(&File) -> std::io::Result<()>,
+        &mut self,
+        now: Instant,
+        sync_file: impl FnOnce(&File) -> std::io::Result<()>,
     ) -> bool {
         if !self.dirty {
             return true;
         }
-        if self.sync_failure.is_some() && now.saturating_duration_since(self.last_sync_attempt) < SYNC_INTERVAL {
+        if self.sync_failure.is_some()
+            && now.saturating_duration_since(self.last_sync_attempt) < SYNC_INTERVAL
+        {
             return false;
         }
         self.last_sync_attempt = now;
@@ -228,7 +292,10 @@ impl Log {
                     failure.attempts = failure.attempts.saturating_add(1);
                 } else {
                     eprintln!("Could not sync the app log; retrying in the background: {error}");
-                    self.sync_failure = Some(SyncFailure { attempts: 1, first_error: error.kind() });
+                    self.sync_failure = Some(SyncFailure {
+                        attempts: 1,
+                        first_error: error.kind(),
+                    });
                 }
                 false
             }
@@ -238,13 +305,13 @@ impl Log {
     /// The existing log worker also runs this when idle, so retries and recovery notices
     /// do not need another entry or a new GUI call. Do not use write() for the notice:
     /// it would cause another immediate sync and could recursively interact with rotation.
-    fn maintain(
-        &mut self, now: Instant, sync_file: impl FnOnce(&File) -> std::io::Result<()>,
-    ) {
+    fn maintain(&mut self, now: Instant, sync_file: impl FnOnce(&File) -> std::io::Result<()>) {
         if self.closing || !self.sync_with(now, sync_file) {
             return;
         }
-        let Some(failure) = &self.sync_failure else { return };
+        let Some(failure) = &self.sync_failure else {
+            return;
+        };
         let summary = format!(
             "{} WARN App log sync recovered after {} failed sync attempt{} (first error: {:?}); earlier entries may not have reached storage before recovery\n",
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %z"),
@@ -259,7 +326,11 @@ impl Log {
     }
 
     fn name(index: usize) -> String {
-        if index == 0 { FILE.to_string() } else { format!("recordbox.{index}.log") }
+        if index == 0 {
+            FILE.to_string()
+        } else {
+            format!("recordbox.{index}.log")
+        }
     }
 
     /// recordbox.log becomes recordbox.1.log and so on; the oldest goes. The standard library
@@ -339,7 +410,8 @@ fn last_entry_time(dir: &Path) -> Option<String> {
     const STAMP: usize = "2026-12-19 10:00:00.000 +0100".len();
     let mut file = File::open(dir.join(FILE)).ok()?;
     let length = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(length.saturating_sub(TAIL))).ok()?;
+    file.seek(SeekFrom::Start(length.saturating_sub(TAIL)))
+        .ok()?;
     let mut tail = Vec::new();
     file.take(TAIL).read_to_end(&mut tail).ok()?;
     let text = String::from_utf8_lossy(&tail);
@@ -520,7 +592,9 @@ struct AllocationGrowth {
 impl AllocationGrowth {
     fn observe(&mut self, now: Instant, private: usize, headroom: usize) -> bool {
         const MIB: usize = 1 << 20;
-        let Some((previous_time, previous)) = self.last.replace((now, private)) else { return false };
+        let Some((previous_time, previous)) = self.last.replace((now, private)) else {
+            return false;
+        };
         let elapsed_ms = now.saturating_duration_since(previous_time).as_millis();
         if !(750..=2500).contains(&elapsed_ms) || private <= previous {
             self.count = 0;
@@ -530,8 +604,8 @@ impl AllocationGrowth {
             }
             return false;
         }
-        let rate = usize::try_from((private - previous) as u128 * 1000 / elapsed_ms)
-            .unwrap_or(usize::MAX);
+        let rate =
+            usize::try_from((private - previous) as u128 * 1000 / elapsed_ms).unwrap_or(usize::MAX);
         if rate < 16 * MIB {
             self.count = 0;
             return false;
@@ -540,8 +614,8 @@ impl AllocationGrowth {
         self.count = (self.count + 1).min(self.steps.len());
         // Once full, shift the two newest rates into the prior slots for the next sample.
         let conservative_rate = *self.steps.iter().min().unwrap_or(&0);
-        let imminently_low = self.count == self.steps.len()
-            && headroom <= conservative_rate.saturating_mul(90);
+        let imminently_low =
+            self.count == self.steps.len() && headroom <= conservative_rate.saturating_mul(90);
         if self.count == self.steps.len() {
             self.steps.rotate_left(1);
             self.count -= 1;
@@ -557,7 +631,9 @@ impl AllocationGrowth {
 
 #[cfg(windows)]
 fn check_system_commit(pressure: &mut CommitPressure, growth: &mut AllocationGrowth, now: Instant) {
-    use windows_sys::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetPerformanceInfo, PERFORMANCE_INFORMATION,
+    };
 
     // SAFETY: The API fills this plain-data structure of the supplied size.
     let mut memory: PERFORMANCE_INFORMATION = unsafe { std::mem::zeroed() };
@@ -565,11 +641,16 @@ fn check_system_commit(pressure: &mut CommitPressure, growth: &mut AllocationGro
     if unsafe { K32GetPerformanceInfo(&mut memory, bytes) } == 0 {
         return;
     }
-    let available_bytes = memory.CommitLimit.saturating_sub(memory.CommitTotal)
+    let available_bytes = memory
+        .CommitLimit
+        .saturating_sub(memory.CommitTotal)
         .saturating_mul(memory.PageSize);
     let process = process_memory();
     // The memory panel (Preferences > Audio > Memory) shows these; read here, off the frame.
-    crate::memory_budget::publish_sample(process.as_ref().map(|p| p.PrivateUsage as u64), crate::jobs::interactive_available_bytes());
+    crate::memory_budget::publish_sample(
+        process.as_ref().map(|p| p.PrivateUsage as u64),
+        crate::jobs::interactive_available_bytes(),
+    );
     if let Some(process) = process {
         if growth.observe(now, process.PrivateUsage, available_bytes) {
             GROWTH_WARNING.store(true, Ordering::Relaxed);
@@ -584,7 +665,9 @@ fn check_system_commit(pressure: &mut CommitPressure, growth: &mut AllocationGro
         let remaining = memory.CommitLimit.saturating_sub(memory.CommitTotal);
         let available_mib = remaining.saturating_mul(memory.PageSize) >> 20;
         COMMIT_WARNING.store(true, Ordering::Relaxed);
-        warn(format!("Windows system commit is nearly full · {available_mib} MiB available"));
+        warn(format!(
+            "Windows system commit is nearly full · {available_mib} MiB available"
+        ));
     }
 }
 
@@ -602,22 +685,35 @@ pub fn take_growth_warning() -> bool {
 // anonymous resident memory and compare with the tightest cgroup or host limit.
 #[cfg(any(target_os = "linux", test))]
 fn anonymous_bytes(status: &str) -> Option<usize> {
-    let mut fields = status.lines().find_map(|line| line.strip_prefix("RssAnon:"))?.split_whitespace();
+    let mut fields = status
+        .lines()
+        .find_map(|line| line.strip_prefix("RssAnon:"))?
+        .split_whitespace();
     let kib = fields.next()?.parse::<usize>().ok()?;
-    if fields.next()? != "kB" { return None; }
+    if fields.next()? != "kB" {
+        return None;
+    }
     kib.checked_mul(1024)
 }
 
 #[cfg(target_os = "linux")]
 fn check_anonymous_growth(growth: &mut AllocationGrowth, now: Instant) {
-    let bytes = std::fs::read_to_string("/proc/self/status").ok().and_then(|s| anonymous_bytes(&s));
+    let bytes = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| anonymous_bytes(&s));
     let available = crate::jobs::linux_available_bytes();
     // The memory panel (Preferences > Audio > Memory) shows these; read here, off the frame.
     crate::memory_budget::publish_sample(bytes.map(|b| b as u64), available);
-    let (Some(bytes), Some(available)) = (bytes, available) else { return };
+    let (Some(bytes), Some(available)) = (bytes, available) else {
+        return;
+    };
     if growth.observe(now, bytes, usize::try_from(available).unwrap_or(usize::MAX)) {
         GROWTH_WARNING.store(true, Ordering::Relaxed);
-        warn(format!("Recordbox anonymous memory is growing quickly · {} MiB resident · {} MiB available", bytes >> 20, available >> 20));
+        warn(format!(
+            "Recordbox anonymous memory is growing quickly · {} MiB resident · {} MiB available",
+            bytes >> 20,
+            available >> 20
+        ));
     }
 }
 
@@ -629,9 +725,15 @@ fn phys_footprint() -> Option<usize> {
     // it is given for this process (the binding types the buffer as `*mut rusage_info_t`).
     let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
     let read = unsafe {
-        libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, (&mut info as *mut libc::rusage_info_v2).cast::<libc::rusage_info_t>())
+        libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V2,
+            (&mut info as *mut libc::rusage_info_v2).cast::<libc::rusage_info_t>(),
+        )
     };
-    if read != 0 { return None; }
+    if read != 0 {
+        return None;
+    }
     usize::try_from(info.ri_phys_footprint).ok()
 }
 
@@ -643,25 +745,44 @@ fn check_footprint_growth(growth: &mut AllocationGrowth, now: Instant) {
     let available = crate::jobs::interactive_available_bytes();
     // The memory panel (Preferences > Audio > Memory) shows these; read here, off the frame.
     crate::memory_budget::publish_sample(bytes.map(|b| b as u64), available);
-    let (Some(bytes), Some(available)) = (bytes, available) else { return };
+    let (Some(bytes), Some(available)) = (bytes, available) else {
+        return;
+    };
     if growth.observe(now, bytes, usize::try_from(available).unwrap_or(usize::MAX)) {
         GROWTH_WARNING.store(true, Ordering::Relaxed);
-        warn(format!("Recordbox memory is growing quickly · {} MiB footprint · {} MiB available", bytes >> 20, available >> 20));
+        warn(format!(
+            "Recordbox memory is growing quickly · {} MiB footprint · {} MiB available",
+            bytes >> 20,
+            available >> 20
+        ));
     }
 }
 
 #[test]
 fn linux_growth_ignores_file_cache_and_rejects_missing_or_unbounded_counts() {
-    assert_eq!(anonymous_bytes("VmRSS: 888 kB\nRssAnon:\t20 kB\nRssFile: 868 kB"), Some(20 * 1024));
+    assert_eq!(
+        anonymous_bytes("VmRSS: 888 kB\nRssAnon:\t20 kB\nRssFile: 868 kB"),
+        Some(20 * 1024)
+    );
     assert_eq!(anonymous_bytes("VmRSS: 2000 kB"), None);
     assert_eq!(anonymous_bytes("RssAnon: 1 MB"), None);
-    assert_eq!(anonymous_bytes(&format!("RssAnon: {} kB", usize::MAX)), None);
+    assert_eq!(
+        anonymous_bytes(&format!("RssAnon: {} kB", usize::MAX)),
+        None
+    );
 }
 
 fn system_summary(cpu: Option<&str>, memory: Option<u64>, build: Option<u32>) -> String {
-    let processor = cpu.filter(|s| !s.trim().is_empty()).unwrap_or(std::env::consts::ARCH);
-    let ram = memory.filter(|&n| n != 0).map_or_else(|| "unknown".to_owned(), |n| format!("{} MiB", n >> 20));
-    let mut line = format!("system: CPU {} · usable RAM {ram}", processor.replace(['\n', '\r'], " "));
+    let processor = cpu
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(std::env::consts::ARCH);
+    let ram = memory
+        .filter(|&n| n != 0)
+        .map_or_else(|| "unknown".to_owned(), |n| format!("{} MiB", n >> 20));
+    let mut line = format!(
+        "system: CPU {} · usable RAM {ram}",
+        processor.replace(['\n', '\r'], " ")
+    );
     if let Some(number) = build {
         line.push_str(&format!(" · Windows build {number}"));
     }
@@ -669,7 +790,9 @@ fn system_summary(cpu: Option<&str>, memory: Option<u64>, build: Option<u32>) ->
 }
 
 fn source_revision(value: Option<&str>) -> &str {
-    value.filter(|sha| sha.len() == 40 && sha.bytes().all(|c| c.is_ascii_hexdigit())).unwrap_or("unknown")
+    value
+        .filter(|sha| sha.len() == 40 && sha.bytes().all(|c| c.is_ascii_hexdigit()))
+        .unwrap_or("unknown")
 }
 
 #[test]
@@ -679,7 +802,10 @@ fn diagnostic_inventory_handles_missing_values_without_fabricating_a_revision() 
     assert_eq!(source_revision(Some("private path")), "unknown");
     assert_eq!(source_revision(None), "unknown");
     let line = system_summary(Some("Test\nCPU"), Some(16_u64 << 30), Some(26000));
-    assert_eq!(line, "system: CPU Test CPU · usable RAM 16384 MiB · Windows build 26000");
+    assert_eq!(
+        line,
+        "system: CPU Test CPU · usable RAM 16384 MiB · Windows build 26000"
+    );
     assert!(system_summary(None, None, None).ends_with("usable RAM unknown"));
 }
 
@@ -741,7 +867,9 @@ fn write_line(level: &'static str, message: impl std::fmt::Display) {
 // the process before a queued entry can be synced. Never used by audio.
 fn write_direct(level: &str, message: impl std::fmt::Display) {
     let Some(log) = LOG.get() else { return };
-    let Some(mut log) = log.try_lock_for(Duration::from_secs(1)) else { return };
+    let Some(mut log) = log.try_lock_for(Duration::from_secs(1)) else {
+        return;
+    };
     log.write(level, &message.to_string());
 }
 
@@ -764,7 +892,9 @@ pub(crate) fn catch_ui_panic(work: impl FnOnce()) -> bool {
 }
 
 fn in_controller_handler() -> bool {
-    CONTROLLER_PANIC.try_with(std::cell::Cell::get).unwrap_or(false)
+    CONTROLLER_PANIC
+        .try_with(std::cell::Cell::get)
+        .unwrap_or(false)
 }
 
 /// At most one full panic backtrace per interval; repeats get one line each.
@@ -774,7 +904,10 @@ static LAST_PANIC_TRACE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 
 fn process_ms() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
 }
 
 /// Whether a full backtrace is due at `now_ms`, claiming the slot if so.
@@ -785,7 +918,8 @@ fn trace_due(last: &std::sync::atomic::AtomicU64, now_ms: u64, interval_ms: u64)
     if previous != 0 && stamp.saturating_sub(previous) < interval_ms {
         return false;
     }
-    last.compare_exchange(previous, stamp, Relaxed, Relaxed).is_ok()
+    last.compare_exchange(previous, stamp, Relaxed, Relaxed)
+        .is_ok()
 }
 
 fn install_panic_hook() {
@@ -801,9 +935,21 @@ fn install_panic_hook() {
         // A frame that panics every frame must not symbolise and sync a full backtrace
         // each time (#130): one per interval, then one line per panic.
         if trace_due(&LAST_PANIC_TRACE_MS, process_ms(), PANIC_TRACE_INTERVAL_MS) {
-            write_direct("ERROR", format!("panic on thread {name}: {info}\n{}", std::backtrace::Backtrace::force_capture()));
+            write_direct(
+                "ERROR",
+                format!(
+                    "panic on thread {name}: {info}\n{}",
+                    std::backtrace::Backtrace::force_capture()
+                ),
+            );
         } else {
-            write_direct("ERROR", format!("panic on thread {name}: {info} (backtrace logged in the last {} s)", PANIC_TRACE_INTERVAL_MS / 1000));
+            write_direct(
+                "ERROR",
+                format!(
+                    "panic on thread {name}: {info} (backtrace logged in the last {} s)",
+                    PANIC_TRACE_INTERVAL_MS / 1000
+                ),
+            );
         }
         previous(info);
     }));
@@ -811,8 +957,11 @@ fn install_panic_hook() {
 
 /// This process's memory, for the samples that show growth over a session (#97).
 #[cfg(windows)]
-fn process_memory() -> Option<windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS_EX> {
-    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+fn process_memory() -> Option<windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS_EX>
+{
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     // SAFETY: the counters are plain data sized by cb, and GetCurrentProcess returns this
     // process's pseudo handle, which needs no closing.
@@ -831,7 +980,9 @@ fn process_memory() -> Option<windows_sys::Win32::System::ProcessStatus::PROCESS
 #[cfg(windows)]
 fn memory() -> String {
     const MB: usize = 1 << 20;
-    let Some(counters) = process_memory() else { return "memory: unavailable".into() };
+    let Some(counters) = process_memory() else {
+        return "memory: unavailable".into();
+    };
     format!(
         "memory: private {} MB · working set {} MB · peak working set {} MB",
         counters.PrivateUsage / MB,
@@ -849,17 +1000,28 @@ fn memory() -> String {
             .find_map(|line| line.strip_prefix(name))
             .map_or_else(|| "?".to_string(), |rest| rest.trim().to_string())
     };
-    format!("memory: resident {} · anonymous {}", field("VmRSS:"), field("RssAnon:"))
+    format!(
+        "memory: resident {} · anonymous {}",
+        field("VmRSS:"),
+        field("RssAnon:")
+    )
 }
 
 #[cfg(target_os = "macos")]
 fn memory() -> String {
     // SAFETY: getrusage only fills the struct it is given.
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    let peak = if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } == 0 { Some(usage.ru_maxrss >> 20) } else { None };
+    let peak = if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } == 0 {
+        Some(usage.ru_maxrss >> 20)
+    } else {
+        None
+    };
     match (phys_footprint(), peak) {
         // macOS counts ru_maxrss in bytes.
-        (Some(footprint), Some(peak)) => format!("memory: footprint {} MB · peak resident {peak} MB", footprint >> 20),
+        (Some(footprint), Some(peak)) => format!(
+            "memory: footprint {} MB · peak resident {peak} MB",
+            footprint >> 20
+        ),
         (Some(footprint), None) => format!("memory: footprint {} MB", footprint >> 20),
         (None, Some(peak)) => format!("memory: peak resident {peak} MB"),
         (None, None) => "memory: unavailable".into(),
@@ -891,10 +1053,21 @@ mod tests {
         // Review of #258: a UI frame that panics every frame symbolised and synced a full
         // backtrace each time.
         let last = std::sync::atomic::AtomicU64::new(0);
-        assert!(trace_due(&last, 5, 10_000), "the first panic gets its backtrace");
-        let repeats = (1..600).filter(|frame| trace_due(&last, 5 + frame * 16, 10_000)).count();
-        assert_eq!(repeats, 0, "frames within the interval logged {repeats} more backtraces");
-        assert!(trace_due(&last, 10_006, 10_000), "the next interval gets one again");
+        assert!(
+            trace_due(&last, 5, 10_000),
+            "the first panic gets its backtrace"
+        );
+        let repeats = (1..600)
+            .filter(|frame| trace_due(&last, 5 + frame * 16, 10_000))
+            .count();
+        assert_eq!(
+            repeats, 0,
+            "frames within the interval logged {repeats} more backtraces"
+        );
+        assert!(
+            trace_due(&last, 10_006, 10_000),
+            "the next interval gets one again"
+        );
         assert!(!trace_due(&last, 10_020, 10_000));
     }
 
@@ -920,7 +1093,10 @@ mod tests {
         assert!(!log.dirty, "a warning reaches the disk at once");
         assert!(dir.path().join("recordbox.1.log").exists());
         let current = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
-        assert!(current.ends_with(" WARN second\n") && !current.contains("first"), "{current}");
+        assert!(
+            current.ends_with(" WARN second\n") && !current.contains("first"),
+            "{current}"
+        );
         for _ in 0..6 {
             log.size = MAX_BYTES;
             log.write("INFO", "again");
@@ -930,7 +1106,16 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
-        assert_eq!(names, ["recordbox.1.log", "recordbox.2.log", "recordbox.3.log", "recordbox.4.log", "recordbox.log"]);
+        assert_eq!(
+            names,
+            [
+                "recordbox.1.log",
+                "recordbox.2.log",
+                "recordbox.3.log",
+                "recordbox.4.log",
+                "recordbox.log"
+            ]
+        );
     }
 
     #[test]
@@ -942,10 +1127,18 @@ mod tests {
         log.size = prefill;
 
         log.write("INFO", &format!("test {}", "🎵".repeat(MAX_MESSAGE_BYTES)));
-        assert_eq!(std::fs::metadata(dir.path().join(Log::name(1))).unwrap().len(), prefill);
+        assert_eq!(
+            std::fs::metadata(dir.path().join(Log::name(1)))
+                .unwrap()
+                .len(),
+            prefill
+        );
         let line = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
         assert!(line.ends_with(" [truncated]\n"));
-        assert_eq!(line.matches('🎵').count(), (MAX_MESSAGE_BYTES - "test ".len()) / '🎵'.len_utf8());
+        assert_eq!(
+            line.matches('🎵').count(),
+            (MAX_MESSAGE_BYTES - "test ".len()) / '🎵'.len_utf8()
+        );
         assert_eq!(log.size, line.len() as u64);
     }
 
@@ -990,7 +1183,9 @@ mod tests {
         log.maintain(now, fail_sync);
         assert!(log.dirty);
         assert_eq!(log.sync_failure.as_ref().unwrap().attempts, 1);
-        log.maintain(now + SYNC_INTERVAL / 2, |_| panic!("sync retried before its next interval"));
+        log.maintain(now + SYNC_INTERVAL / 2, |_| {
+            panic!("sync retried before its next interval")
+        });
         assert_eq!(log.sync_failure.as_ref().unwrap().attempts, 1);
 
         log.maintain(now + SYNC_INTERVAL, fail_sync);
@@ -999,10 +1194,15 @@ mod tests {
 
         log.maintain(now + SYNC_INTERVAL * 2, File::sync_data);
         assert!(log.sync_failure.is_none());
-        assert!(log.dirty, "the newly appended notice is flushed on the next worker tick");
+        assert!(
+            log.dirty,
+            "the newly appended notice is flushed on the next worker tick"
+        );
         log.maintain(now + SYNC_INTERVAL * 3, File::sync_data);
         assert!(!log.dirty);
-        log.maintain(now + SYNC_INTERVAL * 4, |_| panic!("a clean log must not sync"));
+        log.maintain(now + SYNC_INTERVAL * 4, |_| {
+            panic!("a clean log must not sync")
+        });
         let contents = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
         assert!(contents.contains("INFO before storage trouble"));
         assert_eq!(contents.matches("App log sync recovered after 2 failed sync attempts (first error: PermissionDenied)").count(), 1);
@@ -1027,7 +1227,12 @@ mod tests {
         let contents = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
         assert!(contents.contains("original entry"));
         assert!(contents.contains("second warning during outage"));
-        assert_eq!(contents.matches("App log sync recovered after 1 failed sync attempt (").count(), 1);
+        assert_eq!(
+            contents
+                .matches("App log sync recovered after 1 failed sync attempt (")
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -1044,17 +1249,33 @@ mod tests {
         log.maintain(now, fail_sync);
         log.maintain(now + SYNC_INTERVAL, File::sync_data);
         assert!(!log.dirty);
-        assert!(log.sync_failure.is_some(), "a failed rotation must not lose the pending notice");
-        assert_eq!(std::fs::metadata(dir.path().join(FILE)).unwrap().len(), MAX_BYTES);
+        assert!(
+            log.sync_failure.is_some(),
+            "a failed rotation must not lose the pending notice"
+        );
+        assert_eq!(
+            std::fs::metadata(dir.path().join(FILE)).unwrap().len(),
+            MAX_BYTES
+        );
 
         std::fs::remove_dir(conflict).unwrap();
         log.maintain(now + SYNC_INTERVAL * 2, File::sync_data);
         log.maintain(now + SYNC_INTERVAL * 3, File::sync_data);
         assert!(log.sync_failure.is_none());
         assert!(!log.dirty);
-        assert_eq!(std::fs::metadata(dir.path().join(Log::name(1))).unwrap().len(), MAX_BYTES);
+        assert_eq!(
+            std::fs::metadata(dir.path().join(Log::name(1)))
+                .unwrap()
+                .len(),
+            MAX_BYTES
+        );
         let contents = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
-        assert_eq!(contents.matches("App log sync recovered after 1 failed sync attempt (").count(), 1);
+        assert_eq!(
+            contents
+                .matches("App log sync recovered after 1 failed sync attempt (")
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -1064,7 +1285,9 @@ mod tests {
         pending.send("INFO", "first".to_owned());
         pending.send("INFO", "missed one".to_owned());
         pending.send("INFO", "missed two".to_owned());
-        assert!(matches!(rx.try_recv(), Ok(LogRequest::Line("INFO", message)) if message == "first"));
+        assert!(
+            matches!(rx.try_recv(), Ok(LogRequest::Line("INFO", message)) if message == "first")
+        );
         assert!(rx.try_recv().is_err());
 
         let dir = tempfile::tempdir().unwrap();
@@ -1072,7 +1295,12 @@ mod tests {
         pending.report(&mut log);
         pending.report(&mut log);
         let contents = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
-        assert_eq!(contents.matches("queue was full; dropped 2 diagnostic entries").count(), 1);
+        assert_eq!(
+            contents
+                .matches("queue was full; dropped 2 diagnostic entries")
+                .count(),
+            1
+        );
         assert!(!log.dirty, "the overflow warning is synced");
     }
 
@@ -1082,7 +1310,9 @@ mod tests {
         let pending = PendingLog::new(tx);
         pending.send("INFO", "🎵".repeat(MAX_MESSAGE_BYTES));
         pending.send("INFO", "missed".into());
-        let LogRequest::Line("INFO", message) = rx.try_recv().unwrap() else { panic!("expected a log entry") };
+        let LogRequest::Line("INFO", message) = rx.try_recv().unwrap() else {
+            panic!("expected a log entry")
+        };
         assert!(message.len() <= MAX_MESSAGE_BYTES && message.ends_with(" [truncated]"));
 
         let dir = tempfile::tempdir().unwrap();
@@ -1107,17 +1337,26 @@ mod tests {
         std::thread::scope(|scope| {
             for _ in 0..8 {
                 scope.spawn(|| {
-                    for _ in 0..INFO_LIMIT { pending.send("INFO", "meter".into()); }
+                    for _ in 0..INFO_LIMIT {
+                        pending.send("INFO", "meter".into());
+                    }
                 });
             }
         });
         assert_eq!(rx.len(), INFO_LIMIT);
-        assert_eq!(pending.lost.load(Ordering::Relaxed), (7 * INFO_LIMIT) as u64);
-        for _ in 0..16 { pending.send("WARN", "device".into()); }
+        assert_eq!(
+            pending.lost.load(Ordering::Relaxed),
+            (7 * INFO_LIMIT) as u64
+        );
+        for _ in 0..16 {
+            pending.send("WARN", "device".into());
+        }
         assert!(rx.is_full());
         let dir = tempfile::tempdir().unwrap();
         let mut log = Log::open(dir.path()).unwrap();
-        for line in rx.try_iter() { pending.handle(&mut log, line); }
+        for line in rx.try_iter() {
+            pending.handle(&mut log, line);
+        }
         assert_eq!(pending.info.load(Ordering::Relaxed), 0);
         pending.send("INFO", "recovered".into());
         assert_eq!(rx.len(), 1);
@@ -1188,9 +1427,14 @@ mod tests {
     fn detects_sustained_private_growth_but_not_a_load_spike_or_large_headroom() {
         let mut growth = AllocationGrowth::default();
         let start = Instant::now();
-        let sample = |state: &mut AllocationGrowth, seconds, private_mib: usize, free_mib: usize| {
-            state.observe(start + Duration::from_secs(seconds), private_mib << 20, free_mib << 20)
-        };
+        let sample =
+            |state: &mut AllocationGrowth, seconds, private_mib: usize, free_mib: usize| {
+                state.observe(
+                    start + Duration::from_secs(seconds),
+                    private_mib << 20,
+                    free_mib << 20,
+                )
+            };
         assert!(!sample(&mut growth, 0, 512, 2000));
         assert!(!sample(&mut growth, 1, 1024, 2000));
         assert!(!sample(&mut growth, 2, 1024, 2000));
@@ -1208,8 +1452,15 @@ mod tests {
     #[test]
     fn a_start_after_a_crash_names_the_last_entry_and_a_clean_close_clears_it() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(begin_session(dir.path()), None, "the first start has nothing to report");
-        assert!(!dir.path().join(SESSION_MARKER).exists(), "no marker until the window opens");
+        assert_eq!(
+            begin_session(dir.path()),
+            None,
+            "the first start has nothing to report"
+        );
+        assert!(
+            !dir.path().join(SESSION_MARKER).exists(),
+            "no marker until the window opens"
+        );
         mark_session_started(dir.path()).unwrap();
         assert!(dir.path().join(SESSION_MARKER).exists());
         let mut log = Log::open(dir.path()).unwrap();
@@ -1220,18 +1471,38 @@ mod tests {
         // The process ends here without closing, as in a power cut.
         let warning = begin_session(dir.path()).expect("the unclosed session is reported");
         assert!(warning.contains("did not close normally"), "{warning}");
-        assert!(warning.contains(&stamp), "{warning} names the last entry {stamp}");
-        assert!(!dir.path().join(SESSION_MARKER).exists(), "reported once, then cleared");
-        assert_eq!(begin_session(dir.path()), None, "an exit before the window opens is not a crash");
+        assert!(
+            warning.contains(&stamp),
+            "{warning} names the last entry {stamp}"
+        );
+        assert!(
+            !dir.path().join(SESSION_MARKER).exists(),
+            "reported once, then cleared"
+        );
+        assert_eq!(
+            begin_session(dir.path()),
+            None,
+            "an exit before the window opens is not a crash"
+        );
 
         mark_session_started(dir.path()).unwrap();
         assert!(close_session(&mut log));
-        assert!(!close_session(&mut log), "a second orderly exit path writes nothing more");
+        assert!(
+            !close_session(&mut log),
+            "a second orderly exit path writes nothing more"
+        );
         assert!(!dir.path().join(SESSION_MARKER).exists());
         let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
-        assert!(text.ends_with(" INFO recordbox closed normally\n"), "{text}");
+        assert!(
+            text.ends_with(" INFO recordbox closed normally\n"),
+            "{text}"
+        );
         assert_eq!(text.matches("closed normally").count(), 1);
-        assert_eq!(begin_session(dir.path()), None, "a clean close leaves nothing to report");
+        assert_eq!(
+            begin_session(dir.path()),
+            None,
+            "a clean close leaves nothing to report"
+        );
     }
 
     #[test]
@@ -1240,11 +1511,20 @@ mod tests {
         assert_eq!(last_entry_time(dir.path()), None);
         let mut text = String::new();
         for i in 0..20_000 {
-            text.push_str(&format!("2026-12-19 10:{:02}:{:02}.000 +0100 INFO line {i}\n", (i / 60) % 60, i % 60));
+            text.push_str(&format!(
+                "2026-12-19 10:{:02}:{:02}.000 +0100 INFO line {i}\n",
+                (i / 60) % 60,
+                i % 60
+            ));
         }
-        text.push_str("2026-12-19 11:59:59.123 +0100 INFO the last whole line\n2026-12-19 12:00:00.0");
+        text.push_str(
+            "2026-12-19 11:59:59.123 +0100 INFO the last whole line\n2026-12-19 12:00:00.0",
+        );
         std::fs::write(dir.path().join(FILE), text).unwrap();
-        assert_eq!(last_entry_time(dir.path()).as_deref(), Some("2026-12-19 11:59:59.123 +0100"));
+        assert_eq!(
+            last_entry_time(dir.path()).as_deref(),
+            Some("2026-12-19 11:59:59.123 +0100")
+        );
         std::fs::write(dir.path().join(FILE), "not a log line\n").unwrap();
         assert_eq!(last_entry_time(dir.path()), None);
     }

@@ -65,12 +65,43 @@ pub struct HelixCore {
 #[inline]
 fn next_index(index: usize, len: usize) -> usize {
     debug_assert!(index < len);
-    if index + 1 == len { 0 } else { index + 1 }
+    if index + 1 == len {
+        0
+    } else {
+        index + 1
+    }
 }
 
 impl HelixCore {
     pub fn new(rate: f32) -> HelixCore {
-        let mut h = HelixCore { rate, state: 0, last_ms: 10.0, a_ms: 10.0, a_len: 1, a_written: 0, b_ms: 10.0, b_len: 1, b_written: 0, a_half: 0, a_r: 0.0, splice: Default::default(), splice_next: false, a_w: 0, b_w: 0, speed: 1.0, mult: 1.0, mult_set: false, step: 16, step_left: 0, keep: Sf::new(rate), inp: Sf::new(rate), gate: crate::fx_rev::new_gate(rate), anti_alias: Sf::new(rate), keep_v: 0.0, v: 0.5 };
+        let mut h = HelixCore {
+            rate,
+            state: 0,
+            last_ms: 10.0,
+            a_ms: 10.0,
+            a_len: 1,
+            a_written: 0,
+            b_ms: 10.0,
+            b_len: 1,
+            b_written: 0,
+            a_half: 0,
+            a_r: 0.0,
+            splice: Default::default(),
+            splice_next: false,
+            a_w: 0,
+            b_w: 0,
+            speed: 1.0,
+            mult: 1.0,
+            mult_set: false,
+            step: 16,
+            step_left: 0,
+            keep: Sf::new(rate),
+            inp: Sf::new(rate),
+            gate: crate::fx_rev::new_gate(rate),
+            anti_alias: Sf::new(rate),
+            keep_v: 0.0,
+            v: 0.5,
+        };
         h.set_rate(rate);
         h
     }
@@ -105,7 +136,9 @@ impl HelixCore {
 
     /// Frames for a TIME (`(ms x 0.001) x trunc(fs)`, rounded), within a half of the line.
     fn frames(&self, ms: f32, half: usize) -> usize {
-        (((ms * 0.001) * self.rate.trunc()) as f64).round().clamp(1.0, (half - 2) as f64) as usize
+        (((ms * 0.001) * self.rate.trunc()) as f64)
+            .round()
+            .clamp(1.0, (half - 2) as f64) as usize
     }
 
     /// `turnOnEffect`: recording from the start of A, both loops at TIME.
@@ -224,22 +257,42 @@ impl HelixCore {
 
     #[inline]
     fn speed_gain(&self) -> f32 {
-        if self.speed > 2.0 { (1.0 / (self.speed - 1.0)).max(0.25) } else { 1.0 }
+        if self.speed > 2.0 {
+            (1.0 / (self.speed - 1.0)).max(0.25)
+        } else {
+            1.0
+        }
     }
 
     /// One frame of input `x`; `last` marks the block's last frame (rekordbox checks the
     /// speed at the end of each piece it reads, also one the block cuts short). `line` is the
     /// delay line (two halves of `half` frames, stereo interleaved).
     #[inline]
-    pub fn frame(&mut self, line: &mut StereoLine<'_>, half: usize, x: [f32; 2], last: bool) -> [f32; 2] {
+    pub fn frame(
+        &mut self,
+        line: &mut StereoLine<'_>,
+        half: usize,
+        x: [f32; 2],
+        last: bool,
+    ) -> [f32; 2] {
         let join = std::mem::take(&mut self.splice_next);
         let next = self.frame_inner(line, half, x, last);
-        let fade = if join { crate::fx::splice_frames(self.rate, self.a_len) } else { 0 };
+        let fade = if join {
+            crate::fx::splice_frames(self.rate, self.a_len)
+        } else {
+            0
+        };
         self.splice.frame(next, fade)
     }
 
     #[inline]
-    fn frame_inner(&mut self, line: &mut StereoLine<'_>, half: usize, x: [f32; 2], last: bool) -> [f32; 2] {
+    fn frame_inner(
+        &mut self,
+        line: &mut StereoLine<'_>,
+        half: usize,
+        x: [f32; 2],
+        last: bool,
+    ) -> [f32; 2] {
         if half < 4 || line.frames() < half * 2 {
             return x;
         }
@@ -280,8 +333,14 @@ impl HelixCore {
                         self.to_record_b();
                         return self.frame_inner(line, half, x, last);
                     }
-                    let (dir, k) = if self.speed < target { (1.0f32, 1.78f32) } else { (-1.0, 1.38) };
-                    self.mult = (dir / (((self.v * k + 0.01) * self.rate.trunc()) / self.step as f32).round()).exp2();
+                    let (dir, k) = if self.speed < target {
+                        (1.0f32, 1.78f32)
+                    } else {
+                        (-1.0, 1.38)
+                    };
+                    self.mult = (dir
+                        / (((self.v * k + 0.01) * self.rate.trunc()) / self.step as f32).round())
+                    .exp2();
                 }
                 if self.step_left <= 0 {
                     self.speed *= self.mult;
@@ -336,9 +395,20 @@ impl HelixCore {
     }
 
     #[cfg(test)]
-    fn frame_eager(&mut self, samples: &mut [f32], half: usize, x: [f32; 2], last: bool) -> [f32; 2] {
+    fn frame_eager(
+        &mut self,
+        samples: &mut [f32],
+        half: usize,
+        x: [f32; 2],
+        last: bool,
+    ) -> [f32; 2] {
         let mut backing = crate::fx::lazy_stereo::History::eager_reference();
-        self.frame(&mut StereoLine::eager_reference(samples, &mut backing), half, x, last)
+        self.frame(
+            &mut StereoLine::eager_reference(samples, &mut backing),
+            half,
+            x,
+            last,
+        )
     }
 
     fn to_record_b(&mut self) {
@@ -406,7 +476,11 @@ mod tests {
                 assert_eq!(live.state, 4);
                 assert!(energy[0].iter().all(|&e| e > 1.0));
                 let db = |c: usize| 10.0 * (energy[1][c] / energy[0][c]).log10();
-                println!("{rate} Hz {speed}x foldback {:.2} dB, in band {:.2} dB", db(0), db(1));
+                println!(
+                    "{rate} Hz {speed}x foldback {:.2} dB, in band {:.2} dB",
+                    db(0),
+                    db(1)
+                );
                 assert!(db(0) < -15.0, "{rate} Hz {speed}x");
                 assert!(db(1).abs() < 0.15, "{rate} Hz {speed}x");
             }
@@ -424,7 +498,11 @@ mod tests {
         h.set_anti_alias(true);
         for side in [0, 1] {
             h.a_half = side;
-            let dc = if side == 0 { [0.5, -0.25] } else { [-0.25, 0.5] };
+            let dc = if side == 0 {
+                [0.5, -0.25]
+            } else {
+                [-0.25, 0.5]
+            };
             for i in 0..h.a_len {
                 line.put(side * half + i, dc);
             }
@@ -478,16 +556,28 @@ mod tests {
             let half = frames * 2;
             let mut storage = vec![0.0; half * 4];
             core.turn_on(10.0, 1.0, 0.0, half);
-            let out: Vec<_> = (0..frames * 4).map(|i| {
-                core.begin(10.0, 1.0, 0.0, 0.5, half);
-                let x = if i < frames / 2 { 0.8 } else if i < frames { -0.8 } else { 0.0 };
-                core.frame_eager(&mut storage, half, [x, -x], true)
-            }).collect();
+            let out: Vec<_> = (0..frames * 4)
+                .map(|i| {
+                    core.begin(10.0, 1.0, 0.0, 0.5, half);
+                    let x = if i < frames / 2 {
+                        0.8
+                    } else if i < frames {
+                        -0.8
+                    } else {
+                        0.0
+                    };
+                    core.frame_eager(&mut storage, half, [x, -x], true)
+                })
+                .collect();
             for at in [frames, 2 * frames, 3 * frames] {
                 assert_eq!(out[at - 1], out[at], "no seam step at {at}");
             }
             let in_head = 2 * frames + crate::fx::splice_frames(rate as f32, frames) + 1;
-            assert!(out[in_head][0] > 0.4, "retains a positive loop head: {:?}", out[in_head]);
+            assert!(
+                out[in_head][0] > 0.4,
+                "retains a positive loop head: {:?}",
+                out[in_head]
+            );
         }
     }
 
@@ -519,18 +609,35 @@ mod tests {
                         let ((), allocs) = crate::rt_guard::forbid_alloc(|| {
                             for i in 0..count {
                                 let x = ((i + 11 * k + step) % 73) as f32 / 128.0;
-                                let a = actual.frame(&mut view, half, [x, -0.5 * x], i + 1 == count);
-                                let b = expected.frame_eager(&mut zeroed, half, [x, -0.5 * x], i + 1 == count);
-                                assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits), "{rate} Hz, TIME {ms}, step {step}");
+                                let a =
+                                    actual.frame(&mut view, half, [x, -0.5 * x], i + 1 == count);
+                                let b = expected.frame_eager(
+                                    &mut zeroed,
+                                    half,
+                                    [x, -0.5 * x],
+                                    i + 1 == count,
+                                );
+                                assert_eq!(
+                                    a.map(f32::to_bits),
+                                    b.map(f32::to_bits),
+                                    "{rate} Hz, TIME {ms}, step {step}"
+                                );
                                 visited |= 1 << actual.state;
                             }
                         });
                         assert_eq!(allocs, 0);
                     }
                 }
-                assert_eq!(visited & 0x1e, 0x1e, "cover record, loop, retime and recapture");
+                assert_eq!(
+                    visited & 0x1e,
+                    0x1e,
+                    "cover record, loop, retime and recapture"
+                );
             }
-            assert!(raw.iter().any(|v| v.is_nan()), "untouched pages have not been scrubbed");
+            assert!(
+                raw.iter().any(|v| v.is_nan()),
+                "untouched pages have not been scrubbed"
+            );
         }
     }
 
@@ -552,19 +659,33 @@ mod tests {
             }
             out.push(h.frame_eager(&mut line, half, [1.0, 1.0], i % 512 == 511)[0]);
             if i == 100 {
-                assert!(line[2] > 0.0 && line[2] < 0.01 && (line[200] - 0.625).abs() < 0.01, "the gate opens from 0 over 3.3333 ms: {} {}", line[2], line[200]);
+                assert!(
+                    line[2] > 0.0 && line[2] < 0.01 && (line[200] - 0.625).abs() < 0.01,
+                    "the gate opens from 0 over 3.3333 ms: {} {}",
+                    line[2],
+                    line[200]
+                );
             }
         }
         assert_eq!(out[100], 1.0, "recording passes the sound");
         // First frame of the loop: KEEP from 0, IN from 1 (`take` gives the value, then steps).
-        assert!((out[480] - (line[0] * 0.0 + 1.0)).abs() < 0.01 || out[480] > 0.9, "{}", out[480]);
+        assert!(
+            (out[480] - (line[0] * 0.0 + 1.0)).abs() < 0.01 || out[480] > 0.9,
+            "{}",
+            out[480]
+        );
         assert_eq!(h.state, 2);
         // TIME 5 ms: speed up to 2 in steps; V 0.5: 2^(1 / round(0.9 x 48000 / 16)) a step.
         h.begin(5.0, 0.5, 0.5, 0.5, half);
         let m = (1.0f32 / ((0.5f32 * 1.78 + 0.01) * 48000.0 / 16.0).round()).exp2();
         h.frame_eager(&mut line, half, [0.0, 0.0], false);
         assert_eq!(h.state, 3);
-        assert!((h.speed - m).abs() < 1e-7, "first step at once: {} {}", h.speed, m);
+        assert!(
+            (h.speed - m).abs() < 1e-7,
+            "first step at once: {} {}",
+            h.speed,
+            m
+        );
         let mut n = 1;
         while h.state == 3 && n < 200000 {
             if n % 512 == 0 {
@@ -579,6 +700,10 @@ mod tests {
         for i in 0..240 {
             h.frame_eager(&mut line, half, [0.0, 0.0], i == 239);
         }
-        assert_eq!((h.state, h.speed, h.a_len), (2, 1.0, 240), "B is the loop at speed 1");
+        assert_eq!(
+            (h.state, h.speed, h.a_len),
+            (2, 1.0, 240),
+            "B is the loop at speed 1"
+        );
     }
 }

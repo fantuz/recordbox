@@ -71,7 +71,11 @@ fn sampled_model(bytes: &[u8]) -> Result<Vec<u8>> {
 
 pub(super) fn trace(checkpoint: &Path, adapter: Option<&Binding>) -> Result<()> {
     let weights = Graph::read_weights(checkpoint, &candle_core::Device::Cpu)?;
-    let model = sampled_model(&network::model_parts(weights, super::query_tile(adapter), false)?.remove(0).bytes)?;
+    let model = sampled_model(
+        &network::model_parts(weights, super::query_tile(adapter), false)?
+            .remove(0)
+            .bytes,
+    )?;
     let frames = Stft::frames(TRAINING_FRAMES);
     let signal = |count| {
         (0..count)

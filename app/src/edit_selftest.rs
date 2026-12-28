@@ -116,11 +116,17 @@ const STEPS: &[&str] = &[
 impl App {
     fn edit_beat_x(&self, beat: f64) -> Pos2 {
         let w = self.edit.map.wave;
-        pos2(w.min.x + ((beat - self.edit.view_start) as f32) * self.edit.pt_per_beat() + 0.5, w.center().y + 20.0)
+        pos2(
+            w.min.x + ((beat - self.edit.view_start) as f32) * self.edit.pt_per_beat() + 0.5,
+            w.center().y + 20.0,
+        )
     }
 
     pub fn shot_edit_events(&mut self, frame: u32, raw: &mut egui::RawInput) {
-        if !std::env::var("PREPDECK_SHOT_PLAYER").map(|v| v.split(',').any(|x| x.trim() == "edittest")).unwrap_or(false) {
+        if !std::env::var("PREPDECK_SHOT_PLAYER")
+            .map(|v| v.split(',').any(|x| x.trim() == "edittest"))
+            .unwrap_or(false)
+        {
             return;
         }
         // The steps start once the track is in the editor.
@@ -138,7 +144,11 @@ impl App {
             HOLD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return;
         }
-        let Some(rel) = frame.checked_sub(*BASE.get().unwrap() + HOLD.load(std::sync::atomic::Ordering::Relaxed)) else { return };
+        let Some(rel) = frame
+            .checked_sub(*BASE.get().unwrap() + HOLD.load(std::sync::atomic::Ordering::Relaxed))
+        else {
+            return;
+        };
         let (i, f) = ((rel / STEP) as usize, rel % STEP);
         let Some(step) = STEPS.get(i) else {
             if i == STEPS.len() && f == 0 {
@@ -150,19 +160,31 @@ impl App {
         let mut parts = what.split(':');
         let kind = parts.next().unwrap_or("");
         let args: Vec<&str> = parts.collect();
-        let num = |k: usize| args.get(k).and_then(|a| a.parse::<f64>().ok()).unwrap_or(0.0);
+        let num = |k: usize| {
+            args.get(k)
+                .and_then(|a| a.parse::<f64>().ok())
+                .unwrap_or(0.0)
+        };
         let at = |app: &App, name: &str| app.edit.map.at(name);
         // (start, end) of the pointer gesture of this step.
         let gesture: Option<(Pos2, Pos2)> = match kind {
             "CLICK" => match args[0] {
-                "whole" => Some(self.edit.map.whole.center()).filter(|p| p.x.is_finite()).map(|p| (p, p)),
+                "whole" => Some(self.edit.map.whole.center())
+                    .filter(|p| p.x.is_finite())
+                    .map(|p| (p, p)),
                 name => at(self, name).map(|p| (p, p)),
             },
             "WAVE" | "SHIFT" => Some((self.edit_beat_x(num(0)), self.edit_beat_x(num(0)))),
             "DRAG" => Some((self.edit_beat_x(num(0)), self.edit_beat_x(num(1)))),
             "PALDROP" => at(self, "pal_wave0").map(|p| (p, self.edit_beat_x(num(0)))),
             "SELDRAG" => {
-                let mid = self.edit.project.as_ref().and_then(|p| p.session.selection.range()).map(|(a, b)| (a + b) / 2.0).unwrap_or(0.0);
+                let mid = self
+                    .edit
+                    .project
+                    .as_ref()
+                    .and_then(|p| p.session.selection.range())
+                    .map(|(a, b)| (a + b) / 2.0)
+                    .unwrap_or(0.0);
                 Some((self.edit_beat_x(mid), self.edit.map.tool.center()))
             }
             _ => None,
@@ -171,13 +193,24 @@ impl App {
         if shift {
             raw.modifiers.shift = true;
         }
-        let mods = if shift { egui::Modifiers::SHIFT } else { Default::default() };
-        let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: mods };
+        let mods = if shift {
+            egui::Modifiers::SHIFT
+        } else {
+            Default::default()
+        };
+        let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: mods,
+        };
         if let Some((a, b)) = gesture {
             match f {
                 0 => raw.events.push(egui::Event::PointerMoved(a)),
                 3 => raw.events.push(button(a, true)),
-                4..=11 if a != b => raw.events.push(egui::Event::PointerMoved(a + (b - a) * ((f - 3) as f32 / 8.0))),
+                4..=11 if a != b => raw.events.push(egui::Event::PointerMoved(
+                    a + (b - a) * ((f - 3) as f32 / 8.0),
+                )),
                 12 => raw.events.push(button(b, false)),
                 _ => {}
             }
@@ -191,9 +224,23 @@ impl App {
                 None => (false, name),
             };
             if let Some(key) = egui::Key::from_name(key) {
-                let m = if cmd { egui::Modifiers { command: true, mac_cmd: true, ..Default::default() } } else { Default::default() };
+                let m = if cmd {
+                    egui::Modifiers {
+                        command: true,
+                        mac_cmd: true,
+                        ..Default::default()
+                    }
+                } else {
+                    Default::default()
+                };
                 raw.modifiers = m;
-                raw.events.push(egui::Event::Key { key, physical_key: None, pressed: f == 3, repeat: false, modifiers: m });
+                raw.events.push(egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: f == 3,
+                    repeat: false,
+                    modifiers: m,
+                });
             }
         }
         if kind == "CALL" && f == 3 {
@@ -215,7 +262,12 @@ impl App {
                     if let Ok(n) = f[3..].parse::<u8>() {
                         self.prefs.edit.render_format = n;
                     }
-                    eprintln!("edittest: format now {:?}", crate::edit_render::FORMATS.get(self.prefs.edit.render_format as usize).map(|x| x.0));
+                    eprintln!(
+                        "edittest: format now {:?}",
+                        crate::edit_render::FORMATS
+                            .get(self.prefs.edit.render_format as usize)
+                            .map(|x| x.0)
+                    );
                 }
                 "reopen" => {
                     if let Some(f) = self.prefs.edit.recent.first().cloned() {
@@ -231,7 +283,12 @@ impl App {
                     self.edit.queue.push(Cmd::Edit(EditCmd::Delete));
                 }
                 "rendered" => {
-                    let new = self.tracks.iter().filter(|t| self.db.setting(&edited_key(t.id)).is_some()).max_by_key(|t| t.id).cloned();
+                    let new = self
+                        .tracks
+                        .iter()
+                        .filter(|t| self.db.setting(&edited_key(t.id)).is_some())
+                        .max_by_key(|t| t.id)
+                        .cloned();
                     match new {
                         Some(t) => {
                             let cues = self.db.cues(t.id).unwrap_or_default();
@@ -277,13 +334,40 @@ impl App {
         };
         let (pos, playing, loop_on, loop_range, pal_playing) = {
             let e = EDIT.lock();
-            ((e.main.pos * 100.0).round() / 100.0, e.main.playing, e.main.loop_on, e.main.loop_range, e.pals.iter().filter(|v| v.playing).count())
+            (
+                (e.main.pos * 100.0).round() / 100.0,
+                e.main.playing,
+                e.main.loop_on,
+                e.main.loop_range,
+                e.pals.iter().filter(|v| v.playing).count(),
+            )
         };
-        let shell = format!("zoom {} unit {} browser {} tool {} pad tab {} modal {modal}", self.edit.zoom, self.edit.unit(), self.prefs.edit.show_browser, self.prefs.edit.show_tool, self.prefs.edit.pad_tab);
-        let Some(p) = &self.edit.project else { return format!("not loaded | {shell}") };
+        let shell = format!(
+            "zoom {} unit {} browser {} tool {} pad tab {} modal {modal}",
+            self.edit.zoom,
+            self.edit.unit(),
+            self.prefs.edit.show_browser,
+            self.prefs.edit.show_tool,
+            self.prefs.edit.pad_tab
+        );
+        let Some(p) = &self.edit.project else {
+            return format!("not loaded | {shell}");
+        };
         let s = &p.session;
-        let secs: Vec<String> = s.cur.position.iter().take(6).map(|x| format!("{}-{}>{}", x.start, x.end, x.song_start)).collect();
-        let muted: Vec<(f64, f64)> = s.cur.mute.iter().filter(|m| m.muted).map(|m| (m.start, m.end)).collect();
+        let secs: Vec<String> = s
+            .cur
+            .position
+            .iter()
+            .take(6)
+            .map(|x| format!("{}-{}>{}", x.start, x.end, x.song_start))
+            .collect();
+        let muted: Vec<(f64, f64)> = s
+            .cur
+            .mute
+            .iter()
+            .filter(|m| m.muted)
+            .map(|m| (m.start, m.end))
+            .collect();
         format!(
             "sel {:?} len {} sections [{}]{} muted {:?} hot {} undo {} redo {} clip {:?} | pos {pos} playing {playing} loop {loop_on} {:?} | palette {:?} playing {pal_playing} delete-mode {} | {} status {} quantize {} | {shell}",
             s.selection,

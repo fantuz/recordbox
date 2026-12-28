@@ -98,7 +98,9 @@ fn inspect(file: &mut File) -> io::Result<Option<FrameBounds>> {
         }
         if let (Some((frames, stride)), Some((payload, audio_end))) = (common, sound) {
             if u64::from(frames) * stride != payload {
-                return Err(invalid("AIFF COMM frame count disagrees with the SSND audio payload"));
+                return Err(invalid(
+                    "AIFF COMM frame count disagrees with the SSND audio payload",
+                ));
             }
             let legacy_tail = ((eof - audio_end).min(8) / stride) as u8;
             return Ok(Some(FrameBounds {
@@ -125,7 +127,11 @@ mod tests {
     }
 
     fn fixture(aifc: bool, frames: usize, declared: usize) -> (Vec<u8>, Vec<f32>) {
-        let mut body = if aifc { b"AIFC".to_vec() } else { b"AIFF".to_vec() };
+        let mut body = if aifc {
+            b"AIFC".to_vec()
+        } else {
+            b"AIFF".to_vec()
+        };
         let mut comm = 1u16.to_be_bytes().to_vec();
         comm.extend((declared as u32).to_be_bytes());
         comm.extend((if aifc { 16u16 } else { 24u16 }).to_be_bytes());
@@ -164,7 +170,9 @@ mod tests {
             let path = dir.path().join(name);
             let (bytes, expected) = fixture(aifc, frames, frames);
             std::fs::write(&path, bytes).unwrap();
-            let bounds = frame_bounds(&mut File::open(&path).unwrap()).unwrap().unwrap();
+            let bounds = frame_bounds(&mut File::open(&path).unwrap())
+                .unwrap()
+                .unwrap();
             assert_eq!((bounds.frames, bounds.legacy_tail), (frames, surplus));
             let path = path.to_str().unwrap();
             for decoded in [
@@ -211,7 +219,9 @@ mod tests {
             let count = checks.get();
             checks.set(count + 1);
             count != 0
-        }).err().unwrap();
+        })
+        .err()
+        .unwrap();
         assert!(err.to_string().contains("1 GiB decoded PCM limit"));
         assert_eq!(checks.get(), 1);
     }

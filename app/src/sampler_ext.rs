@@ -12,9 +12,14 @@ use eframe::egui::Color32;
 /// `juce::Colour(r, g, b)` calls into 0x105482FF0; the hot cue table at 0x105440070 holds
 /// the same values).
 pub const PAD_COLORS: [u32; 65] = [
-    0x000000, 0x305AFF, 0x5073FF, 0x508CFF, 0x50A0FF, 0x50B4FF, 0x50B0F2, 0x50AEE8, 0x45ACDB, 0x00E0FF, 0x19DAF0, 0x32D2E6, 0x21B4B9, 0x20AAA0, 0x1FA392, 0x19A08C, 0x14A584, 0x14AA7D, 0x10B176, 0x30D26E, 0x37DE5A, 0x3CEB50,
-    0x28E214, 0x7DC13D, 0x8CC832, 0x9BD723, 0xA5E116, 0xA5DC0A, 0xAAD208, 0xB4C805, 0xB4BE04, 0xBAB404, 0xC3AF04, 0xE1AA00, 0xFFA000, 0xFF9600, 0xFF8C00, 0xFF7500, 0xE0641B, 0xE0461E, 0xE0301E, 0xE02823, 0xE62828, 0xFF376F,
-    0xFF2D6F, 0xFF127B, 0xF51E8C, 0xEB2DA0, 0xE637B4, 0xDE44CF, 0xDE448D, 0xE630B4, 0xE619DC, 0xE600FF, 0xDC00FF, 0xCC00FF, 0xB432FF, 0xB93CFF, 0xC542FF, 0xAA5AFF, 0xAA72FF, 0x8272FF, 0x6473FF, 0x000000, 0xFFFFFF,
+    0x000000, 0x305AFF, 0x5073FF, 0x508CFF, 0x50A0FF, 0x50B4FF, 0x50B0F2, 0x50AEE8, 0x45ACDB,
+    0x00E0FF, 0x19DAF0, 0x32D2E6, 0x21B4B9, 0x20AAA0, 0x1FA392, 0x19A08C, 0x14A584, 0x14AA7D,
+    0x10B176, 0x30D26E, 0x37DE5A, 0x3CEB50, 0x28E214, 0x7DC13D, 0x8CC832, 0x9BD723, 0xA5E116,
+    0xA5DC0A, 0xAAD208, 0xB4C805, 0xB4BE04, 0xBAB404, 0xC3AF04, 0xE1AA00, 0xFFA000, 0xFF9600,
+    0xFF8C00, 0xFF7500, 0xE0641B, 0xE0461E, 0xE0301E, 0xE02823, 0xE62828, 0xFF376F, 0xFF2D6F,
+    0xFF127B, 0xF51E8C, 0xEB2DA0, 0xE637B4, 0xDE44CF, 0xDE448D, 0xE630B4, 0xE619DC, 0xE600FF,
+    0xDC00FF, 0xCC00FF, 0xB432FF, 0xB93CFF, 0xC542FF, 0xAA5AFF, 0xAA72FF, 0x8272FF, 0x6473FF,
+    0x000000, 0xFFFFFF,
 ];
 
 /// `PadColor::samplerColor` (0x1037aa49c): the 16 codes the sampler's colour picker offers.
@@ -24,7 +29,11 @@ pub const DEFAULT_COLOR: u8 = 60;
 
 /// A pad colour as the sampler shows it: the table's colour at alpha 0.8 over black.
 pub fn pad_color(code: u8) -> Color32 {
-    let c = PAD_COLORS[if PICKER.contains(&code) { code } else { DEFAULT_COLOR } as usize];
+    let c = PAD_COLORS[if PICKER.contains(&code) {
+        code
+    } else {
+        DEFAULT_COLOR
+    } as usize];
     let k = |v: u32| ((v & 0xFF) as f32 * 0.8).round() as u8;
     Color32::from_rgb(k(c >> 16), k(c >> 8), k(c))
 }
@@ -32,13 +41,20 @@ pub fn pad_color(code: u8) -> Color32 {
 /// rekordbox's `VELOCITY_COEF_TABLE` (0x1037aa4c0): four curves, pad velocity 0..127 in,
 /// 0..127 out. Curve 1 is linear.
 const VELOCITY_2: [u8; 128] = [
-    0, 2, 3, 5, 7, 8, 10, 12, 13, 15, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 34, 36, 37, 39, 40, 42, 43, 45, 46, 48, 49, 51, 52, 54, 55, 56, 58, 59, 61, 62, 63, 65, 66, 68, 69, 70, 72, 73, 74, 75, 77, 78, 79, 80, 82, 83, 84, 85, 86, 88, 89, 90, 91,
-    92, 93, 94, 95, 97, 98, 99, 100, 101, 102, 103, 104, 104, 105, 106, 107, 108, 109, 110, 111, 111, 112, 113, 114, 115, 115, 116, 117, 117, 118, 119, 119, 120, 120, 121, 122, 122, 123, 123, 123, 124, 124, 125, 125, 125, 126, 126, 126, 126, 127, 127, 127,
-    127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+    0, 2, 3, 5, 7, 8, 10, 12, 13, 15, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 34, 36, 37, 39,
+    40, 42, 43, 45, 46, 48, 49, 51, 52, 54, 55, 56, 58, 59, 61, 62, 63, 65, 66, 68, 69, 70, 72, 73,
+    74, 75, 77, 78, 79, 80, 82, 83, 84, 85, 86, 88, 89, 90, 91, 92, 93, 94, 95, 97, 98, 99, 100,
+    101, 102, 103, 104, 104, 105, 106, 107, 108, 109, 110, 111, 111, 112, 113, 114, 115, 115, 116,
+    117, 117, 118, 119, 119, 120, 120, 121, 122, 122, 123, 123, 123, 124, 124, 125, 125, 125, 126,
+    126, 126, 126, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
 ];
 const VELOCITY_3: [u8; 128] = [
-    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 7, 7, 7, 8, 8, 8, 9, 9, 9, 10, 10, 11, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16, 17, 18, 18, 19, 20, 20, 21, 22, 22, 23, 24, 25, 26, 26, 27, 28, 29,
-    30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 42, 43, 44, 45, 47, 48, 49, 51, 52, 54, 55, 57, 59, 60, 62, 64, 66, 67, 69, 71, 73, 75, 77, 79, 81, 84, 86, 88, 91, 93, 95, 98, 101, 103, 106, 109, 112, 115, 118, 121, 124, 127,
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6,
+    6, 6, 7, 7, 7, 8, 8, 8, 9, 9, 9, 10, 10, 11, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16,
+    17, 18, 18, 19, 20, 20, 21, 22, 22, 23, 24, 25, 26, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36,
+    37, 38, 39, 40, 42, 43, 44, 45, 47, 48, 49, 51, 52, 54, 55, 57, 59, 60, 62, 64, 66, 67, 69, 71,
+    73, 75, 77, 79, 81, 84, 86, 88, 91, 93, 95, 98, 101, 103, 106, 109, 112, 115, 118, 121, 124,
+    127,
 ];
 
 /// The gain (0..1) of a pad hit of MIDI velocity `v` with rekordbox's velocity curve 1..4.
@@ -82,7 +98,12 @@ pub enum SmpAct {
 
 impl SmpAct {
     pub fn parse(id: &str) -> Option<SmpAct> {
-        let num = |p: &str, max: usize| id.strip_prefix(p).and_then(|n| n.parse::<usize>().ok()).filter(|n| (1..=max).contains(n)).map(|n| n as u8 - 1);
+        let num = |p: &str, max: usize| {
+            id.strip_prefix(p)
+                .and_then(|n| n.parse::<usize>().ok())
+                .filter(|n| (1..=max).contains(n))
+                .map(|n| n as u8 - 1)
+        };
         Some(match id {
             "smp_gain_up" => SmpAct::Gain(1.0),
             "smp_gain_down" => SmpAct::Gain(-1.0),
@@ -134,13 +155,20 @@ pub fn is_sampler_action(id: &str) -> bool {
 /// Where captured loops and loaded sequences are written (rekordbox: `SamplerSaveDirectory`,
 /// by default `Music/rekordbox/Sampler/Capture`; here under recordbox's own data folder).
 pub fn capture_dir(chosen: &str) -> std::path::PathBuf {
-    if chosen.trim().is_empty() { crate::db::data_dir().join("Sampler").join("Capture") } else { std::path::PathBuf::from(chosen.trim()) }
+    if chosen.trim().is_empty() {
+        crate::db::data_dir().join("Sampler").join("Capture")
+    } else {
+        std::path::PathBuf::from(chosen.trim())
+    }
 }
 
 /// A captured loop or slice can be played outside the sampler, without its playback
 /// fades. Taper both channels together over 1 ms, retaining the frame count
 /// and at least half the slice at unity. Keep silent samples exactly silent.
-pub(crate) fn capture_samples(samples: &[f32], rate: u32) -> impl ExactSizeIterator<Item = f32> + '_ {
+pub(crate) fn capture_samples(
+    samples: &[f32],
+    rate: u32,
+) -> impl ExactSizeIterator<Item = f32> + '_ {
     let frames = samples.len() / 2;
     let fade = (rate as usize / 1000).min(frames / 4);
     // Two independent draws per sample give triangular dither of ±1 PCM16 step.
@@ -191,7 +219,13 @@ pub(crate) fn save_groove_capture(
 
 /// Publish a complete stereo WAV in the capture folder. If another capture already
 /// owns a name, retain its bytes and try the next numbered suffix.
-pub fn save_capture(dir: &std::path::Path, title: &str, suffix: &str, sr: u32, samples: &[f32]) -> std::io::Result<std::path::PathBuf> {
+pub fn save_capture(
+    dir: &std::path::Path,
+    title: &str,
+    suffix: &str,
+    sr: u32,
+    samples: &[f32],
+) -> std::io::Result<std::path::PathBuf> {
     save_capture_iter(dir, title, suffix, sr, samples.iter().copied())
 }
 
@@ -202,7 +236,12 @@ pub(crate) fn save_capture_iter(
     sr: u32,
     samples: impl ExactSizeIterator<Item = f32>,
 ) -> std::io::Result<std::path::PathBuf> {
-    save_capture_wav(dir, title, suffix, &crate::player_ext::wav16_from_iter(sr, 2, samples))
+    save_capture_wav(
+        dir,
+        title,
+        suffix,
+        &crate::player_ext::wav16_from_iter(sr, 2, samples),
+    )
 }
 
 fn save_capture_wav(
@@ -217,10 +256,32 @@ fn save_capture_wav(
     file.write_all(wav)?;
     let mut pending = file.into_temp_path();
 
-    let clean: String = title.chars().take(48).map(|c| if matches!(c, '/' | ':' | '\\' | '\0') { '_' } else { c }).collect();
-    let base = format!("{}{}", if clean.trim().is_empty() { "sample" } else { clean.trim() }, suffix);
+    let clean: String = title
+        .chars()
+        .take(48)
+        .map(|c| {
+            if matches!(c, '/' | ':' | '\\' | '\0') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let base = format!(
+        "{}{}",
+        if clean.trim().is_empty() {
+            "sample"
+        } else {
+            clean.trim()
+        },
+        suffix
+    );
     for number in 0..=u32::MAX {
-        let name = if number == 0 { format!("{base}.wav") } else { format!("{base}({number}).wav") };
+        let name = if number == 0 {
+            format!("{base}.wav")
+        } else {
+            format!("{base}({number}).wav")
+        };
         let target = dir.join(name);
         match pending.persist_noclobber(&target) {
             Ok(()) => return Ok(target),
@@ -228,21 +289,40 @@ fn save_capture_wav(
             Err(e) => return Err(e.error),
         }
     }
-    Err(Error::new(ErrorKind::AlreadyExists, "All numbered capture names are in use"))
+    Err(Error::new(
+        ErrorKind::AlreadyExists,
+        "All numbered capture names are in use",
+    ))
 }
 
 impl App {
     /// A slot's colour: the one chosen for its sample (kept per file, so every slot holding
     /// that sample shows it), else rekordbox's fallback.
     pub fn sampler_color_code(&self, idx: usize) -> u8 {
-        self.prefs.sampler.slots.get(idx).and_then(|s| s.as_ref()).and_then(|s| self.prefs.sampler.colors.get(&s.path)).copied().unwrap_or(DEFAULT_COLOR)
+        self.prefs
+            .sampler
+            .slots
+            .get(idx)
+            .and_then(|s| s.as_ref())
+            .and_then(|s| self.prefs.sampler.colors.get(&s.path))
+            .copied()
+            .unwrap_or(DEFAULT_COLOR)
     }
     pub fn sampler_color(&self, idx: usize) -> Color32 {
         pad_color(self.sampler_color_code(idx))
     }
     /// Choose a colour for the sample in slot `idx` (None: reset).
     pub fn sampler_set_color(&mut self, idx: usize, code: Option<u8>) {
-        let Some(path) = self.prefs.sampler.slots.get(idx).and_then(|s| s.as_ref()).map(|s| s.path.clone()) else { return };
+        let Some(path) = self
+            .prefs
+            .sampler
+            .slots
+            .get(idx)
+            .and_then(|s| s.as_ref())
+            .map(|s| s.path.clone())
+        else {
+            return;
+        };
         match code.filter(|c| PICKER.contains(c)) {
             Some(c) => {
                 self.prefs.sampler.colors.insert(path, c);
@@ -256,12 +336,20 @@ impl App {
 
     /// A slot holds a sample that is ready to play.
     pub fn sampler_loaded(&self, idx: usize) -> bool {
-        self.prefs.sampler.slots.get(idx).is_some_and(|s| s.is_some())
+        self.prefs
+            .sampler
+            .slots
+            .get(idx)
+            .is_some_and(|s| s.is_some())
     }
 
     /// The pads in use: 16, or the first 8 with SLOT 8.
     pub fn sampler_pads(&self) -> usize {
-        if self.prefs.sampler.slots16 { PADS } else { 8 }
+        if self.prefs.sampler.slots16 {
+            PADS
+        } else {
+            8
+        }
     }
 
     /// A sampler pad pressed (the slot's PLAY button, a deck pad in SAMPLER mode, a key).
@@ -279,7 +367,11 @@ impl App {
         }
         // (The panel's own PLAY button keeps playing in MUTE / ERASE mode: in rekordbox only
         // pads and keys change their meaning.)
-        let mode = if from_panel { 0 } else { self.px.sampler.seq_mode };
+        let mode = if from_panel {
+            0
+        } else {
+            self.px.sampler.seq_mode
+        };
         match mode {
             1 => {
                 self.px.sampler.toggle_mute(idx);
@@ -300,7 +392,9 @@ impl App {
                     }
                 }
                 if loop_refused {
-                    self.toast_err("Loop record error. Loop sample can not be recorded as a sequence.");
+                    self.toast_err(
+                        "Loop record error. Loop sample can not be recorded as a sequence.",
+                    );
                 }
             }
         }
@@ -329,8 +423,13 @@ impl App {
         if from == to || from >= 64 || to >= 64 || self.sampler_locked(to) {
             return;
         }
-        let Some(s) = self.prefs.sampler.slots.get(from).cloned().flatten() else { return };
-        let clip = sampler::SAMPLER.lock().as_ref().and_then(|e| e.clip(from % PADS, from / PADS).cloned());
+        let Some(s) = self.prefs.sampler.slots.get(from).cloned().flatten() else {
+            return;
+        };
+        let clip = sampler::SAMPLER
+            .lock()
+            .as_ref()
+            .and_then(|e| e.clip(from % PADS, from / PADS).cloned());
         let wave = self.px.sampler.take_wave(from);
         self.sampler_eject(from);
         self.sampler_eject(to);
@@ -353,7 +452,11 @@ impl App {
     pub fn sampler_capture_loop(&mut self, deck: u8, target: Option<usize>) -> bool {
         let bank = self.prefs.sampler.bank.min(3) as usize;
         let pads = self.sampler_pads();
-        let Some(idx) = target.or_else(|| (0..pads).map(|p| bank * PADS + p).find(|i| !self.sampler_loaded(*i))) else {
+        let Some(idx) = target.or_else(|| {
+            (0..pads)
+                .map(|p| bank * PADS + p)
+                .find(|i| !self.sampler_loaded(*i))
+        }) else {
             self.toast_err("Invalid operation. Load the sample to a vacant slot, or untick \"Do not overwrite the loaded Slot.\" in [Preferences] > [Controller] > [Sampler].");
             return false;
         };
@@ -362,7 +465,9 @@ impl App {
             (s.loop_range, s.audio.clone())
         };
         let (Some((a, b)), Some(audio)) = (range, audio) else {
-            self.toast_err("Invalid operation. Capture is available during Loop or Slicer performance.");
+            self.toast_err(
+                "Invalid operation. Capture is available during Loop or Slicer performance.",
+            );
             return false;
         };
         if self.sampler_locked(idx) {
@@ -371,14 +476,31 @@ impl App {
         let (title, bpm, beats) = {
             let d = self.deck_of(deck);
             let t = d.track.and_then(|id| self.track(id));
-            (t.map(|t| t.display_title()).unwrap_or_default(), t.map(|t| t.bpm).unwrap_or(0.0), d.beats.iter().map(|x| x.time).collect::<Vec<f64>>())
+            (
+                t.map(|t| t.display_title()).unwrap_or_default(),
+                t.map(|t| t.bpm).unwrap_or(0.0),
+                d.beats.iter().map(|x| x.time).collect::<Vec<f64>>(),
+            )
         };
         // As rekordbox: with the deck's quantize on, an edge closer than 3 ms to a beat of
         // the grid is put on it.
-        let snap = |t: f64| beats.iter().copied().find(|x| (x - t).abs() < 0.003).unwrap_or(t);
-        let (a, b) = if self.prefs.quantize { (snap(a), snap(b)) } else { (a, b) };
+        let snap = |t: f64| {
+            beats
+                .iter()
+                .copied()
+                .find(|x| (x - t).abs() < 0.003)
+                .unwrap_or(t)
+        };
+        let (a, b) = if self.prefs.quantize {
+            (snap(a), snap(b))
+        } else {
+            (a, b)
+        };
         let sr = audio.sr as f64;
-        let (f0, f1) = (((a * sr).round().max(0.0) as usize).min(audio.frames()), ((b * sr).round().max(0.0) as usize).min(audio.frames()));
+        let (f0, f1) = (
+            ((a * sr).round().max(0.0) as usize).min(audio.frames()),
+            ((b * sr).round().max(0.0) as usize).min(audio.frames()),
+        );
         if f1 <= f0 + 1 {
             return false;
         }
@@ -389,16 +511,28 @@ impl App {
             return false;
         };
         // The loop's own tempo: its beats over its length when it sits on the grid.
-        let n = beats.iter().filter(|x| **x >= a - 0.0015 && **x < b - 0.0015).count();
-        let bpm = if n >= 1 && b > a { (n as f64 * 60.0 / (b - a)) as f32 } else { bpm as f32 };
-        let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let n = beats
+            .iter()
+            .filter(|x| **x >= a - 0.0015 && **x < b - 0.0015)
+            .count();
+        let bpm = if n >= 1 && b > a {
+            (n as f64 * 60.0 / (b - a)) as f32
+        } else {
+            bpm as f32
+        };
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
         self.sampler_load_file(idx, path.to_string_lossy().to_string(), name, bpm);
         true
     }
 
     /// Sequence Load: one pass of the pattern, as audio, onto a deck (1..4 = 0..3).
     pub fn sampler_sequence_load(&mut self, deck: u8) {
-        if self.deck_options.disable_load { return self.toast_err("Sequence Load is disabled for this session (--disable-load)."); }
+        if self.deck_options.disable_load {
+            return self.toast_err("Sequence Load is disabled for this session (--disable-load).");
+        }
         if deck >= self.deck_count() {
             return;
         }
@@ -437,7 +571,11 @@ impl App {
             },
         };
         // (The pattern starts on its first frame at the sampler's tempo: that is its grid.)
-        crate::db::logged(self.db.save_grid(id, &crate::model::BeatGrid::constant(0.0, bpm as f64, 1)), "save_grid");
+        crate::db::logged(
+            self.db
+                .save_grid(id, &crate::model::BeatGrid::constant(0.0, bpm as f64, 1)),
+            "save_grid",
+        );
         self.reload_tracks();
         self.with_deck(deck, |a| a.load_track_here(id));
         // "Load the sequence and automatically play.": once the deck has read the file.
@@ -448,7 +586,9 @@ impl App {
 
     /// Once per frame: start the deck a sequence was loaded on, when its audio is there.
     pub fn sampler_autoplay_poll(&mut self) {
-        let Some((deck, id, frames)) = self.px.sampler.autoplay else { return };
+        let Some((deck, id, frames)) = self.px.sampler.autoplay else {
+            return;
+        };
         let d = (deck as usize).min(3);
         let (ready, playing) = {
             let s = self.player.decks[d].lock();
@@ -468,11 +608,15 @@ impl App {
 
     /// Carry out a keyboard action of the sampler deck.
     pub fn sampler_action(&mut self, act: SmpAct) {
-        if !self.performance() || (self.deck_options.disable_play && matches!(act, SmpAct::SeqPlay)) {
+        if !self.performance() || (self.deck_options.disable_play && matches!(act, SmpAct::SeqPlay))
+        {
             return;
         }
         // Auto Panel Mode: a sampler or sequencer key shows the sampler panel first.
-        if !self.prefs.sampler.auto_panel_disable && !self.prefs.perf_sampler && !matches!(act, SmpAct::PadMode(_)) {
+        if !self.prefs.sampler.auto_panel_disable
+            && !self.prefs.perf_sampler
+            && !matches!(act, SmpAct::PadMode(_))
+        {
             self.prefs.perf_sampler = true;
         }
         let with_engine = |f: &mut dyn FnMut(&mut sampler::Engine)| {
@@ -480,7 +624,11 @@ impl App {
                 f(e);
             }
         };
-        let (playing, cur, reserved) = sampler::SAMPLER.lock().as_ref().map(|e| (e.seq.playing, e.seq.current(), e.seq.reserved())).unwrap_or((false, 0, None));
+        let (playing, cur, reserved) = sampler::SAMPLER
+            .lock()
+            .as_ref()
+            .map(|e| (e.seq.playing, e.seq.current(), e.seq.reserved()))
+            .unwrap_or((false, 0, None));
         let sp = &mut self.prefs.sampler;
         let synced = sp.sync && !self.px.sampler.master;
         match act {
@@ -504,10 +652,17 @@ impl App {
                 let on = !e.seq.rec;
                 e.seq.set_rec(on)
             }),
-            SmpAct::SeqPlay => with_engine(&mut |e| if e.seq.playing { e.seq_stop() } else { e.seq_play() }),
+            SmpAct::SeqPlay => with_engine(&mut |e| {
+                if e.seq.playing {
+                    e.seq_stop()
+                } else {
+                    e.seq_play()
+                }
+            }),
             SmpAct::SeqSave => self.sampler_seq_save(),
             SmpAct::SeqStep(dir) => {
-                let to = (reserved.unwrap_or(cur) as i32 + dir).rem_euclid(PATTERNS as i32) as usize;
+                let to =
+                    (reserved.unwrap_or(cur) as i32 + dir).rem_euclid(PATTERNS as i32) as usize;
                 with_engine(&mut |e| e.seq.select(to, 4.0));
             }
             SmpAct::SeqDelete => self.sampler_seq_delete(cur),
@@ -515,7 +670,9 @@ impl App {
                 if playing {
                     self.px.sampler.seq_mode = if self.px.sampler.seq_mode == m { 0 } else { m };
                 } else {
-                    self.toast_err("Invalid operation. Available during sequencer playback/recording.");
+                    self.toast_err(
+                        "Invalid operation. Available during sequencer playback/recording.",
+                    );
                 }
             }
             SmpAct::SeqLoad(d) => self.sampler_sequence_load(d),
@@ -593,7 +750,14 @@ impl App {
     /// loop into it ("Capture the loop in an empty slot").
     pub fn sampler_deck_pad_down(&mut self, deck: u8, pad: usize, shift: bool) {
         let idx = self.prefs.sampler.bank.min(3) as usize * PADS + pad;
-        if pad < self.sampler_pads() && !self.sampler_loaded(idx) && self.prefs.sampler.capture_empty && self.player.decks[(deck as usize).min(3)].lock().loop_range.is_some() {
+        if pad < self.sampler_pads()
+            && !self.sampler_loaded(idx)
+            && self.prefs.sampler.capture_empty
+            && self.player.decks[(deck as usize).min(3)]
+                .lock()
+                .loop_range
+                .is_some()
+        {
             self.sampler_capture_loop(deck, Some(idx));
             return;
         }
@@ -602,7 +766,14 @@ impl App {
 
     /// A slot's play mode for labels: is it a loop sample.
     pub fn sampler_is_loop(&self, idx: usize) -> bool {
-        sampler::SAMPLER.lock().as_ref().and_then(|e| e.clip(idx % PADS, idx / PADS).map(|c| c.mode & MODE_LOOP != 0)).unwrap_or(false)
+        sampler::SAMPLER
+            .lock()
+            .as_ref()
+            .and_then(|e| {
+                e.clip(idx % PADS, idx / PADS)
+                    .map(|c| c.mode & MODE_LOOP != 0)
+            })
+            .unwrap_or(false)
     }
 }
 
@@ -649,14 +820,46 @@ mod tests {
         assert_eq!(SmpAct::parse("smp_bank4"), Some(SmpAct::Bank(3)));
         assert_eq!(SmpAct::parse("seq_load2"), Some(SmpAct::SeqLoad(1)));
         assert_eq!(SmpAct::parse("seq_next"), Some(SmpAct::SeqStep(1)));
-        assert!(SmpAct::parse("smp_bpm_up").unwrap().repeats() && !SmpAct::parse("seq_play").unwrap().repeats());
+        assert!(
+            SmpAct::parse("smp_bpm_up").unwrap().repeats()
+                && !SmpAct::parse("seq_play").unwrap().repeats()
+        );
         // rekordbox's Performance preset: X C V B play slots 1 to 4, M , . / slots 9 to 12,
         // with Shift they stop; Cmd+Y / J / K play, previous and next sequence.
-        let def = |id: &str| crate::prefs_ext::ACTIONS.iter().find(|a| a.0 == id).map(|a| a.2).unwrap();
-        assert_eq!([def("smp_play1"), def("smp_play4"), def("smp_play9"), def("smp_play12")], ["X", "B", "M", "Slash"]);
-        assert_eq!([def("smp_pause2"), def("smp_pause10")], ["Shift+C", "Shift+Comma"]);
-        assert_eq!([def("seq_play"), def("seq_prev"), def("seq_next"), def("seq_rec"), def("smp_play5")], ["Cmd+Y", "Cmd+J", "Cmd+K", "", ""]);
-        for a in crate::prefs_ext::ACTIONS.iter().filter(|a| is_sampler_action(a.0)) {
+        let def = |id: &str| {
+            crate::prefs_ext::ACTIONS
+                .iter()
+                .find(|a| a.0 == id)
+                .map(|a| a.2)
+                .unwrap()
+        };
+        assert_eq!(
+            [
+                def("smp_play1"),
+                def("smp_play4"),
+                def("smp_play9"),
+                def("smp_play12")
+            ],
+            ["X", "B", "M", "Slash"]
+        );
+        assert_eq!(
+            [def("smp_pause2"), def("smp_pause10")],
+            ["Shift+C", "Shift+Comma"]
+        );
+        assert_eq!(
+            [
+                def("seq_play"),
+                def("seq_prev"),
+                def("seq_next"),
+                def("seq_rec"),
+                def("smp_play5")
+            ],
+            ["Cmd+Y", "Cmd+J", "Cmd+K", "", ""]
+        );
+        for a in crate::prefs_ext::ACTIONS
+            .iter()
+            .filter(|a| is_sampler_action(a.0))
+        {
             assert!(SmpAct::parse(a.0).is_some(), "{}", a.0);
             assert_eq!(a.3, "Sampler");
         }
@@ -666,9 +869,16 @@ mod tests {
     fn capture_names_follow_rekordboxs_rule() {
         let dir = tempfile::tempdir().unwrap();
         let long = "A".repeat(60);
-        let save = |title: &str| save_capture(dir.path(), title, "_capture", 44100, &[0.0, 0.0]).unwrap();
-        assert_eq!(save(&long).file_name().unwrap().to_string_lossy(), format!("{}_capture.wav", "A".repeat(48)));
-        assert_eq!(save(&long).file_name().unwrap().to_string_lossy(), format!("{}_capture(1).wav", "A".repeat(48)));
+        let save =
+            |title: &str| save_capture(dir.path(), title, "_capture", 44100, &[0.0, 0.0]).unwrap();
+        assert_eq!(
+            save(&long).file_name().unwrap().to_string_lossy(),
+            format!("{}_capture.wav", "A".repeat(48))
+        );
+        assert_eq!(
+            save(&long).file_name().unwrap().to_string_lossy(),
+            format!("{}_capture(1).wav", "A".repeat(48))
+        );
         assert_eq!(save("a/b:c").file_name().unwrap(), "a_b_c_capture.wav");
     }
 
@@ -678,7 +888,8 @@ mod tests {
         for rate in [44_100, 48_000, 96_000] {
             let mut samples = [0.5, -0.25].repeat(512);
             samples[513] = f32::NAN;
-            let path = save_groove_capture(dir.path(), "test", "_capture", rate, &mut samples).unwrap();
+            let path =
+                save_groove_capture(dir.path(), "test", "_capture", rate, &mut samples).unwrap();
             let wav = std::fs::read(path).unwrap();
             assert_eq!(wav.len(), 44 + 2 * samples.len());
             assert_eq!(&samples[..2], &[0.0; 2]);
@@ -686,7 +897,10 @@ mod tests {
             assert_eq!(samples[513], 0.0);
             assert!((samples[512] - 0.5).abs() < 0.0001);
             for (sample, bytes) in samples.iter().zip(wav[44..].chunks_exact(2)) {
-                assert_eq!(*sample, i16::from_le_bytes([bytes[0], bytes[1]]) as f32 / 32768.0);
+                assert_eq!(
+                    *sample,
+                    i16::from_le_bytes([bytes[0], bytes[1]]) as f32 / 32768.0
+                );
             }
         }
     }
@@ -701,7 +915,10 @@ mod tests {
             start.wait();
             let stereo = [sample, sample];
             let path = save_capture(dir.path(), "mix", "_capture", 44100, &stereo).unwrap();
-            assert_eq!(std::fs::read(&path).unwrap(), crate::player_ext::wav16_bytes(44100, 2, &stereo));
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                crate::player_ext::wav16_bytes(44100, 2, &stereo)
+            );
             path
         };
         let mut paths = std::thread::scope(|scope| {
@@ -710,7 +927,13 @@ mod tests {
             [first.join().unwrap(), second.join().unwrap()]
         });
         paths.sort();
-        assert_eq!(paths, [dir.path().join("mix_capture(1).wav"), dir.path().join("mix_capture(2).wav")]);
+        assert_eq!(
+            paths,
+            [
+                dir.path().join("mix_capture(1).wav"),
+                dir.path().join("mix_capture(2).wav")
+            ]
+        );
         assert_eq!(std::fs::read(existing).unwrap(), b"existing audio");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
     }

@@ -40,7 +40,10 @@ pub struct Pattern {
 impl Pattern {
     /// An empty pattern is one bar long, as in rekordbox.
     pub fn new() -> Pattern {
-        Pattern { bars: 1, events: Vec::with_capacity(MAX_EVENTS) }
+        Pattern {
+            bars: 1,
+            events: Vec::with_capacity(MAX_EVENTS),
+        }
     }
     pub fn beats(&self) -> f64 {
         self.bars as f64 * 4.0
@@ -54,7 +57,11 @@ pub fn quantize_ppq(unit: f64, t: f64, threshold: f64, origin: f64) -> f64 {
         return t;
     }
     let r = (t - origin).rem_euclid(unit);
-    if r >= threshold { t + (unit - r) } else { t - r }
+    if r >= threshold {
+        t + (unit - r)
+    } else {
+        t - r
+    }
 }
 
 /// The record quantize grid in beats for rekordbox's `SequencerQuantize` setting (1..6 =
@@ -149,7 +156,11 @@ impl Sequencer {
     #[inline]
     fn frame_of(&self, t: f64) -> u64 {
         let x = (t - self.anchor) / self.bpf;
-        if x <= 0.0 { 0 } else { (x - 1e-7).ceil().max(0.0) as u64 }
+        if x <= 0.0 {
+            0
+        } else {
+            (x - 1e-7).ceil().max(0.0) as u64
+        }
     }
 
     /// Has the play position still to reach beat `t` on this pass? (Right after the position
@@ -167,7 +178,9 @@ impl Sequencer {
             i += 1;
         }
         self.next = i;
-        let mut k = (self.anchor + self.since as f64 * self.bpf).floor().max(0.0) as u32;
+        let mut k = (self.anchor + self.since as f64 * self.bpf)
+            .floor()
+            .max(0.0) as u32;
         while !self.unplayed(k as f64) {
             k += 1;
         }
@@ -231,7 +244,10 @@ impl Sequencer {
     /// of the event.
     fn insert(&mut self, ev: Event) -> Option<usize> {
         let evs = &mut self.patterns[self.cur].events;
-        if let Some(i) = evs.iter().position(|e| e.t == ev.t && e.pad == ev.pad && e.bank == ev.bank && e.on == ev.on) {
+        if let Some(i) = evs
+            .iter()
+            .position(|e| e.t == ev.t && e.pad == ev.pad && e.bank == ev.bank && e.on == ev.on)
+        {
             return Some(i);
         }
         if evs.len() >= MAX_EVENTS.min(evs.capacity()) {
@@ -259,10 +275,26 @@ impl Sequencer {
         }
         // Still ahead of the play position on this pass? Then the pad has sounded it already.
         let fresh = wrapped || self.unplayed(t);
-        let ev = Event { t, pad: (pad % PADS) as u8, bank: bank as u8, on: true, vel: vel.clamp(0.0, 1.0), fresh };
-        let Some(i) = self.insert(ev) else { return false };
+        let ev = Event {
+            t,
+            pad: (pad % PADS) as u8,
+            bank: bank as u8,
+            on: true,
+            vel: vel.clamp(0.0, 1.0),
+            fresh,
+        };
+        let Some(i) = self.insert(ev) else {
+            return false;
+        };
         self.patterns[self.cur].events[i].fresh = fresh;
-        self.held[pad % PADS] = if gate { Some(Held { t, bank: bank as u8 }) } else { None };
+        self.held[pad % PADS] = if gate {
+            Some(Held {
+                t,
+                bank: bank as u8,
+            })
+        } else {
+            None
+        };
         self.resync();
         true
     }
@@ -274,15 +306,34 @@ impl Sequencer {
         if !self.recording() {
             return;
         }
-        let Some(h) = self.held[pad % PADS].take() else { return };
+        let Some(h) = self.held[pad % PADS].take() else {
+            return;
+        };
         if h.bank as usize != bank {
             return;
         }
         let (len, pos) = (self.beats(), self.pos());
-        let on_ahead = self.patterns[self.cur].events.iter().any(|e| e.on && e.fresh && e.pad as usize == pad % PADS && e.bank == h.bank && e.t == h.t);
-        let step = if self.rec_unit > 0.0 { self.rec_unit } else { 0.125 };
-        let t = if on_ahead || pos == h.t { h.t + step } else { pos };
-        let ev = Event { t: t.rem_euclid(len), pad: (pad % PADS) as u8, bank: h.bank, on: false, vel: 0.0, fresh: false };
+        let on_ahead = self.patterns[self.cur].events.iter().any(|e| {
+            e.on && e.fresh && e.pad as usize == pad % PADS && e.bank == h.bank && e.t == h.t
+        });
+        let step = if self.rec_unit > 0.0 {
+            self.rec_unit
+        } else {
+            0.125
+        };
+        let t = if on_ahead || pos == h.t {
+            h.t + step
+        } else {
+            pos
+        };
+        let ev = Event {
+            t: t.rem_euclid(len),
+            pad: (pad % PADS) as u8,
+            bank: h.bank,
+            on: false,
+            vel: 0.0,
+            fresh: false,
+        };
         self.insert(ev);
         self.resync();
     }
@@ -313,7 +364,13 @@ impl Sequencer {
     /// Length of the current pattern: 1, 2 or 4 bars. Notes past a shorter end stay where they
     /// are and are not played.
     pub fn set_bars(&mut self, bars: u8) {
-        let bars = if bars >= 4 { 4 } else if bars >= 2 { 2 } else { 1 };
+        let bars = if bars >= 4 {
+            4
+        } else if bars >= 2 {
+            2
+        } else {
+            1
+        };
         if self.patterns[self.cur].bars == bars {
             return;
         }
@@ -344,7 +401,11 @@ impl Sequencer {
         }
         if self.playing {
             let (len, pos) = (self.beats(), self.pos());
-            let at = if unit > 0.0 { ((pos / unit).floor() + 1.0) * unit } else { pos };
+            let at = if unit > 0.0 {
+                ((pos / unit).floor() + 1.0) * unit
+            } else {
+                pos
+            };
             self.reserve = Some((slot, at.min(len)));
         } else {
             self.cur = slot;
@@ -357,7 +418,11 @@ impl Sequencer {
     pub fn restart_on(&mut self, unit: f64) {
         if self.playing {
             let (len, pos) = (self.beats(), self.pos());
-            let at = if unit > 0.0 { ((pos / unit).floor() + 1.0) * unit } else { pos };
+            let at = if unit > 0.0 {
+                ((pos / unit).floor() + 1.0) * unit
+            } else {
+                pos
+            };
             self.reserve = Some((self.cur, at.min(len)));
         }
     }
@@ -366,10 +431,26 @@ impl Sequencer {
     pub fn set_pattern(&mut self, slot: usize, p: &Pattern) {
         let slot = slot % PATTERNS;
         let dst = &mut self.patterns[slot];
-        dst.bars = if p.bars >= 4 { 4 } else if p.bars >= 2 { 2 } else { 1 };
+        dst.bars = if p.bars >= 4 {
+            4
+        } else if p.bars >= 2 {
+            2
+        } else {
+            1
+        };
         dst.events.clear();
         let room = MAX_EVENTS.min(dst.events.capacity());
-        dst.events.extend(p.events.iter().filter(|e| e.t.is_finite() && e.t >= 0.0).take(room).map(|e| Event { fresh: false, pad: e.pad % PADS as u8, ..*e }));
+        dst.events.extend(
+            p.events
+                .iter()
+                .filter(|e| e.t.is_finite() && e.t >= 0.0)
+                .take(room)
+                .map(|e| Event {
+                    fresh: false,
+                    pad: e.pad % PADS as u8,
+                    ..*e
+                }),
+        );
         dst.events.sort_by(|a, b| a.t.total_cmp(&b.t));
         self.dirty[slot] = false;
         if slot == self.cur {
@@ -380,7 +461,13 @@ impl Sequencer {
     /// Move the play position on by `n` frames at `bpf` beats per frame. `emit` gets every
     /// event the position reaches, with its frame in this buffer; `click` the frame of every
     /// beat while the metronome is on.
-    pub fn advance(&mut self, n: usize, bpf: f64, mut emit: impl FnMut(usize, &Event), mut click: impl FnMut(usize)) {
+    pub fn advance(
+        &mut self,
+        n: usize,
+        bpf: f64,
+        mut emit: impl FnMut(usize, &Event),
+        mut click: impl FnMut(usize),
+    ) {
         if !(bpf > 0.0) {
             return;
         }
@@ -450,7 +537,14 @@ impl Sequencer {
                 for pad in 0..PADS {
                     if let Some(h) = self.held[pad].take() {
                         let t = (h.t - 0.01).rem_euclid(len);
-                        self.insert(Event { t, pad: pad as u8, bank: h.bank, on: false, vel: 0.0, fresh: false });
+                        self.insert(Event {
+                            t,
+                            pad: pad as u8,
+                            bank: h.bank,
+                            on: false,
+                            vel: 0.0,
+                            fresh: false,
+                        });
                     }
                 }
             }
@@ -466,12 +560,23 @@ mod tests {
 
     /// Run `frames` frames in buffers of `block`; returns (absolute frame, event) and the
     /// absolute frames of the metronome.
-    fn run(s: &mut Sequencer, start: usize, frames: usize, block: usize, bpf: f64) -> (Vec<(usize, Event)>, Vec<usize>) {
+    fn run(
+        s: &mut Sequencer,
+        start: usize,
+        frames: usize,
+        block: usize,
+        bpf: f64,
+    ) -> (Vec<(usize, Event)>, Vec<usize>) {
         let (mut evs, mut clicks) = (Vec::new(), Vec::new());
         let mut done = 0;
         while done < frames {
             let n = block.min(frames - done);
-            s.advance(n, bpf, |f, e| evs.push((start + done + f, *e)), |f| clicks.push(start + done + f));
+            s.advance(
+                n,
+                bpf,
+                |f, e| evs.push((start + done + f, *e)),
+                |f| clicks.push(start + done + f),
+            );
             done += n;
         }
         (evs, clicks)
@@ -479,22 +584,41 @@ mod tests {
 
     #[test]
     fn a_pattern_can_start_part_way_in_and_be_called_again_on_the_beat() {
-        let on = |t: f64, pad: u8| Event { t, pad, bank: 0, on: true, vel: 1.0, fresh: false };
+        let on = |t: f64, pad: u8| Event {
+            t,
+            pad,
+            bank: 0,
+            on: true,
+            vel: 1.0,
+            fresh: false,
+        };
         let mut s = Sequencer::new();
-        s.set_pattern(0, &Pattern { bars: 1, events: vec![on(0.25, 1), on(1.0, 2)] });
+        s.set_pattern(
+            0,
+            &Pattern {
+                bars: 1,
+                events: vec![on(0.25, 1), on(1.0, 2)],
+            },
+        );
         // advance once so the tempo is known, then start half a beat in (BPM SYNC start).
         s.advance(1, BPF, |_, _| {}, |_| {});
         s.play_from(0.5);
         assert!((s.pos() - 0.5).abs() < 1e-9);
         let (evs, _) = run(&mut s, 0, 22050, 512, BPF);
         // The note at 0.25 is behind the start; the one at beat 1 comes half a beat later.
-        assert_eq!(evs.iter().map(|(f, e)| (*f, e.pad)).collect::<Vec<_>>(), vec![(11025, 2)]);
+        assert_eq!(
+            evs.iter().map(|(f, e)| (*f, e.pad)).collect::<Vec<_>>(),
+            vec![(11025, 2)]
+        );
         // SEQ. CALL of the playing pattern: from its start again on the next beat (beat 2).
         s.restart_on(1.0);
         assert_eq!(s.reserved(), Some(0));
         let (evs, _) = run(&mut s, 22050, 22050, 512, BPF);
         // Beat 2 is 11025 frames on; the pattern is back at 0, so 0.25 follows 5512.5 later.
-        assert_eq!(evs.iter().map(|(f, e)| (*f, e.pad)).collect::<Vec<_>>(), vec![(22050 + 11025 + 5513, 1)]);
+        assert_eq!(
+            evs.iter().map(|(f, e)| (*f, e.pad)).collect::<Vec<_>>(),
+            vec![(22050 + 11025 + 5513, 1)]
+        );
         assert_eq!((s.passes, s.current()), (1, 0));
         // Stopped, restart_on does nothing.
         s.stop();
@@ -522,7 +646,12 @@ mod tests {
 
     #[test]
     fn recorded_note_ons_land_on_the_quantize_grid() {
-        for (unit, at_frames, want) in [(1.0, 22050 + 5000, 1.0), (1.0, 22050 + 12000, 2.0), (0.25, 30000, 1.25), (0.5, 80000, 3.5)] {
+        for (unit, at_frames, want) in [
+            (1.0, 22050 + 5000, 1.0),
+            (1.0, 22050 + 12000, 2.0),
+            (0.25, 30000, 1.25),
+            (0.5, 80000, 3.5),
+        ] {
             let mut s = recording();
             s.rec_unit = unit;
             run(&mut s, 0, at_frames, 512, BPF);
@@ -530,7 +659,15 @@ mod tests {
             let p = s.pattern(0);
             assert_eq!(p.events.len(), 1);
             assert_eq!(p.events[0].t, want, "unit {unit}");
-            assert_eq!((p.events[0].pad, p.events[0].bank, p.events[0].on, p.events[0].vel), (3, 1, true, 0.7));
+            assert_eq!(
+                (
+                    p.events[0].pad,
+                    p.events[0].bank,
+                    p.events[0].on,
+                    p.events[0].vel
+                ),
+                (3, 1, true, 0.7)
+            );
             assert!(s.dirty(0));
         }
         // Without quantize the note stays where it was played.
@@ -578,13 +715,46 @@ mod tests {
             let bpf = bpm / 60.0 / 44100.0;
             for block in [64, 441, 512, 4096] {
                 let mut s = Sequencer::new();
-                s.set_pattern(0, &Pattern { bars: 1, events: vec![Event { t: 0.0, pad: 0, bank: 0, on: true, vel: 1.0, fresh: false }, Event { t: 1.5, pad: 1, bank: 0, on: true, vel: 1.0, fresh: false }] });
+                s.set_pattern(
+                    0,
+                    &Pattern {
+                        bars: 1,
+                        events: vec![
+                            Event {
+                                t: 0.0,
+                                pad: 0,
+                                bank: 0,
+                                on: true,
+                                vel: 1.0,
+                                fresh: false,
+                            },
+                            Event {
+                                t: 1.5,
+                                pad: 1,
+                                bank: 0,
+                                on: true,
+                                vel: 1.0,
+                                fresh: false,
+                            },
+                        ],
+                    },
+                );
                 s.play();
                 let (evs, _) = run(&mut s, 0, period * 5 + 10, block, bpf);
                 let a: Vec<usize> = evs.iter().filter(|e| e.1.pad == 0).map(|e| e.0).collect();
                 let b: Vec<usize> = evs.iter().filter(|e| e.1.pad == 1).map(|e| e.0).collect();
-                assert_eq!(a, (0..6).map(|k| k * period).collect::<Vec<_>>(), "bpm {bpm} block {block}");
-                assert_eq!(b, (0..5).map(|k| k * period + period * 3 / 8).collect::<Vec<_>>(), "bpm {bpm} block {block}");
+                assert_eq!(
+                    a,
+                    (0..6).map(|k| k * period).collect::<Vec<_>>(),
+                    "bpm {bpm} block {block}"
+                );
+                assert_eq!(
+                    b,
+                    (0..5)
+                        .map(|k| k * period + period * 3 / 8)
+                        .collect::<Vec<_>>(),
+                    "bpm {bpm} block {block}"
+                );
             }
         }
     }
@@ -594,7 +764,20 @@ mod tests {
         // 128 BPM: one bar is 82687.5 frames. After 64 bars the start is on frame 5292000.
         let bpf = 128.0 / 60.0 / 44100.0;
         let mut s = Sequencer::new();
-        s.set_pattern(0, &Pattern { bars: 1, events: vec![Event { t: 0.0, pad: 0, bank: 0, on: true, vel: 1.0, fresh: false }] });
+        s.set_pattern(
+            0,
+            &Pattern {
+                bars: 1,
+                events: vec![Event {
+                    t: 0.0,
+                    pad: 0,
+                    bank: 0,
+                    on: true,
+                    vel: 1.0,
+                    fresh: false,
+                }],
+            },
+        );
         s.play();
         let (evs, _) = run(&mut s, 0, 5292000 + 100, 480, bpf);
         assert_eq!(evs.len(), 65);
@@ -616,7 +799,10 @@ mod tests {
         run(&mut s, 0, 44100, 512, BPF);
         s.note_on(5, 0, 0.5, false);
         let p = s.pattern(0);
-        assert_eq!(p.events.iter().map(|e| (e.t, e.pad)).collect::<Vec<_>>(), vec![(1.0, 0), (3.0, 5)]);
+        assert_eq!(
+            p.events.iter().map(|e| (e.t, e.pad)).collect::<Vec<_>>(),
+            vec![(1.0, 0), (3.0, 5)]
+        );
         // REC off and on again keeps what is there.
         s.set_rec(false);
         s.set_rec(true);
@@ -628,7 +814,10 @@ mod tests {
         s.set_rec(false);
         run(&mut s, 0, 88200, 512, BPF);
         let (evs, _) = run(&mut s, 0, 88200, 512, BPF);
-        assert_eq!(evs.iter().map(|e| (e.0, e.1.pad)).collect::<Vec<_>>(), vec![(0, 7), (22050, 0), (66150, 5)]);
+        assert_eq!(
+            evs.iter().map(|e| (e.0, e.1.pad)).collect::<Vec<_>>(),
+            vec![(0, 7), (22050, 0), (66150, 5)]
+        );
     }
 
     #[test]
@@ -640,13 +829,19 @@ mod tests {
         let (evs, _) = run(&mut s, 0, 6000, 512, BPF);
         assert!(evs.is_empty());
         let (evs, _) = run(&mut s, 44100 + 3000, 88200, 512, BPF);
-        assert_eq!(evs.iter().map(|e| e.0).collect::<Vec<_>>(), vec![88200 + 44100]);
+        assert_eq!(
+            evs.iter().map(|e| e.0).collect::<Vec<_>>(),
+            vec![88200 + 44100]
+        );
         // Played a little after beat 3: recorded on beat 3, behind the position; plays next pass.
         let mut s = recording();
         run(&mut s, 0, 66150 + 2000, 512, BPF);
         s.note_on(0, 0, 1.0, false);
         let (evs, _) = run(&mut s, 66150 + 2000, 88200, 512, BPF);
-        assert_eq!(evs.iter().map(|e| e.0).collect::<Vec<_>>(), vec![88200 + 66150]);
+        assert_eq!(
+            evs.iter().map(|e| e.0).collect::<Vec<_>>(),
+            vec![88200 + 66150]
+        );
     }
 
     #[test]
@@ -660,7 +855,14 @@ mod tests {
         }
         assert_eq!(s.pattern(0).events.len(), 4);
         s.erase_track(0);
-        assert_eq!(s.pattern(0).events.iter().map(|e| e.pad).collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(
+            s.pattern(0)
+                .events
+                .iter()
+                .map(|e| e.pad)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
         // What is left still plays, each once per pass.
         s.set_rec(false);
         let (evs, _) = run(&mut s, 0, 88200 * 2, 512, BPF);
@@ -676,19 +878,38 @@ mod tests {
     #[test]
     fn the_pattern_length_can_be_one_two_or_four_bars() {
         let mut s = Sequencer::new();
-        let ev = |t: f64, pad: u8| Event { t, pad, bank: 0, on: true, vel: 1.0, fresh: false };
-        s.set_pattern(0, &Pattern { bars: 4, events: vec![ev(0.0, 0), ev(6.0, 1), ev(13.0, 2)] });
+        let ev = |t: f64, pad: u8| Event {
+            t,
+            pad,
+            bank: 0,
+            on: true,
+            vel: 1.0,
+            fresh: false,
+        };
+        s.set_pattern(
+            0,
+            &Pattern {
+                bars: 4,
+                events: vec![ev(0.0, 0), ev(6.0, 1), ev(13.0, 2)],
+            },
+        );
         assert_eq!(s.beats(), 16.0);
         s.play();
         let (evs, _) = run(&mut s, 0, 88200 * 4, 512, BPF);
-        assert_eq!(evs.iter().map(|e| (e.0, e.1.pad)).collect::<Vec<_>>(), vec![(0, 0), (6 * 22050, 1), (13 * 22050, 2)]);
+        assert_eq!(
+            evs.iter().map(|e| (e.0, e.1.pad)).collect::<Vec<_>>(),
+            vec![(0, 0), (6 * 22050, 1), (13 * 22050, 2)]
+        );
         // Two bars: the note in bar 4 is kept but not played; the loop is 176400 frames.
         s.stop();
         s.set_bars(2);
         assert!(s.dirty(0));
         s.play();
         let (evs, _) = run(&mut s, 0, 88200 * 4, 512, BPF);
-        assert_eq!(evs.iter().map(|e| (e.0, e.1.pad)).collect::<Vec<_>>(), vec![(0, 0), (6 * 22050, 1), (176400, 0), (176400 + 6 * 22050, 1)]);
+        assert_eq!(
+            evs.iter().map(|e| (e.0, e.1.pad)).collect::<Vec<_>>(),
+            vec![(0, 0), (6 * 22050, 1), (176400, 0), (176400 + 6 * 22050, 1)]
+        );
         assert_eq!(s.pattern(0).events.len(), 3);
         // One bar while playing: the position stays inside the pattern.
         s.set_bars(1);
@@ -751,7 +972,10 @@ mod tests {
         run(&mut s, 0, 1000, 512, BPF);
         s.note_off(2, 0);
         let p = s.pattern(0);
-        assert_eq!(p.events.iter().map(|e| (e.t, e.on)).collect::<Vec<_>>(), vec![(2.0, true), (3.0, false)]);
+        assert_eq!(
+            p.events.iter().map(|e| (e.t, e.on)).collect::<Vec<_>>(),
+            vec![(2.0, true), (3.0, false)]
+        );
         // Held for a whole pass: the note-off is added just before the note-on.
         let mut s = recording();
         run(&mut s, 0, 22050 + 1000, 512, BPF);
@@ -759,15 +983,38 @@ mod tests {
         run(&mut s, 0, 88200, 512, BPF);
         let p = s.pattern(0);
         assert_eq!(p.events.len(), 2);
-        assert!(!p.events[0].on && (p.events[0].t - 0.99).abs() < 1e-9, "{:?}", p.events);
+        assert!(
+            !p.events[0].on && (p.events[0].t - 0.99).abs() < 1e-9,
+            "{:?}",
+            p.events
+        );
     }
 
     #[test]
     fn a_pattern_change_while_playing_waits_for_the_next_bar() {
         let mut s = Sequencer::new();
-        let ev = |t: f64, pad: u8| Event { t, pad, bank: 0, on: true, vel: 1.0, fresh: false };
-        s.set_pattern(0, &Pattern { bars: 2, events: vec![ev(0.0, 0), ev(5.0, 0)] });
-        s.set_pattern(1, &Pattern { bars: 1, events: vec![ev(0.0, 9)] });
+        let ev = |t: f64, pad: u8| Event {
+            t,
+            pad,
+            bank: 0,
+            on: true,
+            vel: 1.0,
+            fresh: false,
+        };
+        s.set_pattern(
+            0,
+            &Pattern {
+                bars: 2,
+                events: vec![ev(0.0, 0), ev(5.0, 0)],
+            },
+        );
+        s.set_pattern(
+            1,
+            &Pattern {
+                bars: 1,
+                events: vec![ev(0.0, 9)],
+            },
+        );
         // Stopped: at once.
         s.select(1, 4.0);
         assert_eq!(s.current(), 1);
@@ -780,7 +1027,10 @@ mod tests {
         assert_eq!((s.current(), s.reserved()), (0, Some(1)));
         // The change comes on beat 4 (frame 88200), not at the end of the two bars.
         let (evs, _) = run(&mut s, 30000, 88200 * 2, 512, BPF);
-        assert_eq!(evs.iter().map(|e| (e.0, e.1.pad)).collect::<Vec<_>>(), vec![(88200, 9), (176400, 9)]);
+        assert_eq!(
+            evs.iter().map(|e| (e.0, e.1.pad)).collect::<Vec<_>>(),
+            vec![(88200, 9), (176400, 9)]
+        );
         assert_eq!((s.current(), s.reserved()), (1, None));
     }
 
@@ -803,7 +1053,12 @@ mod tests {
         assert!(!t.dirty(3));
         t.select(3, 4.0);
         assert_eq!(t.pattern(3).bars, 2);
-        let strip = |p: &Pattern| p.events.iter().map(|e| (e.t, e.pad, e.bank, e.on, e.vel)).collect::<Vec<_>>();
+        let strip = |p: &Pattern| {
+            p.events
+                .iter()
+                .map(|e| (e.t, e.pad, e.bank, e.on, e.vel))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(strip(t.pattern(3)), strip(&saved));
         assert_eq!(saved.events.len(), 4);
         // Both play the same thing.
@@ -812,7 +1067,10 @@ mod tests {
         t.play();
         let (a, _) = run(&mut s, 0, 176400, 512, BPF);
         let (b, _) = run(&mut t, 0, 176400, 512, BPF);
-        assert_eq!(a.iter().map(|e| (e.0, e.1.pad, e.1.on)).collect::<Vec<_>>(), b.iter().map(|e| (e.0, e.1.pad, e.1.on)).collect::<Vec<_>>());
+        assert_eq!(
+            a.iter().map(|e| (e.0, e.1.pad, e.1.on)).collect::<Vec<_>>(),
+            b.iter().map(|e| (e.0, e.1.pad, e.1.on)).collect::<Vec<_>>()
+        );
         assert_eq!(a.len(), 4);
     }
 

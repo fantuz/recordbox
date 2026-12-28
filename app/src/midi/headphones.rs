@@ -2,7 +2,7 @@
 //! The worker and UI take the monitor guard before a single deck or sampler
 //! lock. The audio callback only sees its existing gain targets.
 
-use super::{Act, App, Hub, UiEvent, Val, controller_controls, wake};
+use super::{controller_controls, wake, Act, App, Hub, UiEvent, Val};
 use crate::{audio, mixer};
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -23,7 +23,9 @@ impl Controls {
     fn publish_master(self, enabled: bool) {
         let gain = if enabled && self.master {
             mixer::cue_master_balance(self.mix) * mixer::headphones_level(self.level)
-        } else { 0.0 };
+        } else {
+            0.0
+        };
         audio::HP_MASTER_GAIN.store(gain.to_bits(), Relaxed);
     }
 }
@@ -78,11 +80,19 @@ impl Monitor {
         self.notified = false;
         let p = std::mem::take(&mut self.pending);
         if app.performance() && !app.prefs.rb.mixer_external {
-            if let Some(mix) = p.mix { app.px.hp_mix = mix; }
-            if let Some(level) = p.level { app.px.hp_level = level; }
-            if let Some(master) = p.master { app.px.hp_master_cue = master; }
+            if let Some(mix) = p.mix {
+                app.px.hp_mix = mix;
+            }
+            if let Some(level) = p.level {
+                app.px.hp_level = level;
+            }
+            if let Some(master) = p.master {
+                app.px.hp_master_cue = master;
+            }
             for (strip, cue) in app.px.mix.iter_mut().zip(p.decks) {
-                if let Some(on) = cue { strip.cue = on; }
+                if let Some(on) = cue {
+                    strip.cue = on;
+                }
             }
             app.midi.handled += p.events;
         }
@@ -91,24 +101,39 @@ impl Monitor {
 
     pub(super) fn deck_gain(&self, deck: usize) -> Option<f32> {
         self.current().map(|c| {
-            if c.decks[deck] && audio::HP_ACTIVE.load(Relaxed) { c.cue_gain() } else { 0.0 }
+            if c.decks[deck] && audio::HP_ACTIVE.load(Relaxed) {
+                c.cue_gain()
+            } else {
+                0.0
+            }
         })
     }
 }
 
 pub(super) fn handle(hub: &Hub, act: Act, deck: u8, val: Val) -> bool {
     use controller_controls::Action::MasterCue;
-    if !matches!(act, Act::HpMix | Act::HpLevel | Act::HeadCue | Act::Controller(MasterCue)) {
+    if !matches!(
+        act,
+        Act::HpMix | Act::HpLevel | Act::HeadCue | Act::Controller(MasterCue)
+    ) {
         return false;
     }
-    if matches!(val, Val::On(false, _)) { return true; }
-    let Some(n) = hub.deck_ix(deck) else { return true };
+    if matches!(val, Val::On(false, _)) {
+        return true;
+    }
+    let Some(n) = hub.deck_ix(deck) else {
+        return true;
+    };
     let mut monitor = hub.headphones.lock();
-    let Some(mut c) = monitor.current() else { return false };
+    let Some(mut c) = monitor.current() else {
+        return false;
+    };
     let p = &mut monitor.pending;
     match act {
         Act::HpMix | Act::HpLevel => {
-            let Some(position) = val.unit() else { return true };
+            let Some(position) = val.unit() else {
+                return true;
+            };
             if act == Act::HpMix {
                 c.mix = position;
                 p.mix = Some(position);
@@ -138,7 +163,9 @@ pub(super) fn handle(hub: &Hub, act: Act, deck: u8, val: Val) -> bool {
             hub.decks[n].lock().cue_gain = if c.decks[n] { gain } else { 0.0 };
         } else if matches!(act, Act::HpMix | Act::HpLevel) {
             for (deck, cue) in hub.decks.iter().zip(c.decks) {
-                if cue { deck.lock().cue_gain = gain; }
+                if cue {
+                    deck.lock().cue_gain = gain;
+                }
             }
             if c.sampler {
                 if let Some(sampler) = crate::sampler::SAMPLER.lock().as_mut() {
@@ -148,7 +175,9 @@ pub(super) fn handle(hub: &Hub, act: Act, deck: u8, val: Val) -> bool {
         }
     }
     drop(monitor);
-    if notify { hub.deliver_ui(UiEvent::Headphones, wake::Priority::Fast); }
+    if notify {
+        hub.deliver_ui(UiEvent::Headphones, wake::Priority::Fast);
+    }
     true
 }
 
@@ -158,14 +187,22 @@ pub(crate) fn publish(app: &App) -> f32 {
     with_controls(app, |controls| {
         let enabled = app.performance() && audio::HP_ACTIVE.load(Relaxed);
         controls.publish_master(enabled);
-        if enabled { controls.cue_gain() } else { 0.0 }
+        if enabled {
+            controls.cue_gain()
+        } else {
+            0.0
+        }
     })
 }
 
 /// A sampler frame can overlap a knob move just like a deck frame.
 pub(crate) fn with_sampler(app: &App, publish: impl FnOnce(&mut crate::sampler::Engine, f32)) {
     with_controls(app, |controls| {
-        let gain = if controls.sampler && audio::HP_ACTIVE.load(Relaxed) { controls.cue_gain() } else { 0.0 };
+        let gain = if controls.sampler && audio::HP_ACTIVE.load(Relaxed) {
+            controls.cue_gain()
+        } else {
+            0.0
+        };
         if let Some(sampler) = crate::sampler::SAMPLER.lock().as_deref_mut() {
             publish(sampler, gain);
         }
@@ -183,15 +220,23 @@ fn with_controls<T>(app: &App, publish: impl FnOnce(Controls) -> T) -> T {
 #[cfg(test)]
 mod tests {
     use crate::audio::{HP_ACTIVE, HP_MASTER_GAIN};
-    use crate::midi::{Device, MidiMap, apply_pending, tests::isolated_performance};
+    use crate::midi::{apply_pending, tests::isolated_performance, Device, MidiMap};
     use crate::sampler::{Engine, SAMPLER};
     use std::sync::atomic::Ordering::Relaxed;
 
     #[test]
     fn ddj400_monitor_runs_before_redraw_and_coalesces_sweeps() {
-        const TEST: &str = "midi::headphones::tests::ddj400_monitor_runs_before_redraw_and_coalesces_sweeps";
-        let Some((mut app, hub)) = isolated_performance(TEST) else { return };
-        let map = MidiMap::load("DDJ-400", Some(include_bytes!("profiles/DDJ-400.csv")), None).unwrap();
+        const TEST: &str =
+            "midi::headphones::tests::ddj400_monitor_runs_before_redraw_and_coalesces_sweeps";
+        let Some((mut app, hub)) = isolated_performance(TEST) else {
+            return;
+        };
+        let map = MidiMap::load(
+            "DDJ-400",
+            Some(include_bytes!("profiles/DDJ-400.csv")),
+            None,
+        )
+        .unwrap();
         let dev = Device::mapped("DDJ-400", "usb".into(), map, true, None);
         let send = |msg| hub.input_message(&dev, msg, 0.0, 0, 0);
         let knob = |cc: u8, raw: u16| {
@@ -217,13 +262,18 @@ mod tests {
         }
         knob(0x0d, 16383);
         knob(0x0c, 0);
-        assert_eq!((deck(0), deck(1), sampler(), master()), (0.0, 1.0, 1.0, 0.0));
+        assert_eq!(
+            (deck(0), deck(1), sampler(), master()),
+            (0.0, 1.0, 1.0, 0.0)
+        );
         assert!(!app.px.mix[1].cue);
         assert_eq!(queue.len(), 1);
 
         // An update between two deck writes must survive the stale UI frame.
         app.push_deck_controls_observing(|_, n| {
-            if n == 0 { knob(0x0c, 16383); }
+            if n == 0 {
+                knob(0x0c, 16383);
+            }
         });
         assert_eq!((deck(1), sampler(), master()), (0.0, 0.0, 1.0));
         button(0x96, 0x63);

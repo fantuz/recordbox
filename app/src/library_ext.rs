@@ -52,7 +52,19 @@ pub struct TrackFilter {
 
 impl Default for TrackFilter {
     fn default() -> Self {
-        TrackFilter { bpm_on: false, bpm: 0.0, bpm_pct: 3.0, key_on: false, key: -1, key_related: false, rating_on: false, rating: 0, color_on: false, colors: 0, tags_on: true }
+        TrackFilter {
+            bpm_on: false,
+            bpm: 0.0,
+            bpm_pct: 3.0,
+            key_on: false,
+            key: -1,
+            key_related: false,
+            rating_on: false,
+            rating: 0,
+            color_on: false,
+            colors: 0,
+            tags_on: true,
+        }
     }
 }
 
@@ -70,7 +82,11 @@ pub fn filter_pass(f: &TrackFilter, t: &Track) -> bool {
         }
     }
     if f.key_on && f.key >= 0 {
-        let ok = if f.key_related { compatible_key(f.key, t.key) } else { t.key == f.key };
+        let ok = if f.key_related {
+            compatible_key(f.key, t.key)
+        } else {
+            t.key == f.key
+        };
         if !ok {
             return false;
         }
@@ -88,7 +104,26 @@ pub fn filter_pass(f: &TrackFilter, t: &Track) -> bool {
 pub fn editable(c: Col) -> bool {
     matches!(
         c,
-        Col::Title | Col::Artist | Col::Album | Col::Genre | Col::Comments | Col::Bpm | Col::Key | Col::Label | Col::Remixer | Col::OriginalArtist | Col::Composer | Col::Year | Col::MixName | Col::TrackNumber | Col::DiscNumber | Col::AlbumArtist | Col::Grouping | Col::Lyricist | Col::Message | Col::ReleaseDate
+        Col::Title
+            | Col::Artist
+            | Col::Album
+            | Col::Genre
+            | Col::Comments
+            | Col::Bpm
+            | Col::Key
+            | Col::Label
+            | Col::Remixer
+            | Col::OriginalArtist
+            | Col::Composer
+            | Col::Year
+            | Col::MixName
+            | Col::TrackNumber
+            | Col::DiscNumber
+            | Col::AlbumArtist
+            | Col::Grouping
+            | Col::Lyricist
+            | Col::Message
+            | Col::ReleaseDate
     )
 }
 
@@ -101,7 +136,13 @@ pub fn edit_text(t: &Track, c: Col, alnum: bool) -> String {
         Col::Album => t.album.clone(),
         Col::Genre => t.genre.clone(),
         Col::Comments => t.comment.clone(),
-        Col::Bpm => if t.bpm > 0.0 { format!("{:.2}", t.bpm) } else { String::new() },
+        Col::Bpm => {
+            if t.bpm > 0.0 {
+                format!("{:.2}", t.bpm)
+            } else {
+                String::new()
+            }
+        }
         Col::Key => t.key_label(alnum),
         Col::Label => t.label.clone(),
         Col::Remixer => t.remixer.clone(),
@@ -127,7 +168,10 @@ pub fn apply_cell_edit(t: &mut Track, c: Col, text: &str) -> std::result::Result
         if s.is_empty() {
             return Ok(0);
         }
-        s.parse::<i32>().ok().filter(|n| (0..=max).contains(n)).ok_or_else(|| format!("{what} must be a number between 0 and {max}."))
+        s.parse::<i32>()
+            .ok()
+            .filter(|n| (0..=max).contains(n))
+            .ok_or_else(|| format!("{what} must be a number between 0 and {max}."))
     };
     match c {
         Col::Title => t.title = s,
@@ -149,7 +193,12 @@ pub fn apply_cell_edit(t: &mut Track, c: Col, text: &str) -> std::result::Result
         Col::TrackNumber => t.track_no = number("Track number", 9999)?,
         Col::DiscNumber => t.disc_no = number("Disc number", 999)?,
         Col::Bpm => {
-            let v = s.replace(',', ".").parse::<f64>().ok().filter(|v| (40.0..=499.0).contains(v)).ok_or("BPM value should be between 40 and 499.")?;
+            let v = s
+                .replace(',', ".")
+                .parse::<f64>()
+                .ok()
+                .filter(|v| (40.0..=499.0).contains(v))
+                .ok_or("BPM value should be between 40 and 499.")?;
             t.bpm = (v * 100.0).round() / 100.0;
         }
         Col::Key => {
@@ -186,13 +235,29 @@ pub struct PlayCredit {
 impl PlayCredit {
     /// A (new) load of `track`: its play time starts again.
     pub fn arm(&mut self, track: i64) {
-        *self = PlayCredit { track: Some(track), secs: 0.0, done: false, need: self.need };
+        *self = PlayCredit {
+            track: Some(track),
+            secs: 0.0,
+            done: false,
+            need: self.need,
+        };
     }
     /// One frame: returns the track once, when it reaches the play time that counts. Tracks
     /// shorter than a minute count after 90% of their length.
-    pub fn tick(&mut self, loaded: Option<i64>, playing: bool, dt: f64, duration: f64) -> Option<i64> {
+    pub fn tick(
+        &mut self,
+        loaded: Option<i64>,
+        playing: bool,
+        dt: f64,
+        duration: f64,
+    ) -> Option<i64> {
         if loaded != self.track {
-            *self = PlayCredit { track: loaded, secs: 0.0, done: false, need: self.need };
+            *self = PlayCredit {
+                track: loaded,
+                secs: 0.0,
+                done: false,
+                need: self.need,
+            };
         }
         let t = self.track?;
         if !playing && self.need > 0.0 {
@@ -203,8 +268,16 @@ impl PlayCredit {
         }
         // A stalled frame is not play time.
         self.secs += dt.clamp(0.0, 0.5);
-        let base = if self.need > 0.0 { self.need } else { PLAY_CREDIT_SECS };
-        let need = if duration > 0.0 { base.min(duration * 0.9).max(1.0) } else { base };
+        let base = if self.need > 0.0 {
+            self.need
+        } else {
+            PLAY_CREDIT_SECS
+        };
+        let need = if duration > 0.0 {
+            base.min(duration * 0.9).max(1.0)
+        } else {
+            base
+        };
         if self.secs >= need {
             self.done = true;
             Some(t)
@@ -232,18 +305,27 @@ pub fn sorted_by_name(items: &[(i64, String)]) -> Vec<i64> {
         let mut digits = false;
         for ch in f.chars() {
             if ch.is_ascii_digit() != digits && !cur.is_empty() {
-                out.push(if digits { (0, cur.parse().unwrap_or(u64::MAX), String::new()) } else { (1, 0, cur.clone()) });
+                out.push(if digits {
+                    (0, cur.parse().unwrap_or(u64::MAX), String::new())
+                } else {
+                    (1, 0, cur.clone())
+                });
                 cur.clear();
             }
             digits = ch.is_ascii_digit();
             cur.push(ch);
         }
         if !cur.is_empty() {
-            out.push(if digits { (0, cur.parse().unwrap_or(u64::MAX), String::new()) } else { (1, 0, cur) });
+            out.push(if digits {
+                (0, cur.parse().unwrap_or(u64::MAX), String::new())
+            } else {
+                (1, 0, cur)
+            });
         }
         out
     }
-    let mut v: Vec<(Vec<(u8, u64, String)>, i64)> = items.iter().map(|(id, n)| (key(n), *id)).collect();
+    let mut v: Vec<(Vec<(u8, u64, String)>, i64)> =
+        items.iter().map(|(id, n)| (key(n), *id)).collect();
     v.sort();
     v.into_iter().map(|x| x.1).collect()
 }
@@ -253,7 +335,10 @@ pub fn unique_name(name: &str, taken: &[String]) -> String {
     if !taken.iter().any(|t| t == name) {
         return name.to_string();
     }
-    (2..).map(|n| format!("{name} ({n})")).find(|c| !taken.iter().any(|t| t == c)).unwrap()
+    (2..)
+        .map(|n| format!("{name} ({n})"))
+        .find(|c| !taken.iter().any(|t| t == c))
+        .unwrap()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -345,7 +430,11 @@ pub(crate) struct DuplicatePlaylistReview {
 
 impl DuplicatePlaylistReview {
     fn new(playlist: i64, ids: &[i64], duplicates: usize) -> Option<Self> {
-        (duplicates != 0).then(|| Self { playlist, ids: ids.to_vec(), duplicates })
+        (duplicates != 0).then(|| Self {
+            playlist,
+            ids: ids.to_vec(),
+            duplicates,
+        })
     }
 }
 
@@ -356,7 +445,10 @@ fn duplicate_playlist_review_freezes_the_display_count() {
     assert!(DuplicatePlaylistReview::new(8, &[2, 4], 0).is_none());
     let review = DuplicatePlaylistReview::new(8, &selection, 3).unwrap();
     selection.fill(9);
-    assert_eq!((review.playlist, review.duplicates, review.ids.len()), (8, 3, 4));
+    assert_eq!(
+        (review.playlist, review.duplicates, review.ids.len()),
+        (8, 3, 4)
+    );
     assert_eq!(review.ids, [1, 2, 3, 3]);
 }
 
@@ -482,24 +574,52 @@ impl Default for LibExt {
 impl Db {
     pub fn histories(&self) -> Result<Vec<HistoryInfo>> {
         let mut st = self.conn.prepare("SELECT h.id, h.name, h.date, (SELECT COUNT(*) FROM history_entries e WHERE e.history_id = h.id) FROM histories h ORDER BY h.date DESC, h.id DESC")?;
-        let v = st.query_map([], |r| Ok(HistoryInfo { id: r.get(0)?, name: r.get(1)?, date: r.get(2)?, count: r.get::<_, i64>(3)? as usize }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let v = st
+            .query_map([], |r| {
+                Ok(HistoryInfo {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    date: r.get(2)?,
+                    count: r.get::<_, i64>(3)? as usize,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(v)
     }
     /// The history of `date` (yyyy-mm-dd), created when it does not exist yet.
     pub fn history_for_date(&self, date: &str) -> Result<i64> {
-        if let Some(id) = self.conn.query_row("SELECT id FROM histories WHERE date=?1 ORDER BY id LIMIT 1", [date], |r| r.get::<_, i64>(0)).optional()? {
+        if let Some(id) = self
+            .conn
+            .query_row(
+                "SELECT id FROM histories WHERE date=?1 ORDER BY id LIMIT 1",
+                [date],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+        {
             return Ok(id);
         }
-        self.conn.execute("INSERT INTO histories(name, date) VALUES(?1, ?2)", params![format!("HISTORY {date}"), date])?;
+        self.conn.execute(
+            "INSERT INTO histories(name, date) VALUES(?1, ?2)",
+            params![format!("HISTORY {date}"), date],
+        )?;
         Ok(self.conn.last_insert_rowid())
     }
     pub fn history_add(&self, history: i64, track: i64, played_at: i64) -> Result<()> {
-        self.conn.execute("INSERT INTO history_entries(history_id, track_id, played_at) VALUES(?1, ?2, ?3)", params![history, track, played_at])?;
+        self.conn.execute(
+            "INSERT INTO history_entries(history_id, track_id, played_at) VALUES(?1, ?2, ?3)",
+            params![history, track, played_at],
+        )?;
         Ok(())
     }
     /// Save the history entry and the count as one credit. Update only the
     /// count so unrelated fields edited after the last UI refresh survive.
-    pub(crate) fn credit_history_play(&self, date: &str, track: i64, played_at: i64) -> Result<u32> {
+    pub(crate) fn credit_history_play(
+        &self,
+        date: &str,
+        track: i64,
+        played_at: i64,
+    ) -> Result<u32> {
         crate::db::try_ui_write(&self.conn, || {
             crate::db::atomic_edit(&self.conn, || {
                 let history = self.history_for_date(date)?;
@@ -515,13 +635,19 @@ impl Db {
         })
     }
     pub fn history_tracks(&self, history: i64) -> Result<Vec<i64>> {
-        let mut st = self.conn.prepare("SELECT track_id FROM history_entries WHERE history_id=?1 ORDER BY id")?;
-        let v = st.query_map([history], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
+        let mut st = self
+            .conn
+            .prepare("SELECT track_id FROM history_entries WHERE history_id=?1 ORDER BY id")?;
+        let v = st
+            .query_map([history], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
         Ok(v)
     }
     pub fn history_remove_tracks(&self, history: i64, tracks: &[i64]) -> Result<()> {
         crate::db::atomic_edit(&self.conn, || {
-            let mut delete = self.conn.prepare_cached("DELETE FROM history_entries WHERE history_id=?1 AND track_id=?2")?;
+            let mut delete = self.conn.prepare_cached(
+                "DELETE FROM history_entries WHERE history_id=?1 AND track_id=?2",
+            )?;
             for t in tracks {
                 delete.execute(params![history, t])?;
             }
@@ -530,26 +656,35 @@ impl Db {
     }
     pub fn history_delete(&self, history: i64) -> Result<()> {
         crate::db::atomic_edit(&self.conn, || {
-            self.conn.execute("DELETE FROM history_entries WHERE history_id=?1", [history])?;
-            self.conn.execute("DELETE FROM histories WHERE id=?1", [history])?;
+            self.conn
+                .execute("DELETE FROM history_entries WHERE history_id=?1", [history])?;
+            self.conn
+                .execute("DELETE FROM histories WHERE id=?1", [history])?;
             Ok(())
         })
     }
     pub fn history_delete_all(&self) -> Result<()> {
         crate::db::atomic_edit(&self.conn, || {
-            self.conn.execute_batch("DELETE FROM history_entries; DELETE FROM histories;")?;
+            self.conn
+                .execute_batch("DELETE FROM history_entries; DELETE FROM histories;")?;
             Ok(())
         })
     }
     pub fn tag_list(&self) -> Result<Vec<i64>> {
-        let mut st = self.conn.prepare("SELECT track_id FROM tag_list ORDER BY seq, track_id")?;
-        let v = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
+        let mut st = self
+            .conn
+            .prepare("SELECT track_id FROM tag_list ORDER BY seq, track_id")?;
+        let v = st
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
         Ok(v)
     }
     pub fn set_tag_list(&self, tracks: &[i64]) -> Result<()> {
         crate::db::atomic_edit(&self.conn, || {
             self.conn.execute("DELETE FROM tag_list", [])?;
-            let mut insert = self.conn.prepare_cached("INSERT OR IGNORE INTO tag_list(track_id, seq) VALUES(?1, ?2)")?;
+            let mut insert = self
+                .conn
+                .prepare_cached("INSERT OR IGNORE INTO tag_list(track_id, seq) VALUES(?1, ?2)")?;
             for (i, t) in tracks.iter().enumerate() {
                 insert.execute(params![t, i as i64])?;
             }
@@ -558,9 +693,14 @@ impl Db {
     }
     /// Every good-match pair, both ways round.
     pub fn track_matches(&self) -> Result<HashMap<i64, Vec<i64>>> {
-        let mut st = self.conn.prepare("SELECT a, b FROM track_matches ORDER BY rowid")?;
+        let mut st = self
+            .conn
+            .prepare("SELECT a, b FROM track_matches ORDER BY rowid")?;
         let mut m: HashMap<i64, Vec<i64>> = HashMap::new();
-        for (a, b) in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?.flatten() {
+        for (a, b) in st
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+            .flatten()
+        {
             m.entry(a).or_default().push(b);
             m.entry(b).or_default().push(a);
         }
@@ -572,14 +712,21 @@ impl Db {
         }
         let (a, b) = (a.min(b), a.max(b));
         if on {
-            self.conn.execute("INSERT OR IGNORE INTO track_matches(a, b) VALUES(?1, ?2)", params![a, b])?;
+            self.conn.execute(
+                "INSERT OR IGNORE INTO track_matches(a, b) VALUES(?1, ?2)",
+                params![a, b],
+            )?;
         } else {
-            self.conn.execute("DELETE FROM track_matches WHERE a=?1 AND b=?2", params![a, b])?;
+            self.conn.execute(
+                "DELETE FROM track_matches WHERE a=?1 AND b=?2",
+                params![a, b],
+            )?;
         }
         Ok(())
     }
     pub fn set_node_seq(&self, id: i64, seq: i64) -> Result<()> {
-        self.conn.execute("UPDATE playlists SET seq=?2 WHERE id=?1", params![id, seq])?;
+        self.conn
+            .execute("UPDATE playlists SET seq=?2 WHERE id=?1", params![id, seq])?;
         Ok(())
     }
 }
@@ -614,10 +761,16 @@ impl App {
         }
         self.prefs.shortcuts.retain(|s| ids.contains(s));
         if self.prefs.related_lists.is_empty() {
-            self.prefs.related_lists.push(RelatedList { name: "Related Tracks".into(), rules: self.prefs.related.clone() });
+            self.prefs.related_lists.push(RelatedList {
+                name: "Related Tracks".into(),
+                rules: self.prefs.related.clone(),
+            });
             self.prefs.related_sel = 0;
         }
-        self.prefs.related_sel = self.prefs.related_sel.min(self.prefs.related_lists.len() - 1);
+        self.prefs.related_sel = self
+            .prefs
+            .related_sel
+            .min(self.prefs.related_lists.len() - 1);
     }
 
     /// Once per frame: play-time credit (history and DJ Play Count), preview housekeeping and
@@ -625,7 +778,11 @@ impl App {
     pub fn poll_library_ext(&mut self) {
         self.poll_cue_analysis();
         let now = std::time::Instant::now();
-        let dt = self.ext.last_tick.map(|t| now.duration_since(t).as_secs_f64()).unwrap_or(0.0);
+        let dt = self
+            .ext
+            .last_tick
+            .map(|t| now.duration_since(t).as_secs_f64())
+            .unwrap_or(0.0);
         self.ext.last_tick = Some(now);
         let playing = self.playing() && !self.deck.cue_preview && self.deck.hot_preview.is_none();
         let dur = self.deck.duration;
@@ -634,11 +791,15 @@ impl App {
         }
         // A changed device or channel assignment ends the old preview before audition resumes.
         let pairs = self.preview_output_pairs();
-        self.ext.preview.stop_if_output_changed(self.prefs.audio_device.as_deref(), pairs);
+        self.ext
+            .preview
+            .stop_if_output_changed(self.prefs.audio_device.as_deref(), pairs);
         // The preview follows the master volume and ends with the window's focus.
         let vol = self.player.state.lock().volume;
         // Preferences > Audio > Preview Volume: the middle of the slider is the master volume.
-        self.ext.preview.set_volume(vol * (self.prefs.preview_volume * 2.0).clamp(0.0, 2.0));
+        self.ext
+            .preview
+            .set_volume(vol * (self.prefs.preview_volume * 2.0).clamp(0.0, 2.0));
         if self.ext.preview.poll() {
             if !self.ctx.input(|i| i.focused) && self.screenshot.is_none() {
                 self.ext.preview.stop();
@@ -647,7 +808,8 @@ impl App {
                 if self.ext.preview.state.lock().playing {
                     // A preview playhead needs no more than 30 frames a second.
                     if self.prefs.playback_fps == 0 || self.prefs.playback_fps > 30 {
-                        self.ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                        self.ctx
+                            .request_repaint_after(std::time::Duration::from_millis(33));
                     } else {
                         self.repaint_playback(&self.ctx);
                     }
@@ -666,7 +828,9 @@ impl App {
 
     // ---------------------------------------------------------------- in-place editing
     pub fn commit_cell_edit(&mut self) {
-        let Some(e) = self.ext.edit.take() else { return };
+        let Some(e) = self.ext.edit.take() else {
+            return;
+        };
         self.edit_field(&[e.track], e.col, &e.text);
     }
 
@@ -681,7 +845,9 @@ impl App {
         let mut ok = true;
         let mut written = Vec::new();
         for id in ids {
-            let Some(mut t) = self.track(*id).cloned() else { continue };
+            let Some(mut t) = self.track(*id).cloned() else {
+                continue;
+            };
             if edit_text(&t, col, alnum) == text.trim() {
                 continue;
             }
@@ -726,7 +892,10 @@ impl App {
 
     // ---------------------------------------------------------------- preview
     fn preview_output_pairs(&self) -> crate::preview::OutputPairs {
-        crate::preview::OutputPairs { master: self.prefs.audio_channel, headphones: self.prefs.hp_channel }
+        crate::preview::OutputPairs {
+            master: self.prefs.audio_channel,
+            headphones: self.prefs.hp_channel,
+        }
     }
 
     /// Audition `track` from `frac` (0–1) of its length without loading it.
@@ -734,19 +903,29 @@ impl App {
         if self.prefs.rb.mixer_external {
             return self.toast("Browser preview is unavailable on direct deck outputs. Use the hardware mixer to cue a deck.");
         }
-        if self.deck_options.disable_play { return self.toast_err("Preview is disabled for this session (--disable-play)."); }
+        if self.deck_options.disable_play {
+            return self.toast_err("Preview is disabled for this session (--disable-play).");
+        }
         if self.prefs.hp_channel.is_some() && !self.px.hp_preview_cue {
             return self.toast("Turn on LINK CUE to monitor the browser preview in headphones.");
         }
-        let Some(t) = self.track(track).cloned() else { return };
+        let Some(t) = self.track(track).cloned() else {
+            return;
+        };
         if t.missing {
             return self.toast_err("File can not be found at the registered location.\nSelect [Relocate] from the right-click menu to register it again.");
         }
-        let gain = if t.gain_db.is_finite() { 10f32.powf(t.gain_db / 20.0).min(4.0) } else { 1.0 };
+        let gain = if t.gain_db.is_finite() {
+            10f32.powf(t.gain_db / 20.0).min(4.0)
+        } else {
+            1.0
+        };
         let dev = self.prefs.audio_device.clone();
         let ctx = self.ctx.clone();
         let pairs = self.preview_output_pairs();
-        self.ext.preview.play(track, &t.path, frac, gain, dev.as_deref(), pairs, &ctx);
+        self.ext
+            .preview
+            .play(track, &t.path, frac, gain, dev.as_deref(), pairs, &ctx);
         if let Some(e) = self.ext.preview.error.take() {
             self.toast_err(format!("Audio output unavailable: {e}"));
         }
@@ -776,13 +955,22 @@ impl App {
         }
     }
 
-    pub(crate) fn save_new_playlist(&mut self, parent: i64, name: &str, tracks: &[i64]) -> Option<i64> {
+    pub(crate) fn save_new_playlist(
+        &mut self,
+        parent: i64,
+        name: &str,
+        tracks: &[i64],
+    ) -> Option<i64> {
         self.save_playlist_from(|db| db.create_playlist_with_tracks(parent, name, tracks))
     }
 
     /// Add To Playlist → Create New Playlist uses the same selection limit
     /// as an append. The new node must also roll back if the append fails.
-    pub(crate) fn create_playlist_for_selection(&mut self, parent: i64, tracks: &[i64]) -> Option<i64> {
+    pub(crate) fn create_playlist_for_selection(
+        &mut self,
+        parent: i64,
+        tracks: &[i64],
+    ) -> Option<i64> {
         if tracks.is_empty() {
             return None;
         }
@@ -816,12 +1004,16 @@ impl App {
         if self.list_dirty {
             self.rebuild_list();
         }
-        let Some(stored) = self.playlist_tracks_for_edit(pl) else { return false };
+        let Some(stored) = self.playlist_tracks_for_edit(pl) else {
+            return false;
+        };
         let Some(next) = renumbered(&stored, &self.list) else {
             if self.prefs.sort_col == Col::Num {
                 self.toast("The track order is already in the order shown.");
             } else {
-                self.toast_err("Clear the search and the Track Filter to renumber the track order.");
+                self.toast_err(
+                    "Clear the search and the Track Filter to renumber the track order.",
+                );
             }
             return false;
         };
@@ -834,7 +1026,8 @@ impl App {
         true
     }
     pub fn can_renumber(&self) -> bool {
-        self.is_manual_playlist().is_some() && !(self.prefs.sort_col == Col::Num && self.prefs.sort_asc)
+        self.is_manual_playlist().is_some()
+            && !(self.prefs.sort_col == Col::Num && self.prefs.sort_asc)
     }
 
     /// "Sort Items": the playlists and folders directly inside `parent` (0 = the Playlists root)
@@ -844,7 +1037,12 @@ impl App {
         if crate::prefs_bridge::library_protected(self) {
             return;
         }
-        let kids: Vec<(i64, String)> = self.nodes.iter().filter(|n| n.parent == parent).map(|n| (n.id, n.name.clone())).collect();
+        let kids: Vec<(i64, String)> = self
+            .nodes
+            .iter()
+            .filter(|n| n.parent == parent)
+            .map(|n| (n.id, n.name.clone()))
+            .collect();
         for (i, id) in sorted_by_name(&kids).into_iter().enumerate() {
             crate::db::logged(self.db.set_node_seq(id, i as i64), "set_node_seq");
         }
@@ -856,7 +1054,18 @@ impl App {
         self.view_tracks_of(&View::Playlist(node))
             .iter()
             .filter_map(|id| self.track(*id))
-            .map(|t| plf::Entry { path: t.path.clone(), title: t.display_title(), artist: t.artist.clone(), album: t.album.clone(), genre: t.genre.clone(), bpm: t.bpm, rating: t.rating, duration: t.duration, key: t.stored_key_label(alnum), date_added: t.date_added.get(..10).unwrap_or(&t.date_added).to_string() })
+            .map(|t| plf::Entry {
+                path: t.path.clone(),
+                title: t.display_title(),
+                artist: t.artist.clone(),
+                album: t.album.clone(),
+                genre: t.genre.clone(),
+                bpm: t.bpm,
+                rating: t.rating,
+                duration: t.duration,
+                key: t.stored_key_label(alnum),
+                date_added: t.date_added.get(..10).unwrap_or(&t.date_added).to_string(),
+            })
             .collect()
     }
 
@@ -885,7 +1094,12 @@ impl App {
     pub fn export_all_playlists_info(&mut self, dir: &Path) -> usize {
         fn walk(app: &App, parent: i64, dir: &Path, n: &mut usize, err: &mut Option<String>) {
             let mut used: Vec<String> = vec![];
-            let kids: Vec<PlaylistNode> = app.nodes.iter().filter(|x| x.parent == parent).cloned().collect();
+            let kids: Vec<PlaylistNode> = app
+                .nodes
+                .iter()
+                .filter(|x| x.parent == parent)
+                .cloned()
+                .collect();
             for k in kids {
                 let name = unique_name(&plf::safe_file_name(&k.name), &used);
                 used.push(name.clone());
@@ -898,7 +1112,10 @@ impl App {
                     walk(app, k.id, &sub, n, err);
                 } else {
                     let entries = app.playlist_entries(k.id);
-                    match std::fs::write(dir.join(format!("{name}.txt")), plf::encode(plf::Format::Txt, &entries)) {
+                    match std::fs::write(
+                        dir.join(format!("{name}.txt")),
+                        plf::encode(plf::Format::Txt, &entries),
+                    ) {
                         Ok(()) => *n += 1,
                         Err(e) => {
                             err.get_or_insert(e.to_string());
@@ -914,7 +1131,9 @@ impl App {
         }
         walk(self, 0, dir, &mut n, &mut err);
         match err {
-            Some(e) => self.toast_err(format!("Exported {n} playlist(s); some could not be written ({e}).")),
+            Some(e) => self.toast_err(format!(
+                "Exported {n} playlist(s); some could not be written ({e})."
+            )),
             None => self.toast(format!("Playlist export complete ({n} playlists)")),
         }
         n
@@ -956,14 +1175,20 @@ impl App {
                     }
                 }
                 if Path::new(&e.path).is_file() {
-                    if !to_import.iter().any(|p| p.to_string_lossy() == e.path.as_str()) {
+                    if !to_import
+                        .iter()
+                        .any(|p| p.to_string_lossy() == e.path.as_str())
+                    {
                         to_import.push(PathBuf::from(&e.path));
                     }
                     order.push(e.path.clone());
                     continue;
                 }
             }
-            if let Some(id) = (!e.title.is_empty()).then(|| self.match_device_track("", &e.title, &e.artist)).flatten() {
+            if let Some(id) = (!e.title.is_empty())
+                .then(|| self.match_device_track("", &e.title, &e.artist))
+                .flatten()
+            {
                 let key = format!("\u{1}{id}");
                 have.insert(key.clone(), id);
                 order.push(key);
@@ -973,9 +1198,28 @@ impl App {
             self.toast_err("Cannot import the playlist:\nAll songs in the list do not exist in Collection or the list is empty.");
             return None;
         }
-        let parent = if self.node(parent).map(|n| n.kind == NodeKind::Folder).unwrap_or(false) { parent } else { 0 };
-        let taken: Vec<String> = self.nodes.iter().filter(|n| n.parent == parent).map(|n| n.name.clone()).collect();
-        let name = unique_name(&path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Untitled Playlist".into()), &taken);
+        let parent = if self
+            .node(parent)
+            .map(|n| n.kind == NodeKind::Folder)
+            .unwrap_or(false)
+        {
+            parent
+        } else {
+            0
+        };
+        let taken: Vec<String> = self
+            .nodes
+            .iter()
+            .filter(|n| n.parent == parent)
+            .map(|n| n.name.clone())
+            .collect();
+        let name = unique_name(
+            &path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "Untitled Playlist".into()),
+            &taken,
+        );
         let now: Vec<i64> = order.iter().filter_map(|k| have.get(k).copied()).collect();
         let id = self.save_new_playlist(parent, &name, &now)?;
         if parent > 0 {
@@ -983,7 +1227,15 @@ impl App {
         }
         let skipped = entries.len() - order.len();
         if to_import.is_empty() {
-            self.toast(format!("Imported the playlist \"{name}\" ({} tracks{}).", now.len(), if skipped > 0 { format!(", {skipped} not found") } else { String::new() }));
+            self.toast(format!(
+                "Imported the playlist \"{name}\" ({} tracks{}).",
+                now.len(),
+                if skipped > 0 {
+                    format!(", {skipped} not found")
+                } else {
+                    String::new()
+                }
+            ));
         } else {
             // The files are read in the background; the playlist is put in file order when
             // they have arrived.
@@ -998,7 +1250,12 @@ impl App {
         if self.importing.is_some() {
             return;
         }
-        let pending: Vec<(i64, Vec<String>)> = self.ext.sources.iter_mut().flat_map(|s| std::mem::take(&mut s.pending_playlist)).collect();
+        let pending: Vec<(i64, Vec<String>)> = self
+            .ext
+            .sources
+            .iter_mut()
+            .flat_map(|s| std::mem::take(&mut s.pending_playlist))
+            .collect();
         if pending.is_empty() {
             return;
         }
@@ -1018,7 +1275,9 @@ impl App {
                 Ok(())
             });
             if let Err(error) = resolved {
-                self.toast_err(format!("Playlist left unchanged. Could not resolve its tracks. {error:#}"));
+                self.toast_err(format!(
+                    "Playlist left unchanged. Could not resolve its tracks. {error:#}"
+                ));
                 continue;
             }
             self.save_playlist_edit(pl, &ids);
@@ -1028,19 +1287,31 @@ impl App {
     /// Would adding `ids` to `pl` add tracks it already has? Then the question is put to the
     /// user and true is returned (nothing added yet).
     pub fn dup_pending(&mut self, pl: i64, ids: &[i64], duplicates: usize) -> bool {
-        let Some(review) = DuplicatePlaylistReview::new(pl, ids, duplicates) else { return false };
+        let Some(review) = DuplicatePlaylistReview::new(pl, ids, duplicates) else {
+            return false;
+        };
         self.ext.dup_confirm = Some(review);
         true
     }
     /// Answer to the duplicates question: add everything, or only the tracks not yet there.
     pub fn resolve_duplicates(&mut self, add_duplicates: bool) {
-        let Some(DuplicatePlaylistReview { playlist: pl, ids, .. }) = self.ext.dup_confirm.take() else { return };
+        let Some(DuplicatePlaylistReview {
+            playlist: pl, ids, ..
+        }) = self.ext.dup_confirm.take()
+        else {
+            return;
+        };
         self.add_to_playlist_selection(pl, &ids, !add_duplicates);
     }
 
     pub fn palette_assign(&mut self, slot: usize, playlist: i64) {
         self.prefs.palette.resize(PALETTE_SLOTS, 0);
-        if slot < PALETTE_SLOTS && self.node(playlist).map(|n| n.kind == NodeKind::Playlist).unwrap_or(false) {
+        if slot < PALETTE_SLOTS
+            && self
+                .node(playlist)
+                .map(|n| n.kind == NodeKind::Playlist)
+                .unwrap_or(false)
+        {
             for p in self.prefs.palette.iter_mut() {
                 if *p == playlist {
                     *p = 0;
@@ -1110,13 +1381,21 @@ impl App {
         self.list_dirty = true;
         match self.db.histories() {
             Ok(histories) => self.ext.histories = histories,
-            Err(error) => self.toast_err(format!("Play saved. Could not refresh history. {error:#}")),
+            Err(error) => {
+                self.toast_err(format!("Play saved. Could not refresh history. {error:#}"))
+            }
         }
     }
 
     /// "Save as Playlist": a root playlist in the history's play order.
     pub fn history_save_as_playlist(&mut self, history: i64) -> Option<i64> {
-        let name = self.ext.histories.iter().find(|h| h.id == history)?.name.clone();
+        let name = self
+            .ext
+            .histories
+            .iter()
+            .find(|h| h.id == history)?
+            .name
+            .clone();
         let tracks = match self.db.history_tracks(history) {
             Ok(tracks) => tracks,
             Err(error) => {
@@ -1124,7 +1403,12 @@ impl App {
                 return None;
             }
         };
-        let taken: Vec<String> = self.nodes.iter().filter(|n| n.parent == 0).map(|n| n.name.clone()).collect();
+        let taken: Vec<String> = self
+            .nodes
+            .iter()
+            .filter(|n| n.parent == 0)
+            .map(|n| n.name.clone())
+            .collect();
         let name = unique_name(&name, &taken);
         let id = self.save_new_playlist(0, &name, &tracks)?;
         self.toast(format!("Saved \"{name}\" as a playlist."));
@@ -1152,7 +1436,12 @@ impl App {
         self.ext.histories = vec![];
     }
     pub fn history_remove_tracks(&mut self, history: i64, tracks: &[i64]) {
-        if crate::db::logged(self.db.history_remove_tracks(history, tracks), "history_remove_tracks").is_none() {
+        if crate::db::logged(
+            self.db.history_remove_tracks(history, tracks),
+            "history_remove_tracks",
+        )
+        .is_none()
+        {
             self.toast_err("Tracks were not removed from the history.");
             return;
         }
@@ -1185,22 +1474,32 @@ impl App {
             }
         }
         let name = format!("{} ({})", h.name, dev.name);
-        let message = format!("Imported \"{}\" ({} of {} tracks are in the collection).", h.name, ids.len(), h.entries.len());
-        let pl = self.save_playlist_from(|db| {
-            crate::db::atomic_edit(&db.conn, || {
-                let nodes = db.playlists()?;
-                let folder = match nodes.iter().find(|n| n.parent == 0 && n.name == "Histories" && n.kind == NodeKind::Folder) {
-                    Some(n) => n.id,
-                    None => db.create_node(0, "Histories", NodeKind::Folder, None)?,
-                };
-                let pl = match nodes.iter().find(|n| n.parent == folder && n.name == name && n.kind == NodeKind::Playlist) {
-                    Some(n) => n.id,
-                    None => db.create_node(folder, &name, NodeKind::Playlist, None)?,
-                };
-                db.set_playlist_tracks(pl, &ids)?;
-                Ok(pl)
-            })
-        })?;
+        let message = format!(
+            "Imported \"{}\" ({} of {} tracks are in the collection).",
+            h.name,
+            ids.len(),
+            h.entries.len()
+        );
+        let pl =
+            self.save_playlist_from(|db| {
+                crate::db::atomic_edit(&db.conn, || {
+                    let nodes = db.playlists()?;
+                    let folder = match nodes.iter().find(|n| {
+                        n.parent == 0 && n.name == "Histories" && n.kind == NodeKind::Folder
+                    }) {
+                        Some(n) => n.id,
+                        None => db.create_node(0, "Histories", NodeKind::Folder, None)?,
+                    };
+                    let pl = match nodes.iter().find(|n| {
+                        n.parent == folder && n.name == name && n.kind == NodeKind::Playlist
+                    }) {
+                        Some(n) => n.id,
+                        None => db.create_node(folder, &name, NodeKind::Playlist, None)?,
+                    };
+                    db.set_playlist_tracks(pl, &ids)?;
+                    Ok(pl)
+                })
+            })?;
         self.toast(message);
         Some(pl)
     }
@@ -1225,7 +1524,13 @@ impl App {
         self.set_tag_list(list);
     }
     pub fn tag_list_remove(&mut self, ids: &[i64]) {
-        let list: Vec<i64> = self.ext.tag_list.iter().copied().filter(|t| !ids.contains(t)).collect();
+        let list: Vec<i64> = self
+            .ext
+            .tag_list
+            .iter()
+            .copied()
+            .filter(|t| !ids.contains(t))
+            .collect();
         self.set_tag_list(list);
     }
     /// "Delete All"
@@ -1248,7 +1553,12 @@ impl App {
         if self.ext.tag_list.is_empty() {
             return None;
         }
-        let taken: Vec<String> = self.nodes.iter().filter(|n| n.parent == 0).map(|n| n.name.clone()).collect();
+        let taken: Vec<String> = self
+            .nodes
+            .iter()
+            .filter(|n| n.parent == 0)
+            .map(|n| n.name.clone())
+            .collect();
         let list = self.ext.tag_list.clone();
         let name = unique_name("Tag List", &taken);
         let id = self.save_new_playlist(0, &name, &list)?;
@@ -1259,10 +1569,23 @@ impl App {
 
     // ---------------------------------------------------------------- matching
     pub fn matching_of(&self, track: i64) -> Vec<i64> {
-        self.ext.matches.get(&track).map(|v| v.iter().copied().filter(|t| self.index.contains_key(t)).collect()).unwrap_or_default()
+        self.ext
+            .matches
+            .get(&track)
+            .map(|v| {
+                v.iter()
+                    .copied()
+                    .filter(|t| self.index.contains_key(t))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
     pub fn is_match(&self, a: i64, b: i64) -> bool {
-        self.ext.matches.get(&a).map(|v| v.contains(&b)).unwrap_or(false)
+        self.ext
+            .matches
+            .get(&a)
+            .map(|v| v.contains(&b))
+            .unwrap_or(false)
     }
     /// Register (or remove) `a` and `b` as a good match.
     pub fn matching_set(&mut self, a: i64, b: i64, on: bool) {
@@ -1289,7 +1612,10 @@ impl App {
     /// "Auto Relocate": look for the missing files (all, or only `ids`) by name under the
     /// Auto Relocate Search Folders. Runs in the background.
     pub fn auto_relocate(&mut self, ids: Option<Vec<i64>>) {
-        let folders: Vec<PathBuf> = crate::prefs_rb::relocate_roots(&self.prefs).into_iter().filter(|p| p.is_dir()).collect();
+        let folders: Vec<PathBuf> = crate::prefs_rb::relocate_roots(&self.prefs)
+            .into_iter()
+            .filter(|p| p.is_dir())
+            .collect();
         if folders.is_empty() {
             self.ext.missing_open = true;
             return self.toast_err("Add a folder to the Auto Relocate Search Folders first.");
@@ -1298,12 +1624,18 @@ impl App {
     }
 
     /// Apply the same filename, ownership and size checks for both folder searches.
-    pub(crate) fn apply_relocation(&mut self, by_name: &HashMap<String, Vec<PathBuf>>, only: Option<&[i64]>) {
+    pub(crate) fn apply_relocation(
+        &mut self,
+        by_name: &HashMap<String, Vec<PathBuf>>,
+        only: Option<&[i64]>,
+    ) {
         if crate::prefs_bridge::library_protected(self) {
             return;
         }
         let selected = only.map(|ids| ids.iter().copied().collect::<HashSet<_>>());
-        let missing = self.tracks.iter()
+        let missing = self
+            .tracks
+            .iter()
             .filter(|t| t.missing && selected.as_ref().is_none_or(|ids| ids.contains(&t.id)));
         let matches = relocation_matches(&self.db, by_name, missing);
         let total = matches.len();
@@ -1311,7 +1643,9 @@ impl App {
         let mut reasons = std::collections::BTreeMap::new();
         for (id, candidate) in matches {
             let reason = match candidate {
-                RelocationMatch::Found(path, length) if regular_file_size(path) != Some(length) => "File changed during search",
+                RelocationMatch::Found(path, length) if regular_file_size(path) != Some(length) => {
+                    "File changed during search"
+                }
                 RelocationMatch::Found(path, _) => {
                     if self.relocate_track(id, &path.to_string_lossy()) {
                         moved += 1;
@@ -1393,7 +1727,11 @@ impl App {
 
     // ---------------------------------------------------------------- clipboard / selection
     fn selection_in_order(&self) -> Vec<i64> {
-        self.list.iter().copied().filter(|t| self.selected.contains(t)).collect()
+        self.list
+            .iter()
+            .copied()
+            .filter(|t| self.selected.contains(t))
+            .collect()
     }
     /// Copy (or Cut, in a playlist) the selected tracks.
     pub fn copy_tracks(&mut self, cut: bool) {
@@ -1402,7 +1740,9 @@ impl App {
             return;
         }
         if cut {
-            let Some(pl) = self.is_manual_playlist() else { return };
+            let Some(pl) = self.is_manual_playlist() else {
+                return;
+            };
             let s: HashSet<i64> = sel.iter().copied().collect();
             self.remove_from_playlist(pl, &s);
         }
@@ -1413,13 +1753,28 @@ impl App {
         if crate::prefs_bridge::library_protected(self) {
             return;
         }
-        let Some(pl) = self.is_manual_playlist() else { return };
-        let ids: Vec<i64> = self.ext.clipboard.iter().copied().filter(|t| self.index.contains_key(t)).collect();
+        let Some(pl) = self.is_manual_playlist() else {
+            return;
+        };
+        let ids: Vec<i64> = self
+            .ext
+            .clipboard
+            .iter()
+            .copied()
+            .filter(|t| self.index.contains_key(t))
+            .collect();
         if ids.is_empty() {
             return;
         }
-        let Some(mut cur) = self.playlist_tracks_for_edit(pl) else { return };
-        let at = self.anchor_id.filter(|a| self.selected.contains(a)).and_then(|a| cur.iter().position(|t| *t == a)).map(|i| i + 1).unwrap_or(cur.len());
+        let Some(mut cur) = self.playlist_tracks_for_edit(pl) else {
+            return;
+        };
+        let at = self
+            .anchor_id
+            .filter(|a| self.selected.contains(a))
+            .and_then(|a| cur.iter().position(|t| *t == a))
+            .map(|i| i + 1)
+            .unwrap_or(cur.len());
         cur.splice(at..at, ids);
         self.save_playlist_edit(pl, &cur);
     }
@@ -1455,13 +1810,37 @@ impl App {
     /// Create New "Related Tracks" (copy: with the current criteria).
     pub fn related_new(&mut self, copy: bool) {
         self.related_store();
-        let taken: Vec<String> = self.prefs.related_lists.iter().map(|l| l.name.clone()).collect();
+        let taken: Vec<String> = self
+            .prefs
+            .related_lists
+            .iter()
+            .map(|l| l.name.clone())
+            .collect();
         let (name, rules) = if copy {
-            (unique_name(&format!("Copy (of {})", self.prefs.related_lists.get(self.prefs.related_sel).map(|l| l.name.as_str()).unwrap_or("Related Tracks")), &taken), self.prefs.related.clone())
+            (
+                unique_name(
+                    &format!(
+                        "Copy (of {})",
+                        self.prefs
+                            .related_lists
+                            .get(self.prefs.related_sel)
+                            .map(|l| l.name.as_str())
+                            .unwrap_or("Related Tracks")
+                    ),
+                    &taken,
+                ),
+                self.prefs.related.clone(),
+            )
         } else {
-            (unique_name("Related Tracks", &taken), RelatedRules::default())
+            (
+                unique_name("Related Tracks", &taken),
+                RelatedRules::default(),
+            )
         };
-        self.prefs.related_lists.push(RelatedList { name, rules: rules.clone() });
+        self.prefs.related_lists.push(RelatedList {
+            name,
+            rules: rules.clone(),
+        });
         self.prefs.related_sel = self.prefs.related_lists.len() - 1;
         self.prefs.related = rules;
         self.list_dirty = true;
@@ -1473,7 +1852,13 @@ impl App {
         }
         self.related_store();
         self.prefs.related_lists.remove(i);
-        let sel = if self.prefs.related_sel > i { self.prefs.related_sel - 1 } else { self.prefs.related_sel.min(self.prefs.related_lists.len() - 1) };
+        let sel = if self.prefs.related_sel > i {
+            self.prefs.related_sel - 1
+        } else {
+            self.prefs
+                .related_sel
+                .min(self.prefs.related_lists.len() - 1)
+        };
         self.prefs.related_sel = sel;
         self.prefs.related = self.prefs.related_lists[sel].rules.clone();
         self.list_dirty = true;
@@ -1482,8 +1867,18 @@ impl App {
     /// Turn the "Related Tracks" into a playlist
     pub fn related_to_playlist(&mut self) -> Option<i64> {
         let tracks = self.related_tracks();
-        let name = self.prefs.related_lists.get(self.prefs.related_sel).map(|l| l.name.clone()).unwrap_or_else(|| "Related Tracks".into());
-        let taken: Vec<String> = self.nodes.iter().filter(|n| n.parent == 0).map(|n| n.name.clone()).collect();
+        let name = self
+            .prefs
+            .related_lists
+            .get(self.prefs.related_sel)
+            .map(|l| l.name.clone())
+            .unwrap_or_else(|| "Related Tracks".into());
+        let taken: Vec<String> = self
+            .nodes
+            .iter()
+            .filter(|n| n.parent == 0)
+            .map(|n| n.name.clone())
+            .collect();
         self.save_new_playlist(0, &unique_name(&name, &taken), &tracks)
     }
 
@@ -1505,7 +1900,12 @@ impl App {
                 ctx.request_repaint();
             });
         } else {
-            let Some(path) = self.prefs.rekordbox_xml_path.clone().filter(|p| !p.trim().is_empty()) else {
+            let Some(path) = self
+                .prefs
+                .rekordbox_xml_path
+                .clone()
+                .filter(|p| !p.trim().is_empty())
+            else {
                 self.ext.sources[k].error = Some("Choose a rekordbox xml file first.".into());
                 self.ext.sources[k].replace_library(None);
                 return;
@@ -1567,7 +1967,9 @@ impl App {
                 self.toast_err(format!("Could not look up this track. {error}"));
                 None
             }
-            Ok(None) if lib.xml.is_some() => self.source_import_tracks(kind, &[index]).into_iter().next(),
+            Ok(None) if lib.xml.is_some() => {
+                self.source_import_tracks(kind, &[index]).into_iter().next()
+            }
             Ok(None) => {
                 if self.try_import_paths(vec![PathBuf::from(&track.path)], None) {
                     self.load_after_import = Some(track.path.clone());
@@ -1581,12 +1983,15 @@ impl App {
     /// with their cues and beat grids. Returns the collection ids already known (files are read
     /// in the background for iTunes).
     pub fn source_import_tracks(&mut self, kind: u8, idx: &[usize]) -> Vec<i64> {
-        let Some(lib) = self.ext.sources[kind as usize % 2].library() else { return vec![] };
+        let Some(lib) = self.ext.sources[kind as usize % 2].library() else {
+            return vec![];
+        };
         if let Some(xml) = &lib.xml {
             if crate::prefs_bridge::import_protected(self) {
                 return vec![];
             }
-            let picked: Vec<&crate::importer::XmlTrack> = idx.iter().filter_map(|i| xml.tracks.get(*i)).collect();
+            let picked: Vec<&crate::importer::XmlTrack> =
+                idx.iter().filter_map(|i| xml.tracks.get(*i)).collect();
             return match self.import_xml_tracks(&picked) {
                 Ok((ids, added)) => {
                     self.toast(format!("{added} track(s) added to the collection"));
@@ -1601,7 +2006,9 @@ impl App {
         let mut have = vec![];
         let mut paths = vec![];
         for i in idx {
-            let Some(t) = lib.tracks.get(*i) else { continue };
+            let Some(t) = lib.tracks.get(*i) else {
+                continue;
+            };
             match self.db.track_by_path_checked(&t.path) {
                 Ok(Some(id)) => have.push(id),
                 Ok(None) => paths.push(PathBuf::from(&t.path)),
@@ -1645,10 +2052,14 @@ impl App {
                 };
                 if seen.insert(&track.path) {
                     match self.db.track_by_path_checked(&track.path) {
-                        Ok(None) if Path::new(&track.path).is_file() => to_import.push(PathBuf::from(&track.path)),
+                        Ok(None) if Path::new(&track.path).is_file() => {
+                            to_import.push(PathBuf::from(&track.path))
+                        }
                         Ok(_) => {}
                         Err(error) => {
-                            self.toast_err(format!("Could not look up the playlist tracks. {error:#}"));
+                            self.toast_err(format!(
+                                "Could not look up the playlist tracks. {error:#}"
+                            ));
                             return None;
                         }
                     }
@@ -1661,7 +2072,12 @@ impl App {
         let mut pending = Vec::new();
         let result = import_xml_tracks_then(&self.db, &picked, |db, ids| {
             let xml_ids = all.iter().copied().zip(ids.iter().copied()).collect();
-            let mut taken = db.playlists()?.into_iter().filter(|n| n.parent == 0).map(|n| n.name).collect();
+            let mut taken = db
+                .playlists()?
+                .into_iter()
+                .filter(|n| n.parent == 0)
+                .map(|n| n.name)
+                .collect();
             add_source_node(db, &lib, node, 0, &mut taken, &xml_ids, &mut pending)
         });
         let (ids, added, id) = match result {
@@ -1679,7 +2095,9 @@ impl App {
         if to_import.is_empty() {
             self.toast(format!("Imported \"{}\" as a playlist.", node.name));
         } else {
-            self.ext.sources[kind as usize % 2].pending_playlist.extend(pending);
+            self.ext.sources[kind as usize % 2]
+                .pending_playlist
+                .extend(pending);
             self.import_paths(to_import, None);
         }
         Some(id)
@@ -1687,7 +2105,10 @@ impl App {
 
     /// Add rekordbox xml tracks to the collection with their grids and cues (existing tracks
     /// are left as they are). Returns each track's collection id, in order, and how many are new.
-    fn import_xml_tracks(&mut self, tracks: &[&crate::importer::XmlTrack]) -> Result<(Vec<i64>, usize)> {
+    fn import_xml_tracks(
+        &mut self,
+        tracks: &[&crate::importer::XmlTrack],
+    ) -> Result<(Vec<i64>, usize)> {
         let (ids, added) = import_xml_tracks_db(&self.db, tracks)?;
         if added > 0 {
             self.finish_xml_tracks(&ids);
@@ -1697,7 +2118,14 @@ impl App {
 
     fn finish_xml_tracks(&mut self, ids: &[i64]) {
         if self.reload_all() && self.prefs.auto_analysis {
-            let todo: Vec<i64> = ids.iter().copied().filter(|id| self.track(*id).is_some_and(|t| t.analyzed == 0 && !t.missing)).collect();
+            let todo: Vec<i64> = ids
+                .iter()
+                .copied()
+                .filter(|id| {
+                    self.track(*id)
+                        .is_some_and(|t| t.analyzed == 0 && !t.missing)
+                })
+                .collect();
             self.analyze(&todo, false);
         }
     }
@@ -1705,17 +2133,24 @@ impl App {
     /// "Get Info from iTunes": copy the iTunes library's title, artist, album, genre, composer,
     /// grouping, comments, year and rating to collection tracks with the same file.
     pub fn get_info_from_itunes(&mut self, ids: &[i64]) -> usize {
-        if self.track_edit_blocked() { return 0; }
+        if self.track_edit_blocked() {
+            return 0;
+        }
         let Some(lib) = self.ext.sources[SRC_ITUNES as usize].library() else {
             self.source_reload(SRC_ITUNES);
             self.toast("Loading iTunes Library. Try again when it has loaded.");
             return 0;
         };
-        let by_path: HashMap<&str, &crate::itunes::SrcTrack> = lib.tracks.iter().map(|t| (t.path.as_str(), t)).collect();
+        let by_path: HashMap<&str, &crate::itunes::SrcTrack> =
+            lib.tracks.iter().map(|t| (t.path.as_str(), t)).collect();
         let mut n = 0;
         for id in ids {
-            let Some(mut t) = self.track(*id).cloned() else { continue };
-            let Some(s) = by_path.get(t.path.as_str()) else { continue };
+            let Some(mut t) = self.track(*id).cloned() else {
+                continue;
+            };
+            let Some(s) = by_path.get(t.path.as_str()) else {
+                continue;
+            };
             t.title = s.title.clone();
             t.artist = s.artist.clone();
             t.album = s.album.clone();
@@ -1730,7 +2165,9 @@ impl App {
             if let Some(slot) = self.track_mut(*id) {
                 *slot = t;
             }
-            if self.save_track(*id) { n += 1; }
+            if self.save_track(*id) {
+                n += 1;
+            }
         }
         if n == 0 {
             self.toast_err("The track is not found in iTunes.");
@@ -1775,8 +2212,11 @@ fn relocation_matches<'a, 't>(
             .unwrap_or_default();
         // A previously missing volume may have come back during the search.
         // Prefer the exact recorded file, still subject to ownership and size.
-        let paths = paths.iter().find(|p| p.to_str() == Some(track.path.as_str()))
-            .map(std::slice::from_ref).unwrap_or(paths);
+        let paths = paths
+            .iter()
+            .find(|p| p.to_str() == Some(track.path.as_str()))
+            .map(std::slice::from_ref)
+            .unwrap_or(paths);
         let candidate = match_scanned_files(db, paths, track.id, track.file_size);
         if let RelocationMatch::Found(path, _) = candidate {
             *claims.entry(path).or_insert(0usize) += 1;
@@ -1798,12 +2238,19 @@ fn regular_file_size(path: &Path) -> Option<u64> {
         .map(|meta| meta.len())
 }
 
-fn match_scanned_files<'a>(db: &Db, paths: &'a [PathBuf], id: i64, size: u64) -> RelocationMatch<'a> {
+fn match_scanned_files<'a>(
+    db: &Db,
+    paths: &'a [PathBuf],
+    id: i64,
+    size: u64,
+) -> RelocationMatch<'a> {
     let mut candidates = Vec::new();
     for path in paths {
         // A lossy name can point at a *different* real file. An ambiguous
         // Windows alias or a failed lookup is not evidence of a free path.
-        let Some(name) = path.to_str() else { return RelocationMatch::Unverified };
+        let Some(name) = path.to_str() else {
+            return RelocationMatch::Unverified;
+        };
         match db.track_by_path_checked(name) {
             Err(_) => return RelocationMatch::Unverified,
             Ok(Some(owner)) if owner != id => continue,
@@ -1836,18 +2283,51 @@ pub fn history_groups(list: &[HistoryInfo]) -> Vec<(String, Vec<(String, Vec<His
 }
 
 pub fn month_name(mm: &str) -> &'static str {
-    const M: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    mm.parse::<usize>().ok().and_then(|m| M.get(m.wrapping_sub(1))).copied().unwrap_or("")
+    const M: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    mm.parse::<usize>()
+        .ok()
+        .and_then(|m| M.get(m.wrapping_sub(1)))
+        .copied()
+        .unwrap_or("")
 }
 
 /// Screenshot states for this module's screens (PREPDECK_SHOT_VIEW=<name>).
 pub fn shot_view(app: &mut App, name: &str) {
-    let some_tracks = |app: &App, n: usize| -> Vec<i64> { app.tracks.iter().filter(|t| !t.missing).take(n).map(|t| t.id).collect() };
+    let some_tracks = |app: &App, n: usize| -> Vec<i64> {
+        app.tracks
+            .iter()
+            .filter(|t| !t.missing)
+            .take(n)
+            .map(|t| t.id)
+            .collect()
+    };
     let ensure_playlist = |app: &mut App| -> i64 {
-        if let Some(n) = app.nodes.iter().filter(|n| n.kind == NodeKind::Playlist).max_by_key(|n| app.node_counts.get(&n.id).copied().unwrap_or(0)).filter(|n| app.node_counts.get(&n.id).copied().unwrap_or(0) > 1) {
+        if let Some(n) = app
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Playlist)
+            .max_by_key(|n| app.node_counts.get(&n.id).copied().unwrap_or(0))
+            .filter(|n| app.node_counts.get(&n.id).copied().unwrap_or(0) > 1)
+        {
             return n.id;
         }
-        let p = app.db.create_node(0, "Warm Up", NodeKind::Playlist, None).unwrap_or(0);
+        let p = app
+            .db
+            .create_node(0, "Warm Up", NodeKind::Playlist, None)
+            .unwrap_or(0);
         let ids: Vec<i64> = app.tracks.iter().take(12).map(|t| t.id).collect();
         crate::db::logged(app.db.set_playlist_tracks(p, &ids), "set_playlist_tracks");
         app.reload_playlists();
@@ -1868,7 +2348,24 @@ pub fn shot_view(app: &mut App, name: &str) {
         }
         "filterbar" => {
             app.filter_open = true;
-            app.ext.filter = TrackFilter { bpm_on: true, bpm: 126.0, bpm_pct: 4.0, key_on: true, key: app.tracks.iter().find(|t| t.key >= 0).map(|t| t.key).unwrap_or(0), key_related: true, rating_on: false, rating: 3, color_on: false, colors: 0b110, tags_on: true };
+            app.ext.filter = TrackFilter {
+                bpm_on: true,
+                bpm: 126.0,
+                bpm_pct: 4.0,
+                key_on: true,
+                key: app
+                    .tracks
+                    .iter()
+                    .find(|t| t.key >= 0)
+                    .map(|t| t.key)
+                    .unwrap_or(0),
+                key_related: true,
+                rating_on: false,
+                rating: 3,
+                color_on: false,
+                colors: 0b110,
+                tags_on: true,
+            };
             app.list_dirty = true;
         }
         "taglist" => {
@@ -1911,7 +2408,13 @@ pub fn shot_view(app: &mut App, name: &str) {
                 app.invalidate_track_metadata();
             }
             app.open_missing_file_manager();
-            app.ext.missing_sel = app.tracks.iter().filter(|t| t.missing).take(1).map(|t| t.id).collect();
+            app.ext.missing_sel = app
+                .tracks
+                .iter()
+                .filter(|t| t.missing)
+                .take(1)
+                .map(|t| t.id)
+                .collect();
         }
         "palette" => {
             let p = ensure_playlist(app);
@@ -1930,21 +2433,28 @@ pub fn shot_view(app: &mut App, name: &str) {
         }
         // A field query in the browser search box (#82); PREPDECK_SHOT_QUERY sets it.
         "query" => {
-            app.search = std::env::var("PREPDECK_SHOT_QUERY").unwrap_or_else(|_| "bpm:118-126 key:~8A".into());
+            app.search = std::env::var("PREPDECK_SHOT_QUERY")
+                .unwrap_or_else(|_| "bpm:118-126 key:~8A".into());
             app.list_dirty = true;
         }
         "treesearch" => {
             ensure_playlist(app);
             app.side = SideMode::Playlists;
             app.ext.tree_search_open = true;
-            app.ext.tree_search = std::env::var("PREPDECK_SHOT_QUERY").unwrap_or_else(|_| "a".into());
+            app.ext.tree_search =
+                std::env::var("PREPDECK_SHOT_QUERY").unwrap_or_else(|_| "a".into());
         }
         "inline" => {
             app.rebuild_list();
             if let Some(id) = app.list.first().copied() {
                 app.selected = [id].into_iter().collect();
                 let text = app.track(id).map(|t| t.artist.clone()).unwrap_or_default();
-                app.ext.edit = Some(CellEdit { track: id, col: Col::Artist, text, focused: false });
+                app.ext.edit = Some(CellEdit {
+                    track: id,
+                    col: Col::Artist,
+                    text,
+                    focused: false,
+                });
             }
         }
         "colorpick" => {
@@ -1955,7 +2465,11 @@ pub fn shot_view(app: &mut App, name: &str) {
         }
         "preview" => {
             app.rebuild_list();
-            let pick = app.list.iter().copied().find(|id| app.track(*id).map(|t| !t.missing && t.duration > 60.0).unwrap_or(false));
+            let pick = app.list.iter().copied().find(|id| {
+                app.track(*id)
+                    .map(|t| !t.missing && t.duration > 60.0)
+                    .unwrap_or(false)
+            });
             if let Some(id) = pick {
                 app.preview_play(id, 0.4);
             }
@@ -1976,11 +2490,23 @@ pub fn shot_view(app: &mut App, name: &str) {
             app.rebuild_list();
             if std::env::var("PREPDECK_SHOT_RENUMBER").is_ok() {
                 let ok = app.renumber_track_order(p);
-                eprintln!("renumber: {ok}; stored order now {:?}", app.db.playlist_tracks(p).unwrap_or_default().iter().take(5).collect::<Vec<_>>());
+                eprintln!(
+                    "renumber: {ok}; stored order now {:?}",
+                    app.db
+                        .playlist_tracks(p)
+                        .unwrap_or_default()
+                        .iter()
+                        .take(5)
+                        .collect::<Vec<_>>()
+                );
             }
         }
         "itunes" | "rbxml" => {
-            let kind = if name == "itunes" { SRC_ITUNES } else { SRC_RBXML };
+            let kind = if name == "itunes" {
+                SRC_ITUNES
+            } else {
+                SRC_RBXML
+            };
             if let Ok(p) = std::env::var("PREPDECK_SHOT_SOURCE") {
                 if kind == SRC_ITUNES {
                     app.prefs.itunes_xml = Some(p);
@@ -1988,10 +2514,16 @@ pub fn shot_view(app: &mut App, name: &str) {
                     app.prefs.rekordbox_xml_path = Some(p);
                 }
             }
-            app.side = if kind == SRC_ITUNES { SideMode::Itunes } else { SideMode::RekordboxXml };
+            app.side = if kind == SRC_ITUNES {
+                SideMode::Itunes
+            } else {
+                SideMode::RekordboxXml
+            };
             app.source_reload(kind);
             let t0 = std::time::Instant::now();
-            while app.ext.sources[kind as usize].rx.is_some() && t0.elapsed() < std::time::Duration::from_secs(20) {
+            while app.ext.sources[kind as usize].rx.is_some()
+                && t0.elapsed() < std::time::Duration::from_secs(20)
+            {
                 app.poll_library_ext();
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
@@ -2038,24 +2570,47 @@ pub fn shot_view(app: &mut App, name: &str) {
             // End-to-end check of the playlist files, Sort Items, the Tag List, histories and
             // the clipboard on the scratch library; results go to stderr.
             let p = ensure_playlist(app);
-            let dir = std::path::PathBuf::from(std::env::var("PREPDECK_SHOT_OUT").unwrap_or_else(|_| std::env::temp_dir().join("recordbox_libcheck").to_string_lossy().to_string()));
+            let dir =
+                std::path::PathBuf::from(std::env::var("PREPDECK_SHOT_OUT").unwrap_or_else(|_| {
+                    std::env::temp_dir()
+                        .join("recordbox_libcheck")
+                        .to_string_lossy()
+                        .to_string()
+                }));
             let _ = std::fs::remove_dir_all(&dir);
             let _ = std::fs::create_dir_all(&dir);
             let want = app.view_tracks_of(&View::Playlist(p));
-            let folder = app.db.create_node(0, "Round Trip", NodeKind::Folder, None).unwrap_or(0);
+            let folder = app
+                .db
+                .create_node(0, "Round Trip", NodeKind::Folder, None)
+                .unwrap_or(0);
             app.reload_playlists();
             for ext in ["m3u8", "pls", "txt"] {
                 let f = dir.join(format!("check.{ext}"));
                 let ok = app.export_playlist_file(p, &f);
                 let back = app.import_playlist_file(&f, folder);
-                let got = back.map(|b| app.db.playlist_tracks(b).unwrap_or_default()).unwrap_or_default();
+                let got = back
+                    .map(|b| app.db.playlist_tracks(b).unwrap_or_default())
+                    .unwrap_or_default();
                 eprintln!("libcheck {ext}: wrote {ok}, {} bytes, read back {} of {} tracks, same order: {}", std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0), got.len(), want.len(), got == want);
             }
             let n = app.export_all_playlists_info(&dir.join("all"));
             eprintln!("libcheck export all: {n} files");
-            let kids = |app: &App| -> Vec<String> { app.nodes.iter().filter(|n| n.parent == folder).map(|n| n.name.clone()).collect() };
+            let kids = |app: &App| -> Vec<String> {
+                app.nodes
+                    .iter()
+                    .filter(|n| n.parent == folder)
+                    .map(|n| n.name.clone())
+                    .collect()
+            };
             let before = kids(app);
-            let last = app.nodes.iter().filter(|n| n.parent == folder).last().map(|n| n.id).unwrap_or(0);
+            let last = app
+                .nodes
+                .iter()
+                .filter(|n| n.parent == folder)
+                .last()
+                .map(|n| n.id)
+                .unwrap_or(0);
             crate::db::logged(app.db.rename_node(last, "Aardvark"), "rename_node");
             app.reload_playlists();
             app.sort_node_children(folder);
@@ -2063,17 +2618,34 @@ pub fn shot_view(app: &mut App, name: &str) {
             let ids = some_tracks(app, 3);
             app.tag_list_add(&ids);
             app.tag_list_add(&ids);
-            let saved = app.tag_list_save_as_playlist().map(|pl| app.db.playlist_tracks(pl).unwrap_or_default());
-            eprintln!("libcheck tag list: {} entries, saved playlist same: {}", app.ext.tag_list.len(), saved.as_ref() == Some(&ids));
+            let saved = app
+                .tag_list_save_as_playlist()
+                .map(|pl| app.db.playlist_tracks(pl).unwrap_or_default());
+            eprintln!(
+                "libcheck tag list: {} entries, saved playlist same: {}",
+                app.ext.tag_list.len(),
+                saved.as_ref() == Some(&ids)
+            );
             let plays = app.track(ids[0]).map(|t| t.play_count).unwrap_or(0);
             app.history_add_now(ids[0]);
             let h = app.ext.histories.first().cloned();
-            eprintln!("libcheck history: {:?}, play count {} -> {}", h.as_ref().map(|h| (&h.name, h.count)), plays, app.track(ids[0]).map(|t| t.play_count).unwrap_or(0));
+            eprintln!(
+                "libcheck history: {:?}, play count {} -> {}",
+                h.as_ref().map(|h| (&h.name, h.count)),
+                plays,
+                app.track(ids[0]).map(|t| t.play_count).unwrap_or(0)
+            );
             if let Some(h) = h {
                 let pl = app.history_save_as_playlist(h.id);
-                eprintln!("libcheck history as playlist: {:?}", pl.map(|pl| app.db.playlist_tracks(pl).unwrap_or_default().len()));
+                eprintln!(
+                    "libcheck history as playlist: {:?}",
+                    pl.map(|pl| app.db.playlist_tracks(pl).unwrap_or_default().len())
+                );
                 app.history_delete(h.id);
-                eprintln!("libcheck histories after delete: {}", app.ext.histories.len());
+                eprintln!(
+                    "libcheck histories after delete: {}",
+                    app.ext.histories.len()
+                );
             }
             // Copy three tracks from the playlist and paste them into a new one.
             app.side = SideMode::Playlists;
@@ -2082,23 +2654,41 @@ pub fn shot_view(app: &mut App, name: &str) {
             app.selected = app.list.iter().take(3).copied().collect();
             let copied: Vec<i64> = app.list.iter().take(3).copied().collect();
             app.copy_tracks(false);
-            let dest = app.db.create_node(folder, "Pasted", NodeKind::Playlist, None).unwrap_or(0);
+            let dest = app
+                .db
+                .create_node(folder, "Pasted", NodeKind::Playlist, None)
+                .unwrap_or(0);
             app.reload_playlists();
             app.set_view(View::Playlist(dest));
             app.rebuild_list();
             app.selected.clear();
             app.paste_tracks();
-            eprintln!("libcheck paste: {}", app.db.playlist_tracks(dest).unwrap_or_default() == copied);
+            eprintln!(
+                "libcheck paste: {}",
+                app.db.playlist_tracks(dest).unwrap_or_default() == copied
+            );
             // In-place edit through the Undo stack.
             let id = copied[0];
             let old = app.track(id).map(|t| t.comment.clone()).unwrap_or_default();
-            app.ext.edit = Some(CellEdit { track: id, col: Col::Comments, text: "edited in place".into(), focused: true });
+            app.ext.edit = Some(CellEdit {
+                track: id,
+                col: Col::Comments,
+                text: "edited in place".into(),
+                focused: true,
+            });
             app.commit_cell_edit();
             let mid = app.db.track(id).map(|t| t.comment).unwrap_or_default();
             app.undo_edit();
-            eprintln!("libcheck edit: {old:?} -> {mid:?} -> undo {:?}", app.db.track(id).map(|t| t.comment).unwrap_or_default());
+            eprintln!(
+                "libcheck edit: {old:?} -> {mid:?} -> undo {:?}",
+                app.db.track(id).map(|t| t.comment).unwrap_or_default()
+            );
             app.matching_set(copied[0], copied[1], true);
-            eprintln!("libcheck matching: {:?} / {:?}", app.matching_of(copied[0]) == vec![copied[1]], app.matching_of(copied[1]) == vec![copied[0]]);
+            eprintln!(
+                "libcheck matching: {:?} / {:?}",
+                app.matching_of(copied[0]) == vec![copied[1]],
+                app.matching_of(copied[1]) == vec![copied[0]]
+            );
             app.dialogs.rename = None;
             app.expanded.insert(folder);
         }
@@ -2106,15 +2696,33 @@ pub fn shot_view(app: &mut App, name: &str) {
         "tree364" => app.prefs.bx.tree_w = 364.0,
         "refcols" => {
             // Column widths of the 7.2.19 reference screenshots.
-            for (c, w) in [(Col::Preview, 200.0), (Col::Artwork, 80.0), (Col::Title, 245.0), (Col::Artist, 128.0), (Col::Genre, 128.0), (Col::Bpm, 80.0), (Col::Time, 79.0)] {
+            for (c, w) in [
+                (Col::Preview, 200.0),
+                (Col::Artwork, 80.0),
+                (Col::Title, 245.0),
+                (Col::Artist, 128.0),
+                (Col::Genre, 128.0),
+                (Col::Bpm, 80.0),
+                (Col::Time, 79.0),
+            ] {
                 app.prefs.widths.insert(c.key(), w);
             }
         }
         "rbroot" => {
             // The synced rekordbox tree without its "rekordbox" folder (scratch libraries only),
             // as the references show the original's own tree.
-            if let Some(f) = app.nodes.iter().find(|n| n.parent == 0 && n.kind == NodeKind::Folder && n.name == "rekordbox").map(|n| n.id) {
-                let kids: Vec<i64> = app.nodes.iter().filter(|n| n.parent == f).map(|n| n.id).collect();
+            if let Some(f) = app
+                .nodes
+                .iter()
+                .find(|n| n.parent == 0 && n.kind == NodeKind::Folder && n.name == "rekordbox")
+                .map(|n| n.id)
+            {
+                let kids: Vec<i64> = app
+                    .nodes
+                    .iter()
+                    .filter(|n| n.parent == f)
+                    .map(|n| n.id)
+                    .collect();
                 for (i, k) in kids.iter().enumerate() {
                     crate::db::logged(app.db.move_node(*k, 0, i as i64), "move_node");
                 }
@@ -2154,11 +2762,28 @@ pub fn shot_view(app: &mut App, name: &str) {
             // End-to-end check of the CUE Analysis Playlist on the scratch library: register
             // the tracks that have cues, press [Start], and report the tendency.
             if let Some(pl) = app.cue_playlist() {
-                let ids: Vec<i64> = app.tracks.iter().filter(|t| t.analyzed == 1 && app.cue_counts.get(&t.id).map(|c| c.0 + c.1 > 0).unwrap_or(false)).take(40).map(|t| t.id).collect();
+                let ids: Vec<i64> = app
+                    .tracks
+                    .iter()
+                    .filter(|t| {
+                        t.analyzed == 1
+                            && app
+                                .cue_counts
+                                .get(&t.id)
+                                .map(|c| c.0 + c.1 > 0)
+                                .unwrap_or(false)
+                    })
+                    .take(40)
+                    .map(|t| t.id)
+                    .collect();
                 crate::db::logged(app.db.set_playlist_tracks(pl, &ids), "set_playlist_tracks");
                 app.reload_playlists();
                 app.cue_analysis_start();
-                eprintln!("cue analysis: {} tracks registered, tendency {:?}", ids.len(), app.prefs.bx.cue_tendency);
+                eprintln!(
+                    "cue analysis: {} tracks registered, tendency {:?}",
+                    ids.len(),
+                    app.prefs.bx.cue_tendency
+                );
             } else {
                 eprintln!("cue analysis: no CUE Analysis Playlist");
             }
@@ -2183,8 +2808,19 @@ fn add_source_node(
     xml_ids: &HashMap<usize, i64>,
     pending: &mut Vec<(i64, Vec<String>)>,
 ) -> Result<i64> {
-    let name = unique_name(if node.name.trim().is_empty() { "Untitled Playlist" } else { &node.name }, taken);
-    let kind = if node.folder { NodeKind::Folder } else { NodeKind::Playlist };
+    let name = unique_name(
+        if node.name.trim().is_empty() {
+            "Untitled Playlist"
+        } else {
+            &node.name
+        },
+        taken,
+    );
+    let kind = if node.folder {
+        NodeKind::Folder
+    } else {
+        NodeKind::Playlist
+    };
     let id = db.create_node(parent, &name, kind, None)?;
     taken.push(name);
     if node.folder {
@@ -2197,9 +2833,16 @@ fn add_source_node(
         let mut order = Vec::new();
         for index in &node.tracks {
             if lib.xml.is_some() {
-                now.push(*xml_ids.get(index).ok_or_else(|| anyhow::anyhow!("Missing XML track"))?);
+                now.push(
+                    *xml_ids
+                        .get(index)
+                        .ok_or_else(|| anyhow::anyhow!("Missing XML track"))?,
+                );
             } else {
-                let track = lib.tracks.get(*index).ok_or_else(|| anyhow::anyhow!("Missing playlist track"))?;
+                let track = lib
+                    .tracks
+                    .get(*index)
+                    .ok_or_else(|| anyhow::anyhow!("Missing playlist track"))?;
                 if let Some(track_id) = db.track_by_path_checked(&track.path)? {
                     now.push(track_id);
                 }
@@ -2214,7 +2857,10 @@ fn add_source_node(
     Ok(id)
 }
 
-fn import_xml_tracks_db(db: &Db, tracks: &[&crate::importer::XmlTrack]) -> Result<(Vec<i64>, usize)> {
+fn import_xml_tracks_db(
+    db: &Db,
+    tracks: &[&crate::importer::XmlTrack],
+) -> Result<(Vec<i64>, usize)> {
     let (ids, added, ()) = import_xml_tracks_then(db, tracks, |_, _| Ok(()))?;
     Ok((ids, added))
 }
@@ -2241,8 +2887,12 @@ fn import_xml_tracks_then<T>(
                     t.duration = real.duration;
                 }
             }
-            if t.date_added.is_empty() { t.date_added = real.date_added; }
-            if t.date_created.is_empty() { t.date_created = real.date_created; }
+            if t.date_added.is_empty() {
+                t.date_added = real.date_added;
+            }
+            if t.date_created.is_empty() {
+                t.date_created = real.date_created;
+            }
             Some(t)
         };
         prepared.push((xt, track));
@@ -2255,7 +2905,9 @@ fn import_xml_tracks_then<T>(
             ids.push(id);
             continue;
         }
-        let t = prepared_track.as_ref().ok_or_else(|| anyhow::anyhow!("The collection changed during import. Try again."))?;
+        let t = prepared_track
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("The collection changed during import. Try again."))?;
         let id = db.insert_track(t)?;
         if let Some(grid) = &xt.grid {
             db.save_grid(id, grid)?;
@@ -2266,8 +2918,12 @@ fn import_xml_tracks_then<T>(
         let mut extra = xt.extra.clone();
         extra.grid_fp = crate::importer::grid_fingerprint(&db.grid_checked(id)?);
         extra.cues_fp = crate::importer::cues_fingerprint(&db.cues(id)?);
-        if xt.grid.is_none() { extra.tempo.clear(); }
-        if xt.cues.is_empty() { extra.marks.clear(); }
+        if xt.grid.is_none() {
+            extra.tempo.clear();
+        }
+        if xt.cues.is_empty() {
+            extra.marks.clear();
+        }
         db.set_xml_extra(id, &extra)?;
         ids.push(id);
         added += 1;
@@ -2282,15 +2938,27 @@ mod tests {
     use super::*;
 
     fn track(bpm: f64, key: i32, rating: u8, color: u8) -> Track {
-        Track { bpm, key, rating, color, ..Default::default() }
+        Track {
+            bpm,
+            key,
+            rating,
+            color,
+            ..Default::default()
+        }
     }
 
     #[test]
     fn tag_list_failed_commit_restores_order_and_leaves_connection_usable() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = Db::open(&dir.path().join("library.db"))?;
-        let a = db.insert_track(&Track { path: "/one.wav".into(), ..Default::default() })?;
-        let b = db.insert_track(&Track { path: "/two.wav".into(), ..Default::default() })?;
+        let a = db.insert_track(&Track {
+            path: "/one.wav".into(),
+            ..Default::default()
+        })?;
+        let b = db.insert_track(&Track {
+            path: "/two.wav".into(),
+            ..Default::default()
+        })?;
         db.set_tag_list(&[b, a])?;
 
         // Let the insert succeed but make the outermost savepoint's RELEASE fail.
@@ -2306,7 +2974,10 @@ mod tests {
     #[test]
     fn play_credit_keeps_count_and_history_together_and_preserves_newer_edits() -> Result<()> {
         let db = Db::open(Path::new(":memory:"))?;
-        let id = db.insert_track(&Track { path: "song.wav".into(), ..Default::default() })?;
+        let id = db.insert_track(&Track {
+            path: "song.wav".into(),
+            ..Default::default()
+        })?;
         db.conn.execute_batch(
             "UPDATE tracks SET title='New title',play_count=8;
              CREATE TEMP TRIGGER reject_count BEFORE UPDATE OF play_count ON tracks
@@ -2334,8 +3005,14 @@ mod tests {
     fn history_failed_edits_restore_entries_and_keep_the_callers_transaction() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = Db::open(&dir.path().join("library.db"))?;
-        let a = db.insert_track(&Track { path: "/one.wav".into(), ..Default::default() })?;
-        let b = db.insert_track(&Track { path: "/two.wav".into(), ..Default::default() })?;
+        let a = db.insert_track(&Track {
+            path: "/one.wav".into(),
+            ..Default::default()
+        })?;
+        let b = db.insert_track(&Track {
+            path: "/two.wav".into(),
+            ..Default::default()
+        })?;
         let first = db.history_for_date("2026-12-07")?;
         let second = db.history_for_date("2026-12-06")?;
         db.history_add(first, a, 1)?;
@@ -2396,10 +3073,17 @@ mod tests {
     fn source_xml_import_rolls_back_whole_selection_on_grid_failure() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = Db::open(&dir.path().join("library.db"))?;
-        let before = db.insert_track(&Track { path: "/existing.wav".into(), title: "Keep me".into(), ..Default::default() })?;
+        let before = db.insert_track(&Track {
+            path: "/existing.wav".into(),
+            title: "Keep me".into(),
+            ..Default::default()
+        })?;
         let xml_track = |path: &str, grid| crate::importer::XmlTrack {
             xml_id: path.into(),
-            track: Track { path: path.into(), ..Default::default() },
+            track: Track {
+                path: path.into(),
+                ..Default::default()
+            },
             grid,
             cues: vec![],
             extra: Default::default(),
@@ -2407,8 +3091,10 @@ mod tests {
         let existing = xml_track("/existing.wav", None);
         let first = xml_track("/first-new.wav", None);
         let second = xml_track("/second-new.wav", Some(crate::model::BeatGrid::default()));
-        db.conn.execute_batch("CREATE TEMP TRIGGER fail_grid BEFORE INSERT ON grids
-            BEGIN SELECT RAISE(ABORT, 'grid failed'); END;")?;
+        db.conn.execute_batch(
+            "CREATE TEMP TRIGGER fail_grid BEFORE INSERT ON grids
+            BEGIN SELECT RAISE(ABORT, 'grid failed'); END;",
+        )?;
         assert!(import_xml_tracks_db(&db, &[&existing, &first, &second]).is_err());
         assert_eq!(db.track_by_path(&first.track.path), None);
         assert_eq!(db.track_by_path(&second.track.path), None);
@@ -2417,7 +3103,15 @@ mod tests {
         db.conn.execute_batch("DROP TRIGGER fail_grid")?;
         let (ids, added) = import_xml_tracks_db(&db, &[&existing, &first, &first, &second])?;
         assert_eq!(added, 2);
-        assert_eq!(ids, vec![before, db.track_by_path(&first.track.path).unwrap(), db.track_by_path(&first.track.path).unwrap(), db.track_by_path(&second.track.path).unwrap()]);
+        assert_eq!(
+            ids,
+            vec![
+                before,
+                db.track_by_path(&first.track.path).unwrap(),
+                db.track_by_path(&first.track.path).unwrap(),
+                db.track_by_path(&second.track.path).unwrap()
+            ]
+        );
         assert!(db.grid_checked(ids[3])?.is_some());
         Ok(())
     }
@@ -2425,7 +3119,12 @@ mod tests {
     #[test]
     fn unchanged_match_panels_reuse_rows_and_active_edits_refresh_within_one_second() {
         let q = MatchPanelQuery::Related(Some(3), 0, RelatedRules::default());
-        let rows = MatchPanelRows { query: q.clone(), revision: (2, 7, 0), built_at: 8.0, rows: Arc::default() };
+        let rows = MatchPanelRows {
+            query: q.clone(),
+            revision: (2, 7, 0),
+            built_at: 8.0,
+            rows: Arc::default(),
+        };
         assert!(rows.reusable(&q, (2, 7, 0), 20_000.0));
         assert!(rows.reusable(&q, (2, 8, 0), 8.9));
         // A burst of previously saved results from another instance can leave SQLite's
@@ -2442,27 +3141,54 @@ mod tests {
         // BPM ± range: 126 ±4% is 120.96–131.04; 0% is that whole BPM.
         let (lo, hi) = bpm_window(126.0, 4.0);
         assert!((lo - 120.96).abs() < 1e-9 && (hi - 131.04).abs() < 1e-9);
-        let mut f = TrackFilter { bpm_on: true, bpm: 126.0, bpm_pct: 4.0, ..Default::default() };
+        let mut f = TrackFilter {
+            bpm_on: true,
+            bpm: 126.0,
+            bpm_pct: 4.0,
+            ..Default::default()
+        };
         assert!(filter_pass(&f, &track(121.0, 0, 0, 0)));
         assert!(filter_pass(&f, &track(131.04, 0, 0, 0)));
         assert!(!filter_pass(&f, &track(131.1, 0, 0, 0)));
         assert!(!filter_pass(&f, &track(0.0, 0, 0, 0)));
         f.bpm_pct = 0.0;
-        assert!(filter_pass(&f, &track(126.4, 0, 0, 0)) && !filter_pass(&f, &track(126.6, 0, 0, 0)));
+        assert!(
+            filter_pass(&f, &track(126.4, 0, 0, 0)) && !filter_pass(&f, &track(126.6, 0, 0, 0))
+        );
         // Switched off: everything passes, whatever the values say.
         f.bpm_on = false;
         assert!(filter_pass(&f, &track(60.0, 0, 0, 0)));
         // Key: exact, or with related keys (±1 on the wheel and the relative key).
-        let mut f = TrackFilter { key_on: true, key: 0, ..Default::default() };
+        let mut f = TrackFilter {
+            key_on: true,
+            key: 0,
+            ..Default::default()
+        };
         assert!(filter_pass(&f, &track(0.0, 0, 0, 0)) && !filter_pass(&f, &track(0.0, 1, 0, 0)));
         f.key_related = true;
-        assert!(filter_pass(&f, &track(0.0, 1, 0, 0)) && filter_pass(&f, &track(0.0, 11, 0, 0)) && filter_pass(&f, &track(0.0, 12, 0, 0)));
+        assert!(
+            filter_pass(&f, &track(0.0, 1, 0, 0))
+                && filter_pass(&f, &track(0.0, 11, 0, 0))
+                && filter_pass(&f, &track(0.0, 12, 0, 0))
+        );
         assert!(!filter_pass(&f, &track(0.0, 5, 0, 0)) && !filter_pass(&f, &track(0.0, -1, 0, 0)));
         // Rating: that many stars or more.
-        let f = TrackFilter { rating_on: true, rating: 3, ..Default::default() };
-        assert!(filter_pass(&f, &track(0.0, 0, 3, 0)) && filter_pass(&f, &track(0.0, 0, 5, 0)) && !filter_pass(&f, &track(0.0, 0, 2, 0)));
+        let f = TrackFilter {
+            rating_on: true,
+            rating: 3,
+            ..Default::default()
+        };
+        assert!(
+            filter_pass(&f, &track(0.0, 0, 3, 0))
+                && filter_pass(&f, &track(0.0, 0, 5, 0))
+                && !filter_pass(&f, &track(0.0, 0, 2, 0))
+        );
         // Colours: any of the chosen ones; none chosen filters nothing.
-        let mut f = TrackFilter { color_on: true, colors: (1 << 2) | (1 << 5), ..Default::default() };
+        let mut f = TrackFilter {
+            color_on: true,
+            colors: (1 << 2) | (1 << 5),
+            ..Default::default()
+        };
         assert!(filter_pass(&f, &track(0.0, 0, 0, 2)) && filter_pass(&f, &track(0.0, 0, 0, 5)));
         assert!(!filter_pass(&f, &track(0.0, 0, 0, 3)) && !filter_pass(&f, &track(0.0, 0, 0, 0)));
         f.colors = 0;
@@ -2482,7 +3208,10 @@ mod tests {
         assert_eq!(t.year, 0);
         apply_cell_edit(&mut t, Col::Bpm, "127,5").unwrap();
         assert_eq!(t.bpm, 127.5);
-        assert_eq!(apply_cell_edit(&mut t, Col::Bpm, "12").unwrap_err(), "BPM value should be between 40 and 499.");
+        assert_eq!(
+            apply_cell_edit(&mut t, Col::Bpm, "12").unwrap_err(),
+            "BPM value should be between 40 and 499."
+        );
         apply_cell_edit(&mut t, Col::Key, "8A").unwrap();
         assert!(t.key >= 0 && t.key_manual);
         assert_eq!(edit_text(&t, Col::Key, true), "8A");
@@ -2490,9 +3219,20 @@ mod tests {
         apply_cell_edit(&mut t, Col::Key, "").unwrap();
         assert!(t.key < 0 && !t.key_manual);
         assert!(apply_cell_edit(&mut t, Col::Time, "1:00").is_err());
-        assert!(editable(Col::Comments) && !editable(Col::Time) && !editable(Col::Location) && !editable(Col::Rating));
+        assert!(
+            editable(Col::Comments)
+                && !editable(Col::Time)
+                && !editable(Col::Location)
+                && !editable(Col::Rating)
+        );
         // Every editable column round-trips through its editor text.
-        for c in ALL_COLS.into_iter().filter(|c| editable(*c) && !matches!(c, Col::Bpm | Col::Key | Col::Year | Col::TrackNumber | Col::DiscNumber)) {
+        for c in ALL_COLS.into_iter().filter(|c| {
+            editable(*c)
+                && !matches!(
+                    c,
+                    Col::Bpm | Col::Key | Col::Year | Col::TrackNumber | Col::DiscNumber
+                )
+        }) {
             apply_cell_edit(&mut t, c, "abc").unwrap();
             assert_eq!(edit_text(&t, c, false), "abc", "{c:?}");
         }
@@ -2539,7 +3279,13 @@ mod tests {
         assert_eq!(renumbered(&[1, 2, 3], &[3, 1]), None);
         // Duplicates in a playlist are kept.
         assert_eq!(renumbered(&[1, 2, 1], &[1, 1, 2]), Some(vec![1, 1, 2]));
-        let items = vec![(1, "Set 10".to_string()), (2, "set 2".to_string()), (3, "Älbum".to_string()), (4, "Zebra".to_string()), (5, "Beta".to_string())];
+        let items = vec![
+            (1, "Set 10".to_string()),
+            (2, "set 2".to_string()),
+            (3, "Älbum".to_string()),
+            (4, "Zebra".to_string()),
+            (5, "Beta".to_string()),
+        ];
         assert_eq!(sorted_by_name(&items), [3, 5, 2, 1, 4]);
         assert_eq!(unique_name("A", &["B".into()]), "A");
         assert_eq!(unique_name("A", &["A".into(), "A (2)".into()]), "A (3)");
@@ -2553,7 +3299,14 @@ mod tests {
         let db = Db::open(&dir.join("library.db")).unwrap();
         let mut ids = vec![];
         for n in 0..3 {
-            ids.push(db.insert_track(&Track { path: format!("/x/{n}.mp3"), title: format!("T{n}"), ..Default::default() }).unwrap());
+            ids.push(
+                db.insert_track(&Track {
+                    path: format!("/x/{n}.mp3"),
+                    title: format!("T{n}"),
+                    ..Default::default()
+                })
+                .unwrap(),
+            );
         }
         // One history per day; the same day is reused.
         let h1 = db.history_for_date("2026-11-17").unwrap();
@@ -2567,15 +3320,39 @@ mod tests {
         // Plays in order, repeats kept.
         assert_eq!(db.history_tracks(h1).unwrap(), [ids[0], ids[1], ids[0]]);
         let list = db.histories().unwrap();
-        assert_eq!(list.iter().map(|h| (h.name.as_str(), h.count)).collect::<Vec<_>>(), [("HISTORY 2026-11-17", 3), ("HISTORY 2026-10-03", 1), ("HISTORY 2025-12-31", 0)]);
+        assert_eq!(
+            list.iter()
+                .map(|h| (h.name.as_str(), h.count))
+                .collect::<Vec<_>>(),
+            [
+                ("HISTORY 2026-11-17", 3),
+                ("HISTORY 2026-10-03", 1),
+                ("HISTORY 2025-12-31", 0)
+            ]
+        );
         let groups = history_groups(&list);
         assert_eq!(groups.len(), 2);
-        assert_eq!((groups[0].0.as_str(), groups[0].1.len(), groups[0].1[0].0.as_str(), month_name(&groups[0].1[1].0)), ("2026", 2, "11", "October"));
+        assert_eq!(
+            (
+                groups[0].0.as_str(),
+                groups[0].1.len(),
+                groups[0].1[0].0.as_str(),
+                month_name(&groups[0].1[1].0)
+            ),
+            ("2026", 2, "11", "October")
+        );
         // Remove from History, Delete History.
         db.history_remove_tracks(h1, &[ids[0]]).unwrap();
         assert_eq!(db.history_tracks(h1).unwrap(), [ids[1]]);
         db.history_delete(h2).unwrap();
-        assert_eq!(db.histories().unwrap().iter().map(|h| h.id).collect::<Vec<_>>(), [h1, h3]);
+        assert_eq!(
+            db.histories()
+                .unwrap()
+                .iter()
+                .map(|h| h.id)
+                .collect::<Vec<_>>(),
+            [h1, h3]
+        );
         // A track removed from the collection leaves the histories.
         db.delete_track(ids[1]).unwrap();
         assert!(db.history_tracks(h1).unwrap().is_empty());
@@ -2588,7 +3365,10 @@ mod tests {
         db.set_match(ids[2], ids[0], true).unwrap();
         db.set_match(ids[0], ids[2], true).unwrap();
         let m = db.track_matches().unwrap();
-        assert_eq!((m[&ids[0]].clone(), m[&ids[2]].clone()), (vec![ids[2]], vec![ids[0]]));
+        assert_eq!(
+            (m[&ids[0]].clone(), m[&ids[2]].clone()),
+            (vec![ids[2]], vec![ids[0]])
+        );
         db.set_match(ids[0], ids[2], false).unwrap();
         assert!(db.track_matches().unwrap().is_empty());
         drop(db);
@@ -2606,7 +3386,10 @@ mod tests {
         let m = scan_file_names(&[dir.clone(), dir.join("a")]);
         let hits = &m[&crate::smart::fold("song one.mp3")];
         assert_eq!(hits.len(), 1);
-        assert_eq!(pick_relocation(&[(hits[0].as_path(), Some(5))], 5), RelocationMatch::Found(&hits[0], 5));
+        assert_eq!(
+            pick_relocation(&[(hits[0].as_path(), Some(5))], 5),
+            RelocationMatch::Found(&hits[0], 5)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2621,12 +3404,20 @@ mod tests {
             let other = dir.path().join("mix\u{fffd}.wav");
             std::fs::write(&raw, b"first").unwrap();
             std::fs::write(&other, b"other").unwrap();
-            assert_eq!(match_scanned_files(&db, &[raw], 1, 5), RelocationMatch::Unverified);
+            assert_eq!(
+                match_scanned_files(&db, &[raw], 1, 5),
+                RelocationMatch::Unverified
+            );
         }
         let path = dir.path().join("available.wav");
         std::fs::write(&path, b"audio").unwrap();
-        db.conn.execute_batch("ALTER TABLE tracks RENAME TO unavailable_tracks").unwrap();
-        assert_eq!(match_scanned_files(&db, &[path], 1, 5), RelocationMatch::Unverified);
+        db.conn
+            .execute_batch("ALTER TABLE tracks RENAME TO unavailable_tracks")
+            .unwrap();
+        assert_eq!(
+            match_scanned_files(&db, &[path], 1, 5),
+            RelocationMatch::Unverified
+        );
     }
 
     #[test]
@@ -2642,15 +3433,29 @@ mod tests {
             std::fs::write(path, b"audio").unwrap();
         }
         let index = scan_file_names(&[root.to_owned()]);
-        let mut track = Track { id: 1, missing: true, file_size: 5, ..Default::default() };
+        let mut track = Track {
+            id: 1,
+            missing: true,
+            file_size: 5,
+            ..Default::default()
+        };
         for recorded in [r"//NAS/Music\Straße\x\a.wav", r"/D:\STRASSE\x\a.wav"] {
             track.path = recorded.into();
-            assert_eq!(relocation_matches(&db, &index, [&track].into_iter()), [(1, Multiple)]);
+            assert_eq!(
+                relocation_matches(&db, &index, [&track].into_iter()),
+                [(1, Multiple)]
+            );
         }
         track.path = second.to_str().unwrap().into();
-        assert_eq!(relocation_matches(&db, &index, [&track].into_iter()), [(1, Found(&second, 5))]);
+        assert_eq!(
+            relocation_matches(&db, &index, [&track].into_iter()),
+            [(1, Found(&second, 5))]
+        );
         track.file_size = 7;
-        assert_eq!(relocation_matches(&db, &index, [&track].into_iter()), [(1, SizeMismatch)]);
+        assert_eq!(
+            relocation_matches(&db, &index, [&track].into_iter()),
+            [(1, SizeMismatch)]
+        );
     }
 
     #[test]
@@ -2659,32 +3464,60 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let audio = dir.path().join("Café Mix.wav");
         std::fs::write(&audio, b"abcde").unwrap();
-        let original = Track { path: r"C:\old\contents_42\Café Mix.wav".into(), title: "My edit".into(),
-                               file_size: 5, rating: 4, ..Default::default() };
+        let original = Track {
+            path: r"C:\old\contents_42\Café Mix.wav".into(),
+            title: "My edit".into(),
+            file_size: 5,
+            rating: 4,
+            ..Default::default()
+        };
         let db = Db::open(Path::new(":memory:")).unwrap();
         let id = db.insert_track(&original).unwrap();
         let other_path = "/Volumes/USB/Café Mix.wav";
-        let other = db.insert_track(&Track { path: other_path.into(), ..original.clone() }).unwrap();
+        let other = db
+            .insert_track(&Track {
+                path: other_path.into(),
+                ..original.clone()
+            })
+            .unwrap();
         let index = scan_file_names(&[dir.path().to_path_buf()]);
         let paths = &index[&crate::smart::fold(&original.file_name())];
         assert_eq!(match_scanned_files(&db, paths, id, 6), SizeMismatch);
         assert_eq!(match_scanned_files(&db, &[], id, 5), NoMatch);
         assert_eq!(match_scanned_files(&db, paths, id, 5), Found(&audio, 5));
 
-        let first = Track { id, ..original.clone() };
-        let second = Track { id: other, path: other_path.into(), ..original };
+        let first = Track {
+            id,
+            ..original.clone()
+        };
+        let second = Track {
+            id: other,
+            path: other_path.into(),
+            ..original
+        };
         for order in [[&first, &second], [&second, &first]] {
             let results = relocation_matches(&db, &index, order.into_iter());
             assert_eq!(results, [(order[0].id, Shared), (order[1].id, Shared)]);
         }
-        assert_eq!(relocation_matches(&db, &index, [&first].into_iter()), [(id, Found(&audio, 5))]);
-        let different = Track { file_size: 9, ..second };
-        assert_eq!(relocation_matches(&db, &index, [&first, &different].into_iter()),
-                   [(id, Found(&audio, 5)), (other, SizeMismatch)]);
+        assert_eq!(
+            relocation_matches(&db, &index, [&first].into_iter()),
+            [(id, Found(&audio, 5))]
+        );
+        let different = Track {
+            file_size: 9,
+            ..second
+        };
+        assert_eq!(
+            relocation_matches(&db, &index, [&first, &different].into_iter()),
+            [(id, Found(&audio, 5)), (other, SizeMismatch)]
+        );
 
         db.set_track_path(id, audio.to_str().unwrap()).unwrap();
         let stored = db.track(id).unwrap();
-        assert_eq!((stored.path.as_str(), stored.title.as_str(), stored.rating), (audio.to_str().unwrap(), "My edit", 4));
+        assert_eq!(
+            (stored.path.as_str(), stored.title.as_str(), stored.rating),
+            (audio.to_str().unwrap(), "My edit", 4)
+        );
         assert_eq!(match_scanned_files(&db, paths, id, 5), Found(&audio, 5));
         assert_eq!(match_scanned_files(&db, paths, other, 5), InUse);
         assert!(db.set_track_path(other, audio.to_str().unwrap()).is_err());

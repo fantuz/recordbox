@@ -33,7 +33,14 @@ pub struct SlowPlay {
 
 impl SlowPlay {
     pub fn new(rate: f32) -> SlowPlay {
-        SlowPlay { rate, lp: [[[0.0; 2]; 2]; 2], hp: [[0.0; 2]; 2], step: i32::MIN, lc: [1.0, 0.0, 0.0], hc: [1.0, 0.0, 0.0] }
+        SlowPlay {
+            rate,
+            lp: [[[0.0; 2]; 2]; 2],
+            hp: [[0.0; 2]; 2],
+            step: i32::MIN,
+            lc: [1.0, 0.0, 0.0],
+            hc: [1.0, 0.0, 0.0],
+        }
     }
 
     /// A new rate (the steps' coefficients are worked out again).
@@ -53,14 +60,28 @@ impl SlowPlay {
     /// The low-pass cutoff (Hz) of table step `i` (speed 0.01 i).
     pub fn lp_fc(i: usize, rate: f32) -> f32 {
         let s = step_speed(i);
-        let k = if s > 0.92 { 0.44331 } else if s >= 0.0 { s * 0.000022676 * ((s * -36320.0 + 44156.0) * s + 11160.0) + 0.0041018 } else { 0.0034014 };
+        let k = if s > 0.92 {
+            0.44331
+        } else if s >= 0.0 {
+            s * 0.000022676 * ((s * -36320.0 + 44156.0) * s + 11160.0) + 0.0041018
+        } else {
+            0.0034014
+        };
         k * rate.trunc()
     }
 
     /// The high-pass cutoff (Hz) of table step `i`.
     pub fn hp_fc(i: usize) -> f32 {
         let s = step_speed(i);
-        if s <= 0.4 { if s >= 0.0 { s * -112.18 + 54.227 } else { 55.0 } } else { 9.0 }
+        if s <= 0.4 {
+            if s >= 0.0 {
+                s * -112.18 + 54.227
+            } else {
+                55.0
+            }
+        } else {
+            9.0
+        }
     }
 
     #[inline]
@@ -79,8 +100,20 @@ impl SlowPlay {
         if i != self.step {
             self.step = i;
             let ok = (0..=99).contains(&i);
-            self.lc = if ok { crate::fx_core::iir_1st(Self::lp_fc(i as usize, self.rate) as f64, self.rate as f64, false) } else { [1.0, 0.0, 0.0] };
-            self.hc = if ok { crate::fx_core::iir_1st(Self::hp_fc(i as usize) as f64, self.rate as f64, true) } else { [1.0, 0.0, 0.0] };
+            self.lc = if ok {
+                crate::fx_core::iir_1st(
+                    Self::lp_fc(i as usize, self.rate) as f64,
+                    self.rate as f64,
+                    false,
+                )
+            } else {
+                [1.0, 0.0, 0.0]
+            };
+            self.hc = if ok {
+                crate::fx_core::iir_1st(Self::hp_fc(i as usize) as f64, self.rate as f64, true)
+            } else {
+                [1.0, 0.0, 0.0]
+            };
         }
         let (lp, hp) = (self.lc, self.hc);
         let mut y = x;
@@ -162,7 +195,9 @@ fn spin_read(at: f64, speed: f32, hist: impl Fn(usize) -> (f32, f32)) -> (f32, f
         let k = position as usize;
         let (l, r) = hist(k);
         let t = (position - k as f64) as f32;
-        if t == 0.0 { return (l, r); }
+        if t == 0.0 {
+            return (l, r);
+        }
         let (next_l, next_r) = hist(k.saturating_add(1));
         (l + (next_l - l) * t, r + (next_r - r) * t)
     };
@@ -177,24 +212,55 @@ fn spin_read(at: f64, speed: f32, hist: impl Fn(usize) -> (f32, f32)) -> (f32, f
         (l + x, r + y)
     });
     let mix = (speed - 1.0).min(1.0);
-    (direct.0 + (sum.0 * 0.25 - direct.0) * mix,
-     direct.1 + (sum.1 * 0.25 - direct.1) * mix)
+    (
+        direct.0 + (sum.0 * 0.25 - direct.0) * mix,
+        direct.1 + (sum.1 * 0.25 - direct.1) * mix,
+    )
 }
 
 impl BackSpin {
     pub fn new(rate: f32) -> BackSpin {
         let mut gate = crate::fx_rev::new_gate(rate);
         gate.reset(1.0);
-        BackSpin { rate, seg: 3, acc: 0.0, slope: 0.0, left: 0, piece: 0, up_f: 1.0, down_f: 1.0, peak: 8.0, back: 0.0, reach: 1.0, gate, filt: SlowPlay::new(rate), parity: false }
+        BackSpin {
+            rate,
+            seg: 3,
+            acc: 0.0,
+            slope: 0.0,
+            left: 0,
+            piece: 0,
+            up_f: 1.0,
+            down_f: 1.0,
+            peak: 8.0,
+            back: 0.0,
+            reach: 1.0,
+            gate,
+            filt: SlowPlay::new(rate),
+            parity: false,
+        }
     }
 
     /// The press (`onCalledTurnOn`): stop time and two beats (ms), the audio block (frames).
-    pub fn start(&mut self, rate: f32, stop_ms: f32, two_beats_ms: f32, block: usize, parity: bool) {
+    pub fn start(
+        &mut self,
+        rate: f32,
+        stop_ms: f32,
+        two_beats_ms: f32,
+        block: usize,
+        parity: bool,
+    ) {
         *self = BackSpin::new(rate);
         self.parity = parity;
-        let (stop, two) = (stop_ms.clamp(10.0, 100000.0), two_beats_ms.clamp(10.0, 4000.0));
+        let (stop, two) = (
+            stop_ms.clamp(10.0, 100000.0),
+            two_beats_ms.clamp(10.0, 4000.0),
+        );
         // (`ReleaseFxBackSpin::processEffectConcrete`: SPEED UP / SLOW DOWN TIME.)
-        let (up, down) = if stop - two * 0.16 >= two * 0.16 { (two * 0.16, stop - two * 0.16) } else { (stop * 0.5, stop * 0.5) };
+        let (up, down) = if stop - two * 0.16 >= two * 0.16 {
+            (two * 0.16, stop - two * 0.16)
+        } else {
+            (stop * 0.5, stop * 0.5)
+        };
         let fs = rate as i32 as f32;
         self.up_f = (up.max(1.0) * 0.001) * fs;
         self.down_f = (down.max(1.0) * 0.001) * fs;
@@ -270,10 +336,16 @@ impl BackSpin {
             // Shut: back to the press, open again.
             self.back = 0.0;
             self.gate.set_target(1.0);
-        } else if !(self.gate.on && self.gate.target.abs() < 1.1920929e-7) && self.back + v as f64 > self.reach {
+        } else if !(self.gate.on && self.gate.target.abs() < 1.1920929e-7)
+            && self.back + v as f64 > self.reach
+        {
             self.gate.set_target(0.0);
         }
-        let (l, r) = if self.parity { spin_read_parity(self.back, hist) } else { spin_read(self.back, v, hist) };
+        let (l, r) = if self.parity {
+            spin_read_parity(self.back, hist)
+        } else {
+            spin_read(self.back, v, hist)
+        };
         let g = self.gate.take();
         self.back += v as f64;
         let w = spin_gain(v, self.peak);
@@ -317,12 +389,23 @@ pub struct VinylCore {
 
 impl VinylCore {
     pub fn new(rate: f32) -> VinylCore {
-        VinylCore { rate, decay_in: 1000.0, decay: 1000.0, cur: 1.0, slope: 0.0, state: 2, pos: 0.0, filt: SlowPlay::new(rate) }
+        VinylCore {
+            rate,
+            decay_in: 1000.0,
+            decay: 1000.0,
+            cur: 1.0,
+            slope: 0.0,
+            state: 2,
+            pos: 0.0,
+            filt: SlowPlay::new(rate),
+        }
     }
 
     /// `setDecayTimeMs` 0x102a5848c: 10 .. 12000 ms, else kept.
     pub fn set_decay(&mut self, ms: f32) {
-        if (ms > 10.0 || (ms - 10.0).abs() < 1.1920929e-7) && (ms < 12000.0 || (ms - 12000.0).abs() < 1.1920929e-7) {
+        if (ms > 10.0 || (ms - 10.0).abs() < 1.1920929e-7)
+            && (ms < 12000.0 || (ms - 12000.0).abs() < 1.1920929e-7)
+        {
             self.decay = ms;
         }
     }
@@ -360,7 +443,11 @@ impl VinylCore {
                     }
                 }
                 1 => {
-                    if self.cur + self.slope * n as f32 >= 0.0 { n } else { ((self.cur / -self.slope) as i32).max(0) }
+                    if self.cur + self.slope * n as f32 >= 0.0 {
+                        n
+                    } else {
+                        ((self.cur / -self.slope) as i32).max(0)
+                    }
                 }
                 _ => {
                     out[i..].iter_mut().for_each(|v| *v = 0.0);
@@ -398,7 +485,10 @@ impl VinylCore {
         let (a, b) = (hist(i), hist(i + 1));
         self.pos = (self.pos + v as f64).min(6.0 * self.rate as f64);
         let g = brake_gain(v);
-        let y = self.filt.frame([(a.0 + (b.0 - a.0) * t) * g, (a.1 + (b.1 - a.1) * t) * g], v);
+        let y = self.filt.frame(
+            [(a.0 + (b.0 - a.0) * t) * g, (a.1 + (b.1 - a.1) * t) * g],
+            v,
+        );
         (y[0], y[1])
     }
 }
@@ -415,9 +505,19 @@ mod tests {
             let sample = (std::f32::consts::TAU * k as f32 / 8.0).cos();
             (sample, -sample)
         };
-        assert_eq!(spin_read_parity(2.25, |k| (k as f32, -(k as f32))), (2.0, -2.0));
-        assert_eq!(spin_read_parity(0.0, source), (1.0, -1.0), "parity keeps the alias");
-        assert!(spin_read(0.0, 8.0, source).0.abs() < 1e-6, "improved filters it");
+        assert_eq!(
+            spin_read_parity(2.25, |k| (k as f32, -(k as f32))),
+            (2.0, -2.0)
+        );
+        assert_eq!(
+            spin_read_parity(0.0, source),
+            (1.0, -1.0),
+            "parity keeps the alias"
+        );
+        assert!(
+            spin_read(0.0, 8.0, source).0.abs() < 1e-6,
+            "improved filters it"
+        );
         // Both settings through the effect: same stop, different reads.
         let render = |parity: bool| {
             let mut spin = BackSpin::new(48_000.0);
@@ -438,7 +538,10 @@ mod tests {
 
     #[test]
     fn backspin_fractional_reads_and_filters_a_fast_alias() {
-        assert_eq!(spin_read(2.25, 0.75, |k| (k as f32, -(k as f32))), (2.25, -2.25));
+        assert_eq!(
+            spin_read(2.25, 0.75, |k| (k as f32, -(k as f32))),
+            (2.25, -2.25)
+        );
         let source = |k: usize| {
             let sample = (std::f32::consts::TAU * k as f32 / 8.0).cos();
             (sample, -sample)
@@ -447,7 +550,6 @@ mod tests {
         assert!(aliased.0.abs() < 1e-6 && aliased.1.abs() < 1e-6);
         assert_eq!(spin_read(5.25, 8.0, |_| (0.25, -0.5)), (0.25, -0.5));
     }
-
 
     #[test]
     fn speed_climbs_falls_and_stops_within_its_call() {
@@ -463,18 +565,40 @@ mod tests {
             }
         }
         let up = (0.16f32 * 0.001 * 1000.0 * 48000.0) as usize;
-        assert!((v[up - 1] - 8.0).abs() < 0.01 && v[up / 2] > 3.9 && v[up / 2] < 4.1, "{} {}", v[up - 1], v[up / 2]);
+        assert!(
+            (v[up - 1] - 8.0).abs() < 0.01 && v[up / 2] > 3.9 && v[up / 2] < 4.1,
+            "{} {}",
+            v[up - 1],
+            v[up / 2]
+        );
         // (The fall reaches 0.28235 at (8 - 0.28235) / 8 of SLOW DOWN TIME.)
         let end1 = up + (1840.0f32 * 0.001 * 48000.0 * (8.0 - 0.28235) / 8.0) as usize;
         assert!((v[end1 - 2] - 0.28235).abs() < 0.01, "{}", v[end1 - 2]);
         let call_end = (end1 / 512 + 1) * 512;
-        assert!(v[call_end..].iter().all(|&x| x == 0.0), "still after the call the stop piece began in");
+        assert!(
+            v[call_end..].iter().all(|&x| x == 0.0),
+            "still after the call the stop piece began in"
+        );
         assert_eq!(spin_gain(0.0, 8.0), 0.0);
-        assert!((spin_gain(1.0, 8.0) - 0.5598).abs() < 1e-6 && (spin_gain(8.0, 8.0) - 1.14 * 0.5598).abs() < 1e-5);
-        assert!((SlowPlay::lp_fc(50, 48000.0) - 48000.0 * (0.0041018 + 0.5 * 0.000022676 * ((0.5 * -36320.0 + 44156.0) * 0.5 + 11160.0))).abs() < 5.0);
+        assert!(
+            (spin_gain(1.0, 8.0) - 0.5598).abs() < 1e-6
+                && (spin_gain(8.0, 8.0) - 1.14 * 0.5598).abs() < 1e-5
+        );
+        assert!(
+            (SlowPlay::lp_fc(50, 48000.0)
+                - 48000.0
+                    * (0.0041018
+                        + 0.5 * 0.000022676 * ((0.5 * -36320.0 + 44156.0) * 0.5 + 11160.0)))
+                .abs()
+                < 5.0
+        );
         assert!((SlowPlay::hp_fc(0) - 54.227).abs() < 1e-3 && SlowPlay::hp_fc(60) == 9.0);
         // (STRETCH at a quarter speed: the low-passes at 0.117 fs, 5.62 kHz at 48 kHz.)
-        assert!((SlowPlay::lp_fc(25, 48000.0) - 5619.8).abs() < 1.0, "{}", SlowPlay::lp_fc(25, 48000.0));
+        assert!(
+            (SlowPlay::lp_fc(25, 48000.0) - 5619.8).abs() < 1.0,
+            "{}",
+            SlowPlay::lp_fc(25, 48000.0)
+        );
     }
 
     #[test]
@@ -492,9 +616,21 @@ mod tests {
         let knee = v.iter().position(|&x| x < 0.125).unwrap();
         assert!((knee as i32 - 42000).abs() <= 64, "{knee}"); // (f32 steps add up as in rekordbox)
         let stop = v.iter().position(|&x| x == 0.0).unwrap();
-        assert!(((stop - knee) as f32 / 48000.0 - 0.125 / 0.20559).abs() < 0.02, "{}", (stop - knee) as f32 / 48000.0);
+        assert!(
+            ((stop - knee) as f32 / 48000.0 - 0.125 / 0.20559).abs() < 0.02,
+            "{}",
+            (stop - knee) as f32 / 48000.0
+        );
         assert!(v[stop..].iter().all(|&x| x == 0.0) && c.state == 2);
-        assert_eq!((brake_gain(0.01), brake_gain(0.03), brake_gain(0.1), brake_gain(2.0)), (0.0, 0.25, 0.5, 1.0));
+        assert_eq!(
+            (
+                brake_gain(0.01),
+                brake_gain(0.03),
+                brake_gain(0.1),
+                brake_gain(2.0)
+            ),
+            (0.0, 0.25, 0.5, 1.0)
+        );
         assert!((brake_gain(0.5) - 0.7142857).abs() < 1e-6);
     }
 

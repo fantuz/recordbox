@@ -108,7 +108,12 @@ impl Field {
     pub fn ftype(self) -> FieldType {
         match self {
             Field::Key => FieldType::Key,
-            Field::Bpm | Field::Year | Field::Time | Field::Bitrate | Field::SampleRate | Field::PlayCount => FieldType::Number,
+            Field::Bpm
+            | Field::Year
+            | Field::Time
+            | Field::Bitrate
+            | Field::SampleRate
+            | Field::PlayCount => FieldType::Number,
             Field::Rating => FieldType::Rating,
             Field::Color => FieldType::Color,
             Field::DateAdded | Field::ReleaseDate => FieldType::Date,
@@ -151,9 +156,26 @@ impl Op {
     }
     pub fn for_type(t: FieldType) -> &'static [Op] {
         match t {
-            FieldType::Text => &[Op::Is, Op::IsNot, Op::Contains, Op::NotContains, Op::StartsWith, Op::EndsWith],
-            FieldType::Number | FieldType::Rating => &[Op::Is, Op::IsNot, Op::Greater, Op::Less, Op::InRange],
-            FieldType::Date => &[Op::Is, Op::IsNot, Op::Greater, Op::Less, Op::InRange, Op::InLast, Op::NotInLast],
+            FieldType::Text => &[
+                Op::Is,
+                Op::IsNot,
+                Op::Contains,
+                Op::NotContains,
+                Op::StartsWith,
+                Op::EndsWith,
+            ],
+            FieldType::Number | FieldType::Rating => {
+                &[Op::Is, Op::IsNot, Op::Greater, Op::Less, Op::InRange]
+            }
+            FieldType::Date => &[
+                Op::Is,
+                Op::IsNot,
+                Op::Greater,
+                Op::Less,
+                Op::InRange,
+                Op::InLast,
+                Op::NotInLast,
+            ],
             FieldType::Key | FieldType::Color => &[Op::Is, Op::IsNot],
             FieldType::Tag => &[Op::Contains, Op::NotContains],
         }
@@ -173,7 +195,13 @@ pub struct Condition {
 
 impl Default for Condition {
     fn default() -> Self {
-        Condition { field: Field::Genre, op: Op::Contains, value: String::new(), value2: String::new(), months: false }
+        Condition {
+            field: Field::Genre,
+            op: Op::Contains,
+            value: String::new(),
+            value2: String::new(),
+            months: false,
+        }
     }
 }
 
@@ -190,7 +218,11 @@ fn yes() -> bool {
 
 impl Default for SmartRule {
     fn default() -> Self {
-        SmartRule { match_all: true, conditions: vec![Condition::default()], auto_update: true }
+        SmartRule {
+            match_all: true,
+            conditions: vec![Condition::default()],
+            auto_update: true,
+        }
     }
 }
 
@@ -232,7 +264,8 @@ fn parse_num(f: Field, s: &str) -> f64 {
     if f == Field::Time {
         // mm:ss or seconds
         if let Some((m, sec)) = s.split_once(':') {
-            return m.trim().parse::<f64>().unwrap_or(0.0) * 60.0 + sec.trim().parse::<f64>().unwrap_or(0.0);
+            return m.trim().parse::<f64>().unwrap_or(0.0) * 60.0
+                + sec.trim().parse::<f64>().unwrap_or(0.0);
         }
     }
     s.parse::<f64>().unwrap_or(0.0)
@@ -247,14 +280,20 @@ use chrono::Datelike;
 /// Collation used for text comparison: case-insensitive, accents folded.
 pub fn fold(s: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
-    s.nfkd().filter(|c| !unicode_normalization::char::is_combining_mark(*c)).collect::<String>().to_lowercase()
+    s.nfkd()
+        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+        .collect::<String>()
+        .to_lowercase()
 }
 
 pub fn matches(rule: &SmartRule, t: &Track, tags: &HashSet<i64>, today: i64) -> bool {
     if rule.conditions.is_empty() {
         return false;
     }
-    let mut results = rule.conditions.iter().map(|c| cond_matches(c, t, tags, today));
+    let mut results = rule
+        .conditions
+        .iter()
+        .map(|c| cond_matches(c, t, tags, today));
     if rule.match_all {
         results.all(|x| x)
     } else {
@@ -281,7 +320,13 @@ fn cond_matches(c: &Condition, t: &Track, tags: &HashSet<i64>, today: i64) -> bo
             let v = num_of(t, c.field);
             let a = parse_num(c.field, &c.value);
             let b = parse_num(c.field, &c.value2);
-            let eq = |x: f64, y: f64| if c.field == Field::Bpm { (x - y).abs() < 0.005 } else { (x - y).abs() < 0.5 };
+            let eq = |x: f64, y: f64| {
+                if c.field == Field::Bpm {
+                    (x - y).abs() < 0.005
+                } else {
+                    (x - y).abs() < 0.5
+                }
+            };
             match c.op {
                 Op::Is => eq(v, a),
                 Op::IsNot => !eq(v, a),
@@ -292,8 +337,14 @@ fn cond_matches(c: &Condition, t: &Track, tags: &HashSet<i64>, today: i64) -> bo
             }
         }
         FieldType::Date => {
-            let s = if c.field == Field::DateAdded { &t.date_added } else { &t.release_date };
-            let Some(v) = date_days(s) else { return matches!(c.op, Op::IsNot | Op::NotInLast) };
+            let s = if c.field == Field::DateAdded {
+                &t.date_added
+            } else {
+                &t.release_date
+            };
+            let Some(v) = date_days(s) else {
+                return matches!(c.op, Op::IsNot | Op::NotInLast);
+            };
             let a = date_days(&c.value);
             let b = date_days(&c.value2);
             match c.op {
@@ -354,7 +405,13 @@ mod tests {
     use super::*;
 
     fn c(field: Field, op: Op, value: &str, value2: &str) -> Condition {
-        Condition { field, op, value: value.into(), value2: value2.into(), months: false }
+        Condition {
+            field,
+            op,
+            value: value.into(),
+            value2: value2.into(),
+            months: false,
+        }
     }
     fn day(s: &str) -> i64 {
         date_days(s).unwrap()
@@ -362,10 +419,32 @@ mod tests {
 
     #[test]
     fn evaluates_each_field_type() {
-        let t = Track { title: "Café del Mar".into(), artist: "Energy 52".into(), genre: "Trance".into(), bpm: 128.0, rating: 4, color: 3, key: 7, date_added: "2026-11-10".into(), duration: 300.0, ..Default::default() };
+        let t = Track {
+            title: "Café del Mar".into(),
+            artist: "Energy 52".into(),
+            genre: "Trance".into(),
+            bpm: 128.0,
+            rating: 4,
+            color: 3,
+            key: 7,
+            date_added: "2026-11-10".into(),
+            duration: 300.0,
+            ..Default::default()
+        };
         let tags: HashSet<i64> = [42].into_iter().collect();
         let today = day("2026-11-17");
-        let one = |cond: Condition| matches(&SmartRule { match_all: true, conditions: vec![cond], auto_update: true }, &t, &tags, today);
+        let one = |cond: Condition| {
+            matches(
+                &SmartRule {
+                    match_all: true,
+                    conditions: vec![cond],
+                    auto_update: true,
+                },
+                &t,
+                &tags,
+                today,
+            )
+        };
         // Text: case- and accent-insensitive.
         assert!(one(c(Field::Title, Op::Contains, "cafe", "")));
         assert!(one(c(Field::Title, Op::StartsWith, "CAFÉ", "")));
@@ -382,27 +461,76 @@ mod tests {
         assert!(one(c(Field::DateAdded, Op::InLast, "7", "")));
         assert!(!one(c(Field::DateAdded, Op::InLast, "6", "")));
         assert!(one(c(Field::DateAdded, Op::NotInLast, "3", "")));
-        assert!(one(Condition { months: true, ..c(Field::DateAdded, Op::InLast, "1", "") }));
+        assert!(one(Condition {
+            months: true,
+            ..c(Field::DateAdded, Op::InLast, "1", "")
+        }));
         // Key, colour, My Tag.
-        assert!(one(c(Field::Key, Op::Is, &crate::model::key_name(7, false), "")));
+        assert!(one(c(
+            Field::Key,
+            Op::Is,
+            &crate::model::key_name(7, false),
+            ""
+        )));
         assert!(one(c(Field::Color, Op::Is, "3", "")));
         assert!(one(c(Field::MyTag, Op::Contains, "42", "")));
         assert!(one(c(Field::MyTag, Op::NotContains, "41", "")));
         // A track without a date never matches "in the last", always "not in the last".
-        let undated = Track { date_added: String::new(), ..t.clone() };
-        let r = |op| SmartRule { match_all: true, conditions: vec![c(Field::DateAdded, op, "7", "")], auto_update: true };
+        let undated = Track {
+            date_added: String::new(),
+            ..t.clone()
+        };
+        let r = |op| SmartRule {
+            match_all: true,
+            conditions: vec![c(Field::DateAdded, op, "7", "")],
+            auto_update: true,
+        };
         assert!(!matches(&r(Op::InLast), &undated, &tags, today));
         assert!(matches(&r(Op::NotInLast), &undated, &tags, today));
     }
 
     #[test]
     fn all_and_any() {
-        let t = Track { genre: "House".into(), bpm: 124.0, ..Default::default() };
+        let t = Track {
+            genre: "House".into(),
+            bpm: 124.0,
+            ..Default::default()
+        };
         let tags = HashSet::new();
-        let conds = vec![c(Field::Genre, Op::Is, "house", ""), c(Field::Bpm, Op::Greater, "130", "")];
-        assert!(!matches(&SmartRule { match_all: true, conditions: conds.clone(), auto_update: true }, &t, &tags, 0));
-        assert!(matches(&SmartRule { match_all: false, conditions: conds, auto_update: true }, &t, &tags, 0));
+        let conds = vec![
+            c(Field::Genre, Op::Is, "house", ""),
+            c(Field::Bpm, Op::Greater, "130", ""),
+        ];
+        assert!(!matches(
+            &SmartRule {
+                match_all: true,
+                conditions: conds.clone(),
+                auto_update: true
+            },
+            &t,
+            &tags,
+            0
+        ));
+        assert!(matches(
+            &SmartRule {
+                match_all: false,
+                conditions: conds,
+                auto_update: true
+            },
+            &t,
+            &tags,
+            0
+        ));
         // No conditions match nothing.
-        assert!(!matches(&SmartRule { match_all: true, conditions: vec![], auto_update: true }, &t, &tags, 0));
+        assert!(!matches(
+            &SmartRule {
+                match_all: true,
+                conditions: vec![],
+                auto_update: true
+            },
+            &t,
+            &tags,
+            0
+        ));
     }
 }

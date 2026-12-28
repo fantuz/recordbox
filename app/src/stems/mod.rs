@@ -10,24 +10,26 @@ mod live;
 /// The live separator's buffer limit, for the memory budget (memory_budget.rs).
 pub(crate) const LIVE_MAX_BYTES: usize = live::MAX_BYTES;
 pub use live::Live;
+mod backend;
 #[cfg(test)]
 mod bench;
 #[cfg(test)]
 mod cache_tests;
-mod backend;
 mod hardware;
+pub use backend::{forced_cpu, gpu_capability, GpuState};
 pub use hardware::Hardware;
 pub(crate) use hardware::{installed_memory_bytes, log_inventory};
-pub use backend::{forced_cpu, gpu_capability, GpuState};
+mod compare;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod demo_check;
 #[cfg(feature = "directml")]
 mod directml;
 pub mod provider_downloads;
 #[cfg(all(target_os = "linux", feature = "vulkan"))]
 mod vulkan;
-mod compare;
-#[cfg(any(target_os = "macos", test))]
-pub(crate) mod demo_check;
-pub use backend::{backend_hold, backend_label, force_cpu, gpu_active, radeon_hold, status as backend_status};
+pub use backend::{
+    backend_hold, backend_label, force_cpu, gpu_active, radeon_hold, status as backend_status,
+};
 pub use compare::compare_track;
 
 use anyhow::{anyhow, Context, Result};
@@ -43,7 +45,11 @@ pub fn assess() -> Hardware {
 
 /// Runtime files the Radeon DirectML ZIP carries beside recordbox.exe.
 #[cfg(all(windows, feature = "directml", not(feature = "winml")))]
-const DIRECTML_RUNTIME_FILES: [&str; 3] = ["onnxruntime.dll", "onnxruntime_providers_shared.dll", "directml.dll"];
+const DIRECTML_RUNTIME_FILES: [&str; 3] = [
+    "onnxruntime.dll",
+    "onnxruntime_providers_shared.dll",
+    "directml.dll",
+];
 
 /// The Windows ML catalog's providers as the last device check saw them (empty elsewhere).
 pub fn provider_notes() -> Vec<String> {
@@ -62,11 +68,22 @@ pub fn status_report() -> String {
     let hw = assess();
     let gpu = gpu_capability();
     let build = gpu.package;
-    let ram = if hw.ram_gb > 0.0 { format!("{:.1} GB", hw.ram_gb) } else { "unknown".into() };
+    let ram = if hw.ram_gb > 0.0 {
+        format!("{:.1} GB", hw.ram_gb)
+    } else {
+        "unknown".into()
+    };
     let mut lines = vec![
         format!("Recordbox {} · {build} build", env!("CARGO_PKG_VERSION")),
-        format!("CPU: {} · {} · {} available thread(s)", hw.cpu, hw.arch, hw.cores),
-        format!("SIMD: {} · FMA: {}", hw.simd, if hw.fma { "available" } else { "unavailable" }),
+        format!(
+            "CPU: {} · {} · {} available thread(s)",
+            hw.cpu, hw.arch, hw.cores
+        ),
+        format!(
+            "SIMD: {} · FMA: {}",
+            hw.simd,
+            if hw.fma { "available" } else { "unavailable" }
+        ),
         crate::jobs::compute_pool_summary(),
         format!("System RAM: {ram}"),
         format!("STEMS device: {}", gpu.detail),
@@ -74,7 +91,10 @@ pub fn status_report() -> String {
     #[cfg(all(windows, feature = "directml"))]
     {
         if !forced_cpu() {
-            lines.push(directml::adapter_status().unwrap_or_else(|e| format!("DXGI adapter status: {e:#}")));
+            lines.push(
+                directml::adapter_status()
+                    .unwrap_or_else(|e| format!("DXGI adapter status: {e:#}")),
+            );
         }
         if let Ok(executable) = std::env::current_exe() {
             #[cfg(feature = "winml")]
@@ -82,18 +102,37 @@ pub fn status_report() -> String {
             #[cfg(not(feature = "winml"))]
             let (runtime, files): (&str, &[&str]) = ("DirectML", &DIRECTML_RUNTIME_FILES);
             let missing: Vec<_> = files
-                .iter().copied().filter(|dll| !executable.with_file_name(dll).is_file()).collect();
-            lines.push(if missing.is_empty() { format!("{runtime} runtime files: present") }
-                else { format!("Missing packaged runtime files: {}", missing.join(", ")) });
+                .iter()
+                .copied()
+                .filter(|dll| !executable.with_file_name(dll).is_file())
+                .collect();
+            lines.push(if missing.is_empty() {
+                format!("{runtime} runtime files: present")
+            } else {
+                format!("Missing packaged runtime files: {}", missing.join(", "))
+            });
         }
     }
     let models = crate::db::shared_data_dir_for_inspection().join("models");
     let recommended = choose(&hw);
     for model in &CATALOG {
-        let count = model.files.iter().filter(|file|
-            checkpoint_ready(&models.join(file), model.checkpoint_bytes).unwrap_or(false)).count();
-        let recommendation = if model.id == recommended.id { " (recommended)" } else { "" };
-        lines.push(format!("{}{recommendation}: {count}/{} checkpoint files at expected size", model.name, model.files.len()));
+        let count = model
+            .files
+            .iter()
+            .filter(|file| {
+                checkpoint_ready(&models.join(file), model.checkpoint_bytes).unwrap_or(false)
+            })
+            .count();
+        let recommendation = if model.id == recommended.id {
+            " (recommended)"
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "{}{recommendation}: {count}/{} checkpoint files at expected size",
+            model.name,
+            model.files.len()
+        ));
     }
     lines.join("\n")
 }
@@ -111,7 +150,9 @@ pub const ANALYSIS_OVERLAP: f64 = 0.1;
 #[derive(Debug)]
 pub(crate) struct DirectMlFailure(pub(super) String);
 impl std::fmt::Display for DirectMlFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 impl std::error::Error for DirectMlFailure {}
 
@@ -120,33 +161,56 @@ impl std::error::Error for DirectMlFailure {}
 pub(crate) struct VulkanFailure(pub(super) String);
 #[cfg(all(target_os = "linux", feature = "vulkan"))]
 impl std::fmt::Display for VulkanFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 #[cfg(all(target_os = "linux", feature = "vulkan"))]
 impl std::error::Error for VulkanFailure {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SeparationDevice { Selected, GpuOnly, Cpu }
+pub enum SeparationDevice {
+    Selected,
+    GpuOnly,
+    Cpu,
+}
 
 impl SeparationDevice {
     fn check_hold(self) -> Result<()> {
-        if self == Self::Cpu { return Ok(()); }
+        if self == Self::Cpu {
+            return Ok(());
+        }
         #[cfg(all(target_os = "linux", feature = "vulkan"))]
-        if let Some(reason) = backend::vulkan_hold() { return Err(VulkanFailure(reason.to_owned()).into()); }
-        if let Some(reason) = radeon_hold() { return Err(DirectMlFailure(reason.to_owned()).into()); }
+        if let Some(reason) = backend::vulkan_hold() {
+            return Err(VulkanFailure(reason.to_owned()).into());
+        }
+        if let Some(reason) = radeon_hold() {
+            return Err(DirectMlFailure(reason.to_owned()).into());
+        }
         Ok(())
     }
 
     fn device(self) -> Result<candle_core::Device> {
-        if self == Self::Cpu { return Ok(candle_core::Device::Cpu); }
+        if self == Self::Cpu {
+            return Ok(candle_core::Device::Cpu);
+        }
         let selected = device();
         self.check_hold()?;
         if self == Self::GpuOnly && !backend::gpu_active() {
             #[cfg(all(windows, feature = "directml"))]
-            return Err(DirectMlFailure(format!("Checking the DirectML device\n{}", backend_label())).into());
+            return Err(DirectMlFailure(format!(
+                "Checking the DirectML device\n{}",
+                backend_label()
+            ))
+            .into());
             #[cfg(all(target_os = "linux", feature = "vulkan"))]
-            return Err(VulkanFailure(format!("Checking the Vulkan device\n{}", backend_label())).into());
-            #[cfg(not(any(all(windows, feature = "directml"), all(target_os = "linux", feature = "vulkan"))))]
+            return Err(
+                VulkanFailure(format!("Checking the Vulkan device\n{}", backend_label())).into(),
+            );
+            #[cfg(not(any(
+                all(windows, feature = "directml"),
+                all(target_os = "linux", feature = "vulkan")
+            )))]
             anyhow::bail!("GPU separation unavailable: {}", backend_label());
         }
         Ok(selected)
@@ -159,8 +223,14 @@ impl SeparationDevice {
         }
     }
 
-    fn reserve_gpu(self, progress: &mut dyn FnMut(f32) -> bool, waiting: impl FnOnce()) -> Result<Option<parking_lot::MutexGuard<'static, ()>>> {
-        if self == Self::Cpu { return Ok(None); }
+    fn reserve_gpu(
+        self,
+        progress: &mut dyn FnMut(f32) -> bool,
+        waiting: impl FnOnce(),
+    ) -> Result<Option<parking_lot::MutexGuard<'static, ()>>> {
+        if self == Self::Cpu {
+            return Ok(None);
+        }
         #[cfg(all(target_os = "linux", feature = "vulkan"))]
         let serialize = backend::vulkan_device().is_some();
         #[cfg(not(all(target_os = "linux", feature = "vulkan")))]
@@ -169,20 +239,32 @@ impl SeparationDevice {
             let guard = wait_for_shared_gpu(&SHARED_GPU_JOB, progress, waiting)?;
             self.check_hold()?;
             Ok(Some(guard))
-        } else { Ok(None) }
+        } else {
+            Ok(None)
+        }
     }
 }
 
 // A deck, vocal detection and key analysis can request different checkpoints at the same time.
 static SHARED_GPU_JOB: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-fn wait_for_shared_gpu<'a>(slot: &'a parking_lot::Mutex<()>, progress: &mut dyn FnMut(f32) -> bool, waiting: impl FnOnce()) -> Result<parking_lot::MutexGuard<'a, ()>> {
-    if !progress(0.0) { anyhow::bail!("stopped"); }
-    if let Some(guard) = slot.try_lock() { return Ok(guard); }
+fn wait_for_shared_gpu<'a>(
+    slot: &'a parking_lot::Mutex<()>,
+    progress: &mut dyn FnMut(f32) -> bool,
+    waiting: impl FnOnce(),
+) -> Result<parking_lot::MutexGuard<'a, ()>> {
+    if !progress(0.0) {
+        anyhow::bail!("stopped");
+    }
+    if let Some(guard) = slot.try_lock() {
+        return Ok(guard);
+    }
     waiting();
     loop {
         let available = slot.try_lock_for(std::time::Duration::from_millis(100));
-        if !progress(0.0) { anyhow::bail!("stopped"); }
+        if !progress(0.0) {
+            anyhow::bail!("stopped");
+        }
         if let Some(guard) = available {
             return Ok(guard);
         }
@@ -190,27 +272,46 @@ fn wait_for_shared_gpu<'a>(slot: &'a parking_lot::Mutex<()>, progress: &mut dyn 
 }
 
 type LoadedGraph = std::sync::Arc<htdemucs::Graph>;
-static LOADED: std::sync::Mutex<Vec<(String, SeparationDevice, LoadedGraph)>> = std::sync::Mutex::new(Vec::new());
+static LOADED: std::sync::Mutex<Vec<(String, SeparationDevice, LoadedGraph)>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// Shared-memory DirectML models live for one job. Other backends reuse recent checkpoints.
 fn graph(file: &str, execution: SeparationDevice) -> Result<std::sync::Arc<htdemucs::Graph>> {
     // A preceding job may have lost the GPU while this job waited for its turn.
     execution.check_hold()?;
-    let execution = if execution == SeparationDevice::GpuOnly { SeparationDevice::Selected } else { execution };
+    let execution = if execution == SeparationDevice::GpuOnly {
+        SeparationDevice::Selected
+    } else {
+        execution
+    };
     let file_path = models_dir().join(file);
-    let load = || execution.load(&file_path).map(std::sync::Arc::new).with_context(|| format!("Loading {file}"));
+    let load = || {
+        execution
+            .load(&file_path)
+            .map(std::sync::Arc::new)
+            .with_context(|| format!("Loading {file}"))
+    };
     // Let the last owner release the compiled model, command queue and driver allocations on UMA.
     if execution == SeparationDevice::Selected && backend::gpu_uses_shared_memory() {
         return load();
     }
-    let mut loaded = LOADED.lock().map_err(|_| anyhow!("model cache is unusable"))?;
-    if let Some(i) = loaded.iter().position(|(f, mode, _)| f == file && *mode == execution) {
+    let mut loaded = LOADED
+        .lock()
+        .map_err(|_| anyhow!("model cache is unusable"))?;
+    if let Some(i) = loaded
+        .iter()
+        .position(|(f, mode, _)| f == file && *mode == execution)
+    {
         // Most recently used last.
         let entry = loaded.remove(i);
         loaded.push(entry);
     } else {
         // A compiled DirectML session also holds intermediate buffers in shared GPU memory.
-        let capacity = if execution == SeparationDevice::Selected && backend::uses_directml() { 1 } else { 4 };
+        let capacity = if execution == SeparationDevice::Selected && backend::uses_directml() {
+            1
+        } else {
+            4
+        };
         while loaded.len() >= capacity {
             loaded.remove(0);
         }
@@ -222,44 +323,86 @@ fn graph(file: &str, execution: SeparationDevice) -> Result<std::sync::Arc<htdem
 /// Stage missing graphs privately. If the driver budget drops or a later allocation
 /// runs out of memory, dropping the candidates restores the original cache.
 fn quality_graphs(
-    files: &[&str; 4], execution: SeparationDevice, live: &Live, progress: &mut dyn FnMut(f32) -> bool,
+    files: &[&str; 4],
+    execution: SeparationDevice,
+    live: &Live,
+    progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<Option<[LoadedGraph; 4]>> {
-    if !live.can_hold_quality_models(0) { return Ok(None); }
-    let mut cache = LOADED.lock().map_err(|_| anyhow!("model cache is unusable"))?;
-    stage_quality_graphs(files, &mut cache, |remaining| {
-        if !progress(0.0) { anyhow::bail!("stopped"); }
-        execution.check_hold()?;
-        Ok(live.can_hold_quality_models(remaining))
-    }, |file| execution.load(&models_dir().join(file)))
+    if !live.can_hold_quality_models(0) {
+        return Ok(None);
+    }
+    let mut cache = LOADED
+        .lock()
+        .map_err(|_| anyhow!("model cache is unusable"))?;
+    stage_quality_graphs(
+        files,
+        &mut cache,
+        |remaining| {
+            if !progress(0.0) {
+                anyhow::bail!("stopped");
+            }
+            execution.check_hold()?;
+            Ok(live.can_hold_quality_models(remaining))
+        },
+        |file| execution.load(&models_dir().join(file)),
+    )
 }
 
 fn stage_quality_graphs<T>(
-    files: &[&str; 4], cache: &mut Vec<(String, SeparationDevice, std::sync::Arc<T>)>,
-    mut admit: impl FnMut(usize) -> Result<bool>, mut load: impl FnMut(&str) -> Result<T>,
+    files: &[&str; 4],
+    cache: &mut Vec<(String, SeparationDevice, std::sync::Arc<T>)>,
+    mut admit: impl FnMut(usize) -> Result<bool>,
+    mut load: impl FnMut(&str) -> Result<T>,
 ) -> Result<Option<[std::sync::Arc<T>; 4]>> {
-    let mut missing = files.iter().filter(|file|
-        !cache.iter().any(|(f, mode, _)| f == **file && *mode == SeparationDevice::Selected)
-    ).count();
+    let mut missing = files
+        .iter()
+        .filter(|file| {
+            !cache
+                .iter()
+                .any(|(f, mode, _)| f == **file && *mode == SeparationDevice::Selected)
+        })
+        .count();
     let mut candidates = Vec::with_capacity(files.len());
     for &file in files {
-        if !admit(missing)? { return Ok(None); }
-        let entry = cache.iter().find(|(f, mode, _)| f == file && *mode == SeparationDevice::Selected);
+        if !admit(missing)? {
+            return Ok(None);
+        }
+        let entry = cache
+            .iter()
+            .find(|(f, mode, _)| f == file && *mode == SeparationDevice::Selected);
         let g = match entry {
             Some((_, _, g)) => g.clone(),
             None => match load(file) {
-                Ok(g) => { missing -= 1; std::sync::Arc::new(g) }
+                Ok(g) => {
+                    missing -= 1;
+                    std::sync::Arc::new(g)
+                }
                 // The ordinary loader also evicts an old entry before allocating when
                 // the cache is full. It may recover even if the first candidate failed.
-                Err(error) if (!candidates.is_empty() || cache.len() >= files.len()) && allocation_pressure(&error) => return Ok(None),
+                Err(error)
+                    if (!candidates.is_empty() || cache.len() >= files.len())
+                        && allocation_pressure(&error) =>
+                {
+                    return Ok(None)
+                }
                 Err(error) => return Err(error).with_context(|| format!("Loading {file}")),
             },
         };
         candidates.push(g);
     }
-    if !admit(0)? { return Ok(None); }
-    let graphs: [std::sync::Arc<T>; 4] = candidates.try_into().map_err(|_| anyhow!("expected four STEMS specialists"))?;
+    if !admit(0)? {
+        return Ok(None);
+    }
+    let graphs: [std::sync::Arc<T>; 4] = candidates
+        .try_into()
+        .map_err(|_| anyhow!("expected four STEMS specialists"))?;
     cache.clear();
-    cache.extend(files.iter().zip(&graphs).map(|(f, g)| (f.to_string(), SeparationDevice::Selected, g.clone())));
+    cache.extend(
+        files
+            .iter()
+            .zip(&graphs)
+            .map(|(f, g)| (f.to_string(), SeparationDevice::Selected, g.clone())),
+    );
     Ok(Some(graphs))
 }
 
@@ -272,10 +415,13 @@ fn allocation_pressure(error: &anyhow::Error) -> bool {
         let mut cause = error.downcast_ref::<candle_core::Error>();
         while let Some(error) = cause {
             match error {
-                candle_core::Error::Cuda(inner) => return matches!(inner.downcast_ref::<CudaError>(),
-                    Some(CudaError::Cuda(err)) if err.0 == CUresult::CUDA_ERROR_OUT_OF_MEMORY),
-                candle_core::Error::WithPath { inner, .. } | candle_core::Error::WithBacktrace { inner, .. } |
-                    candle_core::Error::Context { inner, .. } => cause = Some(inner),
+                candle_core::Error::Cuda(inner) => {
+                    return matches!(inner.downcast_ref::<CudaError>(),
+                    Some(CudaError::Cuda(err)) if err.0 == CUresult::CUDA_ERROR_OUT_OF_MEMORY)
+                }
+                candle_core::Error::WithPath { inner, .. }
+                | candle_core::Error::WithBacktrace { inner, .. }
+                | candle_core::Error::Context { inner, .. } => cause = Some(inner),
                 _ => break,
             }
         }
@@ -396,13 +542,19 @@ pub fn stems_dir() -> PathBuf {
 
 pub fn model_ready(m: &ModelSpec) -> bool {
     let dir = models_dir();
-    m.files.iter().all(|f| checkpoint_ready(&dir.join(f), m.checkpoint_bytes).unwrap_or(false))
+    m.files
+        .iter()
+        .all(|f| checkpoint_ready(&dir.join(f), m.checkpoint_bytes).unwrap_or(false))
 }
 
 fn checkpoint_ready(path: &Path, expected_bytes: u64) -> Result<bool> {
     match path.metadata() {
         Ok(info) => {
-            anyhow::ensure!(info.is_file(), "Expected a model file at {}", path.display());
+            anyhow::ensure!(
+                info.is_file(),
+                "Expected a model file at {}",
+                path.display()
+            );
             Ok(info.len() == expected_bytes)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -411,7 +563,11 @@ fn checkpoint_ready(path: &Path, expected_bytes: u64) -> Result<bool> {
 }
 
 fn sha_prefix_ok(path: &Path, file_name: &str) -> Result<bool> {
-    let want = file_name.split('-').nth(1).and_then(|s| s.split('.').next()).unwrap_or("");
+    let want = file_name
+        .split('-')
+        .nth(1)
+        .and_then(|s| s.split('.').next())
+        .unwrap_or("");
     let got = sha_hex(path)?;
     Ok(!want.is_empty() && got.starts_with(want))
 }
@@ -449,7 +605,11 @@ fn model_agent() -> ureq::Agent {
 
 /// Download any missing checkpoint of `m` into the models folder. Each file is written to a
 /// temporary name, checked against its pinned SHA-256 or filename prefix, then installed.
-pub fn download(m: &ModelSpec, progress: &mut dyn FnMut(u64, u64, &str), cancel: &std::sync::atomic::AtomicBool) -> Result<()> {
+pub fn download(
+    m: &ModelSpec,
+    progress: &mut dyn FnMut(u64, u64, &str),
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
     let agent = model_agent();
     download_to(m, &models_dir(), progress, cancel, |file| {
         let url = format!("{ROOT_URL}{file}");
@@ -461,21 +621,32 @@ pub fn download(m: &ModelSpec, progress: &mut dyn FnMut(u64, u64, &str), cancel:
     })
 }
 
-fn download_to(m: &ModelSpec, dir: &Path, progress: &mut dyn FnMut(u64, u64, &str),
-               cancel: &std::sync::atomic::AtomicBool, fetch: impl Fn(&str) -> Result<ureq::Body>) -> Result<()> {
+fn download_to(
+    m: &ModelSpec,
+    dir: &Path,
+    progress: &mut dyn FnMut(u64, u64, &str),
+    cancel: &std::sync::atomic::AtomicBool,
+    fetch: impl Fn(&str) -> Result<ureq::Body>,
+) -> Result<()> {
     let total = m.checkpoint_bytes * m.files.len() as u64;
     for (k, f) in m.files.iter().enumerate() {
         let previous = m.checkpoint_bytes * k as u64;
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) { anyhow::bail!("stopped"); }
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            anyhow::bail!("stopped");
+        }
         let dest = dir.join(f);
         if checkpoint_ready(&dest, m.checkpoint_bytes)? {
             progress(previous + m.checkpoint_bytes, total, f);
             continue;
         }
         let body = fetch(f);
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) { anyhow::bail!("stopped"); }
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            anyhow::bail!("stopped");
+        }
         // Read at most one extra decoded byte to distinguish exact length from oversize.
-        let mut reader = body?.into_reader().take(m.checkpoint_bytes.saturating_add(1));
+        let mut reader = body?
+            .into_reader()
+            .take(m.checkpoint_bytes.saturating_add(1));
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
         let mut buf = vec![0u8; 1 << 16];
         let mut done = 0u64;
@@ -484,27 +655,41 @@ fn download_to(m: &ModelSpec, dir: &Path, progress: &mut dyn FnMut(u64, u64, &st
                 return Err(anyhow!("stopped"));
             }
             let read = reader.read(&mut buf);
-            if cancel.load(std::sync::atomic::Ordering::Relaxed) { anyhow::bail!("stopped"); }
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                anyhow::bail!("stopped");
+            }
             let n = read?;
             if n == 0 {
                 break;
             }
             done += n as u64;
-            anyhow::ensure!(done <= m.checkpoint_bytes, "{f} exceeds its expected model size");
+            anyhow::ensure!(
+                done <= m.checkpoint_bytes,
+                "{f} exceeds its expected model size"
+            );
             tmp.write_all(&buf[..n])?;
             progress(previous + done, total, f);
         }
-        anyhow::ensure!(done == m.checkpoint_bytes, "Incomplete model {f}: received {done} of {} bytes", m.checkpoint_bytes);
+        anyhow::ensure!(
+            done == m.checkpoint_bytes,
+            "Incomplete model {f}: received {done} of {} bytes",
+            m.checkpoint_bytes
+        );
         tmp.as_file().sync_all()?;
         let ok = match m.sha256.get(k).copied().flatten() {
             Some(full) => sha_hex(tmp.path())? == full,
             None => sha_prefix_ok(tmp.path(), f)?,
         };
         if !ok {
-            return Err(anyhow!("{f} did not match its published checksum; it was not used"));
+            return Err(anyhow!(
+                "{f} did not match its published checksum; it was not used"
+            ));
         }
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) { anyhow::bail!("stopped"); }
-        tmp.persist(&dest).with_context(|| format!("Installing model {f}"))?;
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            anyhow::bail!("stopped");
+        }
+        tmp.persist(&dest)
+            .with_context(|| format!("Installing model {f}"))?;
     }
     Ok(())
 }
@@ -518,7 +703,10 @@ pub struct Stems {
 impl Stems {
     /// Interleaved stereo samples of one source (0 drums, 1 bass, 2 other, 3 vocals).
     pub fn interleaved(&self, source: usize) -> Vec<f32> {
-        let (l, r) = (&self.data[(source * 2) * self.len..(source * 2 + 1) * self.len], &self.data[(source * 2 + 1) * self.len..(source * 2 + 2) * self.len]);
+        let (l, r) = (
+            &self.data[(source * 2) * self.len..(source * 2 + 1) * self.len],
+            &self.data[(source * 2 + 1) * self.len..(source * 2 + 2) * self.len],
+        );
         l.iter().zip(r).flat_map(|(a, b)| [*a, *b]).collect()
     }
 }
@@ -544,11 +732,22 @@ fn resample_to_44k(samples: &[f32], sr: u32) -> Vec<f32> {
 }
 
 /// Separate a decoded track with model `m` (which must be downloaded).
-pub fn separate(m: &ModelSpec, samples: &[f32], sr: u32, progress: &mut dyn FnMut(f32) -> bool) -> Result<Stems> {
+pub fn separate(
+    m: &ModelSpec,
+    samples: &[f32],
+    sr: u32,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<Stems> {
     separate_with_device(m, samples, sr, progress, SeparationDevice::Selected)
 }
 
-pub fn separate_with_device(m: &ModelSpec, samples: &[f32], sr: u32, progress: &mut dyn FnMut(f32) -> bool, execution: SeparationDevice) -> Result<Stems> {
+pub fn separate_with_device(
+    m: &ModelSpec,
+    samples: &[f32],
+    sr: u32,
+    progress: &mut dyn FnMut(f32) -> bool,
+    execution: SeparationDevice,
+) -> Result<Stems> {
     separate_with_live(m, samples, sr, progress, execution, None, &mut |_| {})
 }
 
@@ -579,8 +778,26 @@ impl SeparationPhase {
 
 /// A preview uses the same weighted segment results as the final cached output.
 /// All callers without a preview keep the completed-output path.
-pub fn separate_with_live(m: &ModelSpec, samples: &[f32], sr: u32, progress: &mut dyn FnMut(f32) -> bool, execution: SeparationDevice, live: Option<&Live>, phase: &mut dyn FnMut(SeparationPhase)) -> Result<Stems> {
-    separate_admitted(&crate::memory_budget::LOADS, crate::memory_budget::available_now(), m, samples, sr, progress, execution, live, phase)
+pub fn separate_with_live(
+    m: &ModelSpec,
+    samples: &[f32],
+    sr: u32,
+    progress: &mut dyn FnMut(f32) -> bool,
+    execution: SeparationDevice,
+    live: Option<&Live>,
+    phase: &mut dyn FnMut(SeparationPhase),
+) -> Result<Stems> {
+    separate_admitted(
+        &crate::memory_budget::LOADS,
+        crate::memory_budget::available_now(),
+        m,
+        samples,
+        sr,
+        progress,
+        execution,
+        live,
+        phase,
+    )
 }
 
 /// What a separation holds (#110). With `L` one f32 plane at 44.1 kHz: the planar input (2L),
@@ -594,8 +811,12 @@ pub(crate) struct SeparationMemory {
 
 impl SeparationMemory {
     pub(crate) fn new(samples: usize, sr: u32, live_bytes: u64) -> Self {
-        let frames = (samples as u64 / 2 * htdemucs::SAMPLE_RATE as u64).div_ceil(u64::from(sr.max(1)));
-        Self { plane: frames * std::mem::size_of::<f32>() as u64, live: live_bytes }
+        let frames =
+            (samples as u64 / 2 * htdemucs::SAMPLE_RATE as u64).div_ceil(u64::from(sr.max(1)));
+        Self {
+            plane: frames * std::mem::size_of::<f32>() as u64,
+            live: live_bytes,
+        }
     }
 
     pub(crate) fn peak(&self) -> u64 {
@@ -621,7 +842,11 @@ impl SeparationMemory {
 
 /// `progress`, noting on `admitted` what the separation holds at each step, so its promise
 /// shrinks as the OS figure takes the memory over (memory_budget.rs).
-pub(crate) fn tracked_progress<'a>(admitted: &'a crate::memory_budget::Admission<'_>, memory: SeparationMemory, progress: &'a mut dyn FnMut(f32) -> bool) -> impl FnMut(f32) -> bool + 'a {
+pub(crate) fn tracked_progress<'a>(
+    admitted: &'a crate::memory_budget::Admission<'_>,
+    memory: SeparationMemory,
+    progress: &'a mut dyn FnMut(f32) -> bool,
+) -> impl FnMut(f32) -> bool + 'a {
     move |p| {
         let (reserved, written) = memory.at(p);
         admitted.allocated(reserved, written);
@@ -631,19 +856,44 @@ pub(crate) fn tracked_progress<'a>(admitted: &'a crate::memory_budget::Admission
 
 /// `separate_with_live`, admitted on `ledger` against `available`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn separate_admitted(ledger: &crate::memory_budget::Ledger, available: Option<u64>, m: &ModelSpec, samples: &[f32], sr: u32, progress: &mut dyn FnMut(f32) -> bool, execution: SeparationDevice, live: Option<&Live>, phase: &mut dyn FnMut(SeparationPhase)) -> Result<Stems> {
-    if !progress(0.0) { anyhow::bail!("stopped"); }
-    anyhow::ensure!(sr > 0 && !samples.is_empty() && samples.len() % 2 == 0, "expected nonempty interleaved stereo and a positive sample rate");
+pub(crate) fn separate_admitted(
+    ledger: &crate::memory_budget::Ledger,
+    available: Option<u64>,
+    m: &ModelSpec,
+    samples: &[f32],
+    sr: u32,
+    progress: &mut dyn FnMut(f32) -> bool,
+    execution: SeparationDevice,
+    live: Option<&Live>,
+    phase: &mut dyn FnMut(SeparationPhase),
+) -> Result<Stems> {
+    if !progress(0.0) {
+        anyhow::bail!("stopped");
+    }
+    anyhow::ensure!(
+        sr > 0 && !samples.is_empty() && samples.len() % 2 == 0,
+        "expected nonempty interleaved stereo and a positive sample rate"
+    );
     // Admitted like any interactive load, before the device or the model is touched.
     let memory = SeparationMemory::new(samples.len(), sr, live.map_or(0, Live::bytes));
-    let admitted = ledger.admit(crate::memory_budget::Load::Separation, memory.peak(), available).map_err(anyhow::Error::new)?;
+    let admitted = ledger
+        .admit(
+            crate::memory_budget::Load::Separation,
+            memory.peak(),
+            available,
+        )
+        .map_err(anyhow::Error::new)?;
     phase(SeparationPhase::CheckingDevice);
     let device = execution.device()?;
     let _job = execution.reserve_gpu(progress, || phase(SeparationPhase::WaitingForGpu))?;
     // DirectML and Vulkan use a CPU Candle device even when they dispatch to a GPU.
     // Describe the selected provider separately from the job's execution policy (#94).
     let started = std::time::Instant::now();
-    let provider = if execution == SeparationDevice::Cpu { "CPU" } else { backend_label() };
+    let provider = if execution == SeparationDevice::Cpu {
+        "CPU"
+    } else {
+        backend_label()
+    };
     crate::applog::info(format!(
         "stems: separating {:.0} s of audio on {} ({execution:?})",
         samples.len() as f64 / 2.0 / f64::from(sr),
@@ -653,44 +903,89 @@ pub(crate) fn separate_admitted(ledger: &crate::memory_budget::Ledger, available
     let (planar, len) = planar_44k(samples, sr);
     let (reserved, written) = memory.input();
     admitted.allocated(reserved, written);
-    let live = live.filter(|live| live.len() == len && execution != SeparationDevice::Cpu && !device.is_cpu());
+    let live = live
+        .filter(|live| live.len() == len && execution != SeparationDevice::Cpu && !device.is_cpu());
     let n_models = m.files.len();
     let mut run = |progress: &mut dyn FnMut(f32) -> bool| -> Result<Vec<f32>> {
         phase(SeparationPhase::LoadingModel);
         if !m.per_source {
-            if !progress(0.0) { anyhow::bail!("stopped"); }
+            if !progress(0.0) {
+                anyhow::bail!("stopped");
+            }
             let g = graph(m.files[0], execution)?;
             phase(SeparationPhase::Separating);
             let mut cb = |done: usize, total: usize| progress(done as f32 / total as f32);
-            let publish = live.map(|live| live::Publication { live, previous: &[] });
-            return htdemucs::separate_publishing(&g, &device, &planar, len, &htdemucs::Options { overlap: OVERLAP, source: None }, &mut cb, publish);
+            let publish = live.map(|live| live::Publication {
+                live,
+                previous: &[],
+            });
+            return htdemucs::separate_publishing(
+                &g,
+                &device,
+                &planar,
+                len,
+                &htdemucs::Options {
+                    overlap: OVERLAP,
+                    source: None,
+                },
+                &mut cb,
+                publish,
+            );
         }
         if let (Some(live), Ok(files)) = (live, m.files.try_into()) {
             if let Some(graphs) = quality_graphs(files, execution, live, progress)? {
                 phase(SeparationPhase::Separating);
                 let parts = std::array::from_fn(|i| graphs[i].as_ref());
                 let mut cb = |done: usize, total: usize| progress(done as f32 / total as f32);
-                let publish = live::Publication { live, previous: &[] };
-                return htdemucs::separate_quality_windows(parts, &device, &planar, len, OVERLAP, &mut cb, publish);
+                let publish = live::Publication {
+                    live,
+                    previous: &[],
+                };
+                return htdemucs::separate_quality_windows(
+                    parts, &device, &planar, len, OVERLAP, &mut cb, publish,
+                );
             }
         }
         // Model k is the specialist for source k (upstream's weights matrix is the identity),
         // so only that source is taken from it.
         let mut out = Vec::with_capacity(8 * len);
         for (k, f) in m.files.iter().enumerate() {
-            if !progress(k as f32 / n_models as f32) { anyhow::bail!("stopped"); }
+            if !progress(k as f32 / n_models as f32) {
+                anyhow::bail!("stopped");
+            }
             let g = graph(f, execution)?;
-            if k == 0 { phase(SeparationPhase::Separating); }
-            let mut cb = |done: usize, total: usize| progress((k as f32 + done as f32 / total as f32) / n_models as f32);
-            let publish = live.filter(|_| k == 3).map(|live| live::Publication { live, previous: &out });
-            let channel_pair = htdemucs::separate_publishing(&g, &device, &planar, len, &htdemucs::Options { overlap: OVERLAP, source: Some(k) }, &mut cb, publish)?;
+            if k == 0 {
+                phase(SeparationPhase::Separating);
+            }
+            let mut cb = |done: usize, total: usize| {
+                progress((k as f32 + done as f32 / total as f32) / n_models as f32)
+            };
+            let publish = live.filter(|_| k == 3).map(|live| live::Publication {
+                live,
+                previous: &out,
+            });
+            let channel_pair = htdemucs::separate_publishing(
+                &g,
+                &device,
+                &planar,
+                len,
+                &htdemucs::Options {
+                    overlap: OVERLAP,
+                    source: Some(k),
+                },
+                &mut cb,
+                publish,
+            )?;
             out.extend(channel_pair);
         }
         Ok(out)
     };
     let data = run(&mut tracked_progress(&admitted, memory, progress));
     match &data {
-        Ok(_) => crate::applog::info(format!("stems: finished in {:.1} s", started.elapsed().as_secs_f64())),
+        Ok(_) => crate::applog::info(format!(
+            "stems: finished in {:.1} s",
+            started.elapsed().as_secs_f64()
+        )),
         Err(error) => crate::applog::warn(format!("stems: ended without stems: {error:#}")),
     }
     htdemucs::release_scratch();
@@ -699,25 +994,54 @@ pub(crate) fn separate_admitted(ledger: &crate::memory_budget::Ledger, available
 
 /// The vocal stem alone (mono, 44.1 kHz): the vocals specialist of HTDemucs fine-tuned when
 /// it is downloaded, else HTDemucs. Used for vocal detection.
-pub fn separate_vocals(samples: &[f32], sr: u32, progress: &mut dyn FnMut(f32) -> bool) -> Result<Vec<f32>> {
+pub fn separate_vocals(
+    samples: &[f32],
+    sr: u32,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<Vec<f32>> {
     separate_one(3, samples, sr, progress)
 }
 
 /// One source (0 drums, 1 bass, 2 other, 3 vocals) as mono 44.1 kHz, running a single model:
 /// that source's specialist of HTDemucs fine-tuned when downloaded, else HTDemucs.
-pub fn separate_one(source: usize, samples: &[f32], sr: u32, progress: &mut dyn FnMut(f32) -> bool) -> Result<Vec<f32>> {
-    if !progress(0.0) { anyhow::bail!("stopped"); }
+pub fn separate_one(
+    source: usize,
+    samples: &[f32],
+    sr: u32,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<Vec<f32>> {
+    if !progress(0.0) {
+        anyhow::bail!("stopped");
+    }
     let ft = &CATALOG[0];
-    let file = if model_ready(ft) { ft.files[source] } else { CATALOG[1].files[0] };
+    let file = if model_ready(ft) {
+        ft.files[source]
+    } else {
+        CATALOG[1].files[0]
+    };
     let device = SeparationDevice::Selected.device()?;
     let _job = SeparationDevice::Selected.reserve_gpu(progress, || {})?;
     let (planar, len) = planar_44k(samples, sr);
     let g = graph(file, SeparationDevice::Selected)?;
     let mut cb = |done: usize, total: usize| progress(done as f32 / total as f32);
-    let y = htdemucs::separate(&g, &device, &planar, len, &htdemucs::Options { overlap: ANALYSIS_OVERLAP, source: Some(source) }, &mut cb);
+    let y = htdemucs::separate(
+        &g,
+        &device,
+        &planar,
+        len,
+        &htdemucs::Options {
+            overlap: ANALYSIS_OVERLAP,
+            source: Some(source),
+        },
+        &mut cb,
+    );
     htdemucs::release_scratch();
     let y = y?;
-    Ok(y[..len].iter().zip(&y[len..]).map(|(a, b)| 0.5 * (a + b)).collect())
+    Ok(y[..len]
+        .iter()
+        .zip(&y[len..])
+        .map(|(a, b)| 0.5 * (a + b))
+        .collect())
 }
 
 /// Samples per vocal level (rekordbox's PVDI uses 1024 at 22,050 Hz: the same 46.4 ms).
@@ -730,7 +1054,11 @@ pub const VOCAL_SMOOTH: usize = 15;
 pub const VOCAL_THRESHOLDS: [f32; 4] = [-25.41, -21.05, -17.95, -15.47];
 
 fn frame_db(x: &[f32]) -> Vec<f32> {
-    x.chunks(VOCAL_HOP).map(|c| 10.0 * (c.iter().map(|v| v * v).sum::<f32>() / c.len().max(1) as f32 + 1e-10).log10()).collect()
+    x.chunks(VOCAL_HOP)
+        .map(|c| {
+            10.0 * (c.iter().map(|v| v * v).sum::<f32>() / c.len().max(1) as f32 + 1e-10).log10()
+        })
+        .collect()
 }
 
 /// Centred moving mean with the edges held (as numpy's edge padding).
@@ -741,12 +1069,22 @@ fn moving_mean(x: &[f32], w: usize) -> Vec<f32> {
     }
     let pad = w / 2;
     let at = |i: isize| x[i.clamp(0, n as isize - 1) as usize];
-    (0..n as isize).map(|i| (0..w as isize).map(|k| at(i - pad as isize + k)).sum::<f32>() / w as f32).collect()
+    (0..n as isize)
+        .map(|i| {
+            (0..w as isize)
+                .map(|k| at(i - pad as isize + k))
+                .sum::<f32>()
+                / w as f32
+        })
+        .collect()
 }
 
 /// Mono 44.1 kHz from interleaved stereo at any rate.
 pub fn mono_44k(samples: &[f32], sr: u32) -> Vec<f32> {
-    resample_to_44k(samples, sr).chunks_exact(2).map(|c| 0.5 * (c[0] + c[1])).collect()
+    resample_to_44k(samples, sr)
+        .chunks_exact(2)
+        .map(|c| 0.5 * (c[0] + c[1]))
+        .collect()
 }
 
 /// Vocal levels 0–4 per 2048 samples from mono 44.1 kHz vocal stem and mix.
@@ -756,14 +1094,22 @@ pub fn vocal_levels(vocal: &[f32], mix: &[f32]) -> Vec<u8> {
 
 fn vocal_levels_from_frames(vocal_db: &[f32], mix_db: &[f32]) -> Vec<u8> {
     let m = moving_mean(mix_db, 21);
-    let f: Vec<f32> = vocal_db.iter().enumerate().map(|(i, x)| 0.5 * x + 0.5 * (x - m.get(i).copied().unwrap_or(*x))).collect();
-    moving_mean(&f, VOCAL_SMOOTH).iter().map(|x| VOCAL_THRESHOLDS.iter().filter(|t| x >= *t).count() as u8).collect()
+    let f: Vec<f32> = vocal_db
+        .iter()
+        .enumerate()
+        .map(|(i, x)| 0.5 * x + 0.5 * (x - m.get(i).copied().unwrap_or(*x)))
+        .collect();
+    moving_mean(&f, VOCAL_SMOOTH)
+        .iter()
+        .map(|x| VOCAL_THRESHOLDS.iter().filter(|t| x >= *t).count() as u8)
+        .collect()
 }
 
 /// Compute the same vocal overlay directly from the separated channels, retaining
 /// one energy value per 46.4 ms frame instead of two track-length PCM buffers.
 pub fn separated_vocal_levels(stems: &Stems) -> Vec<u8> {
-    let channels: [&[f32]; 8] = std::array::from_fn(|c| &stems.data[c * stems.len..(c + 1) * stems.len]);
+    let channels: [&[f32]; 8] =
+        std::array::from_fn(|c| &stems.data[c * stems.len..(c + 1) * stems.len]);
     let mut vocal_db = Vec::with_capacity(stems.len.div_ceil(VOCAL_HOP));
     let mut mix_db = Vec::with_capacity(vocal_db.capacity());
     for start in (0..stems.len).step_by(VOCAL_HOP) {
@@ -790,15 +1136,29 @@ mod vocal_summary_tests {
     #[test]
     fn planar_summary_matches_pcm_overlay_including_partial_frames_and_silence() {
         for len in [0, 1, VOCAL_HOP, 53 * VOCAL_HOP + 17] {
-            let data = (0..8 * len).map(|n| {
-                let i = n % len;
-                let c = n / len;
-                let gain = if c >= 6 { (i / VOCAL_HOP % 11) as f32 * 0.04 } else { 0.1 };
-                if i < VOCAL_HOP { 0.0 } else { gain * ((c + i) as f32 * 0.13).sin() }
-            }).collect();
+            let data = (0..8 * len)
+                .map(|n| {
+                    let i = n % len;
+                    let c = n / len;
+                    let gain = if c >= 6 {
+                        (i / VOCAL_HOP % 11) as f32 * 0.04
+                    } else {
+                        0.1
+                    };
+                    if i < VOCAL_HOP {
+                        0.0
+                    } else {
+                        gain * ((c + i) as f32 * 0.13).sin()
+                    }
+                })
+                .collect();
             let s = Stems { len, data };
-            let vocal: Vec<_> = (0..len).map(|i| 0.5 * (s.data[6 * len + i] + s.data[7 * len + i])).collect();
-            let mix: Vec<_> = (0..len).map(|i| 0.5 * (0..8).map(|c| s.data[c * len + i]).sum::<f32>()).collect();
+            let vocal: Vec<_> = (0..len)
+                .map(|i| 0.5 * (s.data[6 * len + i] + s.data[7 * len + i]))
+                .collect();
+            let mix: Vec<_> = (0..len)
+                .map(|i| 0.5 * (0..8).map(|c| s.data[c * len + i]).sum::<f32>())
+                .collect();
             assert_eq!(separated_vocal_levels(&s), vocal_levels(&vocal, &mix));
         }
     }
@@ -812,7 +1172,11 @@ mod catalog_tests {
             assert_eq!(m.sha256.len(), m.files.len(), "{}", m.id);
             for (f, h) in m.files.iter().zip(m.sha256) {
                 if let Some(h) = h {
-                    let prefix = f.split('-').nth(1).and_then(|s| s.split('.').next()).unwrap();
+                    let prefix = f
+                        .split('-')
+                        .nth(1)
+                        .and_then(|s| s.split('.').next())
+                        .unwrap();
                     assert!(h.starts_with(prefix) && h.len() == 64, "{f}");
                 }
             }
@@ -827,12 +1191,25 @@ mod key_bench {
     #[test]
     #[ignore]
     fn key_without_drums() {
-        let rows: Vec<(String, i32)> = std::fs::read_to_string(std::env::var("PREPDECK_KEYGT").unwrap()).unwrap().lines().filter_map(|l| l.split_once('\t').map(|(p, k)| (p.to_string(), crate::model::parse_key(k)))).collect();
-        let n: usize = std::env::var("PREPDECK_KEY_N").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
+        let rows: Vec<(String, i32)> =
+            std::fs::read_to_string(std::env::var("PREPDECK_KEYGT").unwrap())
+                .unwrap()
+                .lines()
+                .filter_map(|l| {
+                    l.split_once('\t')
+                        .map(|(p, k)| (p.to_string(), crate::model::parse_key(k)))
+                })
+                .collect();
+        let n: usize = std::env::var("PREPDECK_KEY_N")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(20);
         let step = (rows.len() / n).max(1);
         let (mut full_ok, mut harm_ok, mut total) = (0, 0, 0);
         for (p, want) in rows.iter().step_by(step).take(n) {
-            let Ok(d) = crate::audio::decode_file(p) else { continue };
+            let Ok(d) = crate::audio::decode_file(p) else {
+                continue;
+            };
             let mix44 = super::resample_to_44k(&d.samples, d.sr);
             let mono: Vec<f32> = mix44.chunks_exact(2).map(|c| 0.5 * (c[0] + c[1])).collect();
             let drums = super::separate_one(0, &d.samples, d.sr, &mut |_| true).unwrap();
@@ -842,7 +1219,13 @@ mod key_bench {
             total += 1;
             full_ok += (k_full == *want) as usize;
             harm_ok += (k_harm == *want) as usize;
-            eprintln!("{} want {} full {} harm {}", p.rsplit('/').next().unwrap_or(""), crate::model::key_name(*want, false), crate::model::key_name(k_full, false), crate::model::key_name(k_harm, false));
+            eprintln!(
+                "{} want {} full {} harm {}",
+                p.rsplit('/').next().unwrap_or(""),
+                crate::model::key_name(*want, false),
+                crate::model::key_name(k_full, false),
+                crate::model::key_name(k_harm, false)
+            );
         }
         eprintln!("key: full mix {full_ok}/{total}, without drums {harm_ok}/{total}");
     }
@@ -857,17 +1240,30 @@ mod vocal_bench {
     fn dump_vocal_features() {
         use std::io::Write;
         let pairs = std::fs::read_to_string(std::env::var("PREPDECK_ANLZ_PAIRS").unwrap()).unwrap();
-        let n: usize = std::env::var("PREPDECK_VOCAL_N").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+        let n: usize = std::env::var("PREPDECK_VOCAL_N")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(10);
         let mut out = std::fs::File::create(std::env::var("PREPDECK_VOCAL_OUT").unwrap()).unwrap();
         writeln!(out, "track\tframe\tvocal_db\tmix_db\tlevel\tvocal_hp_db").unwrap();
         // Spread over the list (every k-th pair).
         let lines: Vec<&str> = pairs.lines().collect();
         let step = (lines.len() / n).max(1);
         for (ti, line) in lines.iter().step_by(step).take(n).enumerate() {
-            let Some((path, base)) = line.split_once('\t') else { continue };
-            let sec = crate::export::anlz::read_sections(std::path::Path::new(&format!("{base}.2EX")));
-            let Some(pv) = sec.get("PVDI").and_then(|s| crate::export::anlz::parse_pvdi(s)) else { continue };
-            let Ok(dec) = crate::audio::decode_file(path) else { continue };
+            let Some((path, base)) = line.split_once('\t') else {
+                continue;
+            };
+            let sec =
+                crate::export::anlz::read_sections(std::path::Path::new(&format!("{base}.2EX")));
+            let Some(pv) = sec
+                .get("PVDI")
+                .and_then(|s| crate::export::anlz::parse_pvdi(s))
+            else {
+                continue;
+            };
+            let Ok(dec) = crate::audio::decode_file(path) else {
+                continue;
+            };
             let t0 = std::time::Instant::now();
             let voc = super::separate_vocals(&dec.samples, dec.sr, &mut |_| true).unwrap();
             let mix = super::resample_to_44k(&dec.samples, dec.sr);
@@ -891,11 +1287,25 @@ mod vocal_bench {
                     break;
                 }
                 let e_v: f32 = voc[a..a + hop].iter().map(|x| x * x).sum::<f32>() / hop as f32;
-                let e_m: f32 = (a..a + hop).map(|i| 0.25 * (mix[2 * i] + mix[2 * i + 1]).powi(2)).sum::<f32>() / hop as f32;
+                let e_m: f32 = (a..a + hop)
+                    .map(|i| 0.25 * (mix[2 * i] + mix[2 * i + 1]).powi(2))
+                    .sum::<f32>()
+                    / hop as f32;
                 let e_h: f32 = voc_hp[a..a + hop].iter().map(|x| x * x).sum::<f32>() / hop as f32;
-                writeln!(out, "{ti}\t{f}\t{:.2}\t{:.2}\t{lvl}\t{:.2}", 10.0 * (e_v + 1e-10).log10(), 10.0 * (e_m + 1e-10).log10(), 10.0 * (e_h + 1e-10).log10()).unwrap();
+                writeln!(
+                    out,
+                    "{ti}\t{f}\t{:.2}\t{:.2}\t{lvl}\t{:.2}",
+                    10.0 * (e_v + 1e-10).log10(),
+                    10.0 * (e_m + 1e-10).log10(),
+                    10.0 * (e_h + 1e-10).log10()
+                )
+                .unwrap();
             }
-            eprintln!("{ti}: {} in {:.1}s", path.rsplit('/').next().unwrap_or(""), t0.elapsed().as_secs_f32());
+            eprintln!(
+                "{ti}: {} in {:.1}s",
+                path.rsplit('/').next().unwrap_or(""),
+                t0.elapsed().as_secs_f32()
+            );
         }
     }
 }
@@ -905,18 +1315,29 @@ mod vocal_bench {
 /// Cache file for a track's stems: keyed by the audio file's path, size and modification time
 /// and the model, so a replaced file or another model is separated again.
 pub fn cache_path(track_path: &str, model: &str) -> PathBuf {
-    stems_dir().join(cache_file_name(track_path, model, crate::audio::mp3_timeline()))
+    stems_dir().join(cache_file_name(
+        track_path,
+        model,
+        crate::audio::mp3_timeline(),
+    ))
 }
 
 /// Same-clock MP3 and all non-MP3 cache keys are compatible. A read can reuse
 /// that key across collections; writes and quota enforcement stay in the
 /// active collection even if the read fails.
 pub fn existing_cache_path(destination: &Path) -> Option<PathBuf> {
-    if destination.is_file() { return Some(destination.to_owned()); }
+    if destination.is_file() {
+        return Some(destination.to_owned());
+    }
     use crate::audio::Mp3Timeline::{Legacy, Rekordbox};
-    let other = match crate::audio::mp3_timeline() { Legacy => Rekordbox, Rekordbox => Legacy };
+    let other = match crate::audio::mp3_timeline() {
+        Legacy => Rekordbox,
+        Rekordbox => Legacy,
+    };
     let base = crate::db::shared_data_dir_for_inspection();
-    let candidate = crate::db::collection_dir(base, other).join("stems").join(destination.file_name()?);
+    let candidate = crate::db::collection_dir(base, other)
+        .join("stems")
+        .join(destination.file_name()?);
     candidate.is_file().then_some(candidate)
 }
 
@@ -925,7 +1346,10 @@ fn cache_file_name(track_path: &str, model: &str, timeline: crate::audio::Mp3Tim
     let mut h = Sha256::new();
     h.update(track_path.as_bytes());
     h.update(meta.as_ref().map(|m| m.len()).unwrap_or(0).to_le_bytes());
-    if let Some(t) = meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
+    if let Some(t) = meta
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+    {
         h.update(t.as_secs().to_le_bytes());
     }
     if timeline == crate::audio::Mp3Timeline::Rekordbox && crate::audio::is_mp3(track_path) {
@@ -948,9 +1372,18 @@ fn mp3_timeline_only_changes_opt_in_mp3_cache_names() {
     original.update(mp3.as_bytes());
     original.update(0u64.to_le_bytes()); // missing file, as in the historical cache key
     let digest = format!("{:x}", original.finalize());
-    assert_eq!(cache_file_name(mp3, "model", Legacy), format!("{}-model.stems", &digest[..24]));
-    assert_ne!(cache_file_name(mp3, "model", Legacy), cache_file_name(mp3, "model", Rekordbox));
-    assert_eq!(cache_file_name(flac, "model", Legacy), cache_file_name(flac, "model", Rekordbox));
+    assert_eq!(
+        cache_file_name(mp3, "model", Legacy),
+        format!("{}-model.stems", &digest[..24])
+    );
+    assert_ne!(
+        cache_file_name(mp3, "model", Legacy),
+        cache_file_name(mp3, "model", Rekordbox)
+    );
+    assert_eq!(
+        cache_file_name(flac, "model", Legacy),
+        cache_file_name(flac, "model", Rekordbox)
+    );
 }
 
 pub(crate) const MAGIC: &[u8; 8] = b"PDSTEMS1";
@@ -962,21 +1395,37 @@ fn cache_lock(dir: &Path) -> Result<std::fs::File> {
     use std::fs::OpenOptions;
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)] {
+    #[cfg(unix)]
+    {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
-    #[cfg(windows)] {
+    #[cfg(windows)]
+    {
         use std::os::windows::fs::OpenOptionsExt;
         options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let file = options.open(dir.join(".recordbox-stems.lock")).context("Opening the STEMS cache lock")?;
-    anyhow::ensure!(file.metadata()?.is_file(), "the STEMS cache lock is not a regular file");
+    let file = options
+        .open(dir.join(".recordbox-stems.lock"))
+        .context("Opening the STEMS cache lock")?;
+    anyhow::ensure!(
+        file.metadata()?.is_file(),
+        "the STEMS cache lock is not a regular file"
+    );
     Ok(file)
 }
 
-fn ensure_space(dir: &Path, remaining: u64, space: &impl Fn(&Path) -> std::io::Result<crate::disk_space::Space>) -> Result<()> {
-    let disk = space(dir).with_context(|| format!("Checking available space on the STEMS cache volume at {}", dir.display()))?;
+fn ensure_space(
+    dir: &Path,
+    remaining: u64,
+    space: &impl Fn(&Path) -> std::io::Result<crate::disk_space::Space>,
+) -> Result<()> {
+    let disk = space(dir).with_context(|| {
+        format!(
+            "Checking available space on the STEMS cache volume at {}",
+            dir.display()
+        )
+    })?;
     let reserve = disk.capacity.div_ceil(10);
     anyhow::ensure!(disk.available >= reserve && remaining <= disk.available - reserve,
         "Insufficient disk space to save stems at {}. The cache volume has {} MiB available, needs {} MiB for the remaining data and must keep {} MiB (10%) free.",
@@ -995,17 +1444,31 @@ pub(crate) fn save(path: &Path, s: &Stems) -> Result<()> {
     save_with_policy(path, s, || None)
 }
 
-fn save_checked(path: &Path, s: &Stems, limit: impl Fn() -> Option<u64>,
-    space: impl Fn(&Path) -> std::io::Result<crate::disk_space::Space>) -> Result<()> {
-    anyhow::ensure!(s.len.checked_mul(8) == Some(s.data.len()), "incomplete separated stems");
-    let bytes = u64::try_from(s.len)?.checked_mul(16).and_then(|n| n.checked_add(16)).context("STEMS cache file is too large")?;
+fn save_checked(
+    path: &Path,
+    s: &Stems,
+    limit: impl Fn() -> Option<u64>,
+    space: impl Fn(&Path) -> std::io::Result<crate::disk_space::Space>,
+) -> Result<()> {
+    anyhow::ensure!(
+        s.len.checked_mul(8) == Some(s.data.len()),
+        "incomplete separated stems"
+    );
+    let bytes = u64::try_from(s.len)?
+        .checked_mul(16)
+        .and_then(|n| n.checked_add(16))
+        .context("STEMS cache file is too large")?;
     let dir = path.parent().context("missing STEMS cache directory")?;
     let lock = cache_lock(dir)?;
-    lock.lock().context("Waiting for another STEMS cache writer")?;
+    lock.lock()
+        .context("Waiting for another STEMS cache writer")?;
     // A replacement and its old version coexist until atomic publication. Never count
     // the old version's size or evict other completed results to pass this test.
     ensure_space(dir, bytes, &space)?;
-    let mut tmp = tempfile::Builder::new().prefix(".recordbox-stems-").suffix(".partial").tempfile_in(dir)?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".recordbox-stems-")
+        .suffix(".partial")
+        .tempfile_in(dir)?;
     tmp.write_all(MAGIC)?;
     tmp.write_all(&(s.len as u64).to_le_bytes())?;
     let mut block = Vec::with_capacity(2 << 16);
@@ -1025,12 +1488,19 @@ fn save_checked(path: &Path, s: &Stems, limit: impl Fn() -> Option<u64>,
     }
     tmp.as_file().sync_all()?;
     ensure_space(dir, 0, &space)?;
-    tmp.persist(path).map_err(|error| error.error).context("Publishing the completed STEMS cache")?;
+    tmp.persist(path)
+        .map_err(|error| error.error)
+        .context("Publishing the completed STEMS cache")?;
     // After publication a power loss must not persist the removal of an older cache
     // without the new directory entry. Filesystems that cannot sync directories
     // keep both complete results until a later save.
     #[cfg(unix)]
-    if std::fs::File::open(dir).and_then(|directory| directory.sync_all()).is_err() { return Ok(()); }
+    if std::fs::File::open(dir)
+        .and_then(|directory| directory.sync_all())
+        .is_err()
+    {
+        return Ok(());
+    }
     trim_cache(path, limit);
     Ok(())
 }
@@ -1039,36 +1509,63 @@ fn save_checked(path: &Path, s: &Stems, limit: impl Fn() -> Option<u64>,
 pub(crate) fn open_cache(path: &Path) -> Result<(std::fs::File, usize)> {
     let mut file = std::fs::File::open(path)?;
     let mut header = [0; 16];
-    file.read_exact(&mut header).context("reading the STEMS cache header")?;
+    file.read_exact(&mut header)
+        .context("reading the STEMS cache header")?;
     anyhow::ensure!(&header[..8] == MAGIC, "not a stems cache file");
     let frames = u64::from_le_bytes(header[8..].try_into()?);
-    let bytes = file.metadata()?.len().checked_sub(16).context("stems cache file is incomplete")?;
-    anyhow::ensure!(frames.checked_mul(16) == Some(bytes), "stems cache file is incomplete");
+    let bytes = file
+        .metadata()?
+        .len()
+        .checked_sub(16)
+        .context("stems cache file is incomplete")?;
+    anyhow::ensure!(
+        frames.checked_mul(16) == Some(bytes),
+        "stems cache file is incomplete"
+    );
     Ok((file, usize::try_from(frames)?))
 }
 
 pub fn load(path: &Path) -> Result<Stems> {
-    load_with(path, &crate::memory_budget::LOADS, crate::memory_budget::available_now())
+    load_with(
+        path,
+        &crate::memory_budget::LOADS,
+        crate::memory_budget::available_now(),
+    )
 }
 
 /// `load`, admitted against `available` on `ledger` (memory_budget.rs).
-pub(crate) fn load_with(path: &Path, ledger: &crate::memory_budget::Ledger, available: Option<u64>) -> Result<Stems> {
+pub(crate) fn load_with(
+    path: &Path,
+    ledger: &crate::memory_budget::Ledger,
+    available: Option<u64>,
+) -> Result<Stems> {
     let (mut file, len) = open_cache(path)?;
     let samples = len.checked_mul(8).context("stems cache is too large")?;
     // Linux overcommit lets a reservation succeed that the system cannot back (#110).
     let admission = ledger
-        .admit(crate::memory_budget::Load::StemsCache, (samples * std::mem::size_of::<f32>()) as u64, available)
+        .admit(
+            crate::memory_budget::Load::StemsCache,
+            (samples * std::mem::size_of::<f32>()) as u64,
+            available,
+        )
         .map_err(anyhow::Error::new)?;
     let mut data = Vec::new();
-    data.try_reserve_exact(samples).context("allocating memory for saved stems")?;
+    data.try_reserve_exact(samples)
+        .context("allocating memory for saved stems")?;
     // Decode directly into the playback allocation. A four-minute track has about 169 MB of PCM.
     let mut block = vec![0; 128 * 1024];
     while data.len() < samples {
         let count = (samples - data.len()).min(block.len() / 2);
         let part = &mut block[..count * 2];
         file.read_exact(part)?;
-        data.extend(part.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32767.0));
-        admission.allocated((samples * std::mem::size_of::<f32>()) as u64, (data.len() * std::mem::size_of::<f32>()) as u64);
+        data.extend(
+            part.chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32767.0),
+        );
+        admission.allocated(
+            (samples * std::mem::size_of::<f32>()) as u64,
+            (data.len() * std::mem::size_of::<f32>()) as u64,
+        );
     }
     // Mounted volumes can suppress automatic access times. Restoring audio still works on
     // read-only media even when the cache cannot record this use.
@@ -1093,9 +1590,18 @@ fn saved_entries(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
-        let Some((key, model)) = name.to_str().and_then(|n| n.strip_suffix(".stems")).and_then(|n| n.split_once('-')) else { continue };
-        if key.len() == 24 && key.bytes().all(|b| b.is_ascii_hexdigit())
-            && spec(model).is_some() && entry.file_type()?.is_file() {
+        let Some((key, model)) = name
+            .to_str()
+            .and_then(|n| n.strip_suffix(".stems"))
+            .and_then(|n| n.split_once('-'))
+        else {
+            continue;
+        };
+        if key.len() == 24
+            && key.bytes().all(|b| b.is_ascii_hexdigit())
+            && spec(model).is_some()
+            && entry.file_type()?.is_file()
+        {
             entries.push(entry);
         }
     }
@@ -1117,13 +1623,22 @@ pub fn cache_size() -> std::io::Result<u64> {
 /// Apply the current retention policy after a successful save. Always keep that result,
 /// including when a single track exceeds the whole budget.
 fn trim_cache(keep: &Path, limit: impl Fn() -> Option<u64>) {
-    if limit().is_none() { return; }
+    if limit().is_none() {
+        return;
+    }
     let Some(dir) = keep.parent() else { return };
-    let Ok(entries) = saved_entries(dir) else { return };
-    let mut files: Vec<_> = entries.into_iter()
+    let Ok(entries) = saved_entries(dir) else {
+        return;
+    };
+    let mut files: Vec<_> = entries
+        .into_iter()
         .filter_map(|e| {
             let m = e.metadata().ok()?;
-            Some((m.accessed().or_else(|_| m.modified()).ok()?, m.len(), e.path()))
+            Some((
+                m.accessed().or_else(|_| m.modified()).ok()?,
+                m.len(),
+                e.path(),
+            ))
         })
         .collect();
     let mut total: u64 = files.iter().map(|f| f.1).sum();
@@ -1146,7 +1661,8 @@ pub fn clear_cache() -> Result<()> {
 fn clear_unless_busy(dir: &Path) -> Result<()> {
     let lock = cache_lock(dir)?;
     // Preferences may call this from the UI thread. Do not block it on a long save.
-    lock.try_lock().context("The STEMS cache is busy. Try clearing it after the current save finishes")?;
+    lock.try_lock()
+        .context("The STEMS cache is busy. Try clearing it after the current save finishes")?;
     clear_saved_entries(dir)
 }
 
@@ -1172,14 +1688,26 @@ mod tests {
         use std::time::{Duration, UNIX_EPOCH};
 
         let folder = tempfile::tempdir()?;
-        let speed = folder.path().join("000000000000000000000001-htdemucs.stems");
-        let quality = folder.path().join("000000000000000000000001-htdemucs_ft.stems");
-        let newest = folder.path().join("000000000000000000000002-htdemucs.stems");
-        let parts = Stems { len: 1, data: vec![0.0; 8] };
+        let speed = folder
+            .path()
+            .join("000000000000000000000001-htdemucs.stems");
+        let quality = folder
+            .path()
+            .join("000000000000000000000001-htdemucs_ft.stems");
+        let newest = folder
+            .path()
+            .join("000000000000000000000002-htdemucs.stems");
+        let parts = Stems {
+            len: 1,
+            data: vec![0.0; 8],
+        };
         for (index, path) in [&quality, &speed, &newest].into_iter().enumerate() {
             save(path, &parts)?;
             let then = UNIX_EPOCH + Duration::from_secs(1_000_000_000 + index as u64 * 300);
-            File::options().write(true).open(path)?.set_times(FileTimes::new().set_accessed(then).set_modified(then))?;
+            File::options()
+                .write(true)
+                .open(path)?
+                .set_times(FileTimes::new().set_accessed(then).set_modified(then))?;
         }
         let foreign = folder.path().join("my-recording.stems");
         let temp = folder.path().join(".in-progress");
@@ -1203,15 +1731,27 @@ mod tests {
     fn model_download_reports_progress_across_installed_and_missing_checkpoints() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let m = ModelSpec {
-            files: &["first-ba7816bf.th", "second-ba7816bf.th", "third-ba7816bf.th"],
-            sha256: &[None; 3], checkpoint_bytes: 3, ..CATALOG[1]
+            files: &[
+                "first-ba7816bf.th",
+                "second-ba7816bf.th",
+                "third-ba7816bf.th",
+            ],
+            sha256: &[None; 3],
+            checkpoint_bytes: 3,
+            ..CATALOG[1]
         };
         std::fs::write(dir.path().join(m.files[0]), b"abc")?;
         let mut updates = vec![];
-        download_to(&m, dir.path(), &mut |done, total, _| updates.push((done, total)), &Default::default(), |name| {
-            assert_ne!(name, m.files[0]);
-            Ok(ureq::Body::builder().data("abc"))
-        })?;
+        download_to(
+            &m,
+            dir.path(),
+            &mut |done, total, _| updates.push((done, total)),
+            &Default::default(),
+            |name| {
+                assert_ne!(name, m.files[0]);
+                Ok(ureq::Body::builder().data("abc"))
+            },
+        )?;
         assert_eq!(updates, [(3, 9), (6, 9), (9, 9)]);
         Ok(())
     }
@@ -1220,24 +1760,35 @@ mod tests {
     fn incomplete_checkpoint_is_replaced_only_after_a_verified_download() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let m = ModelSpec {
-            files: &["test-ba7816bf.th"], sha256: &[None], checkpoint_bytes: 3,
+            files: &["test-ba7816bf.th"],
+            sha256: &[None],
+            checkpoint_bytes: 3,
             ..CATALOG[1]
         };
         let dest = dir.path().join(m.files[0]);
         std::fs::write(&dest, b"a")?;
         let cancel = Default::default();
-        for (bytes, error) in [("a", "Incomplete model"), ("xyz", "checksum"), ("abcd", "exceeds")] {
-            let err = download_to(&m, dir.path(), &mut |_, _, _| {}, &cancel,
-                |_| Ok(ureq::Body::builder().data(bytes))).unwrap_err();
+        for (bytes, error) in [
+            ("a", "Incomplete model"),
+            ("xyz", "checksum"),
+            ("abcd", "exceeds"),
+        ] {
+            let err = download_to(&m, dir.path(), &mut |_, _, _| {}, &cancel, |_| {
+                Ok(ureq::Body::builder().data(bytes))
+            })
+            .unwrap_err();
             assert!(err.to_string().contains(error), "{err}");
             assert_eq!(std::fs::read(&dest)?, b"a");
             assert_eq!(dir.path().read_dir()?.count(), 1);
         }
-        download_to(&m, dir.path(), &mut |_, _, _| {}, &cancel,
-            |_| Ok(ureq::Body::builder().data("abc")))?;
+        download_to(&m, dir.path(), &mut |_, _, _| {}, &cancel, |_| {
+            Ok(ureq::Body::builder().data("abc"))
+        })?;
         assert!(checkpoint_ready(&dest, m.checkpoint_bytes)?);
         assert_eq!(std::fs::read(&dest)?, b"abc");
-        download_to(&m, dir.path(), &mut |_, _, _| {}, &cancel, |_| panic!("already complete"))?;
+        download_to(&m, dir.path(), &mut |_, _, _| {}, &cancel, |_| {
+            panic!("already complete")
+        })?;
         Ok(())
     }
 
@@ -1345,12 +1896,24 @@ mod tests {
         let first_job = slot.lock();
         let mut waited = false;
         let mut polls = 0;
-        let blocked = wait_for_shared_gpu(&slot, &mut |_| { polls += 1; polls == 1 }, || waited = true);
+        let blocked = wait_for_shared_gpu(
+            &slot,
+            &mut |_| {
+                polls += 1;
+                polls == 1
+            },
+            || waited = true,
+        );
         assert_eq!(blocked.unwrap_err().to_string(), "stopped");
         assert!(waited);
         drop(first_job);
         let unexpected_wait = || panic!("an available GPU was marked as waiting");
-        assert_eq!(wait_for_shared_gpu(&slot, &mut |_| false, unexpected_wait).unwrap_err().to_string(), "stopped");
+        assert_eq!(
+            wait_for_shared_gpu(&slot, &mut |_| false, unexpected_wait)
+                .unwrap_err()
+                .to_string(),
+            "stopped"
+        );
         assert!(wait_for_shared_gpu(&slot, &mut |_| true, unexpected_wait).is_ok());
     }
 
@@ -1362,16 +1925,31 @@ mod tests {
         let mut cache = vec![("drums".to_owned(), mode, warm.clone())];
         let files = ["drums", "bass", "other", "vocals"];
         let loads = std::cell::Cell::new(0);
-        let load = |_: &str| { loads.set(loads.get() + 1); Ok(2) };
+        let load = |_: &str| {
+            loads.set(loads.get() + 1);
+            Ok(2)
+        };
         // Keep one old graph and release both privately staged models on the last load.
-        assert!(stage_quality_graphs(&files, &mut cache, |missing| Ok(missing > 1), load).unwrap().is_none());
+        assert!(
+            stage_quality_graphs(&files, &mut cache, |missing| Ok(missing > 1), load)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(loads.get(), 2);
         assert_eq!(cache.len(), 1);
         assert_eq!(Arc::strong_count(&warm), 2);
-        let error = stage_quality_graphs(&files, &mut cache, |_| Ok(true), |_| Err(anyhow!("device lost"))).unwrap_err();
+        let error = stage_quality_graphs(
+            &files,
+            &mut cache,
+            |_| Ok(true),
+            |_| Err(anyhow!("device lost")),
+        )
+        .unwrap_err();
         assert!(format!("{error:#}").contains("device lost"));
         assert_eq!(cache.len(), 1);
-        let result = stage_quality_graphs(&files, &mut cache, |_| Ok(true), load).unwrap().unwrap();
+        let result = stage_quality_graphs(&files, &mut cache, |_| Ok(true), load)
+            .unwrap()
+            .unwrap();
         assert_eq!(loads.get(), 5);
         assert!(Arc::ptr_eq(&result[0], &warm));
         assert_eq!(cache.len(), 4);
@@ -1383,24 +1961,48 @@ mod tests {
         assert!(!allocation_pressure(&anyhow!("out of memory")));
         #[cfg(feature = "cuda12")]
         {
-            use candle_core::cuda_backend::{cudarc::driver::{result::DriverError, sys::CUresult}, CudaError};
-            let error = |code| anyhow::Error::from(candle_core::Error::from(CudaError::Cuda(DriverError(code))));
-            assert!(allocation_pressure(&error(CUresult::CUDA_ERROR_OUT_OF_MEMORY)));
-            assert!(!allocation_pressure(&error(CUresult::CUDA_ERROR_LAUNCH_FAILED)));
+            use candle_core::cuda_backend::{
+                cudarc::driver::{result::DriverError, sys::CUresult},
+                CudaError,
+            };
+            let error = |code| {
+                anyhow::Error::from(candle_core::Error::from(CudaError::Cuda(DriverError(code))))
+            };
+            assert!(allocation_pressure(&error(
+                CUresult::CUDA_ERROR_OUT_OF_MEMORY
+            )));
+            assert!(!allocation_pressure(&error(
+                CUresult::CUDA_ERROR_LAUNCH_FAILED
+            )));
         }
     }
 
     #[test]
     fn cancelled_separation_needs_no_weights_or_decoded_audio() {
-        let err = super::separate(&super::CATALOG[1], &[], 44_100, &mut |_| false).err().unwrap();
+        let err = super::separate(&super::CATALOG[1], &[], 44_100, &mut |_| false)
+            .err()
+            .unwrap();
         assert_eq!(err.to_string(), "stopped");
     }
 
     #[test]
     fn chooses_best_model_for_hardware() {
-        let big = Hardware { cores: 10, ram_gb: 32.0, apple_silicon: true, gpu: true, ..Hardware::default() };
-        let small = Hardware { cores: 4, ram_gb: 8.0, ..Hardware::default() };
-        let no_gpu = Hardware { gpu: false, ..big.clone() };
+        let big = Hardware {
+            cores: 10,
+            ram_gb: 32.0,
+            apple_silicon: true,
+            gpu: true,
+            ..Hardware::default()
+        };
+        let small = Hardware {
+            cores: 4,
+            ram_gb: 8.0,
+            ..Hardware::default()
+        };
+        let no_gpu = Hardware {
+            gpu: false,
+            ..big.clone()
+        };
         // The single model is recommended everywhere; the fine-tuned set is an option where
         // it can run.
         assert_eq!(choose(&big).id, "htdemucs");
@@ -1414,8 +2016,21 @@ mod tests {
     fn incomplete_stems_do_not_replace_a_saved_track() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let saved = dir.path().join("track.stems");
-        save(&saved, &Stems { len: 1, data: vec![0.; 8] })?;
-        assert!(save(&saved, &Stems { len: 2, data: vec![0.; 8] }).is_err());
+        save(
+            &saved,
+            &Stems {
+                len: 1,
+                data: vec![0.; 8],
+            },
+        )?;
+        assert!(save(
+            &saved,
+            &Stems {
+                len: 2,
+                data: vec![0.; 8]
+            }
+        )
+        .is_err());
         assert_eq!(load(&saved)?.len, 1);
         let mut header = MAGIC.to_vec();
         header.extend_from_slice(&u64::MAX.to_le_bytes());
@@ -1426,7 +2041,12 @@ mod tests {
 
     #[test]
     fn cache_file_round_trip() {
-        let s = Stems { len: 70_000, data: (0..8 * 70_000).map(|i| ((i % 2001) as f32 / 1000.0 - 1.0) * 1.2).collect() };
+        let s = Stems {
+            len: 70_000,
+            data: (0..8 * 70_000)
+                .map(|i| ((i % 2001) as f32 / 1000.0 - 1.0) * 1.2)
+                .collect(),
+        };
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("track.stems");
         save(&path, &s).unwrap();
@@ -1434,7 +2054,11 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(back.len, s.len);
         // 16-bit, clipped to full scale.
-        assert!(s.data.iter().zip(&back.data).all(|(a, b)| (a.clamp(-1.0, 1.0) - b).abs() < 1.0 / 32000.0));
+        assert!(s
+            .data
+            .iter()
+            .zip(&back.data)
+            .all(|(a, b)| (a.clamp(-1.0, 1.0) - b).abs() < 1.0 / 32000.0));
     }
 
     /// End-to-end timing on a real track, per stage, as the app runs it. Set
@@ -1448,7 +2072,10 @@ mod tests {
         if audio.is_empty() {
             return;
         }
-        let m = std::env::var("PREPDECK_STEM_MODEL").ok().and_then(|id| spec(&id)).unwrap_or_else(|| choose(&assess()));
+        let m = std::env::var("PREPDECK_STEM_MODEL")
+            .ok()
+            .and_then(|id| spec(&id))
+            .unwrap_or_else(|| choose(&assess()));
         if !model_ready(m) {
             println!("{} is not downloaded", m.id);
             return;
@@ -1462,9 +2089,15 @@ mod tests {
             let t = std::time::Instant::now();
             let st = separate(m, &dec.samples, dec.sr, &mut |_| true).unwrap();
             let d = t.elapsed().as_secs_f64();
-            println!("separate, {pass:<24} {d:6.2} s = {:.1}x real time", secs / d);
+            println!(
+                "separate, {pass:<24} {d:6.2} s = {:.1}x real time",
+                secs / d
+            );
             if pass.starts_with("second") {
-                let path = std::env::temp_dir().join(format!("recordbox-stems-bench-{}.stems", std::process::id()));
+                let path = std::env::temp_dir().join(format!(
+                    "recordbox-stems-bench-{}.stems",
+                    std::process::id()
+                ));
                 let t = std::time::Instant::now();
                 save(&path, &st).unwrap();
                 println!("cache write       {:6.2} s", t.elapsed().as_secs_f64());
@@ -1477,7 +2110,11 @@ mod tests {
         }
         let t = std::time::Instant::now();
         let v = separate_vocals(&dec.samples, dec.sr, &mut |_| true).unwrap();
-        println!("vocal stem only   {:6.2} s ({} samples)", t.elapsed().as_secs_f64(), v.len());
+        println!(
+            "vocal stem only   {:6.2} s ({} samples)",
+            t.elapsed().as_secs_f64(),
+            v.len()
+        );
     }
 
     /// Run explicitly with a local HTDemucs checkpoint and 20 seconds of read-only audio.
@@ -1485,12 +2122,20 @@ mod tests {
     #[ignore = "needs a local HTDemucs checkpoint and PREPDECK_STEM_TEST_AUDIO"]
     fn separates_and_stems_sum_to_mix() {
         let model = spec("htdemucs").unwrap();
-        let th = std::env::var_os("PREPDECK_STEM_TEST_CHECKPOINT").map(PathBuf::from)
-            .or_else(|| std::env::var_os("PREPDECK_DATA").map(|d| PathBuf::from(d).join("models").join(model.files[0])))
+        let th = std::env::var_os("PREPDECK_STEM_TEST_CHECKPOINT")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("PREPDECK_DATA")
+                    .map(|d| PathBuf::from(d).join("models").join(model.files[0]))
+            })
             .expect("set PREPDECK_STEM_TEST_CHECKPOINT or PREPDECK_DATA to a test copy");
-        let audio = std::env::var("PREPDECK_STEM_TEST_AUDIO").expect("set PREPDECK_STEM_TEST_AUDIO");
-        assert_eq!(sha_hex(&th).expect("read the HTDemucs checkpoint"), model.sha256[0].unwrap(),
-            "HTDemucs checkpoint differs from the pinned model");
+        let audio =
+            std::env::var("PREPDECK_STEM_TEST_AUDIO").expect("set PREPDECK_STEM_TEST_AUDIO");
+        assert_eq!(
+            sha_hex(&th).expect("read the HTDemucs checkpoint"),
+            model.sha256[0].unwrap(),
+            "HTDemucs checkpoint differs from the pinned model"
+        );
         let device = device();
         println!("device: {:?}", device);
         let t0 = std::time::Instant::now();
@@ -1500,7 +2145,10 @@ mod tests {
         let dec = crate::audio::decode_file(&audio).unwrap();
         assert_eq!(dec.sr, 44100);
         let len = 20 * 44100;
-        assert!(dec.samples.len() >= 2 * len, "need at least 20 seconds of stereo audio");
+        assert!(
+            dec.samples.len() >= 2 * len,
+            "need at least 20 seconds of stereo audio"
+        );
         let start = (60 * 44100).min(dec.samples.len() / 2 - len);
         let seg = &dec.samples[start * 2..(start + len) * 2];
         let mut planar = vec![0f32; 2 * len];
@@ -1530,7 +2178,10 @@ mod tests {
             }
         }
         let snr = 10.0 * (energy / err.max(1e-12)).log10();
-        println!("mix reconstruction SNR {snr:.1} dB; stem energy share {:?}", src_energy.map(|e| (e / energy * 100.0).round()));
+        println!(
+            "mix reconstruction SNR {snr:.1} dB; stem energy share {:?}",
+            src_energy.map(|e| (e / energy * 100.0).round())
+        );
         assert!(snr > 20.0, "stems should add back up to the mix");
     }
 }

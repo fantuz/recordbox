@@ -46,7 +46,14 @@ pub struct AutomixPrefs {
 
 impl Default for AutomixPrefs {
     fn default() -> Self {
-        AutomixPrefs { pane: false, repeat: true, random: false, double_click_load: false, remove_played: false, crossfade_timing: 2 }
+        AutomixPrefs {
+            pane: false,
+            repeat: true,
+            random: false,
+            double_click_load: false,
+            remove_played: false,
+            crossfade_timing: 2,
+        }
     }
 }
 
@@ -138,7 +145,12 @@ pub struct TrackStructure {
 
 impl Default for TrackStructure {
     fn default() -> Self {
-        TrackStructure { genre: -1, intro: Range::INVALID, outro: Range::INVALID, total_ms: 0 }
+        TrackStructure {
+            genre: -1,
+            intro: Range::INVALID,
+            outro: Range::INVALID,
+            total_ms: 0,
+        }
     }
 }
 
@@ -147,29 +159,95 @@ impl TrackStructure {
     /// phrase's beat (a 1 ms range) and the outro runs from the last phrase's beat to the end;
     /// one phrase alone gives no outro of its own. Without: no intro, and a "dummy" outro of
     /// the last `trigger_before_end_ms`.
-    pub fn init(phrases: Option<&crate::phrase::Structure>, beats: &[Beat], total_ms: i32, trigger_before_end_ms: i32) -> TrackStructure {
-        let beat_ms = |n: u16| -> i32 { beats.get((n as usize).wrapping_sub(1)).map(|b| (b.time * 1000.0) as i32).unwrap_or(-1) };
-        let dummy = Range { start: (total_ms - trigger_before_end_ms).clamp(0, total_ms.max(0)), end: total_ms };
+    pub fn init(
+        phrases: Option<&crate::phrase::Structure>,
+        beats: &[Beat],
+        total_ms: i32,
+        trigger_before_end_ms: i32,
+    ) -> TrackStructure {
+        let beat_ms = |n: u16| -> i32 {
+            beats
+                .get((n as usize).wrapping_sub(1))
+                .map(|b| (b.time * 1000.0) as i32)
+                .unwrap_or(-1)
+        };
+        let dummy = Range {
+            start: (total_ms - trigger_before_end_ms).clamp(0, total_ms.max(0)),
+            end: total_ms,
+        };
         let Some(s) = phrases.filter(|s| !s.phrases.is_empty()) else {
-            return TrackStructure { genre: phrases.map(|s| s.mood as i32).unwrap_or(-1), intro: Range::INVALID, outro: dummy, total_ms };
+            return TrackStructure {
+                genre: phrases.map(|s| s.mood as i32).unwrap_or(-1),
+                intro: Range::INVALID,
+                outro: dummy,
+                total_ms,
+            };
         };
         let first = beat_ms(s.phrases[0].beat);
-        let last = if s.phrases.len() >= 2 { beat_ms(s.phrases[s.phrases.len() - 1].beat) } else { -1 };
-        let intro = if first >= 0 && first < total_ms { Range { start: first, end: first + 1 } } else { Range::INVALID };
-        let outro = if last >= 0 && last < total_ms { Range { start: last, end: total_ms } } else { dummy };
-        TrackStructure { genre: s.mood as i32, intro, outro, total_ms }
+        let last = if s.phrases.len() >= 2 {
+            beat_ms(s.phrases[s.phrases.len() - 1].beat)
+        } else {
+            -1
+        };
+        let intro = if first >= 0 && first < total_ms {
+            Range {
+                start: first,
+                end: first + 1,
+            }
+        } else {
+            Range::INVALID
+        };
+        let outro = if last >= 0 && last < total_ms {
+            Range {
+                start: last,
+                end: total_ms,
+            }
+        } else {
+            dummy
+        };
+        TrackStructure {
+            genre: s.mood as i32,
+            intro,
+            outro,
+            total_ms,
+        }
     }
 }
 
 /// `calculateCrossfadeLengthMs` 0x1023597e4: `incoming` is the deck just loaded, `outgoing`
 /// the one playing; the BPMs are the tracks' own (0 % tempo).
-pub fn crossfade_length_ms(in_bpm: f64, out_bpm: f64, incoming: &TrackStructure, outgoing: &TrackStructure, rate: f64) -> i32 {
-    let (bpm, beats) = if in_bpm <= 0.0 || out_bpm <= 0.0 || incoming.genre < 0 || outgoing.genre < 0 || incoming.intro.is_empty() || outgoing.outro.is_empty() {
+pub fn crossfade_length_ms(
+    in_bpm: f64,
+    out_bpm: f64,
+    incoming: &TrackStructure,
+    outgoing: &TrackStructure,
+    rate: f64,
+) -> i32 {
+    let (bpm, beats) = if in_bpm <= 0.0
+        || out_bpm <= 0.0
+        || incoming.genre < 0
+        || outgoing.genre < 0
+        || incoming.intro.is_empty()
+        || outgoing.outro.is_empty()
+    {
         (DEFAULT_BPM, BEATS_SAME_GENRE)
     } else {
-        (if bpms_near_enough(in_bpm, out_bpm) { out_bpm } else { DEFAULT_BPM }, if incoming.genre == outgoing.genre { BEATS_SAME_GENRE } else { BEATS_OTHER_GENRE })
+        (
+            if bpms_near_enough(in_bpm, out_bpm) {
+                out_bpm
+            } else {
+                DEFAULT_BPM
+            },
+            if incoming.genre == outgoing.genre {
+                BEATS_SAME_GENRE
+            } else {
+                BEATS_OTHER_GENRE
+            },
+        )
     };
-    let len = ((rate * beats * 60000.0 / bpm) as i32).min(outgoing.outro.len()).min((rate * MAX_CROSSFADE_MS) as i32);
+    let len = ((rate * beats * 60000.0 / bpm) as i32)
+        .min(outgoing.outro.len())
+        .min((rate * MAX_CROSSFADE_MS) as i32);
     len.max(0)
 }
 
@@ -181,21 +259,35 @@ pub fn fade_out_range(s: &TrackStructure, len: i32, tempo_pct: f64, total_ms: i3
         return Range::INVALID;
     }
     let start = s.outro.start;
-    let end = (start + (len as f32 + (tempo_pct as f32 * 0.01) * len as f32) as i32).min(total_ms).max(start);
+    let end = (start + (len as f32 + (tempo_pct as f32 * 0.01) * len as f32) as i32)
+        .min(total_ms)
+        .max(start);
     Range { start, end }
 }
 
 /// The Ready deck's fade-in range (0x1008f15f0): from the intro's start, or the current cue
 /// when the track has no intro.
-pub fn fade_in_range(s: &TrackStructure, len: i32, tempo_pct: f64, total_ms: i32, cue_ms: i32) -> Range {
+pub fn fade_in_range(
+    s: &TrackStructure,
+    len: i32,
+    tempo_pct: f64,
+    total_ms: i32,
+    cue_ms: i32,
+) -> Range {
     if len < 0 {
         return Range::INVALID;
     }
-    let start = if s.intro.is_empty() { cue_ms } else { s.intro.start };
+    let start = if s.intro.is_empty() {
+        cue_ms
+    } else {
+        s.intro.start
+    };
     if start < 0 || start >= total_ms {
         return Range::INVALID;
     }
-    let end = (start + (len as f32 + (tempo_pct as f32 * 0.01) * len as f32) as i32).min(total_ms).max(start);
+    let end = (start + (len as f32 + (tempo_pct as f32 * 0.01) * len as f32) as i32)
+        .min(total_ms)
+        .max(start);
     Range { start, end }
 }
 
@@ -229,14 +321,22 @@ impl Ramp {
         if self.steps() == 0 || el >= self.len_ms as u64 {
             return (self.to, true);
         }
-        (self.from + (self.to - self.from) * (el as f32 / self.len_ms as f32), false)
+        (
+            self.from + (self.to - self.from) * (el as f32 / self.len_ms as f32),
+            false,
+        )
     }
 }
 
 /// `RandomTable::init` 0x101a3b280: the rows shuffled (libc++ `std::shuffle`), then the row
 /// played last in the table before is moved off the first place, then `first` (the row
 /// Automix was started on) is swapped to the front.
-pub fn shuffle_table<R: rand::Rng + ?Sized>(count: usize, first: Option<usize>, prev_last: Option<usize>, rng: &mut R) -> Vec<usize> {
+pub fn shuffle_table<R: rand::Rng + ?Sized>(
+    count: usize,
+    first: Option<usize>,
+    prev_last: Option<usize>,
+    rng: &mut R,
+) -> Vec<usize> {
     let mut t: Vec<usize> = (0..count).collect();
     if count >= 2 {
         for i in 0..count - 1 {
@@ -260,7 +360,9 @@ pub fn shuffle_table<R: rand::Rng + ?Sized>(count: usize, first: Option<usize>, 
 /// `AutoMixLoaderWrapper::writePlaylistToXml` 0x101a35a58: one PLAYLIST element per track in
 /// list order. recordbox has one database, so both id pairs name the same track.
 pub fn playlist_xml(ids: &[i64]) -> String {
-    let mut s = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\n<AUTOMIX version=\"1\" browse_type=\"0\">\n");
+    let mut s = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\n<AUTOMIX version=\"1\" browse_type=\"0\">\n",
+    );
     for id in ids {
         s.push_str(&format!("  <PLAYLIST contents_dbid=\"0\" contents_id=\"{id}\" master_dbid=\"0\" master_contents_id=\"{id}\"/>\n"));
     }
@@ -272,7 +374,9 @@ pub fn playlist_xml(ids: &[i64]) -> String {
 pub fn parse_playlist_xml(xml: &str) -> Vec<i64> {
     let mut out = vec![];
     for el in xml.split('<').filter(|e| e.starts_with("PLAYLIST")) {
-        if let Some(v) = crate::sampler_lib::attr(el, "contents_id").and_then(|v| v.parse::<i64>().ok()) {
+        if let Some(v) =
+            crate::sampler_lib::attr(el, "contents_id").and_then(|v| v.parse::<i64>().ok())
+        {
             out.push(v);
         }
     }
@@ -376,13 +480,23 @@ pub struct Loader {
 
 impl Loader {
     pub fn start(&mut self, row: Option<usize>) {
-        *self = Loader { current: None, first: row, table: vec![], table_pos: 0 };
+        *self = Loader {
+            current: None,
+            first: row,
+            table: vec![],
+            table_pos: 0,
+        };
     }
 
     /// The next row (`getNextOrderRow` 0x101a3a364 / `getNextRandomRow` 0x101a3aafc): the row
     /// after the current one, or the next of the random table; with repeat the list starts
     /// again (a new table in random order), without it there is no next row at the end.
-    pub fn next_row<R: rand::Rng + ?Sized>(&mut self, count: usize, opts: &AutomixPrefs, rng: &mut R) -> Option<usize> {
+    pub fn next_row<R: rand::Rng + ?Sized>(
+        &mut self,
+        count: usize,
+        opts: &AutomixPrefs,
+        rng: &mut R,
+    ) -> Option<usize> {
         if count == 0 {
             return None;
         }
@@ -425,9 +539,11 @@ impl Loader {
 /// Why Automix did not start (rekordbox's alert texts, `checkStartableStateAndShowError`
 /// 0x1018dab88).
 pub const MSG_NO_FILES: &str = "No playable files.";
-pub const MSG_EXTERNAL: &str = "Select Internal mixer mode to use Automix. External outputs bypass the software crossfader.";
+pub const MSG_EXTERNAL: &str =
+    "Select Internal mixer mode to use Automix. External outputs bypass the software crossfader.";
 pub const MSG_ON_AIR: &str = "Unable to start Automix when deck 1/2 are on-air and playing.";
-pub const MSG_ASSIGN: &str = "CROSSFADER Channel Assign has been changed. Check the mixer panel for details.";
+pub const MSG_ASSIGN: &str =
+    "CROSSFADER Channel Assign has been changed. Check the mixer panel for details.";
 
 #[derive(Default)]
 pub struct Engine {
@@ -485,11 +601,17 @@ impl Engine {
     }
 
     fn at_end(rig: &dyn Rig, d: usize) -> bool {
-        rig.loaded_track(d).is_some() && rig.total_ms(d) > 0 && rig.elapsed_ms(d) >= rig.total_ms(d) - 30
+        rig.loaded_track(d).is_some()
+            && rig.total_ms(d) > 0
+            && rig.elapsed_ms(d) >= rig.total_ms(d) - 30
     }
 
     /// Refuse before reserving or loading either deck when we cannot fade it.
-    pub fn check_startable(rig: &dyn Rig, list: &[i64], deck: Option<usize>) -> Result<(), &'static str> {
+    pub fn check_startable(
+        rig: &dyn Rig,
+        list: &[i64],
+        deck: Option<usize>,
+    ) -> Result<(), &'static str> {
         if rig.external_mixer() {
             return Err(MSG_EXTERNAL);
         }
@@ -504,15 +626,34 @@ impl Engine {
 
     /// `AutoMixIF::start(row, deck)`: `row` None = from the top (or the random table's first),
     /// `deck` None = deck 1.
-    pub fn start(&mut self, rig: &mut dyn Rig, list: &[i64], row: Option<usize>, deck: Option<usize>, now_ms: u64) -> Result<(), &'static str> {
+    pub fn start(
+        &mut self,
+        rig: &mut dyn Rig,
+        list: &[i64],
+        row: Option<usize>,
+        deck: Option<usize>,
+        now_ms: u64,
+    ) -> Result<(), &'static str> {
         Self::check_startable(rig, list, deck)?;
         let first = deck.unwrap_or(0).min(1);
         let seed = self.seed;
-        *self = Engine { processing: true, crossfade_len: -1, seed, next_tick: now_ms, first, ..Default::default() };
+        *self = Engine {
+            processing: true,
+            crossfade_len: -1,
+            seed,
+            next_tick: now_ms,
+            first,
+            ..Default::default()
+        };
         self.loader.start(row);
         // `reserveAutoMix`: the chosen deck first, then the other.
         for d in [first, 1 - first] {
-            self.players[d] = PlayerSt { state: State::Reserved, last_playing: rig.playing(d), last_tempo: rig.tempo_pct(d), ..Default::default() };
+            self.players[d] = PlayerSt {
+                state: State::Reserved,
+                last_playing: rig.playing(d),
+                last_tempo: rig.tempo_pct(d),
+                ..Default::default()
+            };
         }
         self.note(format!("start: row {row:?}, deck {}", first + 1));
         Ok(())
@@ -551,7 +692,12 @@ impl Engine {
     }
 
     /// The next playable track: (row, id).
-    fn next_track(&mut self, rig: &dyn Rig, list: &[i64], opts: &AutomixPrefs) -> Option<(usize, i64)> {
+    fn next_track(
+        &mut self,
+        rig: &dyn Rig,
+        list: &[i64],
+        opts: &AutomixPrefs,
+    ) -> Option<(usize, i64)> {
         for _ in 0..list.len().max(1) {
             let row = self.rng_pick(list.len(), opts)?;
             if rig.playable(list[row]) {
@@ -563,10 +709,20 @@ impl Engine {
 
     /// `AutoMixPlayerBehavior::loadTrack`: the next track onto deck `d`. False when the list
     /// has no next track (the caller then ends Automix).
-    fn load_next(&mut self, rig: &mut dyn Rig, list: &mut Vec<i64>, opts: &AutomixPrefs, d: usize) -> bool {
+    fn load_next(
+        &mut self,
+        rig: &mut dyn Rig,
+        list: &mut Vec<i64>,
+        opts: &AutomixPrefs,
+        d: usize,
+    ) -> bool {
         // `removePlayedTrack`: the row this deck has just played leaves the list first.
         if opts.remove_played {
-            if let Some(r) = self.players[d].row.take().filter(|r| *r < list.len() && self.players[d].fired) {
+            if let Some(r) = self.players[d]
+                .row
+                .take()
+                .filter(|r| *r < list.len() && self.players[d].fired)
+            {
                 list.remove(r);
                 let fix = |x: &mut Option<usize>| {
                     if let Some(v) = x.as_mut().filter(|v| **v > r) {
@@ -583,7 +739,9 @@ impl Engine {
             }
         }
         loop {
-            let Some((row, id)) = self.next_track(rig, list, opts) else { return false };
+            let Some((row, id)) = self.next_track(rig, list, opts) else {
+                return false;
+            };
             // (rekordbox: the other deck's sync off, this deck's sync off, this deck paused.)
             rig.set_sync(1 - d, false);
             rig.set_sync(d, false);
@@ -638,7 +796,11 @@ impl Engine {
         if play {
             rig.play(d);
         }
-        self.note(format!("deck {}: loaded track {track}, {:?}", d + 1, self.players[d].state));
+        self.note(format!(
+            "deck {}: loaded track {track}, {:?}",
+            d + 1,
+            self.players[d].state
+        ));
         self.refresh_regions(rig);
         if self.fade_on_loaded == Some(d) {
             self.fade_on_loaded = None;
@@ -659,13 +821,35 @@ impl Engine {
             }
         };
         let ready = self.players[inc].track.is_some() && self.players[inc].loading.is_none();
-        let len = if ready { crossfade_length_ms(rig.plain_bpm(inc), rig.plain_bpm(out), &self.players[inc].structure, &self.players[out].structure, CROSSFADE_RATE) } else { -1 };
+        let len = if ready {
+            crossfade_length_ms(
+                rig.plain_bpm(inc),
+                rig.plain_bpm(out),
+                &self.players[inc].structure,
+                &self.players[out].structure,
+                CROSSFADE_RATE,
+            )
+        } else {
+            -1
+        };
         self.crossfade_len = len;
-        self.players[inc].sync_policy = len >= 1 && bpms_near_enough(rig.plain_bpm(inc), rig.output_bpm(out));
+        self.players[inc].sync_policy =
+            len >= 1 && bpms_near_enough(rig.plain_bpm(inc), rig.output_bpm(out));
         self.players[out].fade_in = Range::INVALID;
-        self.players[out].fade_out = fade_out_range(&self.players[out].structure, len, rig.tempo_pct(out), rig.total_ms(out));
+        self.players[out].fade_out = fade_out_range(
+            &self.players[out].structure,
+            len,
+            rig.tempo_pct(out),
+            rig.total_ms(out),
+        );
         self.players[inc].fade_out = Range::INVALID;
-        self.players[inc].fade_in = fade_in_range(&self.players[inc].structure, len, rig.tempo_pct(inc), rig.total_ms(inc), rig.cue_ms(inc));
+        self.players[inc].fade_in = fade_in_range(
+            &self.players[inc].structure,
+            len,
+            rig.tempo_pct(inc),
+            rig.total_ms(inc),
+            rig.cue_ms(inc),
+        );
     }
 
     /// `AutoMixActivePlayerBehavior::fadeImmediately` 0x100cc4c14: the fade-out range moves
@@ -674,29 +858,59 @@ impl Engine {
         if self.crossfade.is_some() {
             return;
         }
-        let Some(a) = (0..2).find(|d| self.players[*d].state == State::Active) else { return };
+        let Some(a) = (0..2).find(|d| self.players[*d].state == State::Active) else {
+            return;
+        };
         if self.players[1 - a].state != State::Ready || self.players[1 - a].loading.is_some() {
             return;
         }
         let old = self.players[a].fade_out;
-        let len = if old.is_valid() { old.len() } else { self.crossfade_len.max(calculate_length_ms(DEFAULT_BPM, CROSSFADE_RATE * BEATS_SAME_GENRE)) };
+        let len = if old.is_valid() {
+            old.len()
+        } else {
+            self.crossfade_len.max(calculate_length_ms(
+                DEFAULT_BPM,
+                CROSSFADE_RATE * BEATS_SAME_GENRE,
+            ))
+        };
         let (total, el) = (rig.total_ms(a), rig.elapsed_ms(a).max(0));
-        let end = (el + (len as f32 + (rig.tempo_pct(a) as f32 * 0.01) * len as f32) as i32).min(total).max(el);
+        let end = (el + (len as f32 + (rig.tempo_pct(a) as f32 * 0.01) * len as f32) as i32)
+            .min(total)
+            .max(el);
         let r = Range { start: el, end };
         // (`setDummyOutroRegionMs`: the track's outro is this range from now on.)
         self.players[a].structure.outro = r;
         self.players[a].fade_out = r;
         self.players[a].fired = false;
-        self.note(format!("deck {}: fade now, range {}..{} ms", a + 1, r.start, r.end));
+        self.note(format!(
+            "deck {}: fade now, range {}..{} ms",
+            a + 1,
+            r.start,
+            r.end
+        ));
     }
 
     /// `AutoMixCrossfader::startCrossfade` 0x1023592b4.
     fn start_crossfade(&mut self, rig: &mut dyn Rig, incoming: usize, len: i32, now_ms: u64) {
-        let len = if len < 0 { calculate_length_ms(DEFAULT_BPM, CROSSFADE_RATE * BEATS_SAME_GENRE) } else { len };
+        let len = if len < 0 {
+            calculate_length_ms(DEFAULT_BPM, CROSSFADE_RATE * BEATS_SAME_GENRE)
+        } else {
+            len
+        };
         let target = if incoming == 0 { 0.0 } else { 1.0 };
-        let ramp = Ramp { from: rig.crossfader(), to: target, start_ms: now_ms, len_ms: len.max(0) as u32 };
+        let ramp = Ramp {
+            from: rig.crossfader(),
+            to: target,
+            start_ms: now_ms,
+            len_ms: len.max(0) as u32,
+        };
         self.crossfade = Some(Crossfade { incoming, ramp });
-        self.note(format!("crossfade to deck {} over {len} ms ({} steps), sync {}", incoming + 1, ramp.steps(), self.players[incoming].sync_policy));
+        self.note(format!(
+            "crossfade to deck {} over {len} ms ({} steps), sync {}",
+            incoming + 1,
+            ramp.steps(),
+            self.players[incoming].sync_policy
+        ));
         // `onAutoMixCrossfadeStarted`: the outgoing deck is the sync master; the incoming one
         // is synced when the tempos are near enough (else its tempo is reset), gets Master
         // Tempo and starts from its fade-in point.
@@ -736,7 +950,13 @@ impl Engine {
 
     /// `onAutoMixCrossfadeCompleted`: the outgoing deck (Active) loads the next track and is
     /// Ready again, or the list is over; the incoming deck (Ready) becomes Active.
-    fn on_crossfade_completed(&mut self, rig: &mut dyn Rig, list: &mut Vec<i64>, opts: &AutomixPrefs, incoming: usize) {
+    fn on_crossfade_completed(
+        &mut self,
+        rig: &mut dyn Rig,
+        list: &mut Vec<i64>,
+        opts: &AutomixPrefs,
+        incoming: usize,
+    ) {
         let out = 1 - incoming;
         let mut ended = false;
         if self.players[out].state == State::Active {
@@ -777,10 +997,18 @@ impl Engine {
             rig.set_tempo_pct(d, 0.0);
             self.players[d].tempo_ramp = None;
         } else {
-            self.players[d].tempo_ramp = Some(Ramp { from: pct as f32, to: 0.0, start_ms: self.next_tick.saturating_sub(TICK_MS), len_ms: t as u32 });
+            self.players[d].tempo_ramp = Some(Ramp {
+                from: pct as f32,
+                to: 0.0,
+                start_ms: self.next_tick.saturating_sub(TICK_MS),
+                len_ms: t as u32,
+            });
         }
         self.players[d].last_tempo = rig.tempo_pct(d);
-        self.note(format!("deck {}: Active (tempo {pct:+.2} %, return over {t} ms)", d + 1));
+        self.note(format!(
+            "deck {}: Active (tempo {pct:+.2} %, return over {t} ms)",
+            d + 1
+        ));
     }
 
     /// `onAutoMixLastTrackLoaded` 0x100b3a108: Ready decks play, the Active one is unloaded,
@@ -813,8 +1041,17 @@ impl Engine {
     /// Load row `row` onto `deck` while Automix runs (double-click in the list): the standby
     /// deck takes it, and with crossfade timing 2 the crossfade starts once it has loaded
     /// (`fadeImmediatelyOnLoaded` 0x100b395dc).
-    pub fn load_row(&mut self, rig: &mut dyn Rig, list: &[i64], opts: &AutomixPrefs, row: usize, deck: usize) -> Result<(), &'static str> {
-        let (d, Some(id)) = (deck.min(1), list.get(row).copied()) else { return Ok(()) };
+    pub fn load_row(
+        &mut self,
+        rig: &mut dyn Rig,
+        list: &[i64],
+        opts: &AutomixPrefs,
+        row: usize,
+        deck: usize,
+    ) -> Result<(), &'static str> {
+        let (d, Some(id)) = (deck.min(1), list.get(row).copied()) else {
+            return Ok(());
+        };
         if self.players[d].state == State::Active && rig.playing(d) {
             return Err("Load Lock. Not available during playback.");
         }
@@ -833,7 +1070,13 @@ impl Engine {
     }
 
     /// Run the 100 ms timers. Call it every frame; it does nothing between ticks.
-    pub fn tick(&mut self, rig: &mut dyn Rig, list: &mut Vec<i64>, opts: &AutomixPrefs, now_ms: u64) {
+    pub fn tick(
+        &mut self,
+        rig: &mut dyn Rig,
+        list: &mut Vec<i64>,
+        opts: &AutomixPrefs,
+        now_ms: u64,
+    ) {
         if !self.processing || now_ms < self.next_tick {
             return;
         }
@@ -855,7 +1098,11 @@ impl Engine {
                     }
                 }
                 None => {
-                    if let Some(id) = on_deck.filter(|id| self.players[d].state != State::Disable && self.players[d].state != State::Reserved && self.players[d].track != Some(*id)) {
+                    if let Some(id) = on_deck.filter(|id| {
+                        self.players[d].state != State::Disable
+                            && self.players[d].state != State::Reserved
+                            && self.players[d].track != Some(*id)
+                    }) {
                         let row = list.iter().position(|t| *t == id);
                         self.on_loaded(rig, d, id, row);
                     }
@@ -865,7 +1112,10 @@ impl Engine {
         // 2. Reserved decks load as soon as they can take a track.
         for k in 0..2 {
             let d = if self.first == 1 { 1 - k } else { k };
-            if self.players[d].state == State::Reserved && self.players[d].loading.is_none() && Self::loadable(rig, d) {
+            if self.players[d].state == State::Reserved
+                && self.players[d].loading.is_none()
+                && Self::loadable(rig, d)
+            {
                 if self.load_next(rig, list, opts, d) {
                     if !self.queue.contains(&d) {
                         self.queue.push(d);
@@ -884,7 +1134,11 @@ impl Engine {
             }
         }
         // (A single-track list: the lone deck has loaded; play it and end.)
-        if let Some(d) = (0..2).find(|d| self.players[*d].state == State::Ready && self.players[1 - *d].state == State::Disable && self.players[*d].loading.is_none()) {
+        if let Some(d) = (0..2).find(|d| {
+            self.players[*d].state == State::Ready
+                && self.players[1 - *d].state == State::Disable
+                && self.players[*d].loading.is_none()
+        }) {
             if self.players[d].track.is_some() && self.crossfade.is_none() {
                 rig.save_and_set_mixer();
                 rig.set_crossfader(if d == 0 { 0.0 } else { 1.0 });
@@ -894,7 +1148,12 @@ impl Engine {
             }
         }
         // 3. `activatePlayerIfNeeded`: both Ready, and one of them was loaded by the start.
-        if !self.queue.is_empty() && self.players.iter().all(|p| p.state == State::Ready && p.loading.is_none()) {
+        if !self.queue.is_empty()
+            && self
+                .players
+                .iter()
+                .all(|p| p.state == State::Ready && p.loading.is_none())
+        {
             let first = self.queue[0];
             self.queue.clear();
             rig.save_and_set_mixer();
@@ -927,7 +1186,13 @@ impl Engine {
             }
             // 5. Timing 3: the standby deck was started by hand while the other is Active.
             let playing = rig.playing(d);
-            if playing && !self.players[d].last_playing && opts.crossfade_timing == 3 && self.players[d].state == State::Ready && self.players[1 - d].state == State::Active && self.crossfade.is_none() {
+            if playing
+                && !self.players[d].last_playing
+                && opts.crossfade_timing == 3
+                && self.players[d].state == State::Ready
+                && self.players[1 - d].state == State::Active
+                && self.crossfade.is_none()
+            {
                 self.fade_immediately(rig);
             }
             self.players[d].last_playing = playing;
@@ -935,12 +1200,23 @@ impl Engine {
         // 6. The watcher of the Active deck: the fade point, or the end of the track.
         if self.crossfade.is_none() {
             if let Some(a) = (0..2).find(|d| self.players[*d].state == State::Active) {
-                let other_ready = self.players[1 - a].state == State::Ready && self.players[1 - a].loading.is_none() && self.players[1 - a].track.is_some();
+                let other_ready = self.players[1 - a].state == State::Ready
+                    && self.players[1 - a].loading.is_none()
+                    && self.players[1 - a].track.is_some();
                 let fo = self.players[a].fade_out;
                 let el = rig.elapsed_ms(a);
-                if !self.players[a].fired && other_ready && ((fo.is_valid() && el > fo.start) || Self::at_end(rig, a)) {
+                if !self.players[a].fired
+                    && other_ready
+                    && ((fo.is_valid() && el > fo.start) || Self::at_end(rig, a))
+                {
                     self.players[a].fired = true;
-                    let len = if Self::at_end(rig, a) && !(fo.is_valid() && el > fo.start && el < fo.end) { 0 } else { self.crossfade_len };
+                    let len = if Self::at_end(rig, a)
+                        && !(fo.is_valid() && el > fo.start && el < fo.end)
+                    {
+                        0
+                    } else {
+                        self.crossfade_len
+                    };
                     self.start_crossfade(rig, 1 - a, len, now_ms);
                     if self.crossfade.is_none() {
                         self.on_crossfade_completed(rig, list, opts, 1 - a);
@@ -968,7 +1244,11 @@ impl Engine {
             if let Some(n) = self.players[d].reset_tries {
                 rig.set_tempo_pct(d, 0.0);
                 self.players[d].last_tempo = rig.tempo_pct(d);
-                self.players[d].reset_tries = if rig.tempo_pct(d).abs() < 1e-9 || n >= 9 { None } else { Some(n + 1) };
+                self.players[d].reset_tries = if rig.tempo_pct(d).abs() < 1e-9 || n >= 9 {
+                    None
+                } else {
+                    Some(n + 1)
+                };
             }
         }
     }
@@ -1021,7 +1301,11 @@ impl Rig for AppRig<'_> {
     }
     fn loaded_track(&self, d: usize) -> Option<i64> {
         let dk = self.0.deck_of(d as u8);
-        if dk.audio.is_some() && dk.loading.is_none() { dk.track } else { None }
+        if dk.audio.is_some() && dk.loading.is_none() {
+            dk.track
+        } else {
+            None
+        }
     }
     fn is_loading(&self, d: usize) -> bool {
         self.0.deck_of(d as u8).loading.is_some()
@@ -1031,7 +1315,10 @@ impl Rig for AppRig<'_> {
     }
     fn on_air(&self, d: usize) -> bool {
         let m = self.0.px.mix[d];
-        let (a, b) = crate::audio::performance_crossfader_gains(self.0.px.crossfader, self.0.px.hardware_crossfader);
+        let (a, b) = crate::audio::performance_crossfader_gains(
+            self.0.px.crossfader,
+            self.0.px.hardware_crossfader,
+        );
         let x = match m.assign {
             1 => a,
             2 => b,
@@ -1041,7 +1328,10 @@ impl Rig for AppRig<'_> {
     }
     fn elapsed_ms(&self, d: usize) -> i32 {
         let s = self.state(d);
-        s.audio.as_ref().map(|a| (s.pos / a.sr as f64 * 1000.0) as i32).unwrap_or(0)
+        s.audio
+            .as_ref()
+            .map(|a| (s.pos / a.sr as f64 * 1000.0) as i32)
+            .unwrap_or(0)
     }
     fn total_ms(&self, d: usize) -> i32 {
         (self.0.deck_of(d as u8).duration * 1000.0) as i32
@@ -1052,7 +1342,10 @@ impl Rig for AppRig<'_> {
     fn plain_bpm(&self, d: usize) -> f64 {
         let dk = self.0.deck_of(d as u8);
         if dk.beats.is_empty() {
-            dk.track.and_then(|id| self.0.track(id)).map(|t| t.bpm).unwrap_or(0.0)
+            dk.track
+                .and_then(|id| self.0.track(id))
+                .map(|t| t.bpm)
+                .unwrap_or(0.0)
         } else {
             crate::player_ext::bpm_at(&dk.beats, self.elapsed_ms(d) as f64 / 1000.0)
         }
@@ -1068,7 +1361,12 @@ impl Rig for AppRig<'_> {
     }
     fn structure(&self, d: usize) -> TrackStructure {
         let dk = self.0.deck_of(d as u8);
-        TrackStructure::init(dk.phrases.as_ref(), &dk.beats, (dk.duration * 1000.0) as i32, TRIGGER_BEFORE_END_MS)
+        TrackStructure::init(
+            dk.phrases.as_ref(),
+            &dk.beats,
+            (dk.duration * 1000.0) as i32,
+            TRIGGER_BEFORE_END_MS,
+        )
     }
     fn playable(&self, track: i64) -> bool {
         self.0.track(track).is_some_and(|t| !t.missing)
@@ -1178,7 +1476,11 @@ pub fn crossfader_locked(app: &App) -> bool {
 
 /// The crossfader curve Automix holds while it crossfades (see `crossfader_locked`).
 pub fn curve_override(app: &App) -> Option<u8> {
-    if crossfader_locked(app) { Some(0) } else { None }
+    if crossfader_locked(app) {
+        Some(0)
+    } else {
+        None
+    }
 }
 
 /// While Automix brings a deck's tempo back to 0 % (`AutoMixTempoController::start`
@@ -1194,7 +1496,11 @@ pub fn tempo_dimmed(app: &App, deck: u8) -> bool {
 impl App {
     /// Milliseconds since Automix was first used (the engine's clock).
     fn automix_now(&mut self) -> u64 {
-        let t0 = *self.mixx.automix.started.get_or_insert_with(std::time::Instant::now);
+        let t0 = *self
+            .mixx
+            .automix
+            .started
+            .get_or_insert_with(std::time::Instant::now);
         t0.elapsed().as_millis() as u64
     }
 
@@ -1209,7 +1515,10 @@ impl App {
         }
         self.mixx.automix.loaded = true;
         if let Ok(s) = std::fs::read_to_string(playlist_path()) {
-            self.mixx.automix.list = parse_playlist_xml(&s).into_iter().filter(|t| self.index.contains_key(t)).collect();
+            self.mixx.automix.list = parse_playlist_xml(&s)
+                .into_iter()
+                .filter(|t| self.index.contains_key(t))
+                .collect();
         }
     }
 
@@ -1217,7 +1526,8 @@ impl App {
     pub fn automix_changed(&mut self) {
         let n = self.mixx.automix.list.len();
         self.mixx.automix.selected.retain(|r| *r < n);
-        self.mixx.automix.save_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
+        self.mixx.automix.save_at =
+            Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
     }
 
     fn automix_save_now(&mut self) {
@@ -1270,7 +1580,9 @@ impl App {
 
     /// Double-click (when allowed) or the menu: load a row to deck 1 or 2.
     pub fn automix_load_row(&mut self, row: usize, deck: usize) {
-        let Some(id) = self.mixx.automix.list.get(row).copied() else { return };
+        let Some(id) = self.mixx.automix.list.get(row).copied() else {
+            return;
+        };
         if !self.automix_processing() {
             self.with_deck(deck.min(1) as u8, |a| a.load_track_here(id));
             return;
@@ -1287,7 +1599,12 @@ impl App {
 
     /// Once per frame.
     pub fn automix_poll(&mut self) {
-        if self.mixx.automix.save_at.is_some_and(|t| std::time::Instant::now() >= t) {
+        if self
+            .mixx
+            .automix
+            .save_at
+            .is_some_and(|t| std::time::Instant::now() >= t)
+        {
             self.automix_save_now();
         }
         if !self.automix_processing() {
@@ -1310,13 +1627,17 @@ impl App {
         if changed {
             self.automix_changed();
         }
-        self.ctx.request_repaint_after(std::time::Duration::from_millis(TICK_MS));
+        self.ctx
+            .request_repaint_after(std::time::Duration::from_millis(TICK_MS));
     }
 
     /// Put tracks at the end of the Automix playlist ("Add tracks to Automix playlist").
     pub fn automix_add(&mut self, ids: &[i64]) {
         self.automix_ensure_loaded();
-        self.mixx.automix.list.extend(ids.iter().copied().filter(|t| self.index.contains_key(t)));
+        self.mixx
+            .automix
+            .list
+            .extend(ids.iter().copied().filter(|t| self.index.contains_key(t)));
         self.automix_changed();
     }
 
@@ -1367,7 +1688,13 @@ impl App {
         if !e.processing || d > 1 {
             return [None, None];
         }
-        let f = |r: Range| if r.is_valid() && r.end > r.start { Some((r.start as f64 / 1000.0, r.end as f64 / 1000.0)) } else { None };
+        let f = |r: Range| {
+            if r.is_valid() && r.end > r.start {
+                Some((r.start as f64 / 1000.0, r.end as f64 / 1000.0))
+            } else {
+                None
+            }
+        };
         [f(e.players[d].fade_in), f(e.players[d].fade_out)]
     }
 }
@@ -1378,11 +1705,26 @@ pub mod tests {
 
     fn beats(bpm: f64, secs: f64) -> Vec<Beat> {
         let n = (secs * bpm / 60.0) as usize;
-        (0..n).map(|i| Beat { time: i as f64 * 60.0 / bpm, bpm, beat: (i % 4) as u8 + 1, index: i }).collect()
+        (0..n)
+            .map(|i| Beat {
+                time: i as f64 * 60.0 / bpm,
+                bpm,
+                beat: (i % 4) as u8 + 1,
+                index: i,
+            })
+            .collect()
     }
 
     fn phrases(mood: u16, starts: &[u16]) -> crate::phrase::Structure {
-        crate::phrase::Structure { mood, phrases: starts.iter().map(|b| crate::phrase::Phrase { beat: *b, kind: 1 }).collect(), end_beat: starts.last().copied().unwrap_or(1) + 32, rb: None }
+        crate::phrase::Structure {
+            mood,
+            phrases: starts
+                .iter()
+                .map(|b| crate::phrase::Phrase { beat: *b, kind: 1 })
+                .collect(),
+            end_beat: starts.last().copied().unwrap_or(1) + 32,
+            rb: None,
+        }
     }
 
     #[test]
@@ -1407,18 +1749,55 @@ pub mod tests {
         let s = TrackStructure::init(Some(&phrases(1, &[1, 33, 513])), &b, 300_000, 30000);
         assert_eq!(s.genre, 1);
         assert_eq!(s.intro, Range { start: 0, end: 1 });
-        assert_eq!(s.outro, Range { start: 256_000, end: 300_000 });
+        assert_eq!(
+            s.outro,
+            Range {
+                start: 256_000,
+                end: 300_000
+            }
+        );
         // A first phrase that does not start on beat 1.
         let s = TrackStructure::init(Some(&phrases(2, &[17, 513])), &b, 300_000, 30000);
-        assert_eq!(s.intro, Range { start: 8000, end: 8001 });
+        assert_eq!(
+            s.intro,
+            Range {
+                start: 8000,
+                end: 8001
+            }
+        );
         // One phrase only: the intro is known, the outro is the last 30 s.
         let s = TrackStructure::init(Some(&phrases(3, &[1])), &b, 300_000, 30000);
-        assert_eq!((s.intro.start, s.outro), (0, Range { start: 270_000, end: 300_000 }));
+        assert_eq!(
+            (s.intro.start, s.outro),
+            (
+                0,
+                Range {
+                    start: 270_000,
+                    end: 300_000
+                }
+            )
+        );
         // No phrases: no intro, the last 30 s (or the whole of a shorter track).
         let s = TrackStructure::init(None, &b, 300_000, 30000);
-        assert_eq!((s.genre, s.intro, s.outro), (-1, Range::INVALID, Range { start: 270_000, end: 300_000 }));
+        assert_eq!(
+            (s.genre, s.intro, s.outro),
+            (
+                -1,
+                Range::INVALID,
+                Range {
+                    start: 270_000,
+                    end: 300_000
+                }
+            )
+        );
         let s = TrackStructure::init(None, &[], 20_000, 30000);
-        assert_eq!(s.outro, Range { start: 0, end: 20_000 });
+        assert_eq!(
+            s.outro,
+            Range {
+                start: 0,
+                end: 20_000
+            }
+        );
     }
 
     #[test]
@@ -1440,7 +1819,13 @@ pub mod tests {
         assert_eq!(crossfade_length_ms(126.0, 128.0, &none, &a, 1.0), 8000);
         assert_eq!(crossfade_length_ms(126.0, 128.0, &same, &none, 1.0), 8000);
         // Never longer than the outro, nor than 24 s.
-        let short = TrackStructure { outro: Range { start: 297_000, end: 300_000 }, ..a };
+        let short = TrackStructure {
+            outro: Range {
+                start: 297_000,
+                end: 300_000,
+            },
+            ..a
+        };
         assert_eq!(crossfade_length_ms(126.0, 128.0, &same, &short, 1.0), 3000);
         assert_eq!(crossfade_length_ms(30.0, 30.0, &same, &a, 1.0), 24000);
         // The rate scales the beats and the cap.
@@ -1451,19 +1836,54 @@ pub mod tests {
     fn fade_ranges_follow_the_tempo() {
         let b = beats(120.0, 300.0);
         let s = TrackStructure::init(Some(&phrases(1, &[17, 513])), &b, 300_000, 30000);
-        assert_eq!(fade_out_range(&s, 8000, 0.0, 300_000), Range { start: 256_000, end: 264_000 });
-        assert_eq!(fade_out_range(&s, 8000, 5.0, 300_000), Range { start: 256_000, end: 264_400 });
-        assert_eq!(fade_out_range(&s, 60_000, 0.0, 300_000), Range { start: 256_000, end: 300_000 });
+        assert_eq!(
+            fade_out_range(&s, 8000, 0.0, 300_000),
+            Range {
+                start: 256_000,
+                end: 264_000
+            }
+        );
+        assert_eq!(
+            fade_out_range(&s, 8000, 5.0, 300_000),
+            Range {
+                start: 256_000,
+                end: 264_400
+            }
+        );
+        assert_eq!(
+            fade_out_range(&s, 60_000, 0.0, 300_000),
+            Range {
+                start: 256_000,
+                end: 300_000
+            }
+        );
         assert_eq!(fade_out_range(&s, -1, 0.0, 300_000), Range::INVALID);
-        assert_eq!(fade_in_range(&s, 8000, 0.0, 300_000, 1234), Range { start: 8000, end: 16000 });
+        assert_eq!(
+            fade_in_range(&s, 8000, 0.0, 300_000, 1234),
+            Range {
+                start: 8000,
+                end: 16000
+            }
+        );
         // Without an intro the current cue is where the track comes in.
         let n = TrackStructure::init(None, &b, 300_000, 30000);
-        assert_eq!(fade_in_range(&n, 8000, -10.0, 300_000, 1234), Range { start: 1234, end: 8434 });
+        assert_eq!(
+            fade_in_range(&n, 8000, -10.0, 300_000, 1234),
+            Range {
+                start: 1234,
+                end: 8434
+            }
+        );
     }
 
     #[test]
     fn ramp_is_linear_in_100_ms_steps() {
-        let r = Ramp { from: 0.0, to: 1.0, start_ms: 1000, len_ms: 8000 };
+        let r = Ramp {
+            from: 0.0,
+            to: 1.0,
+            start_ms: 1000,
+            len_ms: 8000,
+        };
         assert_eq!(r.steps(), 80);
         assert_eq!(r.at(1000), (0.0, false));
         assert!((r.at(1100).0 - 0.0125).abs() < 1e-6);
@@ -1473,8 +1893,26 @@ pub mod tests {
         let v: Vec<f32> = (0..=80).map(|k| r.at(1000 + 100 * k).0).collect();
         assert!(v.windows(2).all(|w| ((w[1] - w[0]) - 0.0125).abs() < 1e-5));
         // Shorter than half a step: no ramp, the target at once.
-        assert_eq!(Ramp { from: 0.3, to: 0.0, start_ms: 0, len_ms: 40 }.at(0), (0.0, true));
-        assert_eq!(Ramp { from: 1.0, to: 0.0, start_ms: 0, len_ms: 0 }.at(0), (0.0, true));
+        assert_eq!(
+            Ramp {
+                from: 0.3,
+                to: 0.0,
+                start_ms: 0,
+                len_ms: 40
+            }
+            .at(0),
+            (0.0, true)
+        );
+        assert_eq!(
+            Ramp {
+                from: 1.0,
+                to: 0.0,
+                start_ms: 0,
+                len_ms: 0
+            }
+            .at(0),
+            (0.0, true)
+        );
     }
 
     #[test]
@@ -1510,13 +1948,26 @@ pub mod tests {
     fn loader_order_repeat_and_random() {
         use rand::SeedableRng;
         let mut rng = rand::rngs::StdRng::seed_from_u64(1);
-        let mut o = AutomixPrefs { repeat: false, ..Default::default() };
+        let mut o = AutomixPrefs {
+            repeat: false,
+            ..Default::default()
+        };
         let mut l = Loader::default();
         l.start(None);
-        assert_eq!((0..4).map(|_| l.next_row(3, &o, &mut rng)).collect::<Vec<_>>(), vec![Some(0), Some(1), Some(2), None]);
+        assert_eq!(
+            (0..4)
+                .map(|_| l.next_row(3, &o, &mut rng))
+                .collect::<Vec<_>>(),
+            vec![Some(0), Some(1), Some(2), None]
+        );
         o.repeat = true;
         l.start(Some(1));
-        assert_eq!((0..5).map(|_| l.next_row(3, &o, &mut rng).unwrap()).collect::<Vec<_>>(), vec![1, 2, 0, 1, 2]);
+        assert_eq!(
+            (0..5)
+                .map(|_| l.next_row(3, &o, &mut rng).unwrap())
+                .collect::<Vec<_>>(),
+            vec![1, 2, 0, 1, 2]
+        );
         o.random = true;
         o.repeat = false;
         l.start(Some(2));
@@ -1528,8 +1979,13 @@ pub mod tests {
         assert_eq!(seen, vec![0, 1, 2, 3]);
         o.repeat = true;
         l.start(None);
-        let got: Vec<usize> = (0..8).map(|_| l.next_row(4, &o, &mut rng).unwrap()).collect();
-        assert_ne!(got[3], got[4], "a new round does not start with the row just played");
+        let got: Vec<usize> = (0..8)
+            .map(|_| l.next_row(4, &o, &mut rng).unwrap())
+            .collect();
+        assert_ne!(
+            got[3], got[4],
+            "a new round does not start with the row just played"
+        );
     }
 
     #[test]
@@ -1569,7 +2025,25 @@ pub mod tests {
 
     impl Sim {
         pub fn new() -> Sim {
-            Sim { external: false, now: 0, track: [None; 2], loading: [None; 2], playing: [false; 2], pos: [0.0; 2], cue: [0; 2], tempo: [0.0; 2], sync: [false; 2], master: 0, mt: [false; 2], xf: 0.5, assign: [1, 2], saved: None, lib: Default::default(), xf_writes: vec![], events: vec![] }
+            Sim {
+                external: false,
+                now: 0,
+                track: [None; 2],
+                loading: [None; 2],
+                playing: [false; 2],
+                pos: [0.0; 2],
+                cue: [0; 2],
+                tempo: [0.0; 2],
+                sync: [false; 2],
+                master: 0,
+                mt: [false; 2],
+                xf: 0.5,
+                assign: [1, 2],
+                saved: None,
+                lib: Default::default(),
+                xf_writes: vec![],
+                events: vec![],
+            }
         }
         pub fn advance(&mut self, ms: u64) {
             self.now += ms;
@@ -1583,7 +2057,8 @@ pub mod tests {
                 }
                 if self.playing[d] && self.track[d].is_some() {
                     let total = self.total_ms(d) as f64;
-                    self.pos[d] = (self.pos[d] + ms as f64 * (1.0 + self.rate(d) / 100.0)).min(total);
+                    self.pos[d] =
+                        (self.pos[d] + ms as f64 * (1.0 + self.rate(d) / 100.0)).min(total);
                     if self.pos[d] >= total {
                         self.playing[d] = false;
                     }
@@ -1592,7 +2067,11 @@ pub mod tests {
         }
         /// The tempo heard in percent: a synced follower runs at the master's BPM.
         fn rate(&self, d: usize) -> f64 {
-            if self.sync[d] && self.master != d && self.track[self.master].is_some() && self.track[d].is_some() {
+            if self.sync[d]
+                && self.master != d
+                && self.track[self.master].is_some()
+                && self.track[d].is_some()
+            {
                 let m = self.bpm(self.master) * (1.0 + self.tempo[self.master] / 100.0);
                 (m / self.bpm(d) - 1.0) * 100.0
             } else {
@@ -1600,7 +2079,10 @@ pub mod tests {
             }
         }
         fn bpm(&self, d: usize) -> f64 {
-            self.track[d].and_then(|t| self.lib.get(&t)).map(|x| x.0).unwrap_or(0.0)
+            self.track[d]
+                .and_then(|t| self.lib.get(&t))
+                .map(|x| x.0)
+                .unwrap_or(0.0)
         }
     }
 
@@ -1609,7 +2091,11 @@ pub mod tests {
             self.external
         }
         fn loaded_track(&self, d: usize) -> Option<i64> {
-            if self.loading[d].is_some() { None } else { self.track[d] }
+            if self.loading[d].is_some() {
+                None
+            } else {
+                self.track[d]
+            }
         }
         fn is_loading(&self, d: usize) -> bool {
             self.loading[d].is_some()
@@ -1618,13 +2104,20 @@ pub mod tests {
             self.playing[d]
         }
         fn on_air(&self, d: usize) -> bool {
-            if d == 0 { self.xf < 1.0 } else { self.xf > 0.0 }
+            if d == 0 {
+                self.xf < 1.0
+            } else {
+                self.xf > 0.0
+            }
         }
         fn elapsed_ms(&self, d: usize) -> i32 {
             self.pos[d] as i32
         }
         fn total_ms(&self, d: usize) -> i32 {
-            self.track[d].and_then(|t| self.lib.get(&t)).map(|x| x.1).unwrap_or(0)
+            self.track[d]
+                .and_then(|t| self.lib.get(&t))
+                .map(|x| x.1)
+                .unwrap_or(0)
         }
         fn cue_ms(&self, d: usize) -> i32 {
             self.cue[d]
@@ -1639,10 +2132,14 @@ pub mod tests {
             self.rate(d)
         }
         fn has_phrases(&self, d: usize) -> bool {
-            self.track[d].and_then(|t| self.lib.get(&t)).is_some_and(|x| x.2.is_some())
+            self.track[d]
+                .and_then(|t| self.lib.get(&t))
+                .is_some_and(|x| x.2.is_some())
         }
         fn structure(&self, d: usize) -> TrackStructure {
-            let Some(x) = self.track[d].and_then(|t| self.lib.get(&t)) else { return TrackStructure::default() };
+            let Some(x) = self.track[d].and_then(|t| self.lib.get(&t)) else {
+                return TrackStructure::default();
+            };
             let b = beats(x.0, x.1 as f64 / 1000.0);
             let ph = x.2.as_ref().map(|s| phrases(x.3, s));
             TrackStructure::init(ph.as_ref(), &b, x.1, TRIGGER_BEFORE_END_MS)
@@ -1654,18 +2151,25 @@ pub mod tests {
             self.track[d] = None;
             self.playing[d] = false;
             self.loading[d] = Some((track, self.now + 300));
-            self.events.push(format!("{} load {} deck {}", self.now, track, d + 1));
+            self.events
+                .push(format!("{} load {} deck {}", self.now, track, d + 1));
             true
         }
         fn unload(&mut self, d: usize) {
             self.track[d] = None;
             self.playing[d] = false;
-            self.events.push(format!("{} unload deck {}", self.now, d + 1));
+            self.events
+                .push(format!("{} unload deck {}", self.now, d + 1));
         }
         fn play(&mut self, d: usize) {
             if self.track[d].is_some() && !self.playing[d] {
                 self.playing[d] = true;
-                self.events.push(format!("{} play deck {} at {}", self.now, d + 1, self.pos[d] as i32));
+                self.events.push(format!(
+                    "{} play deck {} at {}",
+                    self.now,
+                    d + 1,
+                    self.pos[d] as i32
+                ));
             }
         }
         fn pause(&mut self, d: usize) {
@@ -1742,29 +2246,60 @@ pub mod tests {
     fn states_from_start_through_two_transitions_to_the_end() {
         let mut sim = three_tracks();
         let mut list = vec![1, 2, 3];
-        let o = AutomixPrefs { repeat: false, ..Default::default() };
+        let o = AutomixPrefs {
+            repeat: false,
+            ..Default::default()
+        };
         let mut e = Engine::default();
         sim.assign = [0, 0];
         e.start(&mut sim, &list, None, None, 0).unwrap();
-        assert_eq!((e.players[0].state, e.players[1].state), (State::Reserved, State::Reserved));
+        assert_eq!(
+            (e.players[0].state, e.players[1].state),
+            (State::Reserved, State::Reserved)
+        );
         assert_eq!((e.status(0), e.status(1)), (0x1100, 0x1100));
         // Both decks load (rows 1 and 2) and are Ready; then deck 1 is Active.
         run(&mut e, &mut sim, &mut list, &o, 300);
-        assert_eq!((sim.loading[0].map(|x| x.0), sim.loading[1].map(|x| x.0)), (Some(1), Some(2)));
-        assert_eq!(e.players[0].state, State::Reserved, "Reserved until the track has loaded");
+        assert_eq!(
+            (sim.loading[0].map(|x| x.0), sim.loading[1].map(|x| x.0)),
+            (Some(1), Some(2))
+        );
+        assert_eq!(
+            e.players[0].state,
+            State::Reserved,
+            "Reserved until the track has loaded"
+        );
         run(&mut e, &mut sim, &mut list, &o, 600);
-        assert_eq!((e.players[0].state, e.players[1].state), (State::Active, State::Ready));
+        assert_eq!(
+            (e.players[0].state, e.players[1].state),
+            (State::Active, State::Ready)
+        );
         assert_eq!((e.status(0), e.status(1)), (0x1400, 0x1200));
         assert_eq!(sim.xf, 0.0, "the crossfader snapped to deck 1");
         assert_eq!(sim.assign, [1, 2], "the crossfader assigns were set");
         assert!(sim.playing[0] && !sim.playing[1]);
         assert!(sim.mt[0] && sim.mt[1], "Master Tempo on");
-        assert_eq!(sim.cue[1], 3809, "deck 2 waits on its intro (beat 9 at 126 BPM)");
+        assert_eq!(
+            sim.cue[1], 3809,
+            "deck 2 waits on its intro (beat 9 at 126 BPM)"
+        );
         assert_eq!(sim.pos[1] as i32, 3809);
         // The pair's crossfade: same mood, BPMs near: 16 beats at 120 = 8000 ms.
         assert_eq!(e.crossfade_len, 8000);
-        assert_eq!(e.players[0].fade_out, Range { start: 44_000, end: 52_000 });
-        assert_eq!(e.players[1].fade_in, Range { start: 3809, end: 11_809 });
+        assert_eq!(
+            e.players[0].fade_out,
+            Range {
+                start: 44_000,
+                end: 52_000
+            }
+        );
+        assert_eq!(
+            e.players[1].fade_in,
+            Range {
+                start: 3809,
+                end: 11_809
+            }
+        );
         assert!(e.players[1].sync_policy);
         // Until the fade point nothing moves.
         run(&mut e, &mut sim, &mut list, &o, 42_000);
@@ -1778,10 +2313,20 @@ pub mod tests {
             run(&mut e, &mut sim, &mut list, &o, 100);
         }
         let cf = e.crossfade.expect("the crossfade has started");
-        assert!(sim.pos[0] >= 44_000.0 && sim.pos[0] < 44_000.0 + 220.0, "fired within a tick of the fade point: {}", sim.pos[0]);
-        assert_eq!((cf.incoming, cf.ramp.len_ms, cf.ramp.steps()), (1, 8000, 80));
+        assert!(
+            sim.pos[0] >= 44_000.0 && sim.pos[0] < 44_000.0 + 220.0,
+            "fired within a tick of the fade point: {}",
+            sim.pos[0]
+        );
+        assert_eq!(
+            (cf.incoming, cf.ramp.len_ms, cf.ramp.steps()),
+            (1, 8000, 80)
+        );
         assert!(sim.playing[1] && sim.sync[1] && sim.master == 0);
-        assert!((sim.rate(1) - (120.0 / 126.0 - 1.0) * 100.0).abs() < 1e-9, "deck 2 runs at deck 1's BPM");
+        assert!(
+            (sim.rate(1) - (120.0 / 126.0 - 1.0) * 100.0).abs() < 1e-9,
+            "deck 2 runs at deck 1's BPM"
+        );
         run(&mut e, &mut sim, &mut list, &o, 4000);
         assert!(sim.xf > 0.35 && sim.xf < 0.75, "half way: {}", sim.xf);
         run(&mut e, &mut sim, &mut list, &o, 4500);
@@ -1790,13 +2335,20 @@ pub mod tests {
         // The ramp was written every 100 ms, rising evenly.
         let w = &sim.xf_writes[writes_before..];
         assert!(w.len() >= 80 && w.len() <= 82, "{} writes", w.len());
-        assert!(w.windows(2).all(|p| p[1].0 - p[0].0 == 100 && p[1].1 >= p[0].1 && p[1].1 - p[0].1 < 0.02));
+        assert!(w
+            .windows(2)
+            .all(|p| p[1].0 - p[0].0 == 100 && p[1].1 >= p[0].1 && p[1].1 - p[0].1 < 0.02));
         // Roles: deck 2 Active and master, its tempo returning to 0; deck 1 loads row 3.
         assert_eq!(e.transitions, 1);
         assert_eq!(e.players[1].state, State::Active);
         assert_eq!(sim.master, 1);
         assert!(!sim.sync[1]);
-        assert!(e.status(1) & 0x10 != 0, "the tempo controller runs: {:?} tempo {:?}", e.log, sim.tempo);
+        assert!(
+            e.status(1) & 0x10 != 0,
+            "the tempo controller runs: {:?} tempo {:?}",
+            e.log,
+            sim.tempo
+        );
         let t0 = sim.tempo[1];
         assert!(t0 < -4.0 && t0 > -4.9, "tempo kept from the sync: {t0}");
         run(&mut e, &mut sim, &mut list, &o, 1000);
@@ -1816,7 +2368,10 @@ pub mod tests {
         // After the second transition the list is over: deck 2 unloaded, deck 1 plays on.
         assert_eq!(e.transitions, 2);
         assert!(!e.processing);
-        assert_eq!((e.players[0].state, e.players[1].state), (State::Disable, State::Disable));
+        assert_eq!(
+            (e.players[0].state, e.players[1].state),
+            (State::Disable, State::Disable)
+        );
         assert_eq!(sim.track, [Some(3), None]);
         assert!(sim.playing[0]);
         assert_eq!(sim.xf, 0.0);
@@ -1872,7 +2427,11 @@ pub mod tests {
         let mut list = vec![1, 2, 3];
         let o = AutomixPrefs::default();
         run(&mut e, &mut sim, &mut list, &o, 2000);
-        assert_eq!((e.players[0].state, e.players[1].state), (State::Reserved, State::Ready), "deck 1 is on air and playing: it is not loaded over");
+        assert_eq!(
+            (e.players[0].state, e.players[1].state),
+            (State::Reserved, State::Ready),
+            "deck 1 is on air and playing: it is not loaded over"
+        );
         assert!(sim.playing[0]);
     }
 
@@ -1881,17 +2440,26 @@ pub mod tests {
         // Timing 3: starting the standby deck by hand starts the crossfade at once.
         let mut sim = three_tracks();
         let mut list = vec![1, 2, 3];
-        let o = AutomixPrefs { crossfade_timing: 3, ..Default::default() };
+        let o = AutomixPrefs {
+            crossfade_timing: 3,
+            ..Default::default()
+        };
         let mut e = Engine::default();
         e.start(&mut sim, &list, None, None, 0).unwrap();
         run(&mut e, &mut sim, &mut list, &o, 5000);
         assert_eq!(e.players[0].state, State::Active);
         sim.playing[1] = true;
         run(&mut e, &mut sim, &mut list, &o, 400);
-        assert!(e.crossfade.is_some(), "the crossfade starts when deck 2 is started");
+        assert!(
+            e.crossfade.is_some(),
+            "the crossfade starts when deck 2 is started"
+        );
         // Timing 1: nothing happens.
         let mut sim = three_tracks();
-        let o1 = AutomixPrefs { crossfade_timing: 1, ..Default::default() };
+        let o1 = AutomixPrefs {
+            crossfade_timing: 1,
+            ..Default::default()
+        };
         let mut e = Engine::default();
         e.start(&mut sim, &list, None, None, 0).unwrap();
         run(&mut e, &mut sim, &mut list, &o1, 5000);

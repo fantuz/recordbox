@@ -68,7 +68,9 @@ impl Codec {
         };
         e.kind == Kind::JogIndicatorHiRes
             && match e.name.as_str() {
-                "JogPlayPauseIndicator" | "JogPlayPauseIndicatorShort" => fixed_deck(e, position, spacing),
+                "JogPlayPauseIndicator" | "JogPlayPauseIndicatorShort" => {
+                    fixed_deck(e, position, spacing)
+                }
                 "JogCueMarker" | "JogCurrentCueIndicator" => fixed_deck(e, marker, spacing),
                 _ => false,
             }
@@ -90,7 +92,9 @@ impl Codec {
                             _ => false,
                         })
             }
-            "FX1BeatMultiplier" => self == Self::Grv6 && e.kind == Kind::Indicator && e.code == 0xb464 && e.deck == 0,
+            "FX1BeatMultiplier" => {
+                self == Self::Grv6 && e.kind == Kind::Indicator && e.code == 0xb464 && e.deck == 0
+            }
             "LoadIllumination" => self.load_trigger(e),
             // The status channel identifies the physical deck for these lamps.
             "TempoResetIndicator" => match self {
@@ -109,14 +113,19 @@ impl Codec {
         }
         let channel = u16::from(e.deck - 1);
         match (self, e.name.as_str()) {
-            (Self::Rx3 | Self::Rr | Self::Rx2, "LoadIllumination" | "LoadedIndicator") => e.code == 0x9b00 + channel,
+            (Self::Rx3 | Self::Rr | Self::Rx2, "LoadIllumination" | "LoadedIndicator") => {
+                e.code == 0x9b00 + channel
+            }
             (Self::OpusQuad, "LoadIllumination") => e.code == 0x9b04 + channel,
             // The imported OPUS file declares its trigger four notes below the E1 profile.
-            (Self::OpusQuad, "LoadedIndicator") => e.code == 0x9b00 + channel || e.code == 0x9b04 + channel,
-            (Self::Grv6, "LoadIllumination" | "LoadedIndicator") => e.code == 0x9f00 + channel,
-            (Self::Ddj200 | Self::Ddj400 | Self::Flx2 | Self::Flx4, "LoadIllumination" | "LoadedIndicator") => {
-                e.deck <= 2 && e.code == 0x9f00 + channel
+            (Self::OpusQuad, "LoadedIndicator") => {
+                e.code == 0x9b00 + channel || e.code == 0x9b04 + channel
             }
+            (Self::Grv6, "LoadIllumination" | "LoadedIndicator") => e.code == 0x9f00 + channel,
+            (
+                Self::Ddj200 | Self::Ddj400 | Self::Flx2 | Self::Flx4,
+                "LoadIllumination" | "LoadedIndicator",
+            ) => e.deck <= 2 && e.code == 0x9f00 + channel,
             (Self::Ddj1000, "LoadIllumination" | "LoadedIndicator") => e.code == 0x9f00 + channel,
             (Self::Az, "LoadIllumination" | "LoadedIndicator") => e.code == 0x9d00 + channel,
             _ => false,
@@ -155,7 +164,8 @@ impl Codec {
     }
 
     pub(super) fn paired_lsb(self, first: [u8; 3]) -> Option<u8> {
-        if self == Self::Flx10 && first[0] == 0xbf && matches!(first[1], 0x10..=0x13 | 0x1c..=0x1f) {
+        if self == Self::Flx10 && first[0] == 0xbf && matches!(first[1], 0x10..=0x13 | 0x1c..=0x1f)
+        {
             return Some(first[1] + 0x20);
         }
         if matches!(self, Self::Ddj800 | Self::Ddj1000)
@@ -164,12 +174,15 @@ impl Codec {
         {
             return Some(first[1] + 0x20);
         }
-        (matches!((self, first[0]), (Self::Rx3, 0xbb) | (Self::Az, 0xbd)) && first[1] <= 7).then(|| first[1] + 0x20)
+        (matches!((self, first[0]), (Self::Rx3, 0xbb) | (Self::Az, 0xbd)) && first[1] <= 7)
+            .then(|| first[1] + 0x20)
     }
 
     pub(super) fn idle_value(self, e: &Entry) -> u16 {
         // Zero degrees is visible. The degree displays use 7F/7F to hide a cue.
-        if matches!(e.name.as_str(), "JogCueMarker" | "JogCurrentCueIndicator") && self.degree_display(e) {
+        if matches!(e.name.as_str(), "JogCueMarker" | "JogCurrentCueIndicator")
+            && self.degree_display(e)
+        {
             0x3fff
         } else {
             0
@@ -206,12 +219,15 @@ impl Codec {
             Self::Flx6 => fixed_deck(e, 0xbb00, 1),
             _ => false,
         };
-        let native_range = (e.opts.min, e.opts.max) == (1, 72) || (e.opts.min, e.opts.max) == (-1, -1);
+        let native_range =
+            (e.opts.min, e.opts.max) == (1, 72) || (e.opts.min, e.opts.max) == (-1, -1);
         if short_ring && native_range && e.kind == Kind::JogIndicator {
             return 1 + degrees as u16 / 5;
         }
         match e.kind {
-            Kind::JogIndicatorHiRes | Kind::IndicatorHiRes => midi_map::jog_ring14(degrees, &e.opts),
+            Kind::JogIndicatorHiRes | Kind::IndicatorHiRes => {
+                midi_map::jog_ring14(degrees, &e.opts)
+            }
             _ => u16::from(midi_map::jog_ring(degrees, &e.opts)),
         }
     }
@@ -242,15 +258,22 @@ impl Codec {
     }
 
     pub(super) fn meter(self, e: &Entry, peak: f32) -> u16 {
-        if e.name != "ChannelLevel" || e.kind != Kind::Indicator || !matches!(e.code, 0xb002 | 0xb102 | 0xb202 | 0xb302)
+        if e.name != "ChannelLevel"
+            || e.kind != Kind::Indicator
+            || !matches!(e.code, 0xb002 | 0xb102 | 0xb202 | 0xb302)
         {
             return channel_meter_value(e, peak);
         }
         match self {
             Self::Rx3 => rx3_meter(peak),
             Self::Grv6 => five_segment_meter(peak),
-            Self::Flx4 | Self::Flx6 if !e.user && fixed_deck(e, 0xb002, 0x100)
-                && (self == Self::Flx6 || e.deck <= 2) => five_segment_meter(peak),
+            Self::Flx4 | Self::Flx6
+                if !e.user
+                    && fixed_deck(e, 0xb002, 0x100)
+                    && (self == Self::Flx6 || e.deck <= 2) =>
+            {
+                five_segment_meter(peak)
+            }
             _ => channel_meter_value(e, peak),
         }
     }
@@ -284,12 +307,21 @@ pub(super) struct Deck {
 
 impl Deck {
     /// The same values from the audio callback's published sample (#60).
-    pub(super) fn from_sample(sample: &crate::audio::FeedbackSample, audio: Weak<crate::audio::Decoded>, ui: DeckSnap, rpm45: bool) -> Self {
+    pub(super) fn from_sample(
+        sample: &crate::audio::FeedbackSample,
+        audio: Weak<crate::audio::Decoded>,
+        ui: DeckSnap,
+        rpm45: bool,
+    ) -> Self {
         Self {
             loaded: true,
             audio: Some(audio),
             angle: angle(sample.seconds, rpm45),
-            cue_angle: if ui.loaded { angle(ui.cue_point, rpm45) } else { None },
+            cue_angle: if ui.loaded {
+                angle(ui.cue_point, rpm45)
+            } else {
+                None
+            },
             level: sample.level,
             looping: sample.looping,
             slipping: sample.slipping,
@@ -307,7 +339,11 @@ impl Deck {
             loaded: true,
             audio: Some(std::sync::Arc::downgrade(audio)),
             angle: angle(engine.pos / f64::from(audio.sr.max(1)), rpm45),
-            cue_angle: if ui.loaded { angle(ui.cue_point, rpm45) } else { None },
+            cue_angle: if ui.loaded {
+                angle(ui.cue_point, rpm45)
+            } else {
+                None
+            },
             level: engine.peak[0].max(engine.peak[1]),
             looping: engine.loop_range.is_some(),
             slipping: engine.slip && engine.slip_pos.is_some(),
@@ -414,7 +450,11 @@ fn five_segment_meter(peak: f32) -> u16 {
 
 pub(super) fn grv6_fx_beat(unit: &crate::fx::UnitParams) -> u16 {
     // The GRV6 selects and controls slot 1 in multi mode. Its F9 indicator is shared.
-    let slot = if unit.single { &unit.one } else { &unit.slots[0] };
+    let slot = if unit.single {
+        &unit.one
+    } else {
+        &unit.slots[0]
+    };
     let (table, _, percent) = crate::fx::beat_table(slot.kind);
     if slot.time_ms.is_some() || percent || !table.contains(&slot.value) {
         return 0;

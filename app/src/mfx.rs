@@ -40,16 +40,84 @@ pub const NONE: u8 = 44;
 
 /// A component's name (`MFX_FX`).
 pub fn name(id: u8) -> &'static str {
-    const N: [&str; 43] = ["ECHO", "FILTER ECHO", "JET ECHO", "SPACE UP", "SPACE DOWN", "ROLL", "ROLL UP", "ZIP DOWN", "LONG DOWN ECHO", "BRAKE DOWN ECHO", "MOBIUS UP SAW", "MOBIUS LFO UP SAW", "MOBIUS DOWN SAW", "NOISE", "REPEAT SNARE9", "REPEAT UP SNARE9", "REPEAT SNARE8", "REPEAT UP SNARE8", "REPEAT CLAP", "REPEAT CYMBAL", "REPEAT SAMPLE", "REPEAT UP SAMPLE", "-", "ECHO OUT", "UP ECHO OUT", "DOWN ECHO OUT", "REVERB OUT", "VINYL BRAKE ECHO", "CRASH CYMBAL", "SNARE", "BOOM DOWN LIFTER1", "BOOM DOWN LIFTER2", "NOISE DOWN LIFTER1", "NOISE DOWN LIFTER2", "IMPACT KICK", "IMPACT SNARE", "SHORT BOOM", "NEEDLE SCRATCH NOISE", "HORN", "REWIND", "SHORT BOOM", "LET'S GO", "SAMPLER"];
-    if (1..=43).contains(&id) { N[id as usize - 1] } else { "-" }
+    const N: [&str; 43] = [
+        "ECHO",
+        "FILTER ECHO",
+        "JET ECHO",
+        "SPACE UP",
+        "SPACE DOWN",
+        "ROLL",
+        "ROLL UP",
+        "ZIP DOWN",
+        "LONG DOWN ECHO",
+        "BRAKE DOWN ECHO",
+        "MOBIUS UP SAW",
+        "MOBIUS LFO UP SAW",
+        "MOBIUS DOWN SAW",
+        "NOISE",
+        "REPEAT SNARE9",
+        "REPEAT UP SNARE9",
+        "REPEAT SNARE8",
+        "REPEAT UP SNARE8",
+        "REPEAT CLAP",
+        "REPEAT CYMBAL",
+        "REPEAT SAMPLE",
+        "REPEAT UP SAMPLE",
+        "-",
+        "ECHO OUT",
+        "UP ECHO OUT",
+        "DOWN ECHO OUT",
+        "REVERB OUT",
+        "VINYL BRAKE ECHO",
+        "CRASH CYMBAL",
+        "SNARE",
+        "BOOM DOWN LIFTER1",
+        "BOOM DOWN LIFTER2",
+        "NOISE DOWN LIFTER1",
+        "NOISE DOWN LIFTER2",
+        "IMPACT KICK",
+        "IMPACT SNARE",
+        "SHORT BOOM",
+        "NEEDLE SCRATCH NOISE",
+        "HORN",
+        "REWIND",
+        "SHORT BOOM",
+        "LET'S GO",
+        "SAMPLER",
+    ];
+    if (1..=43).contains(&id) {
+        N[id as usize - 1]
+    } else {
+        "-"
+    }
 }
 
 /// The four columns of the settings: BUILD FX, BUILD SAMPLE, RELEASE FX, DROP SAMPLE, and
 /// the ids each offers.
-pub const COLUMNS: [(&str, &[u8]); 4] = [("BUILD FX", &[44, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), ("BUILD SAMPLE", &[44, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]), ("RELEASE FX", &[23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37]), ("DROP SAMPLE", &[44, 38, 39, 40, 41, 42, 43])];
+pub const COLUMNS: [(&str, &[u8]); 4] = [
+    ("BUILD FX", &[44, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+    (
+        "BUILD SAMPLE",
+        &[44, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
+    ),
+    (
+        "RELEASE FX",
+        &[23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37],
+    ),
+    ("DROP SAMPLE", &[44, 38, 39, 40, 41, 42, 43]),
+];
 
 /// rekordbox's presets: name and (BUILD FX, BUILD SAMPLE, RELEASE FX, DROP SAMPLE).
-pub const PRESETS: [(&str, [u8; 4]); 8] = [("SNARE RISER", [2, 15, 36, 44]), ("ROLL RISER", [6, 11, 31, 44]), ("JET RISER", [3, 14, 28, 38]), ("SPACE RISER", [4, 12, 25, 44]), ("FILTER DROP", [2, 14, 24, 44]), ("SPACE DROP", [5, 44, 28, 44]), ("ZIP DROP", [8, 13, 35, 44]), ("ECHO DROP", [10, 44, 28, 40])];
+pub const PRESETS: [(&str, [u8; 4]); 8] = [
+    ("SNARE RISER", [2, 15, 36, 44]),
+    ("ROLL RISER", [6, 11, 31, 44]),
+    ("JET RISER", [3, 14, 28, 38]),
+    ("SPACE RISER", [4, 12, 25, 44]),
+    ("FILTER DROP", [2, 14, 24, 44]),
+    ("SPACE DROP", [5, 44, 28, 44]),
+    ("ZIP DROP", [8, 13, 35, 44]),
+    ("ECHO DROP", [10, 44, 28, 40]),
+];
 
 /// The number in a component's sample file name ("MergeFX Sample Sound NNN.wav").
 pub fn sample_no(id: u8) -> Option<u16> {
@@ -81,7 +149,15 @@ pub fn path_selectable(id: u8) -> bool {
 
 /// `MFXController::changeNotesPerBeat`: the repeats a beat for |knob| in percent.
 pub fn notes_per_beat(pct: f32) -> u32 {
-    if pct < 25.0 { 1 } else if pct < 50.0 { 2 } else if pct < 75.0 { 4 } else { 8 }
+    if pct < 25.0 {
+        1
+    } else if pct < 50.0 {
+        2
+    } else if pct < 75.0 {
+        4
+    } else {
+        8
+    }
 }
 
 /// The pattern it writes: 32 steps of an eighth of a beat, a note where `step % (8 / n) == 0`.
@@ -91,7 +167,9 @@ pub fn note_steps(n: u32) -> [bool; 32] {
     std::array::from_fn(|i| i as u32 % d == 0)
 }
 
-const FILES: [u16; 18] = [101, 102, 103, 104, 201, 202, 203, 204, 205, 206, 207, 208, 209, 301, 302, 303, 304, 305];
+const FILES: [u16; 18] = [
+    101, 102, 103, 104, 201, 202, 203, 204, 205, 206, 207, 208, 209, 301, 302, 303, 304, 305,
+];
 
 /// How long the RELEASE FX runs before the drop (`MergeFX::dropTimes`): the release effects
 /// two beats, VINYL BRAKE ECHO a second, the release samples their own lengths.
@@ -128,7 +206,16 @@ impl Default for MfxPrefs {
     fn default() -> Self {
         // rekordbox's defaults: SNARE RISER, SPACE RISER, SPACE DROP, ECHO DROP.
         let preset = [0u8, 3, 5, 7];
-        MfxPrefs { enabled: false, stop_deck: true, preset, comps: preset.map(|p| PRESETS[p as usize].1), select: [0, 0], upper: [false; 2], volume: 0.0, paths: Default::default() }
+        MfxPrefs {
+            enabled: false,
+            stop_deck: true,
+            preset,
+            comps: preset.map(|p| PRESETS[p as usize].1),
+            select: [0, 0],
+            upper: [false; 2],
+            volume: 0.0,
+            paths: Default::default(),
+        }
     }
 }
 
@@ -166,7 +253,13 @@ pub enum Phase {
 
 /// rekordbox's knob rule: `x` up to `a` percent, `y` from `b` percent, a straight line between.
 pub fn lin(pct: f32, a: f32, b: f32, x: f32, y: f32) -> f32 {
-    if pct <= a { x } else if pct >= b { y } else { x + (y - x) * (pct - a) / (b - a) }
+    if pct <= a {
+        x
+    } else if pct >= b {
+        y
+    } else {
+        x + (y - x) * (pct - a) / (b - a)
+    }
 }
 
 /// A beat value from a table for the knob's travel (equal steps).
@@ -175,7 +268,16 @@ fn step(pct: f32, table: &[f32]) -> f32 {
 }
 
 const ECHO_BEATS: [f32; 4] = [0.125, 0.25, 0.5, 0.75];
-const RISE_BEATS: [f32; 8] = [1.0 / 8.0, 1.0 / 10.0, 1.0 / 12.0, 1.0 / 16.0, 1.0 / 24.0, 1.0 / 32.0, 1.0 / 48.0, 1.0 / 64.0];
+const RISE_BEATS: [f32; 8] = [
+    1.0 / 8.0,
+    1.0 / 10.0,
+    1.0 / 12.0,
+    1.0 / 16.0,
+    1.0 / 24.0,
+    1.0 / 32.0,
+    1.0 / 48.0,
+    1.0 / 64.0,
+];
 /// ROLL and ROLL UP read their beat from the same step table as the echoes (table 4 in
 /// `MergeFX::parameters`, rows of patterns 106 / 107, param 1: curve 2, sub-type 3).
 const ROLL_BEATS: [f32; 4] = ECHO_BEATS;
@@ -193,16 +295,60 @@ pub fn build(id: u8, k: f32) -> Build {
     let right = k > 0.0;
     let pct = k.abs().min(1.0) * 100.0;
     let (r, l) = (if right { pct } else { 0.0 }, if right { 0.0 } else { pct });
-    let multi = |kind: Kind, level: f32, beats: f32| Some((SlotParams { on: level > 0.0, level, value: beats, ..SlotParams::new(kind) }, true));
-    let single = |kind: Kind, level: f32, beats: f32, knob: [f32; 2]| Some((SlotParams { on: level > 0.0, level, value: beats, knob, ..SlotParams::new(kind) }, false));
-    let col = |kind: u8, amount: f32, param: f32| if amount.abs() > 0.004 { Some((kind, 0.5 + 0.5 * amount, param)) } else { None };
+    let multi = |kind: Kind, level: f32, beats: f32| {
+        Some((
+            SlotParams {
+                on: level > 0.0,
+                level,
+                value: beats,
+                ..SlotParams::new(kind)
+            },
+            true,
+        ))
+    };
+    let single = |kind: Kind, level: f32, beats: f32, knob: [f32; 2]| {
+        Some((
+            SlotParams {
+                on: level > 0.0,
+                level,
+                value: beats,
+                knob,
+                ..SlotParams::new(kind)
+            },
+            false,
+        ))
+    };
+    let col = |kind: u8, amount: f32, param: f32| {
+        if amount.abs() > 0.004 {
+            Some((kind, 0.5 + 0.5 * amount, param))
+        } else {
+            None
+        }
+    };
     // The echo most of them share: in over the first quarter of the travel, on either side.
-    let echo = multi(Kind::LowCutEcho, lin(pct, 0.0, 25.0, 0.0, 0.5), step(pct, &ECHO_BEATS));
-    let mut b = Build { slots: [None, None, None], cfx: [None, None], dry: 1.0 };
+    let echo = multi(
+        Kind::LowCutEcho,
+        lin(pct, 0.0, 25.0, 0.0, 0.5),
+        step(pct, &ECHO_BEATS),
+    );
+    let mut b = Build {
+        slots: [None, None, None],
+        cfx: [None, None],
+        dry: 1.0,
+    };
     match id {
         1 => {
-            b.slots[0] = multi(Kind::LowCutEcho, lin(l, 0.0, 25.0, 0.0, 0.5), step(l, &ECHO_BEATS));
-            b.slots[1] = single(Kind::LowCutEcho, lin(r, 0.0, 40.0, 0.0, 0.3), step(r, &RISE_BEATS), [lin(r, 0.0, 100.0, 0.7, 0.9), 0.5]);
+            b.slots[0] = multi(
+                Kind::LowCutEcho,
+                lin(l, 0.0, 25.0, 0.0, 0.5),
+                step(l, &ECHO_BEATS),
+            );
+            b.slots[1] = single(
+                Kind::LowCutEcho,
+                lin(r, 0.0, 40.0, 0.0, 0.3),
+                step(r, &RISE_BEATS),
+                [lin(r, 0.0, 100.0, 0.7, 0.9), 0.5],
+            );
         }
         2 => {
             b.cfx[0] = col(crate::cfx::LPF, r / 100.0, 0.5);
@@ -217,7 +363,12 @@ pub fn build(id: u8, k: f32) -> Build {
         4 => {
             b.cfx[0] = col(1, r / 100.0, 0.5);
             b.cfx[1] = col(crate::cfx::HPF, l / 100.0, 0.3);
-            b.slots[0] = single(Kind::PitchEcho, lin(r, 0.0, 16.6, 0.0, 0.2), 0.5, [lin(r, 0.0, 66.6, 0.6, 1.0), 0.55]);
+            b.slots[0] = single(
+                Kind::PitchEcho,
+                lin(r, 0.0, 16.6, 0.0, 0.2),
+                0.5,
+                [lin(r, 0.0, 66.6, 0.6, 1.0), 0.55],
+            );
             b.slots[1] = multi(Kind::SpiralUp, l / 100.0, 0.0);
             b.dry = lin(r, 30.0, 100.0, 1.0, 0.0);
         }
@@ -227,17 +378,46 @@ pub fn build(id: u8, k: f32) -> Build {
             b.slots[1] = multi(Kind::ReverbDown, l / 100.0, 0.0);
         }
         6 => {
-            b.slots[0] = multi(Kind::Roll, if right { 1.0 } else { lin(l, 0.0, 100.0, 1.0, 0.5) }, step(pct, &ROLL_BEATS));
+            b.slots[0] = multi(
+                Kind::Roll,
+                if right {
+                    1.0
+                } else {
+                    lin(l, 0.0, 100.0, 1.0, 0.5)
+                },
+                step(pct, &ROLL_BEATS),
+            );
             b.slots[1] = multi(Kind::EnigmaJet, lin(l, 0.0, 25.0, 0.0, 0.7), 4.0);
         }
         7 => {
-            b.slots[0] = multi(Kind::Roll, lin(pct, 0.0, 100.0, 0.5, 1.0), step(pct, &ROLL_BEATS));
+            b.slots[0] = multi(
+                Kind::Roll,
+                lin(pct, 0.0, 100.0, 0.5, 1.0),
+                step(pct, &ROLL_BEATS),
+            );
             b.cfx[0] = col(4, l / 100.0, 0.5);
-            b.slots[1] = single(Kind::PitchEcho, lin(r, 0.0, 30.0, 0.0, 0.35), 0.5, [lin(r, 0.0, 100.0, 0.75, 0.9), 0.55]);
+            b.slots[1] = single(
+                Kind::PitchEcho,
+                lin(r, 0.0, 30.0, 0.0, 0.35),
+                0.5,
+                [lin(r, 0.0, 100.0, 0.75, 0.9), 0.55],
+            );
         }
         8 => {
-            b.cfx[0] = col(4, -if right { lin(r, 0.0, 50.0, 0.0, 1.0) } else { l / 100.0 }, 0.5);
-            b.cfx[1] = if right { col(crate::cfx::LPF, lin(r, 50.0, 100.0, 0.0, 1.0), 0.5) } else { col(2, l / 100.0, 0.5) };
+            b.cfx[0] = col(
+                4,
+                -if right {
+                    lin(r, 0.0, 50.0, 0.0, 1.0)
+                } else {
+                    l / 100.0
+                },
+                0.5,
+            );
+            b.cfx[1] = if right {
+                col(crate::cfx::LPF, lin(r, 50.0, 100.0, 0.0, 1.0), 0.5)
+            } else {
+                col(2, l / 100.0, 0.5)
+            };
         }
         9 => {
             // (DryCutSpiral: the spiral alone.)
@@ -281,11 +461,17 @@ fn parse_wav(b: &[u8], remaining_floats: usize) -> Option<Sample> {
             b"fmt " if body.len() >= 16 => {
                 let tag = u16::from_le_bytes(body[..2].try_into().ok()?);
                 // WAVE_FORMAT_EXTENSIBLE with the PCM subformat GUID.
-                let pcm_ext = tag == 0xfffe && body.get(24..40) == Some(&[1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
+                let pcm_ext = tag == 0xfffe
+                    && body.get(24..40)
+                        == Some(&[1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
                 let ch = u16::from_le_bytes(body[2..4].try_into().ok()?) as usize;
                 let rate = u32::from_le_bytes(body[4..8].try_into().ok()?);
                 let bits = u16::from_le_bytes(body[14..16].try_into().ok()?);
-                if (tag != 1 && !pcm_ext) || !(1..=2).contains(&ch) || !(1..=384_000).contains(&rate) || !matches!(bits, 16 | 24) {
+                if (tag != 1 && !pcm_ext)
+                    || !(1..=2).contains(&ch)
+                    || !(1..=384_000).contains(&rate)
+                    || !matches!(bits, 16 | 24)
+                {
                     return None;
                 }
                 fmt = Some((ch, rate, bits as usize / 8));
@@ -297,14 +483,23 @@ fn parse_wav(b: &[u8], remaining_floats: usize) -> Option<Sample> {
                 if frames < 2 || len % (ch * bytes) != 0 || count > remaining_floats {
                     return None;
                 }
-                let one = |s: &[u8]| if bytes == 2 { i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0 } else { (i32::from_le_bytes([0, s[0], s[1], s[2]]) >> 8) as f32 / 8388608.0 };
+                let one = |s: &[u8]| {
+                    if bytes == 2 {
+                        i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0
+                    } else {
+                        (i32::from_le_bytes([0, s[0], s[1], s[2]]) >> 8) as f32 / 8388608.0
+                    }
+                };
                 let mut data = Vec::new();
                 data.try_reserve_exact(count).ok()?;
                 for f in body.chunks_exact(bytes * ch) {
                     let l = one(f);
                     data.extend([l, if ch == 2 { one(&f[bytes..]) } else { l }]);
                 }
-                return Some(Sample { data, rate: rate as f32 });
+                return Some(Sample {
+                    data,
+                    rate: rate as f32,
+                });
             }
             _ => {}
         }
@@ -314,7 +509,8 @@ fn parse_wav(b: &[u8], remaining_floats: usize) -> Option<Sample> {
 }
 
 fn factory_dir() -> Option<PathBuf> {
-    dirs::audio_dir().or_else(|| dirs::home_dir().map(|h| h.join("Music")))
+    dirs::audio_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Music")))
         .map(|p| p.join("rekordbox/Sampler/MERGE FX"))
 }
 
@@ -335,19 +531,27 @@ pub fn sample_table(list: &[(u16, Arc<Sample>)]) -> SampleTable {
 /// Only read the declared number of bytes from a WAV, in memory. This also
 /// bounds decompression when a ZIP member's metadata disagrees with its contents.
 fn read_factory_wav(reader: impl Read, size: u64, remaining: usize) -> Option<Sample> {
-    if size > MAX_FACTORY_WAV { return None; }
+    if size > MAX_FACTORY_WAV {
+        return None;
+    }
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(size as usize).ok()?;
     let read = reader.take(size + 1).read_to_end(&mut bytes).ok()?;
-    (read as u64 == size).then(|| parse_wav(&bytes, remaining)).flatten()
+    (read as u64 == size)
+        .then(|| parse_wav(&bytes, remaining))
+        .flatten()
 }
 
 fn open_factory_zip(path: &Path) -> Option<zip::ZipArchive<std::io::BufReader<std::fs::File>>> {
     let file = std::fs::File::open(path).ok()?;
     let info = file.metadata().ok()?;
-    if !info.is_file() || info.len() > 64 << 20 { return None; }
+    if !info.is_file() || info.len() > 64 << 20 {
+        return None;
+    }
     let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file)).ok()?;
-    if archive.len() > 256 { return None; }
+    if archive.len() > 256 {
+        return None;
+    }
     archive.validate_header_consistency().ok()?;
     Some(archive)
 }
@@ -358,18 +562,24 @@ fn factory_samples(dir: Option<&Path>, archive: Option<&Path>) -> Vec<(u16, Arc<
     let mut out = Vec::new();
     for no in FILES {
         let name = format!("MergeFX Sample Sound {no}.wav");
-        let sample = dir.and_then(|dir| {
-            let path = dir.join(&name);
-            if !path.metadata().ok()?.is_file() { return None; }
-            let file = std::fs::File::open(path).ok()?;
-            let size = file.metadata().ok()?.len();
-            read_factory_wav(file, size, remaining)
-        }).or_else(|| {
-            let entry = archive.as_mut()?.by_name(&name).ok()?;
-            if !entry.is_file() || entry.is_symlink() { return None; }
-            let size = entry.size();
-            read_factory_wav(entry, size, remaining)
-        });
+        let sample = dir
+            .and_then(|dir| {
+                let path = dir.join(&name);
+                if !path.metadata().ok()?.is_file() {
+                    return None;
+                }
+                let file = std::fs::File::open(path).ok()?;
+                let size = file.metadata().ok()?.len();
+                read_factory_wav(file, size, remaining)
+            })
+            .or_else(|| {
+                let entry = archive.as_mut()?.by_name(&name).ok()?;
+                if !entry.is_file() || entry.is_symlink() {
+                    return None;
+                }
+                let size = entry.size();
+                read_factory_wav(entry, size, remaining)
+            });
         if let Some(sample) = sample {
             remaining -= sample.data.len();
             out.push((no, Arc::new(sample)));
@@ -382,18 +592,34 @@ fn factory_samples(dir: Option<&Path>, archive: Option<&Path>) -> Vec<(u16, Arc<
 /// a user-provided MERGE FX.zip here or via RECORDBOX_MERGE_FX_ARCHIVE.
 pub fn load_samples() -> Vec<(u16, Arc<Sample>)> {
     let dir = factory_dir();
-    let archive = std::env::var_os("RECORDBOX_MERGE_FX_ARCHIVE").map(PathBuf::from)
-        .or_else(|| dir.as_ref().map(|p| p.join("MERGE FX.zip")).filter(|p| p.is_file()));
+    let archive = std::env::var_os("RECORDBOX_MERGE_FX_ARCHIVE")
+        .map(PathBuf::from)
+        .or_else(|| {
+            dir.as_ref()
+                .map(|p| p.join("MERGE FX.zip"))
+                .filter(|p| p.is_file())
+        });
     #[cfg(target_os = "macos")]
-    let archive = archive.or_else(|| Some(PathBuf::from("/Applications/rekordbox 7/rekordbox.app/Contents/Resources/MERGE FX.zip")));
+    let archive = archive.or_else(|| {
+        Some(PathBuf::from(
+            "/Applications/rekordbox 7/rekordbox.app/Contents/Resources/MERGE FX.zip",
+        ))
+    });
     factory_samples(dir.as_deref(), archive.as_deref())
 }
 
 /// Decode the first two minutes of the selected sampler file on a worker.
 pub fn load_user(path: &str) -> Option<Arc<Sample>> {
-    if path.is_empty() || !Path::new(path).is_file() { return None; }
+    if path.is_empty() || !Path::new(path).is_file() {
+        return None;
+    }
     let mut d = crate::audio::decode_prefix(path, 120).ok()?;
-    (d.samples.len() >= 4).then(|| Arc::new(Sample { data: std::mem::take(&mut d.samples), rate: d.sr as f32 }))
+    (d.samples.len() >= 4).then(|| {
+        Arc::new(Sample {
+            data: std::mem::take(&mut d.samples),
+            rate: d.sr as f32,
+        })
+    })
 }
 
 /// A sample being played: its place (frames of the file) or `None`.
@@ -454,7 +680,44 @@ struct UnitEng {
 
 impl UnitEng {
     fn try_new_at(rate: usize) -> Option<UnitEng> {
-        let mut e = UnitEng { slots: [Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?], cfx: [Cfx::new(), Cfx::new()], cfx_last: [(0, 0.5); 2], ring: Ring::try_new_at(rate)?, phase: Phase::Idle, t: 0, rel_len: 0, comps: [NONE; 4], cancel: 0, knob: 0.0, rel_start: 0, rel_beat: 1, gate: 0.0, brake: (1.0, 0.0), build: Voice::default(), hit: [Voice::default(); 2], osc: [0.0; 6], sweep: 0.0, seed: 0x1357_9BDF, nz: [0.0; 2], clock: 0.0, dry: 1.0, npb: 0, grid0: 0.0, att: crate::mfx_att::Attenuator::new(48000.0, 1.0), att_rate: 48000.0, pitch: Cfx::new(), sbuf: vec![0.0; SBUF * 2], pe_line: crate::fx::try_fx_buffer((4 * rate + 1024) * 2)?, pe_w: 0, pe_full: false, pe_ps: crate::fx_core::PitchShifter::new(48000.0) };
+        let mut e = UnitEng {
+            slots: [
+                Slot::try_new_at(rate)?,
+                Slot::try_new_at(rate)?,
+                Slot::try_new_at(rate)?,
+            ],
+            cfx: [Cfx::new(), Cfx::new()],
+            cfx_last: [(0, 0.5); 2],
+            ring: Ring::try_new_at(rate)?,
+            phase: Phase::Idle,
+            t: 0,
+            rel_len: 0,
+            comps: [NONE; 4],
+            cancel: 0,
+            knob: 0.0,
+            rel_start: 0,
+            rel_beat: 1,
+            gate: 0.0,
+            brake: (1.0, 0.0),
+            build: Voice::default(),
+            hit: [Voice::default(); 2],
+            osc: [0.0; 6],
+            sweep: 0.0,
+            seed: 0x1357_9BDF,
+            nz: [0.0; 2],
+            clock: 0.0,
+            dry: 1.0,
+            npb: 0,
+            grid0: 0.0,
+            att: crate::mfx_att::Attenuator::new(48000.0, 1.0),
+            att_rate: 48000.0,
+            pitch: Cfx::new(),
+            sbuf: vec![0.0; SBUF * 2],
+            pe_line: crate::fx::try_fx_buffer((4 * rate + 1024) * 2)?,
+            pe_w: 0,
+            pe_full: false,
+            pe_ps: crate::fx_core::PitchShifter::new(48000.0),
+        };
         // (Made by the interface: the echo cores of the slots, so that MERGE FX runs rekordbox's
         // echo and not the old shared line.)
         for s in e.slots.iter_mut() {
@@ -502,11 +765,32 @@ pub struct Engine {
 
 impl Engine {
     #[cfg(test)]
-    pub fn new() -> Engine { Self::try_new_at(48_000).expect("FX storage") }
+    pub fn new() -> Engine {
+        Self::try_new_at(48_000).expect("FX storage")
+    }
 
     pub fn try_new_at(rate: usize) -> Option<Engine> {
-        let cmd = Cmd { on: false, cancel: 0, knob: 0.0, comps: [NONE; 4], deck: 0, bpm: 120.0, gain: 1.0, playing: false };
-        Some(Engine { suspended: [false; 2], capacity_rate: rate, cmd: [cmd, Cmd { deck: 1, ..cmd }], units: [UnitEng::try_new_at(rate)?, UnitEng::try_new_at(rate)?], samples: Default::default(), user: Default::default(), dropped: [0; 2], drop_source: [(0, 0), (1, 0)], off: SlotParams::new(Kind::Delay) })
+        let cmd = Cmd {
+            on: false,
+            cancel: 0,
+            knob: 0.0,
+            comps: [NONE; 4],
+            deck: 0,
+            bpm: 120.0,
+            gain: 1.0,
+            playing: false,
+        };
+        Some(Engine {
+            suspended: [false; 2],
+            capacity_rate: rate,
+            cmd: [cmd, Cmd { deck: 1, ..cmd }],
+            units: [UnitEng::try_new_at(rate)?, UnitEng::try_new_at(rate)?],
+            samples: Default::default(),
+            user: Default::default(),
+            dropped: [0; 2],
+            drop_source: [(0, 0), (1, 0)],
+            off: SlotParams::new(Kind::Delay),
+        })
     }
 
     /// Called before the next bus runs. A fault in the master mix can
@@ -534,7 +818,12 @@ impl Engine {
 
     /// Hand over (or take back) the file of a unit's column (0 BUILD SAMPLE, 1 DROP SAMPLE).
     /// The old sample returns in the mailbox for release on the UI thread.
-    pub fn set_user(&mut self, u: usize, col: usize, s: Option<Arc<Sample>>) -> Option<Arc<Sample>> {
+    pub fn set_user(
+        &mut self,
+        u: usize,
+        col: usize,
+        s: Option<Arc<Sample>>,
+    ) -> Option<Arc<Sample>> {
         std::mem::replace(&mut self.user[u][col], s)
     }
 
@@ -619,14 +908,19 @@ impl Engine {
     }
 
     pub fn busy(&self) -> bool {
-        self.cmd.iter().any(|c| c.on) || self.units.iter().any(|u| u.phase != Phase::Idle || u.gate > 0.0 || u.hit.iter().any(|h| h.pos.is_some()))
+        self.cmd.iter().any(|c| c.on)
+            || self.units.iter().any(|u| {
+                u.phase != Phase::Idle || u.gate > 0.0 || u.hit.iter().any(|h| h.pos.is_some())
+            })
     }
 
     /// A deck's audio on its way to the mixer: the unit on this deck applies its BUILD FX or
     /// RELEASE FX. (The phases themselves move in `master`, once per buffer.)
     pub fn deck(&mut self, ch: usize, buf: &mut [f32], rate: u32, beat: Option<f64>) {
         // Keep invalid input out of the history ring and pre-release filters.
-        for x in &mut *buf { *x = finite_feedback(*x); }
+        for x in &mut *buf {
+            *x = finite_feedback(*x);
+        }
         let r = rate as f32;
         for u in 0..2 {
             let cmd = self.cmd[u];
@@ -638,7 +932,11 @@ impl Engine {
             e.ring.write(buf);
             // BUILD FX: the knob glides (30 ms for the whole travel) and sets the effects.
             let building = e.phase == Phase::Build;
-            let target = if building { cmd.knob.clamp(-1.0, 1.0) } else { 0.0 };
+            let target = if building {
+                cmd.knob.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
             let stepk = frames as f32 / (0.030 * r);
             e.knob += (target - e.knob).clamp(-stepk, stepk);
             let b = build(if building { e.comps[0] } else { NONE }, e.knob);
@@ -651,7 +949,9 @@ impl Engine {
             }
             for i in 0..3 {
                 match b.slots[i] {
-                    Some((sp, multi)) => e.slots[i].process(&sp, cmd.bpm, buf, rate, &e.ring, beat, multi),
+                    Some((sp, multi)) => {
+                        e.slots[i].process(&sp, cmd.bpm, buf, rate, &e.ring, beat, multi)
+                    }
                     None => e.slots[i].process(&self.off, cmd.bpm, buf, rate, &e.ring, beat, true),
                 }
             }
@@ -685,21 +985,29 @@ impl Engine {
                         // heard, at 0.7. Its repeats come back through rekordbox's pitch
                         // shifter at the preset's pitch (0.529 / 0.456 of -100 .. +100 %: +5.8 %
                         // / -8.8 %, by the shifter's percent law), feedback 0.8.
-                        let pct = if rel == 25 { 0.529f32 * 200.0 - 100.0 } else { 0.456f32 * 200.0 - 100.0 };
+                        let pct = if rel == 25 {
+                            0.529f32 * 200.0 - 100.0
+                        } else {
+                            0.456f32 * 200.0 - 100.0
+                        };
                         e.pe_ps.set_percent(pct);
                         let history = e.pe_line.len() / 2;
                         let d = len.min(history - 1);
                         let (line, w) = (&e.pe_line, e.pe_w);
                         let valid = if e.pe_full { history } else { w };
                         let read = |frame: usize| {
-                            if frame >= valid { return (0.0, 0.0); }
-                            (finite_feedback(line[2 * frame]), finite_feedback(line[2 * frame + 1]))
+                            if frame >= valid {
+                                return (0.0, 0.0);
+                            }
+                            (
+                                finite_feedback(line[2 * frame]),
+                                finite_feedback(line[2 * frame + 1]),
+                            )
                         };
                         if e.pe_ps.block_left() == 0 {
                             let k = (frames - n).min(crate::fx_core::PitchShifter::BLOCK);
-                            e.pe_ps.begin_block((0..k).map(|j| {
-                                read((w + history + j - d) % history)
-                            }));
+                            e.pe_ps
+                                .begin_block((0..k).map(|j| read((w + history + j - d) % history)));
                         }
                         let (l, r) = read((w + history - d) % history);
                         let (sl, sr) = e.pe_ps.process(l, r);
@@ -707,14 +1015,22 @@ impl Engine {
                         buf[n * 2] = finite_feedback(buf[n * 2]);
                         buf[n * 2 + 1] = finite_feedback(buf[n * 2 + 1]);
                         let rec = i < len;
-                        let (xl, xr) = if rec { (buf[n * 2], buf[n * 2 + 1]) } else { (0.0, 0.0) };
+                        let (xl, xr) = if rec {
+                            (buf[n * 2], buf[n * 2 + 1])
+                        } else {
+                            (0.0, 0.0)
+                        };
                         let k = e.pe_w * 2;
                         e.pe_line[k] = finite_feedback(xl + sl * 0.8).clamp(-64.0, 64.0);
                         e.pe_line[k + 1] = finite_feedback(xr + sr * 0.8).clamp(-64.0, 64.0);
                         e.pe_w = (e.pe_w + 1) % history;
                         e.pe_full |= e.pe_w == 0;
                         let g = e.gate;
-                        let (wl, wr) = if rec { (buf[n * 2] + sl * 0.7, buf[n * 2 + 1] + sr * 0.7) } else { (sl * 0.7, sr * 0.7) };
+                        let (wl, wr) = if rec {
+                            (buf[n * 2] + sl * 0.7, buf[n * 2 + 1] + sr * 0.7)
+                        } else {
+                            (sl * 0.7, sr * 0.7)
+                        };
                         buf[n * 2] = buf[n * 2] * (1.0 - g) + wl * g;
                         buf[n * 2 + 1] = buf[n * 2 + 1] * (1.0 - g) + wr * g;
                         continue;
@@ -758,7 +1074,9 @@ impl Engine {
         let r = rate as f32;
         let frames = buf.len() / 2;
         for u in 0..2 {
-            if self.suspended[u] { continue; }
+            if self.suspended[u] {
+                continue;
+            }
             let cmd = self.cmd[u];
             let e = &mut self.units[u];
             if cmd.cancel != e.cancel {
@@ -777,7 +1095,12 @@ impl Engine {
                     e.clock = 0.0;
                     e.npb = 0;
                     e.grid0 = 0.0;
-                    e.build = Voice { no: voice_no(cmd.comps[1]).unwrap_or(0), pos: None, speed: 1.0, wait: 0 };
+                    e.build = Voice {
+                        no: voice_no(cmd.comps[1]).unwrap_or(0),
+                        pos: None,
+                        speed: 1.0,
+                        wait: 0,
+                    };
                 }
                 Phase::Build if !cmd.on => {
                     // OFF: the RELEASE FX (or release sample) for its drop time.
@@ -800,10 +1123,17 @@ impl Engine {
                     e.pe_ps.prepare(r);
                     e.build.pos = None;
                     if let Some(no) = sample_no(e.comps[2]) {
-                        e.hit[0] = Voice { no, pos: Some(0.0), speed: 1.0, wait: 0 };
+                        e.hit[0] = Voice {
+                            no,
+                            pos: Some(0.0),
+                            speed: 1.0,
+                            wait: 0,
+                        };
                     }
                 }
-                Phase::Drop if e.hit.iter().all(|h| h.pos.is_none()) && e.gate <= 0.0 => e.phase = Phase::Idle,
+                Phase::Drop if e.hit.iter().all(|h| h.pos.is_none()) && e.gate <= 0.0 => {
+                    e.phase = Phase::Idle
+                }
                 _ => {}
             }
             if e.phase == Phase::Release && e.t + frames as u64 >= e.rel_len {
@@ -813,7 +1143,12 @@ impl Engine {
                 self.dropped[u] = self.dropped[u].wrapping_add(1);
                 self.drop_source[u] = (cmd.deck, cmd.cancel);
                 if let Some(no) = voice_no(e.comps[3]) {
-                    e.hit[1] = Voice { no, pos: Some(0.0), speed: 1.0, wait: wait.min(frames) };
+                    e.hit[1] = Voice {
+                        no,
+                        pos: Some(0.0),
+                        speed: 1.0,
+                        wait: wait.min(frames),
+                    };
                 }
             }
             let bpm = cmd.bpm.clamp(20.0, 1000.0);
@@ -839,7 +1174,10 @@ impl Engine {
             let user = &self.user[u];
             let find = |no: u16| match no {
                 1 | 2 => user[no as usize - 1].as_deref(),
-                _ => FILES.iter().position(|f| *f == no).and_then(|i| samples[i].as_deref()),
+                _ => FILES
+                    .iter()
+                    .position(|f| *f == no)
+                    .and_then(|i| samples[i].as_deref()),
             };
             let rate_ratio = |smp: &Sample| (smp.rate / r) as f64;
             let build_sample = find(e.build.no);
@@ -866,8 +1204,14 @@ impl Engine {
                     for k in 0..len as i32 + e.att.len() {
                         let before = c;
                         c += bpm as f64 / 60.0 / r as f64;
-                        let (a, b) = ((before - e.grid0) * e.npb as f64, (c - e.grid0) * e.npb as f64);
-                        if b >= 0.0 && (a < 0.0 || a.floor() != b.floor() || before == e.grid0) && np < pts.len() {
+                        let (a, b) = (
+                            (before - e.grid0) * e.npb as f64,
+                            (c - e.grid0) * e.npb as f64,
+                        );
+                        if b >= 0.0
+                            && (a < 0.0 || a.floor() != b.floor() || before == e.grid0)
+                            && np < pts.len()
+                        {
                             pts[np] = k;
                             np += 1;
                         }
@@ -882,8 +1226,12 @@ impl Engine {
                         let before = e.clock;
                         e.clock += bpm as f64 / 60.0 / r as f64;
                         if repeat && e.npb > 0 {
-                            let (a, b) = ((before - e.grid0) * e.npb as f64, (e.clock - e.grid0) * e.npb as f64);
-                            if b >= 0.0 && (a < 0.0 || a.floor() != b.floor() || before == e.grid0) {
+                            let (a, b) = (
+                                (before - e.grid0) * e.npb as f64,
+                                (e.clock - e.grid0) * e.npb as f64,
+                            );
+                            if b >= 0.0 && (a < 0.0 || a.floor() != b.floor() || before == e.grid0)
+                            {
                                 e.build.pos = Some(0.0);
                             }
                         }
@@ -895,12 +1243,17 @@ impl Engine {
                                 let turn = if id == 12 { 4.0 } else { 16.0 };
                                 let dir = if id == 13 { -1.0 } else { 1.0 };
                                 e.sweep = (e.sweep + dir * bpm / 60.0 / r / turn).rem_euclid(1.0);
-                                let lvl = if id == 13 { lin(pct, 50.0, 100.0, 0.8, 0.0) } else { lin(pct, 0.0, 100.0, 0.8, 1.0) };
+                                let lvl = if id == 13 {
+                                    lin(pct, 50.0, 100.0, 0.8, 0.0)
+                                } else {
+                                    lin(pct, 0.0, 100.0, 0.8, 1.0)
+                                };
                                 let mut v = 0.0;
                                 for k in 0..6 {
                                     let x = k as f32 + e.sweep;
                                     e.osc[k] = (e.osc[k] + 55.0 * 2f32.powf(x) / r).fract();
-                                    v += (0.5 - 0.5 * (std::f32::consts::TAU * x / 6.0).cos()) * (2.0 * e.osc[k] - 1.0);
+                                    v += (0.5 - 0.5 * (std::f32::consts::TAU * x / 6.0).cos())
+                                        * (2.0 * e.osc[k] - 1.0);
                                 }
                                 s = (v * 0.12 * lvl, v * 0.12 * lvl);
                             }
@@ -933,8 +1286,12 @@ impl Engine {
                             Some(smp) if (pos as usize + 1) * 2 + 1 < smp.data.len() => {
                                 let i = pos as usize;
                                 let t = (pos - i as f64) as f32;
-                                sb[k * 2] += (smp.data[i * 2] + (smp.data[i * 2 + 2] - smp.data[i * 2]) * t) * fade_g;
-                                sb[k * 2 + 1] += (smp.data[i * 2 + 1] + (smp.data[i * 2 + 3] - smp.data[i * 2 + 1]) * t) * fade_g;
+                                sb[k * 2] += (smp.data[i * 2]
+                                    + (smp.data[i * 2 + 2] - smp.data[i * 2]) * t)
+                                    * fade_g;
+                                sb[k * 2 + 1] += (smp.data[i * 2 + 1]
+                                    + (smp.data[i * 2 + 3] - smp.data[i * 2 + 1]) * t)
+                                    * fade_g;
                                 e.build.pos = Some(pos + rate_ratio(smp));
                             }
                             _ => e.build.pos = None,
@@ -956,14 +1313,19 @@ impl Engine {
                         }
                         let t = (pos - i as f64) as f32;
                         s.0 += smp.data[i * 2] + (smp.data[i * 2 + 2] - smp.data[i * 2]) * t;
-                        s.1 += smp.data[i * 2 + 1] + (smp.data[i * 2 + 3] - smp.data[i * 2 + 1]) * t;
+                        s.1 +=
+                            smp.data[i * 2 + 1] + (smp.data[i * 2 + 3] - smp.data[i * 2 + 1]) * t;
                         v.pos = Some(pos + rate_ratio(smp) * v.speed as f64);
                     }
                     buf[n * 2] += s.0 * cmd.gain;
                     buf[n * 2 + 1] += s.1 * cmd.gain;
                 }
                 // REPEAT UP: CFX PITCH, COLOR 0.5 -> 1 with the knob (both sides), PARAM 0.5.
-                let color = if building && up { 0.5 + 0.5 * pct / 100.0 } else { 0.5 };
+                let color = if building && up {
+                    0.5 + 0.5 * pct / 100.0
+                } else {
+                    0.5
+                };
                 e.pitch.process(4, color, 0.5, sb, rate);
                 for (o, v) in buf[done * 2..(done + len) * 2].iter_mut().zip(sb.iter()) {
                     *o += v * cmd.gain;
@@ -1012,7 +1374,8 @@ pub struct MfxState {
 impl MfxState {
     /// False while the engine is known to be missing and the retry delay has not passed.
     pub fn may_prepare(&self) -> bool {
-        self.unavailable.is_none_or(|at| at.elapsed() >= RETRY_AFTER)
+        self.unavailable
+            .is_none_or(|at| at.elapsed() >= RETRY_AFTER)
     }
 
     /// MERGE FX was asked for but the FX memory budget left no room for its engine.
@@ -1037,7 +1400,11 @@ struct UserFile {
 /// The file a unit's column should play: the preset's path when its component takes one.
 pub fn wanted_path(p: &MfxPrefs, sel: usize, col: usize) -> &str {
     let id = p.comps[sel][if col == 0 { 1 } else { 3 }];
-    if path_selectable(id) { &p.paths[sel][col] } else { "" }
+    if path_selectable(id) {
+        &p.paths[sel][col]
+    } else {
+        ""
+    }
 }
 
 /// The sample menu (`PresetComponent::showSampleSelectionAt`): the file chosen now (if any),
@@ -1047,7 +1414,10 @@ pub fn sample_menu(slots: &[Option<crate::ui_sampler::SlotPrefs>]) -> [Vec<(Stri
     for (i, s) in slots.iter().enumerate().take(64) {
         if let Some(s) = s {
             if !s.path.is_empty() {
-                let stem = std::path::Path::new(&s.path).file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+                let stem = std::path::Path::new(&s.path)
+                    .file_stem()
+                    .map(|x| x.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 banks[i / 16].push((stem, s.path.clone()));
             }
         }
@@ -1168,14 +1538,25 @@ pub fn prepare_samples(app: &mut crate::app::App) -> SampleUpdates {
 
 impl SampleUpdates {
     pub(crate) fn collect(&mut self, newer: Self) {
-        if newer.factory.is_some() { self.factory = newer.factory; }
-        for (pending, update) in self.user.iter_mut().flatten().zip(newer.user.into_iter().flatten()) {
-            if update.is_some() { *pending = update; }
+        if newer.factory.is_some() {
+            self.factory = newer.factory;
+        }
+        for (pending, update) in self
+            .user
+            .iter_mut()
+            .flatten()
+            .zip(newer.user.into_iter().flatten())
+        {
+            if update.is_some() {
+                *pending = update;
+            }
         }
     }
 
     pub(crate) fn install(&mut self, engine: &mut Engine) {
-        if let Some(table) = &mut self.factory { engine.swap_samples(table); }
+        if let Some(table) = &mut self.factory {
+            engine.swap_samples(table);
+        }
         for (u, columns) in self.user.iter_mut().enumerate() {
             for (col, change) in columns.iter_mut().enumerate() {
                 if let Some(sample) = change {
@@ -1196,7 +1577,9 @@ pub(crate) struct Feedback {
 
 impl UnitUi {
     fn observe_drop(&mut self, feedback: Feedback, u: usize) -> Option<usize> {
-        if feedback.dropped[u] == self.seen { return None; }
+        if feedback.dropped[u] == self.seen {
+            return None;
+        }
         self.seen = feedback.dropped[u];
         let (deck, cancel) = feedback.source[u];
         (cancel == self.cancel).then_some(usize::from(deck))
@@ -1208,11 +1591,15 @@ impl MfxState {
         for (u, ui) in self.units.iter_mut().enumerate() {
             // A drop can occur between reading feedback and audio consuming
             // this stop. Invalidate it even when the UI re-enables immediately.
-            if self.armed { ui.cancel = ui.cancel.wrapping_add(1); }
+            if self.armed {
+                ui.cancel = ui.cancel.wrapping_add(1);
+            }
             ui.on = false;
             ui.phase_on = false;
             ui.knob = 0.0;
-            if let Some(status) = last { ui.seen = status.dropped[u]; }
+            if let Some(status) = last {
+                ui.seen = status.dropped[u];
+            }
         }
         self.armed = false;
         self.units.map(|u| u.cancel)
@@ -1224,14 +1611,22 @@ impl MfxState {
 
     pub(crate) fn invalidate_media(&mut self) {
         self.loaded = false;
-        for file in self.user.iter_mut().flatten() { file.have.clear(); }
-        for unit in &mut self.units { unit.seen = 0; }
+        for file in self.user.iter_mut().flatten() {
+            file.have.clear();
+        }
+        for unit in &mut self.units {
+            unit.seen = 0;
+        }
     }
 }
 
 /// Only copyable feedback crosses back to the UI. The stop belongs to the
 /// deck at the time of the drop, even after a subsequent reassignment.
-pub(crate) fn commands(app: &mut crate::app::App, last: Option<Feedback>, bpm: &[f32; crate::fx::CHANNELS]) -> ([Cmd; 2], Vec<usize>) {
+pub(crate) fn commands(
+    app: &mut crate::app::App,
+    last: Option<Feedback>,
+    bpm: &[f32; crate::fx::CHANNELS],
+) -> ([Cmd; 2], Vec<usize>) {
     let mut stop = Vec::new();
     let p = &app.prefs.fx.mfx;
     let st = &mut app.px.fxx.mfx;
@@ -1242,9 +1637,20 @@ pub(crate) fn commands(app: &mut crate::app::App, last: Option<Feedback>, bpm: &
         let s = &mut st.units[u];
         s.phase_on = s.on || last.is_some_and(|f| f.phase[u] != Phase::Idle);
         if let Some(source) = last.and_then(|status| s.observe_drop(status, u)) {
-            if p.stop_deck { stop.push(source); }
+            if p.stop_deck {
+                stop.push(source);
+            }
         }
-        Cmd { on: s.on, cancel: s.cancel, knob: s.knob, comps: p.comps[sel], deck: deck as u8, bpm: bpm[deck], gain: 10f32.powf(p.volume.clamp(-12.0, 12.0) / 20.0), playing: st.playing[deck] }
+        Cmd {
+            on: s.on,
+            cancel: s.cancel,
+            knob: s.knob,
+            comps: p.comps[sel],
+            deck: deck as u8,
+            bpm: bpm[deck],
+            gain: 10f32.powf(p.volume.clamp(-12.0, 12.0) / 20.0),
+            playing: st.playing[deck],
+        }
     });
     (commands, stop)
 }
@@ -1259,10 +1665,18 @@ mod tests {
         assert!(state.may_prepare() && !state.is_unavailable());
         state.mark_unavailable_at(std::time::Instant::now());
         assert!(state.is_unavailable());
-        assert!(!state.may_prepare(), "the budget must not be asked again every frame");
-        if let Some(earlier) = std::time::Instant::now().checked_sub(RETRY_AFTER + std::time::Duration::from_secs(1)) {
+        assert!(
+            !state.may_prepare(),
+            "the budget must not be asked again every frame"
+        );
+        if let Some(earlier) =
+            std::time::Instant::now().checked_sub(RETRY_AFTER + std::time::Duration::from_secs(1))
+        {
             state.mark_unavailable_at(earlier);
-            assert!(state.may_prepare(), "the notice stays, the engine is asked for again");
+            assert!(
+                state.may_prepare(),
+                "the notice stays, the engine is asked for again"
+            );
             assert!(state.is_unavailable());
         }
     }
@@ -1286,7 +1700,10 @@ mod tests {
         assert!(engine.units[1].t > other);
         let healthy = engine.units[1].t;
         let mut repairs = Repairs::prepare(engine.suspended_rates()).unwrap();
-        assert_eq!(crate::rt_guard::forbid_alloc(|| engine.install_repairs(&mut repairs)).1, 0);
+        assert_eq!(
+            crate::rt_guard::forbid_alloc(|| engine.install_repairs(&mut repairs)).1,
+            0
+        );
         assert_eq!(engine.units[0].pe_line[0], 0.0);
         assert_eq!(engine.units[1].t, healthy);
         assert_eq!(engine.dropped, [7, 9]);
@@ -1298,7 +1715,12 @@ mod tests {
     #[test]
     fn queued_samples_coalesce_and_last_ownership_returns_to_the_ui() {
         let mut engine = Engine::new();
-        let sample = || Arc::new(Sample { data: vec![0.5; 32], rate: 48_000.0 });
+        let sample = || {
+            Arc::new(Sample {
+                data: vec![0.5; 32],
+                rate: 48_000.0,
+            })
+        };
         let old = sample();
         let retired = Arc::downgrade(&old);
         engine.set_user(0, 0, Some(old));
@@ -1308,7 +1730,10 @@ mod tests {
         let mut newer = SampleUpdates::default();
         newer.user[0][0] = Some(None);
         first.collect(newer);
-        assert_eq!(crate::rt_guard::forbid_alloc(|| first.install(&mut engine)).1, 0);
+        assert_eq!(
+            crate::rt_guard::forbid_alloc(|| first.install(&mut engine)).1,
+            0
+        );
         assert!(engine.user[0][0].is_none() && engine.user[1][0].is_some());
         assert_eq!(retired.strong_count(), 1);
         drop(first);
@@ -1354,7 +1779,10 @@ mod tests {
     #[test]
     fn a_drop_between_feedback_and_stop_never_stops_the_next_deck() {
         let mut engine = Engine::new();
-        let mut ui = MfxState { armed: true, ..Default::default() };
+        let mut ui = MfxState {
+            armed: true,
+            ..Default::default()
+        };
         let before = engine.feedback();
         let drop_now = |m: &mut Engine| {
             m.units[0].phase = Phase::Release;
@@ -1394,36 +1822,128 @@ mod tests {
 
     #[test]
     fn ids_presets_and_drop_times() {
-        assert_eq!((name(1), name(10), name(11), name(22), name(23), name(24), name(28), name(29), name(37), name(38), name(43), name(44)), ("ECHO", "BRAKE DOWN ECHO", "MOBIUS UP SAW", "REPEAT UP SAMPLE", "-", "ECHO OUT", "VINYL BRAKE ECHO", "CRASH CYMBAL", "SHORT BOOM", "NEEDLE SCRATCH NOISE", "SAMPLER", "-"));
+        assert_eq!(
+            (
+                name(1),
+                name(10),
+                name(11),
+                name(22),
+                name(23),
+                name(24),
+                name(28),
+                name(29),
+                name(37),
+                name(38),
+                name(43),
+                name(44)
+            ),
+            (
+                "ECHO",
+                "BRAKE DOWN ECHO",
+                "MOBIUS UP SAW",
+                "REPEAT UP SAMPLE",
+                "-",
+                "ECHO OUT",
+                "VINYL BRAKE ECHO",
+                "CRASH CYMBAL",
+                "SHORT BOOM",
+                "NEEDLE SCRATCH NOISE",
+                "SAMPLER",
+                "-"
+            )
+        );
         // SNARE RISER = FILTER ECHO + REPEAT SNARE9 + IMPACT SNARE; ECHO DROP = BRAKE DOWN ECHO
         // + VINYL BRAKE ECHO + REWIND.
-        assert_eq!(PRESETS[0].1.map(name), ["FILTER ECHO", "REPEAT SNARE9", "IMPACT SNARE", "-"]);
-        assert_eq!(PRESETS[7].1.map(name), ["BRAKE DOWN ECHO", "-", "VINYL BRAKE ECHO", "REWIND"]);
-        assert_eq!(PRESETS[3].1.map(name), ["SPACE UP", "MOBIUS LFO UP SAW", "UP ECHO OUT", "-"]);
+        assert_eq!(
+            PRESETS[0].1.map(name),
+            ["FILTER ECHO", "REPEAT SNARE9", "IMPACT SNARE", "-"]
+        );
+        assert_eq!(
+            PRESETS[7].1.map(name),
+            ["BRAKE DOWN ECHO", "-", "VINYL BRAKE ECHO", "REWIND"]
+        );
+        assert_eq!(
+            PRESETS[3].1.map(name),
+            ["SPACE UP", "MOBIUS LFO UP SAW", "UP ECHO OUT", "-"]
+        );
         let d = MfxPrefs::default();
-        assert_eq!(d.preset.map(|p| PRESETS[p as usize].0), ["SNARE RISER", "SPACE RISER", "SPACE DROP", "ECHO DROP"]);
+        assert_eq!(
+            d.preset.map(|p| PRESETS[p as usize].0),
+            ["SNARE RISER", "SPACE RISER", "SPACE DROP", "ECHO DROP"]
+        );
         assert!(!d.enabled && d.stop_deck && d.deck(0) == 0 && d.deck(1) == 1);
-        assert_eq!((sample_no(15), sample_no(18), sample_no(29), sample_no(37), sample_no(38), sample_no(42), sample_no(43), sample_no(24)), (Some(101), Some(102), Some(201), Some(209), Some(301), Some(305), None, None));
+        assert_eq!(
+            (
+                sample_no(15),
+                sample_no(18),
+                sample_no(29),
+                sample_no(37),
+                sample_no(38),
+                sample_no(42),
+                sample_no(43),
+                sample_no(24)
+            ),
+            (
+                Some(101),
+                Some(102),
+                Some(201),
+                Some(209),
+                Some(301),
+                Some(305),
+                None,
+                None
+            )
+        );
         // Drop times: release effects two beats, VINYL BRAKE ECHO 1 s, samples their lengths.
-        assert_eq!((drop_secs(24, 120.0), drop_secs(27, 150.0), drop_secs(28, 120.0), drop_secs(29, 120.0), drop_secs(34, 99.0), drop_secs(37, 120.0), drop_secs(23, 120.0)), (1.0, 0.8, 1.0, 1.8, 3.6, 0.72, 0.0));
+        assert_eq!(
+            (
+                drop_secs(24, 120.0),
+                drop_secs(27, 150.0),
+                drop_secs(28, 120.0),
+                drop_secs(29, 120.0),
+                drop_secs(34, 99.0),
+                drop_secs(37, 120.0),
+                drop_secs(23, 120.0)
+            ),
+            (1.0, 0.8, 1.0, 1.8, 3.6, 0.72, 0.0)
+        );
         // Every id of a column has a name; settings survive a round trip.
-        assert!(COLUMNS.iter().all(|(_, ids)| ids.iter().all(|i| *i == 44 || *i == 23 || name(*i) != "-")));
+        assert!(COLUMNS
+            .iter()
+            .all(|(_, ids)| ids.iter().all(|i| *i == 44 || *i == 23 || name(*i) != "-")));
         let mut p = MfxPrefs::default();
         p.comps[2] = [9, 14, 27, 42];
         p.upper[1] = true;
         p.volume = -6.0;
         let back: MfxPrefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!((back.clone(), back.deck(1)), (p, 3));
-        assert_eq!(serde_json::from_str::<MfxPrefs>("{}").unwrap(), MfxPrefs::default());
+        assert_eq!(
+            serde_json::from_str::<MfxPrefs>("{}").unwrap(),
+            MfxPrefs::default()
+        );
     }
 
     #[test]
     fn build_fx_follow_the_knob() {
-        assert_eq!((lin(10.0, 0.0, 25.0, 0.0, 0.5), lin(50.0, 0.0, 25.0, 0.0, 0.5), lin(60.0, 30.0, 100.0, 1.0, 0.0) > 0.5), (0.2, 0.5, true));
+        assert_eq!(
+            (
+                lin(10.0, 0.0, 25.0, 0.0, 0.5),
+                lin(50.0, 0.0, 25.0, 0.0, 0.5),
+                lin(60.0, 30.0, 100.0, 1.0, 0.0) > 0.5
+            ),
+            (0.2, 0.5, true)
+        );
         // At rest nothing is on.
         for id in 1..=8 {
             let b = build(id, 0.0);
-            assert!(b.slots.iter().flatten().all(|s| !s.0.on || id == 6 || id == 7) && b.cfx.iter().all(|c| c.is_none()), "{id}");
+            assert!(
+                b.slots
+                    .iter()
+                    .flatten()
+                    .all(|s| !s.0.on || id == 6 || id == 7)
+                    && b.cfx.iter().all(|c| c.is_none()),
+                "{id}"
+            );
         }
         // FILTER ECHO: right the low-pass closes, left the high-pass; the echo is in by a quarter.
         let b = build(2, 0.5);
@@ -1432,9 +1952,17 @@ mod tests {
         let b = build(2, -1.0);
         assert_eq!(b.cfx[1], Some((crate::cfx::HPF, 1.0, 0.5)));
         // ECHO: left a low-cut echo stepping 1/8 .. 3/4; right a faster and faster one (to 1/64).
-        assert_eq!((build(1, -0.1).slots[0].unwrap().0.value, build(1, -0.9).slots[0].unwrap().0.value), (0.125, 0.75));
+        assert_eq!(
+            (
+                build(1, -0.1).slots[0].unwrap().0.value,
+                build(1, -0.9).slots[0].unwrap().0.value
+            ),
+            (0.125, 0.75)
+        );
         let s = build(1, 1.0).slots[1].unwrap();
-        assert!((s.0.value - 1.0 / 64.0).abs() < 1e-6 && s.0.level == 0.3 && s.0.knob[0] == 0.9 && !s.1);
+        assert!(
+            (s.0.value - 1.0 / 64.0).abs() < 1e-6 && s.0.level == 0.3 && s.0.knob[0] == 0.9 && !s.1
+        );
         // SPACE UP takes the plain sound away from 30 % up; ZIP DOWN drops the pitch.
         assert!(build(4, 0.2).dry == 1.0 && build(4, 1.0).dry == 0.0);
         assert_eq!(build(8, 0.5).cfx[0], Some((4, 0.0, 0.5)));
@@ -1444,7 +1972,10 @@ mod tests {
         let mut e = Engine::new();
         e.cmd[0].comps = comps;
         // A sample for every file: a second of 0.5.
-        let s = Arc::new(Sample { data: vec![0.5; 44100 * 2], rate: 44100.0 });
+        let s = Arc::new(Sample {
+            data: vec![0.5; 44100 * 2],
+            rate: 44100.0,
+        });
         e.set_samples(&FILES.map(|f| (f, s.clone())));
         e
     }
@@ -1467,10 +1998,17 @@ mod tests {
                 e.master(&mut out, rate as u32);
                 assert_eq!(e.dropped[0], u32::from(start + block >= expected));
                 if start > rate && first_drop.is_none() {
-                    first_drop = out.chunks_exact(2).position(|f| f[0] > 0.1).map(|i| start + i);
+                    first_drop = out
+                        .chunks_exact(2)
+                        .position(|f| f[0] > 0.1)
+                        .map(|i| start + i);
                 }
             }
-            assert_eq!(first_drop, Some(expected), "{rate} Hz, {block} frame buffers");
+            assert_eq!(
+                first_drop,
+                Some(expected),
+                "{rate} Hz, {block} frame buffers"
+            );
         }
     }
 
@@ -1518,16 +2056,26 @@ mod tests {
         let mut e = engine([2, 15, 24, 38]);
         e.cmd[0].on = true;
         let x = run(&mut e, 100);
-        assert!(x.iter().any(|v| v.abs() > 0.1), "the repeating snare is heard while building");
+        assert!(
+            x.iter().any(|v| v.abs() > 0.1),
+            "the repeating snare is heard while building"
+        );
         e.cmd[0].on = false;
         e.cmd[0].cancel = 1;
         let x = run(&mut e, 200);
-        assert!(e.dropped[0] == 0 && e.phase(0) == Phase::Idle && x[960..].iter().all(|v| *v == 0.0));
+        assert!(
+            e.dropped[0] == 0 && e.phase(0) == Phase::Idle && x[960..].iter().all(|v| *v == 0.0)
+        );
     }
 
     #[test]
     fn build_fx_change_the_deck_and_rest_leaves_it_alone() {
-        let tone: Vec<f32> = (0..48000).flat_map(|i| { let v = (i as f32 * 2000.0 * std::f32::consts::TAU / 48000.0).sin() * 0.5; [v, v] }).collect();
+        let tone: Vec<f32> = (0..48000)
+            .flat_map(|i| {
+                let v = (i as f32 * 2000.0 * std::f32::consts::TAU / 48000.0).sin() * 0.5;
+                [v, v]
+            })
+            .collect();
         let mut e = engine([2, 44, 24, 44]);
         let mut x = tone.clone();
         e.deck(0, &mut x, 48000, None);
@@ -1560,7 +2108,11 @@ mod tests {
                     e.deck(0, c, 48000, None);
                 }
                 let peak = x.iter().fold(0.0f32, |a, b| a.max(b.abs()));
-                assert!(peak.is_finite() && peak < 6.0, "{} at {k}: {peak}", name(id));
+                assert!(
+                    peak.is_finite() && peak < 6.0,
+                    "{} at {k}: {peak}",
+                    name(id)
+                );
             }
         }
     }
@@ -1581,23 +2133,52 @@ mod tests {
     #[test]
     fn repeat_rates_are_rekordboxs_notes_per_beat() {
         // `changeNotesPerBeat`: 1 / 2 / 4 / 8 a beat below 25 / 50 / 75 / from 75 % of |knob|.
-        assert_eq!([0.0, 24.9, 25.0, 49.9, 50.0, 74.9, 75.0, 100.0].map(notes_per_beat), [1, 1, 2, 2, 4, 4, 8, 8]);
+        assert_eq!(
+            [0.0, 24.9, 25.0, 49.9, 50.0, 74.9, 75.0, 100.0].map(notes_per_beat),
+            [1, 1, 2, 2, 4, 4, 8, 8]
+        );
         // Its 32-step pattern (eighths of a beat over four beats).
         assert_eq!(note_steps(1).iter().filter(|b| **b).count(), 4);
         assert_eq!(note_steps(8), [true; 32]);
         let two = note_steps(2);
         assert!(two[0] && !two[1] && !two[3] && two[4] && two[28]);
-        assert_eq!((voice_no(21), voice_no(22), voice_no(43), voice_no(15), voice_no(11)), (Some(1), Some(1), Some(2), Some(101), None));
-        assert!(path_selectable(21) && path_selectable(22) && path_selectable(43) && !path_selectable(15) && !path_selectable(38));
+        assert_eq!(
+            (
+                voice_no(21),
+                voice_no(22),
+                voice_no(43),
+                voice_no(15),
+                voice_no(11)
+            ),
+            (Some(1), Some(1), Some(2), Some(101), None)
+        );
+        assert!(
+            path_selectable(21)
+                && path_selectable(22)
+                && path_selectable(43)
+                && !path_selectable(15)
+                && !path_selectable(38)
+        );
         // In the engine: at 120 BPM (24,000 frames a beat at 48 kHz) a short click sample is
         // hit every 24,000 frames at rest, every 3,000 at 80 % (either side).
-        for (knob, gap) in [(0.0f32, 24000usize), (0.3, 12000), (-0.6, 6000), (0.8, 3000)] {
+        for (knob, gap) in [
+            (0.0f32, 24000usize),
+            (0.3, 12000),
+            (-0.6, 6000),
+            (0.8, 3000),
+        ] {
             let mut e = Engine::new();
             e.cmd[0].comps = [44, 15, 23, 44];
             let mut click = vec![0.0f32; 200 * 2];
             // (fx7b: 150 frames, longer than the restart's 1 ms fade-in.)
             click[..300].iter_mut().for_each(|v| *v = 0.5);
-            e.set_samples(&[(101, Arc::new(Sample { data: click, rate: 48000.0 }))]);
+            e.set_samples(&[(
+                101,
+                Arc::new(Sample {
+                    data: click,
+                    rate: 48000.0,
+                }),
+            )]);
             e.cmd[0].on = true;
             e.cmd[0].knob = knob;
             let mut out = Vec::new();
@@ -1610,8 +2191,15 @@ mod tests {
             }
             let o = onsets(&out);
             // (The knob glides there in the first 30 ms; count the steady part.)
-            let steady: Vec<usize> = o.windows(2).filter(|w| w[0] > 2400).map(|w| w[1] - w[0]).collect();
-            assert!(!steady.is_empty() && steady.iter().all(|g| g.abs_diff(gap) <= 1), "{knob}: {steady:?}");
+            let steady: Vec<usize> = o
+                .windows(2)
+                .filter(|w| w[0] > 2400)
+                .map(|w| w[1] - w[0])
+                .collect();
+            assert!(
+                !steady.is_empty() && steady.iter().all(|g| g.abs_diff(gap) <= 1),
+                "{knob}: {steady:?}"
+            );
         }
     }
 
@@ -1623,7 +2211,13 @@ mod tests {
         e.cmd[0].comps = [44, 15, 23, 44];
         // A long constant "sample": the repeats restart it while it still plays. (fx9: handed
         // over as the app does, a table made beforehand and swapped in.)
-        let mut t = sample_table(&[(101, Arc::new(Sample { data: vec![0.5f32; 48000 * 2 * 2], rate: 48000.0 }))]);
+        let mut t = sample_table(&[(
+            101,
+            Arc::new(Sample {
+                data: vec![0.5f32; 48000 * 2 * 2],
+                rate: 48000.0,
+            }),
+        )]);
         e.swap_samples(&mut t);
         assert!(t.iter().all(|s| s.is_none()) && e.samples[0].is_some());
         e.cmd[0].on = true;
@@ -1638,16 +2232,27 @@ mod tests {
         }
         let l: Vec<f32> = out.chunks_exact(2).map(|c| c[0]).collect();
         // Restarts every 24,000 frames: the level dips to 0 at each and is whole between.
-        let dips: Vec<usize> = (1..l.len()).filter(|&i| l[i].abs() < 1e-6 && l[i - 1].abs() > 1e-6).collect();
+        let dips: Vec<usize> = (1..l.len())
+            .filter(|&i| l[i].abs() < 1e-6 && l[i - 1].abs() > 1e-6)
+            .collect();
         assert!(dips.len() >= 2, "{dips:?}");
         let mid = dips[0] + 12000;
-        assert!(l[mid].abs() > 0.1 && (l[dips[0] + 24] / l[mid] - 0.5).abs() < 0.1, "{} {}", l[dips[0] + 24], l[mid]);
+        assert!(
+            l[mid].abs() > 0.1 && (l[dips[0] + 24] / l[mid] - 0.5).abs() < 0.1,
+            "{} {}",
+            l[dips[0] + 24],
+            l[mid]
+        );
         assert!((dips[1] - dips[0]).abs_diff(24000) <= 1, "{dips:?}");
         // fx9: steady before it, the fade-out runs from the curve's top to its place 1 on the
         // frame before the restart (`Attenuator::letSmoothDiscontinuousPoints`: from `p - pos`).
         let c = crate::mfx_att::Attenuator::new(48000.0, 1.0);
         let k = l[dips[1] - 1] / l[mid];
-        assert!((k - c.curve(1)).abs() < 2e-4 && (l[dips[1] - 2] / l[mid] - c.curve(2)).abs() < 2e-4, "{k} vs {}", c.curve(1));
+        assert!(
+            (k - c.curve(1)).abs() < 2e-4 && (l[dips[1] - 2] / l[mid] - c.curve(2)).abs() < 2e-4,
+            "{k} vs {}",
+            c.curve(1)
+        );
     }
 
     #[test]
@@ -1658,7 +2263,13 @@ mod tests {
             e.cmd[0].playing = playing;
             let mut click = vec![0.0f32; 200 * 2];
             click[..300].iter_mut().for_each(|v| *v = 0.5);
-            e.set_samples(&[(101, Arc::new(Sample { data: click, rate: 48000.0 }))]);
+            e.set_samples(&[(
+                101,
+                Arc::new(Sample {
+                    data: click,
+                    rate: 48000.0,
+                }),
+            )]);
             e.cmd[0].on = true;
             let mut out = Vec::new();
             for b in 0..150 {
@@ -1679,10 +2290,16 @@ mod tests {
             // The knob reaches 25 % about 9 ms after it is turned (frame 29,760 + 432).
             if playing {
                 // A note 0.02 beats (480 frames) after the change, then every half beat.
-                assert!(o[2].abs_diff(29760 + 432 + 480) <= 480 && (o[3] - o[2]).abs_diff(12000) <= 1, "{o:?}");
+                assert!(
+                    o[2].abs_diff(29760 + 432 + 480) <= 480 && (o[3] - o[2]).abs_diff(12000) <= 1,
+                    "{o:?}"
+                );
             } else {
                 // The grid goes on from the start: the next half beat is 36,000.
-                assert!(o[2].abs_diff(36000 + z) <= 1 && o[3].abs_diff(48000 + z) <= 1, "{o:?}");
+                assert!(
+                    o[2].abs_diff(36000 + z) <= 1 && o[3].abs_diff(48000 + z) <= 1,
+                    "{o:?}"
+                );
             }
         }
     }
@@ -1691,7 +2308,12 @@ mod tests {
     fn repeat_up_goes_an_octave_up_through_cfx_pitch() {
         // A 440 Hz sample, a second long; REPEAT UP SNARE9 with the knob at the end: CFX PITCH
         // at COLOR 1, PARAM 0.5 doubles it (and the sample's length stays: no speed-up).
-        let sine: Vec<f32> = (0..48000).flat_map(|i| { let v = (i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * 0.4; [v, v] }).collect();
+        let sine: Vec<f32> = (0..48000)
+            .flat_map(|i| {
+                let v = (i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * 0.4;
+                [v, v]
+            })
+            .collect();
         let level = |x: &[f32], f: f32| {
             let w = f * std::f32::consts::TAU / 48000.0;
             let (mut re, mut im) = (0.0f64, 0.0f64);
@@ -1705,7 +2327,13 @@ mod tests {
         for id in [15u8, 16] {
             let mut e = Engine::new();
             e.cmd[0].comps = [44, id, 23, 44];
-            e.set_samples(&[(101, Arc::new(Sample { data: sine.clone(), rate: 48000.0 }))]);
+            e.set_samples(&[(
+                101,
+                Arc::new(Sample {
+                    data: sine.clone(),
+                    rate: 48000.0,
+                }),
+            )]);
             e.cmd[0].on = true;
             e.cmd[0].knob = 0.1;
             let mut out = Vec::new();
@@ -1723,9 +2351,18 @@ mod tests {
             let tail = &out[9600 * 2..19200 * 2];
             res.push((level(tail, 440.0), level(tail, 440.0 * 1.177)));
         }
-        assert!(res[0].0 > 10.0 * res[0].1, "plain REPEAT stays at 440: {res:?}");
-        assert!(res[1].1 > 2.0 * res[1].0 && res[1].0 < 0.1 * res[0].0, "REPEAT UP moves to 518 Hz: {res:?}");
-        assert!((crate::cfx::pitch_law(255, 127).unwrap() - 1.0).abs() < 0.01, "an octave at the end");
+        assert!(
+            res[0].0 > 10.0 * res[0].1,
+            "plain REPEAT stays at 440: {res:?}"
+        );
+        assert!(
+            res[1].1 > 2.0 * res[1].0 && res[1].0 < 0.1 * res[0].0,
+            "REPEAT UP moves to 518 Hz: {res:?}"
+        );
+        assert!(
+            (crate::cfx::pitch_law(255, 127).unwrap() - 1.0).abs() < 0.01,
+            "an octave at the end"
+        );
     }
 
     #[test]
@@ -1733,14 +2370,30 @@ mod tests {
         let mut p = MfxPrefs::default();
         p.comps[0] = [2, 21, 24, 43];
         p.paths[0] = ["/a.wav".into(), "/b.wav".into()];
-        assert_eq!((wanted_path(&p, 0, 0), wanted_path(&p, 0, 1)), ("/a.wav", "/b.wav"));
+        assert_eq!(
+            (wanted_path(&p, 0, 0), wanted_path(&p, 0, 1)),
+            ("/a.wav", "/b.wav")
+        );
         p.comps[0][1] = 15;
-        assert_eq!(wanted_path(&p, 0, 0), "", "a factory component ignores the path");
+        assert_eq!(
+            wanted_path(&p, 0, 0),
+            "",
+            "a factory component ignores the path"
+        );
         assert!(load_user("/no/such/file.wav").is_none() && load_user("").is_none());
         // The engine plays the file handed over for the column.
         let mut e = Engine::new();
         e.cmd[0].comps = [44, 21, 23, 44];
-        assert!(e.set_user(0, 0, Some(Arc::new(Sample { data: vec![0.5; 4800 * 2], rate: 48000.0 }))).is_none());
+        assert!(e
+            .set_user(
+                0,
+                0,
+                Some(Arc::new(Sample {
+                    data: vec![0.5; 4800 * 2],
+                    rate: 48000.0
+                }))
+            )
+            .is_none());
         e.cmd[0].on = true;
         let mut m = vec![0.0f32; 480 * 2];
         e.deck(0, &mut vec![0.0f32; 960], 48000, None);
@@ -1755,17 +2408,31 @@ mod tests {
         assert!(m.iter().all(|v| *v == 0.0));
         // The sample menu: slots by bank, the file's name without extension.
         let mut slots: Vec<Option<crate::ui_sampler::SlotPrefs>> = vec![None; 64];
-        let mk = |p: &str| { let mut s: crate::ui_sampler::SlotPrefs = serde_json::from_str("{}").unwrap(); s.path = p.into(); Some(s) };
+        let mk = |p: &str| {
+            let mut s: crate::ui_sampler::SlotPrefs = serde_json::from_str("{}").unwrap();
+            s.path = p.into();
+            Some(s)
+        };
         slots[3] = mk("/x/Kick.wav");
         slots[17] = mk("/x/Clap 2.aiff");
         slots[63] = mk("/x/Last.mp3");
         let b = sample_menu(&slots);
-        assert_eq!((b[0][0].0.as_str(), b[1][0].0.as_str(), b[3][0].1.as_str(), b[2].len()), ("Kick", "Clap 2", "/x/Last.mp3", 0));
+        assert_eq!(
+            (
+                b[0][0].0.as_str(),
+                b[1][0].0.as_str(),
+                b[3][0].1.as_str(),
+                b[2].len()
+            ),
+            ("Kick", "Clap 2", "/x/Last.mp3", 0)
+        );
     }
 
     #[test]
     fn factory_sounds_come_from_rekordboxs_folder() {
-        if let Some(dir) = factory_dir() { assert!(dir.ends_with("rekordbox/Sampler/MERGE FX")); }
+        if let Some(dir) = factory_dir() {
+            assert!(dir.ends_with("rekordbox/Sampler/MERGE FX"));
+        }
     }
 
     #[test]
@@ -1774,7 +2441,12 @@ mod tests {
         b.extend([0, 0, 0x40, 0, 0, 0xC0, 0xFF, 0xFF, 0x7F, 0, 0, 0x80]);
         let s = parse_wav(&b, FACTORY_FLOATS).unwrap();
         assert_eq!((s.rate, s.data.len()), (44100.0, 4));
-        assert!((s.data[0] - 0.5).abs() < 1e-6 && (s.data[1] + 0.5).abs() < 1e-6 && s.data[2] > 0.999 && s.data[3] == -1.0);
+        assert!(
+            (s.data[0] - 0.5).abs() < 1e-6
+                && (s.data[1] + 0.5).abs() < 1e-6
+                && s.data[2] > 0.999
+                && s.data[3] == -1.0
+        );
         assert!(parse_wav(b"nope", FACTORY_FLOATS).is_none());
         assert!(parse_wav(&b, 3).is_none());
         assert!(parse_wav(&b[..b.len() - 1], FACTORY_FLOATS).is_none());
@@ -1792,12 +2464,25 @@ mod tests {
         };
         let zip = temp.path().join("MERGE FX.zip");
         let mut pack = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
-        for name in ["MergeFX Sample Sound 101.wav", "MergeFX Sample Sound 201.wav", "Unused.wav"] {
-            pack.start_file(name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
+        for name in [
+            "MergeFX Sample Sound 101.wav",
+            "MergeFX Sample Sound 201.wav",
+            "Unused.wav",
+        ] {
+            pack.start_file(
+                name,
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated),
+            )
+            .unwrap();
             pack.write_all(&fixture(8192)).unwrap();
         }
         pack.finish().unwrap();
-        std::fs::write(temp.path().join("MergeFX Sample Sound 101.wav"), fixture(16384)).unwrap();
+        std::fs::write(
+            temp.path().join("MergeFX Sample Sound 101.wav"),
+            fixture(16384),
+        )
+        .unwrap();
         let samples = factory_samples(Some(temp.path()), Some(&zip));
         assert_eq!(samples.len(), 2);
         assert_eq!((samples[0].0, samples[0].1.data[0]), (101, 0.5));
@@ -1836,7 +2521,11 @@ mod tests {
                 let mut playback = [0.0; 392];
                 engine.deck(0, &mut playback, rate, None);
                 assert!(playback[..386].iter().all(|&x| x == 0.0));
-                let gain = if release == 24 { 0.7 } else { 0.5f32.powf(193.0 / beat as f32) * 0.6 };
+                let gain = if release == 24 {
+                    0.7
+                } else {
+                    0.5f32.powf(193.0 / beat as f32) * 0.6
+                };
                 assert_eq!(&playback[386..388], &[0.5 * gain, -0.25 * gain]);
             }
         }
@@ -1853,7 +2542,9 @@ mod tests {
                     engine.cmd[0].bpm = 240.0;
                     engine.cmd[0].on = true;
                     engine.master(&mut [], rate);
-                    engine.units[0].pe_line.fill(if bad == 0.0 { 0.0 } else { 0.75 });
+                    engine.units[0]
+                        .pe_line
+                        .fill(if bad == 0.0 { 0.0 } else { 0.75 });
                     engine.units[0].pe_full = true;
                     engine.cmd[0].on = false;
                     engine.master(&mut [], rate);
@@ -1878,7 +2569,10 @@ mod tests {
                     buf
                 };
                 let clean = render(0.0);
-                assert!(clean[rate as usize / 2..].iter().any(|v| v.abs() > 1e-6), "silent {release} {rate}");
+                assert!(
+                    clean[rate as usize / 2..].iter().any(|v| v.abs() > 1e-6),
+                    "silent {release} {rate}"
+                );
                 for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
                     assert!(render(bad) == clean, "{release} {rate} {bad}");
                 }
@@ -1892,6 +2586,9 @@ mod tests {
         // shifter's percent law (down: 0.005 x pct): ratios 1.058 and 0.956 per repeat.
         let up = 1.0 + crate::fx_core::percent_shift(0.529 * 200.0 - 100.0);
         let down = 1.0 + crate::fx_core::percent_shift(0.456 * 200.0 - 100.0);
-        assert!((up - 1.058).abs() < 1e-4 && (down - 0.956).abs() < 1e-4, "{up} {down}");
+        assert!(
+            (up - 1.058).abs() < 1e-4 && (down - 0.956).abs() < 1e-4,
+            "{up} {down}"
+        );
     }
 }
