@@ -419,8 +419,10 @@ fn check_successful_capture(app: &mut App, replay: &Replay, profile: &Path) {
     assert!(!app.groove_is_played(0, dest_bank * 4 + 1));
 
     // A different controller can learn a relative encoder without changing GRV6 factory bytes.
-    let ctl = Replay::with_map(app.player.decks.clone(),
-        b"@file,1,DDJ-GRV6\nDrumSwapCaptureLengthStep,,Rotary,B015,0,1,2,3,,,,,,,\n");
+    let ctl = Replay::with_map(
+        app.player.decks.clone(),
+        b"@file,1,DDJ-GRV6\nDrumSwapCaptureLengthStep,,Rotary,B015,0,1,2,3,,,,,,,\n",
+    );
     app.midi.rx = Some(ctl.events.clone());
     ctl.send([0xb0, 0x15, 127]);
     ctl.feedback(app);
@@ -428,7 +430,6 @@ fn check_successful_capture(app: &mut App, replay: &Replay, profile: &Path) {
     ctl.send([0xb0, 0x15, 1]);
     ctl.feedback(app);
     assert_eq!(app.gc.capture_len, 4);
-
 }
 
 fn active_drum_pad(n: usize) -> Option<crate::groove::DrumBeat> {
@@ -624,14 +625,12 @@ fn check_new_groove_controls(app: &mut App) {
                 Some(kind)
             );
             replay.send([on, 0x24, 0]);
-            assert!(
-                crate::groove::ENGINES[n]
-                    .lock()
-                    .as_ref()
-                    .unwrap()
-                    .release
-                    .is_none()
-            );
+            assert!(crate::groove::ENGINES[n]
+                .lock()
+                .as_ref()
+                .unwrap()
+                .release
+                .is_none());
             assert!(replay.feedback(app).is_empty());
         }
         replay.send([on, 0x26, 127]);
@@ -642,14 +641,27 @@ fn check_new_groove_controls(app: &mut App) {
     }
 
     // A plain custom binding can queue a press/release before a Fast pad delivers its new press.
-    let slow_map = MidiMap::load("Plain", None, Some(b"@file,1,Plain\nDrumRoll1_8,,Button,9047,0,1,2,3,,,,,,,\n")).unwrap();
+    let slow_map = MidiMap::load(
+        "Plain",
+        None,
+        Some(b"@file,1,Plain\nDrumRoll1_8,,Button,9047,0,1,2,3,,,,,,,\n"),
+    )
+    .unwrap();
     let slow = Device::mapped("Plain", "Plain".into(), slow_map, false, None);
-    let plain = |down| replay.hub.input_message(&slow, [0x90, 0x47, if down { 127 } else { 0 }], 0.0, 0, 0);
+    let plain = |down| {
+        replay
+            .hub
+            .input_message(&slow, [0x90, 0x47, if down { 127 } else { 0 }], 0.0, 0, 0)
+    };
     plain(true);
     plain(false);
     replay.send([0x90, 0x04, 127]);
     replay.feedback(app);
-    assert_eq!(active_drum_pad(0), Some(Roll(8)), "queued edges must not cancel a newer fast press");
+    assert_eq!(
+        active_drum_pad(0),
+        Some(Roll(8)),
+        "queued edges must not cancel a newer fast press"
+    );
     replay.send([0x90, 0x04, 0]);
     replay.feedback(app);
 

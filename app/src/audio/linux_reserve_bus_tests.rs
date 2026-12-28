@@ -99,88 +99,75 @@ fn hold_card(
     name: &'static str,
     priority: i32,
     releases_from: Option<i32>,
-) -> zbus::blocking::Connection {
+) -> zbus::Connection {
     use zbus::fdo::RequestNameFlags;
     let device = reservation_device(card);
     let service = service(&device);
-    let connection = zbus::blocking::connection::Builder::address(bus.address.as_str())
-        .unwrap()
-        .serve_at(
-            object_path(&device).as_str(),
-            Other {
-                service: service.clone(),
-                name,
-                priority,
-                releases_from,
-            },
-        )
-        .unwrap()
-        .build()
-        .unwrap();
+    let builder = zbus::connection::Builder::address(bus.address.as_str()).serve_at(
+        object_path(&device),
+        Other {
+            service: service.clone(),
+            name,
+            priority,
+            releases_from,
+        },
+    );
+    let connection = zbus::block_on(builder.build()).unwrap();
     // reserve.c allows replacement below INT32_MAX only.
     let flags = if priority != i32::MAX {
-        RequestNameFlags::DoNotQueue | RequestNameFlags::AllowReplacement
+        RequestNameFlags::DO_NOT_QUEUE | RequestNameFlags::ALLOW_REPLACEMENT
     } else {
-        RequestNameFlags::DoNotQueue.into()
+        RequestNameFlags::DO_NOT_QUEUE
     };
-    connection
-        .request_name_with_flags(service.as_str(), flags)
-        .unwrap();
+    zbus::block_on(connection.request_name_with_flags(service.as_str(), flags)).unwrap();
     connection
 }
 
-fn observer(bus: &PrivateBus) -> zbus::blocking::Connection {
-    zbus::blocking::connection::Builder::address(bus.address.as_str())
-        .unwrap()
-        .build()
-        .unwrap()
+fn observer(bus: &PrivateBus) -> zbus::Connection {
+    zbus::block_on(zbus::connection::Builder::address(bus.address.as_str()).build()).unwrap()
 }
 
-fn owner(observer: &zbus::blocking::Connection, card: u32) -> Option<String> {
+fn owner(observer: &zbus::Connection, card: u32) -> Option<String> {
     let name = zbus::names::BusName::try_from(service(&reservation_device(card))).unwrap();
-    zbus::blocking::fdo::DBusProxy::new(observer)
-        .unwrap()
-        .get_name_owner(name)
-        .ok()
-        .map(|owner| owner.to_string())
+    zbus::block_on(async {
+        zbus::fdo::DBusProxy::new(observer)
+            .await
+            .unwrap()
+            .get_name_owner(name)
+            .await
+            .ok()
+            .map(|owner| owner.to_string())
+    })
 }
 
-fn ask(observer: &zbus::blocking::Connection, card: u32, priority: i32) -> bool {
+fn ask(observer: &zbus::Connection, card: u32, priority: i32) -> bool {
     let device = reservation_device(card);
-    let reply = observer
-        .call_method(
-            Some(service(&device).as_str()),
-            object_path(&device).as_str(),
-            Some(INTERFACE),
-            "RequestRelease",
-            &(priority,),
-        )
-        .unwrap();
+    let reply = zbus::block_on(observer.call_method(
+        Some(service(&device).as_str()),
+        object_path(&device).as_str(),
+        Some(INTERFACE),
+        "RequestRelease",
+        &(priority,),
+    ))
+    .unwrap();
     reply.body().deserialize::<bool>().unwrap()
 }
 
-fn property<T: TryFrom<zbus::zvariant::OwnedValue>>(
-    observer: &zbus::blocking::Connection,
+fn property<T: TryFrom<zbus::OwnedVariant>>(
+    observer: &zbus::Connection,
     card: u32,
     name: &str,
 ) -> Option<T> {
     let device = reservation_device(card);
-    let reply = observer
-        .call_method(
-            Some(service(&device).as_str()),
-            object_path(&device).as_str(),
-            Some("org.freedesktop.DBus.Properties"),
-            "Get",
-            &(INTERFACE, name),
-        )
-        .ok()?;
-    T::try_from(
-        reply
-            .body()
-            .deserialize::<zbus::zvariant::OwnedValue>()
-            .ok()?,
-    )
-    .ok()
+    let reply = zbus::block_on(observer.call_method(
+        Some(service(&device).as_str()),
+        object_path(&device).as_str(),
+        Some("org.freedesktop.DBus.Properties"),
+        "Get",
+        &(INTERFACE, name),
+    ))
+    .ok()?;
+    T::try_from(reply.body().deserialize::<zbus::OwnedVariant>().ok()?).ok()
 }
 
 /// Wait for a name change the bus delivers asynchronously.

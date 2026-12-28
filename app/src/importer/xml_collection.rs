@@ -56,10 +56,13 @@ fn import_with_reader(
     let old_wait_ms: u32 = db.conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
     db.conn.busy_timeout(std::time::Duration::ZERO)?;
     let admission = rusqlite::Transaction::new_unchecked(&db.conn, TransactionBehavior::Immediate);
-    db.conn.busy_timeout(std::time::Duration::from_millis(u64::from(old_wait_ms)))?;
+    db.conn
+        .busy_timeout(std::time::Duration::from_millis(u64::from(old_wait_ms)))?;
     let tx = admission.map_err(|e| match e.sqlite_error_code() {
         Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
-            anyhow::anyhow!("The library is busy. No XML tracks were imported; try importing again.")
+            anyhow::anyhow!(
+                "The library is busy. No XML tracks were imported; try importing again."
+            )
         }
         _ => e.into(),
     })?;
@@ -225,20 +228,32 @@ mod tests {
             rusqlite::Transaction::new_unchecked(&writer.conn, TransactionBehavior::Immediate)?;
         let started = std::time::Instant::now();
         let err = import_with_reader(
-            &db, vec![track("1", "/one.wav")], &[playlist(&["1"])],
+            &db,
+            vec![track("1", "/one.wav")],
+            &[playlist(&["1"])],
             |_| Track::default(),
-        ).unwrap_err();
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("library is busy"));
         assert!(started.elapsed() < std::time::Duration::from_secs(3));
         assert!(db.conn.is_autocommit());
-        assert_eq!(db.conn.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0))?, 5000);
+        assert_eq!(
+            db.conn
+                .query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0))?,
+            5000
+        );
         assert!(db.all_tracks()?.is_empty());
         assert!(db.playlists()?.is_empty());
         held.commit()?;
-        assert_eq!(import_with_reader(
-            &db, vec![track("1", "/one.wav")], &[playlist(&["1"])],
-            |_| Track::default(),
-        )?, (1, 0));
+        assert_eq!(
+            import_with_reader(
+                &db,
+                vec![track("1", "/one.wav")],
+                &[playlist(&["1"])],
+                |_| Track::default(),
+            )?,
+            (1, 0)
+        );
         assert_eq!(db.all_tracks()?.len(), 1);
         Ok(())
     }

@@ -52,7 +52,16 @@ impl FilterPar {
     /// `MultiBeatFxFilter::updateParameter` 0x1029cf9d0: the main LFOs 0 .. 1 from 0, the
     /// second ones still (100 ms, no reach).
     pub fn multi(reso: f32) -> FilterPar {
-        FilterPar { reso, max: [1.0; 2], min: [0.0; 2], head: [0.0; 2], p2: [100.0; 2], a2: [0.0; 2], rev: false, hp: false }
+        FilterPar {
+            reso,
+            max: [1.0; 2],
+            min: [0.0; 2],
+            head: [0.0; 2],
+            p2: [100.0; 2],
+            a2: [0.0; 2],
+            rev: false,
+            hp: false,
+        }
     }
 
     /// `SingleBeatFxFilter::updateParameter` 0x1029cfd84 with KnobPara2Assign 0 (as the single
@@ -62,11 +71,27 @@ impl FilterPar {
     /// least 20 ms), its half-range 0.3 (0.375 x reach + 0.075 past 0.6), and none unless the
     /// main LFO's period `main_ms` is at least twice it.
     pub fn single(reso: f32, k2: f32, bpm: f32, main_ms: f32, tone: bool, rev: bool) -> FilterPar {
-        let mut p = FilterPar { reso, rev, hp: tone, ..FilterPar::multi(reso) };
+        let mut p = FilterPar {
+            reso,
+            rev,
+            hp: tone,
+            ..FilterPar::multi(reso)
+        };
         if !(0.48627..=0.51373).contains(&k2) {
             let v = crate::fx::through_value(k2);
             let beat = 60000.0 / bpm.clamp(1.0, 300.0);
-            let per = (if v < 0.2 { beat } else if v < 0.4 { beat * 0.5 } else if v < 0.6 { beat * 0.25 } else if v < 0.8 { beat * 0.125 } else { beat * 0.0625 }).max(20.0);
+            let per = (if v < 0.2 {
+                beat
+            } else if v < 0.4 {
+                beat * 0.5
+            } else if v < 0.6 {
+                beat * 0.25
+            } else if v < 0.8 {
+                beat * 0.125
+            } else {
+                beat * 0.0625
+            })
+            .max(20.0);
             let amp = if v < 0.6 { 0.3 } else { v * 0.375 + 0.075 };
             let amp = if main_ms >= per + per { amp } else { 0.0 };
             p.p2 = [per; 2];
@@ -106,9 +131,30 @@ impl BeatFilter {
     /// The constructor (0x1029ce614): triangles, the main ones 0 .. 1 and the second -0.1 .. 0.1,
     /// 3.3333 ms smoothing, a 10 ms period; the gate open; a low-pass core.
     pub fn new(rate: f32) -> BeatFilter {
-        let mut lfo = [new_lfo(rate, 0.0, 1.0), new_lfo(rate, 0.0, 1.0), new_lfo(rate, -0.1, 0.1), new_lfo(rate, -0.1, 0.1)];
+        let mut lfo = [
+            new_lfo(rate, 0.0, 1.0),
+            new_lfo(rate, 0.0, 1.0),
+            new_lfo(rate, -0.1, 0.1),
+            new_lfo(rate, -0.1, 0.1),
+        ];
         lfo.iter_mut().for_each(|l| l.reset());
-        BeatFilter { lfo, gate: opened_gate(rate), restart: false, closing: false, jump: false, pend: false, pend_ms: 10.0, rev_pend: false, rev_val: false, tone_pend: false, tone_val: false, hp: false, reso_t: 0.0, reso: [Sf::new(rate); 2], z: [[0.0; 7]; 2] }
+        BeatFilter {
+            lfo,
+            gate: opened_gate(rate),
+            restart: false,
+            closing: false,
+            jump: false,
+            pend: false,
+            pend_ms: 10.0,
+            rev_pend: false,
+            rev_val: false,
+            tone_pend: false,
+            tone_val: false,
+            hp: false,
+            reso_t: 0.0,
+            reso: [Sf::new(rate); 2],
+            z: [[0.0; 7]; 2],
+        }
     }
 
     /// `LFOFilterCore::reset` 0x1029d6540: the smoothers at the resonance, the sections cleared.
@@ -124,7 +170,9 @@ impl BeatFilter {
         for c in 0..2 {
             self.lfo[c].set_amplitude_range(true, p.min[c], p.max[c]);
         }
-        if (self.lfo[0].head - p.head[0]).abs() >= EPS || (self.lfo[1].head - p.head[1]).abs() >= EPS {
+        if (self.lfo[0].head - p.head[0]).abs() >= EPS
+            || (self.lfo[1].head - p.head[1]).abs() >= EPS
+        {
             self.lfo[0].set_head(p.head[0]);
             self.lfo[1].set_head(p.head[1]);
         }
@@ -183,7 +231,11 @@ impl BeatFilter {
         if beat > 0.0 {
             self.jump = true;
             self.pend = true;
-            self.pend_ms = if beat >= 10.0 { beat.min(32000.0) } else { 10.0 };
+            self.pend_ms = if beat >= 10.0 {
+                beat.min(32000.0)
+            } else {
+                10.0
+            };
             self.restart = true;
         }
         if play {
@@ -224,12 +276,20 @@ impl BeatFilter {
             let b0 = |tb: &[f32; 129]| {
                 let v = tb[i0.min(128)] + (tb[i1] - tb[i0.min(128)]) * fr;
                 let v = if v.abs() >= EPS && v <= 0.0 { 0.0 } else { v };
-                if (v - 1.0).abs() >= EPS && v >= 1.0 { 1.0 } else { v }
+                if (v - 1.0).abs() >= EPS && v >= 1.0 {
+                    1.0
+                } else {
+                    v
+                }
             };
             let (mb, rb) = (b0(&tab[0]), b0(&tab[1]));
             // First-order sections from their b0: low-pass b1 = b0, a1 = 2 b0 - 1; high-pass
             // b1 = -b0, a1 = 1 - 2 b0. The resonance path is the other type.
-            let (m1, ma, r1, ra) = if hp { (-mb, 1.0 - 2.0 * mb, rb, 2.0 * rb - 1.0) } else { (mb, 2.0 * mb - 1.0, -rb, 1.0 - 2.0 * rb) };
+            let (m1, ma, r1, ra) = if hp {
+                (-mb, 1.0 - 2.0 * mb, rb, 2.0 * rb - 1.0)
+            } else {
+                (mb, 2.0 * mb - 1.0, -rb, 1.0 - 2.0 * rb)
+            };
             // Use the same low-pass resonance law at every device rate.
             // The coefficient table remains sample-rate-specific.
             let mut rg = self.reso[c].take();
@@ -302,7 +362,9 @@ impl BeatFilter {
         if self.rev_pend {
             self.rev_pend = false;
             let r = self.rev_val;
-            self.lfo.iter_mut().for_each(|l| l.reverse_amplitude(r, false));
+            self.lfo
+                .iter_mut()
+                .for_each(|l| l.reverse_amplitude(r, false));
         }
         if self.jump {
             self.jump = false;
@@ -334,7 +396,14 @@ pub const PHASER_BOTTOM: f32 = f32::from_bits(0x4395_FB11);
 
 impl PhaserPar {
     pub fn new(fb: f32, stages: (usize, usize), rev: bool) -> PhaserPar {
-        PhaserPar { fb, stages: [stages.0 as i32, stages.1 as i32], head: [0.0; 2], rev, peak: PHASER_PEAK, bottom: PHASER_BOTTOM }
+        PhaserPar {
+            fb,
+            stages: [stages.0 as i32, stages.1 as i32],
+            head: [0.0; 2],
+            rev,
+            peak: PHASER_PEAK,
+            bottom: PHASER_BOTTOM,
+        }
     }
 }
 
@@ -399,7 +468,38 @@ impl BeatPhaser {
         pk.reset(warp(100.0, rate));
         let c = (-62831.8531f64 / ((rate as i32) as f64)).exp() as f32;
         let fb = [Sf::new(rate); 2];
-        BeatPhaser { lfo, gate: opened_gate(rate), restart: false, closing: false, jump: false, pend: false, pend_ms: 10.0, rev_pend: false, rev_val: false, st_pend: false, pend_st: [2, 2], st_par: [2, 2], st: [2, 2], fb_t: 0.0, fb, peak: 100.0, bottom: 100.0, pk_par: 100.0, bt_par: 100.0, pk, bt: pk, ap: [[0.0; 60]; 2], last: [0.0; 2], fbs: [0.0; 2], c, rate, pk_lr: [pk; 2], bt_lr: [pk; 2], seg_left: 0, call_left: 0 }
+        BeatPhaser {
+            lfo,
+            gate: opened_gate(rate),
+            restart: false,
+            closing: false,
+            jump: false,
+            pend: false,
+            pend_ms: 10.0,
+            rev_pend: false,
+            rev_val: false,
+            st_pend: false,
+            pend_st: [2, 2],
+            st_par: [2, 2],
+            st: [2, 2],
+            fb_t: 0.0,
+            fb,
+            peak: 100.0,
+            bottom: 100.0,
+            pk_par: 100.0,
+            bt_par: 100.0,
+            pk,
+            bt: pk,
+            ap: [[0.0; 60]; 2],
+            last: [0.0; 2],
+            fbs: [0.0; 2],
+            c,
+            rate,
+            pk_lr: [pk; 2],
+            bt_lr: [pk; 2],
+            seg_left: 0,
+            call_left: 0,
+        }
     }
 
     /// `PhaserCore::reset` 0x102a0f28c.
@@ -434,7 +534,11 @@ impl BeatPhaser {
         }
         let half = |h: f32| {
             let v = h - 0.5;
-            if v.abs() >= EPS && h + 0.5 <= 1.0 { h + 0.5 } else { v }
+            if v.abs() >= EPS && h + 0.5 <= 1.0 {
+                h + 0.5
+            } else {
+                v
+            }
         };
         let (h0, h1) = (half(p.head[0]), half(p.head[1]));
         if (h0 - self.lfo[0].head).abs() >= EPS || (h1 - self.lfo[1].head).abs() >= EPS {
@@ -451,7 +555,9 @@ impl BeatPhaser {
         if self.pend {
             self.pend = false;
             let ms = self.pend_ms;
-            self.lfo.iter_mut().for_each(|l| l.set_period_time(ms, false));
+            self.lfo
+                .iter_mut()
+                .for_each(|l| l.set_period_time(ms, false));
         }
         self.lfo.iter_mut().for_each(|l| l.reset());
         self.restart = false;
@@ -482,7 +588,11 @@ impl BeatPhaser {
             }
         }
         if beat > 0.0 {
-            let ms = if beat >= 10.0 { beat.min(32000.0) } else { 10.0 };
+            let ms = if beat >= 10.0 {
+                beat.min(32000.0)
+            } else {
+                10.0
+            };
             self.jump = true;
             self.restart = true;
             if (ms - self.lfo[0].period_ms).abs() >= EPS {
@@ -556,7 +666,11 @@ impl BeatPhaser {
         if self.call_left == 0 {
             // (`processEffectConcrete`: while the gate shuts, a call runs to the gate's end.)
             let left = self.seg_left.max(1);
-            let n = if self.closing { left.min((self.gate.left.max(1)) as u32) } else { left };
+            let n = if self.closing {
+                left.min((self.gate.left.max(1)) as u32)
+            } else {
+                left
+            };
             self.core_call(n);
         }
         let k = 6.2831855f32 / ((self.rate as i32) as f32);
@@ -604,7 +718,9 @@ impl BeatPhaser {
     pub fn open_start(&mut self, p: &PhaserPar) {
         self.st_par = [p.stages[0].clamp(2, 60), p.stages[1].clamp(2, 60)];
         if p.rev != self.lfo[0].reversed() {
-            self.lfo.iter_mut().for_each(|l| l.reverse_amplitude(p.rev, false));
+            self.lfo
+                .iter_mut()
+                .for_each(|l| l.reverse_amplitude(p.rev, false));
         }
         self.pk_par = self.peak;
         self.bt_par = self.bottom;
@@ -638,12 +754,16 @@ impl BeatPhaser {
         if self.pend {
             self.pend = false;
             let ms = self.pend_ms;
-            self.lfo.iter_mut().for_each(|l| l.set_period_time(ms, false));
+            self.lfo
+                .iter_mut()
+                .for_each(|l| l.set_period_time(ms, false));
             self.core_reset();
         }
         if self.rev_pend {
             let r = self.rev_val;
-            self.lfo.iter_mut().for_each(|l| l.reverse_amplitude(r, false));
+            self.lfo
+                .iter_mut()
+                .for_each(|l| l.reverse_amplitude(r, false));
             self.rev_pend = false;
             self.core_reset();
         }
@@ -694,7 +814,10 @@ mod tests {
         let p = FilterPar::single(0.72, 0.6, 120.0, 999.0, false, false);
         assert_eq!(p.a2, [0.0, 0.0]);
         let p = FilterPar::single(0.72, 0.5, 120.0, 2000.0, true, true);
-        assert_eq!((p.p2, p.a2, p.max, p.min, p.hp, p.rev), ([100.0; 2], [0.0; 2], [1.0; 2], [0.0; 2], true, true));
+        assert_eq!(
+            (p.p2, p.a2, p.max, p.min, p.hp, p.rev),
+            ([100.0; 2], [0.0; 2], [1.0; 2], [0.0; 2], true, true)
+        );
     }
 
     #[test]
@@ -773,7 +896,10 @@ mod tests {
         ph.make_selected(&p);
         ph.open_start(&p);
         assert_eq!(ph.st_par, [6, 6]);
-        assert_eq!((ph.pk.cur, ph.bt.cur), (warp(PHASER_PEAK, 48000.0), warp(PHASER_BOTTOM, 48000.0)));
+        assert_eq!(
+            (ph.pk.cur, ph.bt.cur),
+            (warp(PHASER_PEAK, 48000.0), warp(PHASER_BOTTOM, 48000.0))
+        );
         ph.calls(0.0, 500.0, true);
         ph.update(&p);
         ph.take_restart_open();
@@ -788,7 +914,10 @@ mod tests {
         for _ in 0..512 {
             ph.frame([0.1; 2]);
         }
-        assert_eq!(((ph.pk.cur, ph.bt.cur), ph.gate.cur, ph.st), (range, 1.0, [6, 6]));
+        assert_eq!(
+            ((ph.pk.cur, ph.bt.cur), ph.gate.cur, ph.st),
+            (range, 1.0, [6, 6])
+        );
     }
 
     #[test]
@@ -796,6 +925,9 @@ mod tests {
         // `PhaserCore::onSamplingRateChanged`: the feedback one-pole's coefficient on the last
         // output is exp(-62831.85 / fs) (0.2702 at 48 kHz).
         let ph = BeatPhaser::new(48000.0);
-        assert!((ph.c - (-62831.8531f64 / 48000.0).exp() as f32).abs() < 1e-7 && (ph.c - 0.27018).abs() < 1e-4);
+        assert!(
+            (ph.c - (-62831.8531f64 / 48000.0).exp() as f32).abs() < 1e-7
+                && (ph.c - 0.27018).abs() < 1e-4
+        );
     }
 }

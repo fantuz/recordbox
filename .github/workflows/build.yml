@@ -196,7 +196,6 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            /.testdata/empty.mp3
             /.testdata/rekordbox 6/master_locked.db
             /.testdata/rekordbox 6/backup/share/
             /.testdata/export/PIONEER/
@@ -239,7 +238,7 @@ jobs:
           cargo test --manifest-path app/Cargo.toml --locked --bin recordbox export::public_device_tests:: \
             -- --ignored --nocapture --test-threads=1 2>&1 | tee reports/public-device-tests.txt
           grep -F 'Replayed 2 unique public pairs, 625 rows' reports/public-device-tests.txt
-      - name: Formatting report (existing formatting debt is advisory)
+      - name: Formatting report (the gate after the FX report fails on any change)
         shell: bash
         run: |
           mkdir -p reports
@@ -247,9 +246,17 @@ jobs:
           cargo fmt --manifest-path app/Cargo.toml --all -- --check > reports/rustfmt.txt 2>&1
           status=$?
           set -e
-          if [ "$status" -gt 1 ]; then cat reports/rustfmt.txt; exit "$status"; fi
-          echo "### Formatting report" >> "$GITHUB_STEP_SUMMARY"
-          echo "rustfmt exit status: $status. See rustfmt.txt; formatting debt is not a passing formatting check." >> "$GITHUB_STEP_SUMMARY"
+          echo "$status" > reports/rustfmt-status
+          echo "### Formatting" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            # Name the first places to fix as annotations; the full diff is in rustfmt.txt.
+            grep -E '^Diff in ' reports/rustfmt.txt | head -10 \
+              | sed -E "s|^Diff in ${GITHUB_WORKSPACE}/(.*):([0-9]+):$|::error file=\\1,line=\\2::rustfmt would change this. Run cargo fmt --manifest-path app/Cargo.toml --all|" || true
+            head -200 reports/rustfmt.txt
+            echo "rustfmt reported changes (exit status $status). Run cargo fmt --manifest-path app/Cargo.toml --all." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "rustfmt reports no changes." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Clippy (warnings reported; compile errors fail)
         shell: bash
         run: |
@@ -257,7 +264,7 @@ jobs:
           cargo clippy --manifest-path app/Cargo.toml --locked --all-targets -- --cap-lints warn 2>&1 | tee reports/clippy.txt
           echo '### Clippy' >> "$GITHUB_STEP_SUMMARY"
           echo 'Completed without compilation errors. All lint findings are advisory and retained in clippy.txt, including existing deny-by-default Clippy lints.' >> "$GITHUB_STEP_SUMMARY"
-      # Last before the upload, so a failing gate skips none of the checks above.
+      # The gates come last, before the upload, so a failing gate skips none of the checks above.
       - name: FX sound report (fails on new clicks or overs against the committed baseline)
         shell: bash
         env:
@@ -279,6 +286,14 @@ jobs:
           set -e
           if [ -f reports/fx-sound/summary.md ]; then cat reports/fx-sound/summary.md | tee -a "$GITHUB_STEP_SUMMARY"; fi
           exit "$status"
+      - name: Require rustfmt-clean code
+        shell: bash
+        run: |
+          status=$(cat reports/rustfmt-status)
+          if [ "$status" -ne 0 ]; then
+            echo "::error::rustfmt reported changes (exit status $status). See the formatting report step and rustfmt.txt."
+            exit 1
+          fi
       - name: Preserve reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -311,6 +326,10 @@ jobs:
           cache-on-failure: true
       - name: Install pinned cargo-audit
         run: cargo install --locked cargo-audit --version 0.23.0
+      - name: Test the Linux accessibility header backport
+        working-directory: app/vendor/zbus4
+        run: |
+          cargo test --locked --lib message:: -- --test-threads=1
       - name: Audit and compare the explicit baseline
         shell: bash
         run: |
@@ -355,10 +374,8 @@ jobs:
           - {os: macos-15-intel, platform: macos, arch: x86_64, binary: recordbox}
           - {os: windows-2022, platform: windows, arch: x86_64, binary: recordbox.exe}
           - {os: ubuntu-22.04, platform: linux, arch: x86_64, binary: recordbox}
-    # Both macOS images are free native Apple Silicon runners. Every rerun (attempt 2, 3, ...) uses the
-    # other queue: when the macos-26 queue ran short, attempts 1, 3, 4 and 5 of one run got no runner.
-    # run_attempt is a string, so compare it with '1' rather than as a number.
-    runs-on: ${{ github.run_attempt != '1' && matrix.retry_os || matrix.os }}
+    # Both macOS images are free native Apple Silicon runners. Alternate queues on each retry.
+    runs-on: ${{ (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) && matrix.retry_os || matrix.os }}
     timeout-minutes: ${{ matrix.platform == 'macos' && 60 || 100 }}
     env:
       VCPKG_COMMIT: 9eec002df1cd109f8f104cd966a763daf9751489
@@ -493,7 +510,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: app -> target
-          shared-key: package-${{ github.run_attempt != '1' && matrix.retry_os || matrix.os }}-${{ matrix.arch }}-1.100.0
+          shared-key: package-${{ (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) && matrix.retry_os || matrix.os }}-${{ matrix.arch }}-1.100.0
           env-vars: ${{ runner.os == 'Windows' && 'VCPKG_COMMIT OPENSSL_ CPAL_' || '' }}
           cache-on-failure: true
       - name: Check the current ASIO SDK without reusing old C++ objects or bindings
@@ -623,7 +640,7 @@ jobs:
           analysis::rb_hp::net::tests:: analysis::rb_hp::focus2::tests:: analysis::rb_hp::class::tests::
           analysis::rb_hp::model_grid_tests:: analysis::rb_hp::reference_benchmark:: export::anlz::grid_pair::tests:: b1_a_device_track_is_imported_with_cues_grid_tags_and_analysis
           edit_render::tests:: stem_export::tests:: audio::deck_mix_tests:: audio::flac_tail::tests:: audio::output_error_tests:: ui_fx::tests:: ui_fx::merge_
-          audio::realtime_tests:: rt_guard:: mix_point_ cue_and_track_gain_ramp
+          audio::realtime_tests:: lan_mix rt_guard:: mix_point_ cue_and_track_gain_ramp
           issue_234_ sampler::wrap_tests:: recorder_source_change_discards_old_preroll
           censor_never_reads_invalidated_history_even_during_the_out_fade
           fx::bus_recovery::tests:: mfx::tests::damaged_merge_unit_stays_silent
@@ -1386,39 +1403,22 @@ jobs:
 
       # Compare after packaging so only the archived current build can ship.
       # The comparison also runs on demand with the full Windows test option.
-      - name: Fetch the v0.11.2 mixer for the Windows music comparison
+      - name: Fetch the v0.11.2 mixer for the Windows audio comparison
         if: runner.os == 'Windows' && (github.event_name == 'pull_request' || inputs.windows_full_tests)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: b3e64432bfbf11666a582a750172231986478326
           path: fixtures/release-0112
           persist-credentials: false
-      - name: Fetch the two credited recordings
+      - name: Compare Windows Beat FX and phase controls on generated audio
         if: runner.os == 'Windows' && (github.event_name == 'pull_request' || inputs.windows_full_tests)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: librosa/data
-          ref: d151e0470d92f6bd3c8822e0f255e4376bdf6184
-          path: fixtures/music
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /audio/Hungarian_Dance_number_5_-_Allegro_in_F_sharp_minor_(string_orchestra).hq.ogg
-            /audio/Kevin_MacLeod_-_Vibe_Ace.hq.ogg
-      - name: Compare Windows Beat FX on recorded music against v0.11.2
-        if: runner.os == 'Windows' && (github.event_name == 'pull_request' || inputs.windows_full_tests)
-        run: python packaging/run_music_fx.py
-      - name: Check for unintended Auto rescue clocks in both recorded tracks
-        if: runner.os == 'Windows' && (github.event_name == 'pull_request' || inputs.windows_full_tests)
-        env:
-          RECORDBOX_PHASE_CONTROLS: ${{ github.workspace }}/fixtures/music/audio
-        run: python packaging/native_checks.py test --ignored --exact --nocapture analysis::rb_hp::phase::rescue::tests::recorded_controls_have_no_rescue_clock
-      - name: Preserve the credited music takes and level changes
-        if: always() && runner.os == 'Windows' && hashFiles('reports/music-fx/README.md') != ''
+        run: python packaging/run_music_fx.py --generated
+      - name: Preserve the generated audio takes and level changes
+        if: always() && runner.os == 'Windows' && hashFiles('reports/generated-fx/README.md') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: music-fx-windows-x64-${{ github.sha }}
-          path: reports/music-fx/
+          name: generated-fx-windows-x64-${{ github.sha }}
+          path: reports/generated-fx/
           if-no-files-found: error
           overwrite: true
           retention-days: 14

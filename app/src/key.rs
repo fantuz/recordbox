@@ -35,13 +35,18 @@ pub struct KeyParams {
 /// Harmonic/percussive separation before the pitch profile: keep energy that is steady in
 /// time (notes, chords) and suppress energy that is spread across frequency (drums).
 fn hpss_enabled() -> bool {
-    std::env::var("PREPDECK_KEY_HPSS").map(|v| v != "0").unwrap_or(HPSS_DEFAULT)
+    std::env::var("PREPDECK_KEY_HPSS")
+        .map(|v| v != "0")
+        .unwrap_or(HPSS_DEFAULT)
 }
 const HPSS_DEFAULT: bool = false;
 
 fn median(v: &mut [f32]) -> f32 {
     let mid = v.len() / 2;
-    *v.select_nth_unstable_by(mid, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)).1
+    *v.select_nth_unstable_by(mid, |a, b| {
+        a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+    })
+    .1
 }
 
 /// Soft-mask each frame with H² / (H² + P²), H = median over ±k frames, P = median over ±k bins.
@@ -75,14 +80,25 @@ fn hpss(frames: &mut [Vec<f32>], k: usize) {
     }
 }
 
-pub const DEFAULT: KeyParams = KeyParams { tuning: false, peaks: true, bass_weight: 0.45, profile: 2, power: 1.0, minor_bias: 0.15 };
+pub const DEFAULT: KeyParams = KeyParams {
+    tuning: false,
+    peaks: true,
+    bass_weight: 0.45,
+    profile: 2,
+    power: 1.0,
+    minor_bias: 0.15,
+};
 
 /// (name, major, minor) templates, index 0 = tonic.
 pub const PROFILES: [(&str, [f64; 12], [f64; 12]); 5] = [
     (
         "krumhansl",
-        [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88],
-        [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17],
+        [
+            6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88,
+        ],
+        [
+            6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17,
+        ],
     ),
     (
         "temperley",
@@ -135,7 +151,9 @@ pub fn features(mono: &[f32], sr: f64, p: &KeyParams) -> KeyFeatures {
     let hop = 2048usize;
     let mut planner = FftPlanner::<f32>::new();
     let fft = planner.plan_fft_forward(nfft);
-    let win: Vec<f32> = (0..nfft).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / nfft as f32).cos()).collect();
+    let win: Vec<f32> = (0..nfft)
+        .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / nfft as f32).cos())
+        .collect();
     let bin_hz = dsr / nfft as f64;
     let lo_bin = (50.0 / bin_hz) as usize;
     let hi_bin = ((2000.0 / bin_hz) as usize).min(nfft / 2 - 2);
@@ -296,7 +314,10 @@ fn to_base_rate(ch: Vec<f32>, sr: u32) -> (Vec<f32>, u32) {
     for base in [44100u32, 48000] {
         if sr % base == 0 {
             let f = (sr / base) as usize;
-            let out = ch.chunks_exact(f).map(|c| c.iter().sum::<f32>() / f as f32).collect();
+            let out = ch
+                .chunks_exact(f)
+                .map(|c| c.iter().sum::<f32>() / f as f32)
+                .collect();
             return (out, base);
         }
     }
@@ -317,8 +338,17 @@ fn to_base_rate(ch: Vec<f32>, sr: u32) -> (Vec<f32>, u32) {
 
 /// The traced analysis with its intermediate decisions. `left`/`right` at `sr` Hz; `bpm` and
 /// `grid` as analysed (no grid = one whole-track decision, without the vote over segments).
-pub fn trace_key(left: Vec<f32>, right: Option<Vec<f32>>, sr: u32, bpm: f64, grid: Option<&BeatGrid>) -> key_rb::Trace {
-    let peak = left.iter().chain(right.iter().flatten()).fold(0f32, |m, v| m.max(v.abs()));
+pub fn trace_key(
+    left: Vec<f32>,
+    right: Option<Vec<f32>>,
+    sr: u32,
+    bpm: f64,
+    grid: Option<&BeatGrid>,
+) -> key_rb::Trace {
+    let peak = left
+        .iter()
+        .chain(right.iter().flatten())
+        .fold(0f32, |m, v| m.max(v.abs()));
     trace_with_grid(left.len(), sr, peak, bpm, grid, |bpm, beats| {
         let (left, base) = to_base_rate(left, sr);
         let right = right.map(|r| to_base_rate(r, sr).0);
@@ -327,12 +357,19 @@ pub fn trace_key(left: Vec<f32>, right: Option<Vec<f32>>, sr: u32, bpm: f64, gri
 }
 
 fn trace_with_grid(
-    frames: usize, sr: u32, peak: f32, bpm: f64, grid: Option<&BeatGrid>,
+    frames: usize,
+    sr: u32,
+    peak: f32,
+    bpm: f64,
+    grid: Option<&BeatGrid>,
     analyze: impl FnOnce(f32, &[key_rb::GridBeat]) -> key_rb::Trace,
 ) -> key_rb::Trace {
     // Nothing audible (digital silence, or noise far below any music): no key.
     if frames == 0 || sr == 0 || !(peak > 1e-5) {
-        return key_rb::Trace { key: -1, ..Default::default() };
+        return key_rb::Trace {
+            key: -1,
+            ..Default::default()
+        };
     }
     let duration = frames as f64 / sr as f64;
     let beats: Vec<key_rb::GridBeat> = match grid {
@@ -340,11 +377,18 @@ fn trace_with_grid(
             .beats(duration)
             .iter()
             .filter(|b| b.time >= 0.0)
-            .map(|b| key_rb::GridBeat { num: b.beat as u16, ms: (b.time * 1000.0).round() as u32 })
+            .map(|b| key_rb::GridBeat {
+                num: b.beat as u16,
+                ms: (b.time * 1000.0).round() as u32,
+            })
             .collect(),
         _ => vec![],
     };
-    let bpm = if bpm > 0.0 { bpm } else { grid.map(|g| g.first_bpm()).unwrap_or(0.0) };
+    let bpm = if bpm > 0.0 {
+        bpm
+    } else {
+        grid.map(|g| g.first_bpm()).unwrap_or(0.0)
+    };
     analyze(bpm as f32, &beats)
 }
 
@@ -356,16 +400,32 @@ pub fn detect_key_stereo(samples: &[f32], sr: u32, bpm: f64, grid: Option<&BeatG
 }
 
 /// `mono` may borrow the same track's existing arithmetic stereo downmix for tempo and fallback.
-pub(crate) fn detect_key_stereo_with_mono(samples: &[f32], mono: Option<&[f32]>, sr: u32, bpm: f64, grid: Option<&BeatGrid>) -> i32 {
+pub(crate) fn detect_key_stereo_with_mono(
+    samples: &[f32],
+    mono: Option<&[f32]>,
+    sr: u32,
+    bpm: f64,
+    grid: Option<&BeatGrid>,
+) -> i32 {
     use std::borrow::Cow;
     let mono = || match mono {
         Some(m) => Cow::Borrowed(m),
-        None => Cow::Owned(samples.chunks_exact(2).map(|c| 0.5 * (c[0] + c[1])).collect::<Vec<f32>>()),
+        None => Cow::Owned(
+            samples
+                .chunks_exact(2)
+                .map(|c| 0.5 * (c[0] + c[1]))
+                .collect::<Vec<f32>>(),
+        ),
     };
     // Without a grid (grid analysis switched off) one is estimated just for the segment vote.
     let estimated = match grid {
         Some(g) if !g.is_empty() => None,
-        _ => Some(crate::analysis::tempo_and_grid(&mono(), sr as f64, 70.0, 180.0)),
+        _ => Some(crate::analysis::tempo_and_grid(
+            &mono(),
+            sr as f64,
+            70.0,
+            180.0,
+        )),
     };
     let (bpm, grid) = match &estimated {
         Some((b, g)) => (*b, g.as_ref()),
@@ -373,7 +433,9 @@ pub(crate) fn detect_key_stereo_with_mono(samples: &[f32], mono: Option<&[f32]>,
     };
     let trace = if matches!(sr, 44100 | 48000) {
         let frames = samples.len() / 2;
-        let peak = samples[..2 * frames].iter().fold(0f32, |m, v| m.max(v.abs()));
+        let peak = samples[..2 * frames]
+            .iter()
+            .fold(0f32, |m, v| m.max(v.abs()));
         trace_with_grid(frames, sr, peak, bpm, grid, |bpm, beats| {
             let decimated = key_rb::decimate_stereo(samples, sr);
             key_rb::analyze_decimated(&decimated, frames, sr, bpm, beats)
@@ -395,7 +457,12 @@ pub fn detect_key(mono: &[f32], sr: f64) -> i32 {
     detect_key_mono_with_grid(mono, sr, bpm, grid.as_ref())
 }
 
-pub(crate) fn detect_key_mono_with_grid(mono: &[f32], sr: f64, bpm: f64, grid: Option<&BeatGrid>) -> i32 {
+pub(crate) fn detect_key_mono_with_grid(
+    mono: &[f32],
+    sr: f64,
+    bpm: f64,
+    grid: Option<&BeatGrid>,
+) -> i32 {
     let k = from_traced(trace_key(mono.to_vec(), None, sr.round() as u32, bpm, grid).key);
     if k >= 0 {
         k
@@ -420,9 +487,14 @@ mod tests {
         let sr = 44100.0;
         let n = (seconds * sr) as usize;
         let beat = 0.5; // 120 BPM
-        // i–iv–v–i (minor) or I–IV–V–I (major), one bar each.
+                        // i–iv–v–i (minor) or I–IV–V–I (major), one bar each.
         let third = if minor { 3 } else { 4 };
-        let chords = [[0, third, 7], [5, 5 + third, 12], [7, 7 + third, 14], [0, third, 7]];
+        let chords = [
+            [0, third, 7],
+            [5, 5 + third, 12],
+            [7, 7 + third, 14],
+            [0, third, 7],
+        ];
         let mut out = vec![0f32; n];
         for (i, o) in out.iter_mut().enumerate() {
             let t = i as f64 / sr;
@@ -433,12 +505,17 @@ mod tests {
                     let midi = 48 + root_pc + st + oct;
                     let f = 440.0 * 2f64.powf((midi as f64 - 69.0) / 12.0);
                     for h in 1..=3 {
-                        v += (2.0 * std::f64::consts::PI * f * h as f64 * t).sin() / (h * h) as f64 * if j == 0 { 1.0 } else { 0.7 };
+                        v += (2.0 * std::f64::consts::PI * f * h as f64 * t).sin() / (h * h) as f64
+                            * if j == 0 { 1.0 } else { 0.7 };
                     }
                 }
             }
             let phase = (t / beat).fract() * beat;
-            let click = if phase < 0.01 { (1.0 - phase / 0.01) * (2.0 * std::f64::consts::PI * 60.0 * t).sin() } else { 0.0 };
+            let click = if phase < 0.01 {
+                (1.0 - phase / 0.01) * (2.0 * std::f64::consts::PI * 60.0 * t).sin()
+            } else {
+                0.0
+            };
             *o = (0.08 * v + 0.5 * click) as f32;
         }
         out
@@ -450,7 +527,13 @@ mod tests {
             let mono = progression(pc, minor, 48.0);
             let grid = BeatGrid::constant(0.0, 120.0, 1);
             let tr = trace_key(mono.clone(), Some(mono), 44100, 120.0, Some(&grid));
-            assert_eq!(from_traced(tr.key), crate::model::key_from_pitch(pc, minor), "pc {pc} minor {minor}: {:?} {:?}", tr.whole, tr.key);
+            assert_eq!(
+                from_traced(tr.key),
+                crate::model::key_from_pitch(pc, minor),
+                "pc {pc} minor {minor}: {:?} {:?}",
+                tr.whole,
+                tr.key
+            );
         }
     }
 
@@ -471,14 +554,28 @@ mod tests {
         for (sr, seconds) in [(44100, 2), (48000, 30)] {
             let frames = sr as usize * seconds + 13;
             let stereo: Vec<f32> = (0..frames)
-                .flat_map(|i| [((i % 251) as f32 - 125.0) / 127.0, ((i % 101) as f32 - 50.0) / 61.0])
+                .flat_map(|i| {
+                    [
+                        ((i % 251) as f32 - 125.0) / 127.0,
+                        ((i % 101) as f32 - 50.0) / 61.0,
+                    ]
+                })
                 .chain([0.95])
                 .collect();
-            let (left, right): (Vec<_>, Vec<_>) = stereo.chunks_exact(2).map(|pair| (pair[0], pair[1])).unzip();
+            let (left, right): (Vec<_>, Vec<_>) = stereo
+                .chunks_exact(2)
+                .map(|pair| (pair[0], pair[1]))
+                .unzip();
             let expected = key_rb::decimate(&left, Some(&right), sr);
             let actual = key_rb::decimate_stereo(&stereo, sr);
             assert_eq!(actual.len(), frames / 8);
-            assert!(actual.iter().map(|x| x.to_bits()).eq(expected.iter().map(|x| x.to_bits())), "{sr} Hz");
+            assert!(
+                actual
+                    .iter()
+                    .map(|x| x.to_bits())
+                    .eq(expected.iter().map(|x| x.to_bits())),
+                "{sr} Hz"
+            );
         }
     }
 
@@ -506,9 +603,20 @@ mod tests {
         let mono = progression(9, true, 2.0);
         let stereo: Vec<f32> = mono.iter().flat_map(|v| [*v, *v]).collect();
         let _ = detect_key_stereo(&stereo, 44100, 0.0, None);
-        assert_eq!(detect_key_stereo(&vec![0.0; 2 * 441000], 44100, 0.0, None), -1, "silence has no key");
-        assert_eq!(detect_key(&vec![0.0; 441000], 44100.0), -1, "silence has no key");
-        assert_eq!(detect_key_stereo(&[], 44100, 0.0, None), legacy_detect_key(&[], 44100.0));
+        assert_eq!(
+            detect_key_stereo(&vec![0.0; 2 * 441000], 44100, 0.0, None),
+            -1,
+            "silence has no key"
+        );
+        assert_eq!(
+            detect_key(&vec![0.0; 441000], 44100.0),
+            -1,
+            "silence has no key"
+        );
+        assert_eq!(
+            detect_key_stereo(&[], 44100, 0.0, None),
+            legacy_detect_key(&[], 44100.0)
+        );
     }
 }
 
@@ -529,7 +637,9 @@ mod bench {
             "fifth"
         } else if rn == gn {
             "relative"
-        } else if (!rmaj && gmaj && (gn - rn).rem_euclid(12) == 3) || (rmaj && !gmaj && (rn - gn).rem_euclid(12) == 3) {
+        } else if (!rmaj && gmaj && (gn - rn).rem_euclid(12) == 3)
+            || (rmaj && !gmaj && (rn - gn).rem_euclid(12) == 3)
+        {
             "parallel"
         } else {
             "other"
@@ -559,7 +669,10 @@ mod bench {
         }
         /// MIREX-style weighted score (fifth in either direction 0.5, relative 0.3, parallel 0.2).
         fn line(&self) -> String {
-            let w = self.same as f64 + 0.5 * self.fifth as f64 + 0.3 * self.relative as f64 + 0.2 * self.parallel as f64;
+            let w = self.same as f64
+                + 0.5 * self.fifth as f64
+                + 0.3 * self.relative as f64
+                + 0.2 * self.parallel as f64;
             format!(
                 "exact {}/{} ({:.1} %), weighted {:.1} %; fifth {} relative {} parallel {} other {}",
                 self.same,
@@ -587,8 +700,16 @@ mod bench {
 
     /// Runs the native research harness (directory in PREPDECK_RBKEY, see the trace notes) on
     /// the same decoded audio and beat grid; returns the Camelot-ordered key or -2.
-    fn oracle_key(dir: &str, slice: &str, d: &crate::audio::Decoded, bpm: f64, grid: Option<&BeatGrid>, tag: usize) -> i32 {
-        let tmp = std::env::temp_dir().join(format!("prepdeck-keyoracle-{}-{tag}", std::process::id()));
+    fn oracle_key(
+        dir: &str,
+        slice: &str,
+        d: &crate::audio::Decoded,
+        bpm: f64,
+        grid: Option<&BeatGrid>,
+        tag: usize,
+    ) -> i32 {
+        let tmp =
+            std::env::temp_dir().join(format!("prepdeck-keyoracle-{}-{tag}", std::process::id()));
         let _ = std::fs::create_dir_all(&tmp);
         let pcm = tmp.join("pcm.f32");
         let beats = tmp.join("beats.txt");
@@ -597,7 +718,11 @@ mod bench {
         if let Some(g) = grid {
             for b in g.beats(d.duration()) {
                 if b.time >= 0.0 {
-                    text.push_str(&format!("{} {}\n", b.beat, (b.time * 1000.0).round() as u32));
+                    text.push_str(&format!(
+                        "{} {}\n",
+                        b.beat,
+                        (b.time * 1000.0).round() as u32
+                    ));
                 }
             }
         }
@@ -605,11 +730,22 @@ mod bench {
         if std::fs::write(&pcm, bytes).is_ok() && std::fs::write(&beats, text).is_ok() {
             let out = std::process::Command::new(format!("{dir}/rbkey"))
                 .current_dir(dir)
-                .args([slice, "fixups.txt", pcm.to_str().unwrap(), &d.sr.to_string(), beats.to_str().unwrap(), "2"])
+                .args([
+                    slice,
+                    "fixups.txt",
+                    pcm.to_str().unwrap(),
+                    &d.sr.to_string(),
+                    beats.to_str().unwrap(),
+                    "2",
+                ])
                 .output();
             if let Ok(o) = out {
                 let s = String::from_utf8_lossy(&o.stdout);
-                if let Some(v) = s.lines().find_map(|l| l.strip_prefix("final ")).and_then(|v| v.trim().parse::<i32>().ok()) {
+                if let Some(v) = s
+                    .lines()
+                    .find_map(|l| l.strip_prefix("final "))
+                    .and_then(|v| v.trim().parse::<i32>().ok())
+                {
                     key = from_traced(v);
                 }
             }
@@ -626,7 +762,9 @@ mod bench {
     #[test]
     #[ignore]
     fn key_benchmark() {
-        let Ok(f) = std::env::var("PREPDECK_KEYGT") else { return };
+        let Ok(f) = std::env::var("PREPDECK_KEYGT") else {
+            return;
+        };
         let rows: Vec<(String, i32, f64)> = std::fs::read_to_string(f)
             .unwrap()
             .lines()
@@ -634,21 +772,31 @@ mod bench {
                 let mut p = l.split('\t');
                 let path = p.next()?.to_string();
                 let key = crate::model::parse_key(p.next()?);
-                let conf = p.nth(1).and_then(|c| c.trim().parse::<f64>().ok()).unwrap_or(1.0);
+                let conf = p
+                    .nth(1)
+                    .and_then(|c| c.trim().parse::<f64>().ok())
+                    .unwrap_or(1.0);
                 (key >= 0).then_some((path, key, conf))
             })
             .collect();
-        let oracle = std::env::var("PREPDECK_RBKEY").ok().zip(std::env::var("PREPDECK_RBSLICE").ok());
+        let oracle = std::env::var("PREPDECK_RBKEY")
+            .ok()
+            .zip(std::env::var("PREPDECK_RBSLICE").ok());
         let next = std::sync::atomic::AtomicUsize::new(0);
         let results = std::sync::Mutex::new(vec![]);
         std::thread::scope(|s| {
             for _ in 0..8 {
                 s.spawn(|| loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some((path, key, conf)) = rows.get(i) else { break };
-                    let Ok(d) = crate::audio::decode_file(path) else { continue };
+                    let Some((path, key, conf)) = rows.get(i) else {
+                        break;
+                    };
+                    let Ok(d) = crate::audio::decode_file(path) else {
+                        continue;
+                    };
                     let mono = d.mono();
-                    let (bpm, grid) = crate::analysis::tempo_and_grid(&mono, d.sr as f64, 70.0, 180.0);
+                    let (bpm, grid) =
+                        crate::analysis::tempo_and_grid(&mono, d.sr as f64, 70.0, 180.0);
                     let t0 = std::time::Instant::now();
                     let traced = detect_key_stereo(&d.samples, d.sr, bpm, grid.as_ref());
                     let secs = t0.elapsed().as_secs_f64();
@@ -657,7 +805,15 @@ mod bench {
                         Some((dir, slice)) => oracle_key(dir, slice, &d, bpm, grid.as_ref(), i),
                         None => -2,
                     };
-                    results.lock().unwrap().push(Row { path: path.clone(), key: *key, conf: *conf, legacy, traced, oracle: ok, secs });
+                    results.lock().unwrap().push(Row {
+                        path: path.clone(),
+                        key: *key,
+                        conf: *conf,
+                        legacy,
+                        traced,
+                        oracle: ok,
+                        secs,
+                    });
                 });
             }
         });
@@ -666,13 +822,31 @@ mod bench {
         if let Ok(out) = std::env::var("PREPDECK_KEYOUT") {
             let mut text = String::from("path\tlabel\tconfidence\tlegacy\ttraced\toracle\n");
             for r in &res {
-                text.push_str(&format!("{}\t{}\t{}\t{}\t{}\t{}\n", r.path, name(r.key), r.conf, name(r.legacy), name(r.traced), if r.oracle >= -1 { name(r.oracle) } else { "".into() }));
+                text.push_str(&format!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\n",
+                    r.path,
+                    name(r.key),
+                    r.conf,
+                    name(r.legacy),
+                    name(r.traced),
+                    if r.oracle >= -1 {
+                        name(r.oracle)
+                    } else {
+                        "".into()
+                    }
+                ));
             }
             let _ = std::fs::write(out, text);
         }
-        eprintln!("tracks {} (slowest key analysis {:.2} s, mean {:.2} s)", res.len(), res.iter().map(|r| r.secs).fold(0.0, f64::max), res.iter().map(|r| r.secs).sum::<f64>() / res.len().max(1) as f64);
+        eprintln!(
+            "tracks {} (slowest key analysis {:.2} s, mean {:.2} s)",
+            res.len(),
+            res.iter().map(|r| r.secs).fold(0.0, f64::max),
+            res.iter().map(|r| r.secs).sum::<f64>() / res.len().max(1) as f64
+        );
         for (label, min_conf) in [("all", 0.0), ("confidence >= 0.9", 0.9)] {
-            let (mut tl, mut tt, mut to, mut same) = (Tally::default(), Tally::default(), Tally::default(), 0usize);
+            let (mut tl, mut tt, mut to, mut same) =
+                (Tally::default(), Tally::default(), Tally::default(), 0usize);
             let mut with_oracle = 0usize;
             for r in res.iter().filter(|r| r.conf >= min_conf) {
                 tl.add(r.key, r.legacy);
@@ -686,13 +860,23 @@ mod bench {
             eprintln!("[{label}] legacy : {}", tl.line());
             eprintln!("[{label}] traced : {}", tt.line());
             if with_oracle > 0 {
-                eprintln!("[{label}] reference routine on the same input: {}", to.line());
+                eprintln!(
+                    "[{label}] reference routine on the same input: {}",
+                    to.line()
+                );
                 eprintln!("[{label}] traced == reference routine: {same}/{with_oracle}");
             }
         }
         for r in &res {
             if r.traced != r.key {
-                eprintln!("  ref {:>4} traced {:>4} legacy {:>4} ({}) :: {}", name(r.key), name(r.traced), name(r.legacy), relation(r.key, r.traced), r.path.rsplit('/').next().unwrap());
+                eprintln!(
+                    "  ref {:>4} traced {:>4} legacy {:>4} ({}) :: {}",
+                    name(r.key),
+                    name(r.traced),
+                    name(r.legacy),
+                    relation(r.key, r.traced),
+                    r.path.rsplit('/').next().unwrap()
+                );
             }
         }
     }

@@ -1,4 +1,6 @@
 """Re-run #148 on the same Windows runner with two independently built mixers."""
+import argparse
+from array import array
 import csv
 import hashlib
 import json
@@ -7,13 +9,16 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+import wave
 
 from check_fx_level_takes import EFFECTS, read_pair, validate_windows
 from native_checks import APP, run_filters, variant_features
 
 BASE = "b3e64432bfbf11666a582a750172231986478326"  # v0.11.2
 SELECTOR = "audio::realtime_tests::levels::recorded_music_levels"
+PHASE_CONTROL = "analysis::rb_hp::phase::rescue::tests::recorded_controls_have_no_rescue_clock"
 TRACKS = {
     "strings": ("Hungarian_Dance_number_5_-_Allegro_in_F_sharp_minor_(string_orchestra).hq.ogg",
                 "8e93ff0182a93168b15346c497b164cb49d2a97bf1e987a1149ea579e914532e", 6),
@@ -30,6 +35,33 @@ def fixtures(audio, destination):
         if source.stat().st_size > 2_000_000 or hashlib.sha256(source.read_bytes()).hexdigest() != expected:
             raise ValueError(f"Unexpected audio fixture {track}")
         shutil.copyfile(source, destination / f"{track}.ogg")
+
+
+def generated_fixtures(destination):
+    """Write a steady multitone and a pulsed transient signal at 44.1 kHz."""
+    rate = 44_100
+    for track, (_, _, start) in TRACKS.items():
+        pcm = array("h")
+        for frame in range(rate * (start + 4)):
+            t = frame * math.tau / rate
+            left = 0.31 * math.sin(223 * t) + 0.10 * math.sin(2519 * t)
+            right = 0.26 * math.sin(379 * t) + 0.13 * math.sin(1009 * t)
+            if track == "vibe":
+                phase = (frame % (rate // 2)) / rate
+                pulse = 0.38 * math.exp(-42 * phase) * math.sin(math.tau * 92 * phase)
+                left, right = 0.5 * left + pulse, 0.5 * right + pulse
+            pcm.extend((round(32767 * left), round(32767 * right)))
+        if sys.byteorder != "little":
+            pcm.byteswap()
+        with wave.open(str(destination / f"{track}.wav"), "wb") as fixture:
+            fixture.setparams((2, 2, rate, 0, "NONE", "not compressed"))
+            fixture.writeframes(pcm.tobytes())
+
+
+def check_phase_controls(scratch):
+    os.environ["RECORDBOX_PHASE_CONTROLS"] = str(scratch)
+    run_filters(Path(os.environ["RECORDBOX_STANDARD_TEST"]), APP, [PHASE_CONTROL],
+                ["--exact", "--ignored", "--nocapture"])
 
 
 def release_harness(checkout, scratch):
@@ -145,7 +177,7 @@ def compare_case(before, after, tap):
     }
 
 
-def compare_versions(root):
+def compare_versions(root, *, enforce_recording_limits):
     def load(folder, version):
         report = json.loads((folder / "music.json").read_text(encoding="utf8"))
         cases = index(report, version)
@@ -164,8 +196,9 @@ def compare_versions(root):
         writer.writerows(rows)
     for name in ("first_change_db", "settled_change_db", "worst_window_change_db"):
         print(name, min(rows, key=lambda row: row[name]))
-    for row in rows:
-        check_change(row)
+    if enforce_recording_limits:
+        for row in rows:
+            check_change(row)
 
 
 def check_change(row):
@@ -175,14 +208,33 @@ def check_change(row):
 
 
 def main():
-    root = APP.parent / "reports" / "music-fx"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--generated", action="store_true", help="Use local synthetic signals")
+    parser.add_argument("--audio", type=Path, default=APP.parent / "fixtures/music/audio",
+                        help="Directory holding the two pinned recordings for a local comparison")
+    args = parser.parse_args()
+    root = APP.parent / "reports" / ("generated-fx" if args.generated else "music-fx")
     root.mkdir(parents=True, exist_ok=False)
-    shutil.copyfile(APP.parent / "docs/FX-MUSIC.md", root / "README.md")
     with tempfile.TemporaryDirectory() as temp:
         scratch = Path(temp)
-        fixtures(APP.parent / "fixtures/music/audio", scratch)
+        if args.generated:
+            generated_fixtures(scratch)
+            (root / "README.md").write_text(
+                "# Windows Beat FX on generated signals\n\n"
+                "The strings folder uses a steady stereo multitone. "
+                "The vibe folder uses a quieter stereo multitone with a low-frequency attack "
+                "twice per second. Both fixtures were generated at 44.1 kHz. "
+                "The comparison checks routing, sample peaks and PCM agreement "
+                "and reports changes in level against v0.11.2. "
+                "See docs/FX-MUSIC.md for the measurement procedure.\n",
+                encoding="utf8",
+            )
+        else:
+            fixtures(args.audio, scratch)
+            shutil.copyfile(APP.parent / "docs/FX-MUSIC.md", root / "README.md")
+        check_phase_controls(scratch)
         render(root, scratch)
-    compare_versions(root)
+    compare_versions(root, enforce_recording_limits=not args.generated)
 
 
 if __name__ == "__main__":

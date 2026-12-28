@@ -18,23 +18,41 @@ const SAMPLES: usize = 300;
 // wall-clock comparison is evidence, never a sound or timing gate.
 #[test]
 fn muted_reverse_latency_report() {
-    let Some(dir) = std::env::var_os("RECORDBOX_FX_RENDER_REPORT_DIR") else { return };
+    let Some(dir) = std::env::var_os("RECORDBOX_FX_RENDER_REPORT_DIR") else {
+        return;
+    };
     use crate::fx_rev::{RevFx, RevMode};
     let _fp = crate::rt_fp::DenormalsFlushed::enter();
     let mut rows = Vec::new();
     for mode in [RevMode::Echo, RevMode::Pitch] {
         for (feedback, retime) in [(0.0, false), (0.7, false), (0.0, true), (0.7, true)] {
             let mut cores = [RevFx::new(), RevFx::new()];
-            for core in &mut cores { core.setup(mode, RATE as f32); }
+            for core in &mut cores {
+                core.setup(mode, RATE as f32);
+            }
             let mut ns = [[0.0_f64; 7]; 2];
             for pass in 0..8 {
                 for lane in [pass % 2, 1 - pass % 2] {
                     let core = &mut cores[lane];
                     let start = Instant::now();
                     for block in 0..128 {
-                        if block % 13 == 0 { core.play_head_both(); }
-                        let times = if retime && block % 8 >= 4 { [38.0, 24.0] } else { [22.0, 36.0] };
-                        core.begin_call_mode(256, 256, times, [feedback; 2], [false; 2], 0.08, true);
+                        if block % 13 == 0 {
+                            core.play_head_both();
+                        }
+                        let times = if retime && block % 8 >= 4 {
+                            [38.0, 24.0]
+                        } else {
+                            [22.0, 36.0]
+                        };
+                        core.begin_call_mode(
+                            256,
+                            256,
+                            times,
+                            [feedback; 2],
+                            [false; 2],
+                            0.08,
+                            true,
+                        );
                         for i in 0..256 {
                             let x = ((i + block) % 97) as f32 / 128.0 - 0.4;
                             if lane == 0 {
@@ -45,10 +63,14 @@ fn muted_reverse_latency_report() {
                         }
                     }
                     black_box(&*core);
-                    if pass > 0 { ns[lane][pass - 1] = start.elapsed().as_nanos() as f64 / (128 * 256) as f64; }
+                    if pass > 0 {
+                        ns[lane][pass - 1] = start.elapsed().as_nanos() as f64 / (128 * 256) as f64;
+                    }
                 }
             }
-            for sample in &mut ns { sample.sort_by(f64::total_cmp); }
+            for sample in &mut ns {
+                sample.sort_by(f64::total_cmp);
+            }
             let (full, muted) = (ns[0][3], ns[1][3]);
             rows.push(serde_json::json!({
                 "mode": format!("{mode:?}"), "feedback": feedback, "retime": retime,
@@ -63,7 +85,11 @@ fn muted_reverse_latency_report() {
         "rate": RATE, "frames_per_call": 256, "median_of": 7,
         "debug_assertions": cfg!(debug_assertions), "cases": rows,
     });
-    std::fs::write(dir.join("fx-reverse.json"), serde_json::to_string_pretty(&report).unwrap()).unwrap();
+    std::fs::write(
+        dir.join("fx-reverse.json"),
+        serde_json::to_string_pretty(&report).unwrap(),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -83,7 +109,12 @@ fn performance_fx_callback_latency() {
             let vector = [1.0_f32 / 256.0; 256];
             while !stop.load(Ordering::Relaxed) {
                 for row in matrix.chunks_exact(256) {
-                    black_box(row.iter().zip(black_box(&vector)).map(|(a, b)| a * b).sum::<f32>());
+                    black_box(
+                        row.iter()
+                            .zip(black_box(&vector))
+                            .map(|(a, b)| a * b)
+                            .sum::<f32>(),
+                    );
                 }
             }
         })
@@ -91,13 +122,23 @@ fn performance_fx_callback_latency() {
     let prior = RACK.lock().take();
     for frames in [128, 512] {
         let dry = measure(None, frames, load, false);
-        assert_eq!(measure(Some(Kind::Echo), frames, load, true), dry, "a bypassed hardware rack changed the audio");
+        assert_eq!(
+            measure(Some(Kind::Echo), frames, load, true),
+            dry,
+            "a bypassed hardware rack changed the audio"
+        );
         for effect in [Kind::Echo, Kind::ReverbUp] {
-            assert_ne!(measure(Some(effect), frames, load, false), dry, "{effect:?} bypassed for all buffers");
+            assert_ne!(
+                measure(Some(effect), frames, load, false),
+                dry,
+                "{effect:?} bypassed for all buffers"
+            );
         }
         if all {
             for info in &crate::fx::INFO {
-                if matches!(info.kind, Kind::Echo | Kind::ReverbUp) { continue; }
+                if matches!(info.kind, Kind::Echo | Kind::ReverbUp) {
+                    continue;
+                }
                 if measure(Some(info.kind), frames, load, false) == dry {
                     // For instance, PITCH at zero semitones is dry by design.
                     println!("{} matched the dry digest at {frames} frames", info.name);
@@ -114,22 +155,47 @@ fn performance_fx_callback_latency() {
 
 fn measure(effect: Option<Kind>, frames: usize, load: bool, bypassed: bool) -> u64 {
     let n = (WARM + SAMPLES + 2) * frames;
-    let pcm = (0..n).flat_map(|i| {
-        let v = 0.2 * (i as f32 * 330.0 * std::f32::consts::TAU / RATE as f32).sin();
-        [v, v * 0.8]
-    }).collect();
-    let audio = Arc::new(Decoded { sr: RATE, samples: pcm, raw_frames: n, damaged: 0, truncated: false });
-    let states: Vec<_> = (0..2).map(|deck_no| Arc::new(Mutex::new(PlayState {
-        deck_no, audio: Some(audio.clone()), playing: true, volume: 1.0, gain: 1.0,
-        smooth: true, ..Default::default()
-    }))).collect();
+    let pcm = (0..n)
+        .flat_map(|i| {
+            let v = 0.2 * (i as f32 * 330.0 * std::f32::consts::TAU / RATE as f32).sin();
+            [v, v * 0.8]
+        })
+        .collect();
+    let audio = Arc::new(Decoded {
+        sr: RATE,
+        samples: pcm,
+        raw_frames: n,
+        damaged: 0,
+        truncated: false,
+    });
+    let states: Vec<_> = (0..2)
+        .map(|deck_no| {
+            Arc::new(Mutex::new(PlayState {
+                deck_no,
+                audio: Some(audio.clone()),
+                playing: true,
+                volume: 1.0,
+                gain: 1.0,
+                smooth: true,
+                ..Default::default()
+            }))
+        })
+        .collect();
     *RACK.lock() = effect.map(|kind| {
         let mut rack = Box::new(Rack::new());
         let mut unit = UnitParams::new();
         unit.assign[0] = true;
         unit.single = crate::fx::info_of(kind).single_id >= 0;
-        let slot = SlotParams { on: true, level: 0.55, ..SlotParams::new(kind) };
-        if unit.single { unit.one = slot; } else { unit.slots[0] = slot; }
+        let slot = SlotParams {
+            on: true,
+            level: 0.55,
+            ..SlotParams::new(kind)
+        };
+        if unit.single {
+            unit.one = slot;
+        } else {
+            unit.slots[0] = slot;
+        }
         rack.enabled = true;
         rack.units[0].params = unit;
         rack.units[0].prepare(&unit.assign);
@@ -163,7 +229,10 @@ fn measure(effect: Option<Kind>, frames: usize, load: bool, bypassed: bool) -> u
         // Outside the timed span. Repeated runs with matching digests also covered
         // identical audio despite different scheduler delays or provider load.
         for sample in &out {
-            assert!(sample.is_finite(), "{effect:?}: non-finite audio in block {block}");
+            assert!(
+                sample.is_finite(),
+                "{effect:?}: non-finite audio in block {block}"
+            );
             digest = (digest ^ u64::from(sample.to_bits())).wrapping_mul(0x100000001b3);
         }
     }
@@ -171,7 +240,10 @@ fn measure(effect: Option<Kind>, frames: usize, load: bool, bypassed: bool) -> u
     assert!(out.iter().all(|v| v.is_finite()) && out.iter().any(|v| v.abs() > 1e-6));
     if bypassed {
         // Rendering through the effects rack clears and fills deck zero's scratch.
-        assert!(RACK.lock().as_ref().unwrap().scratch[0][0].is_nan(), "idle callbacks entered the FX branch");
+        assert!(
+            RACK.lock().as_ref().unwrap().scratch[0][0].is_nan(),
+            "idle callbacks entered the FX branch"
+        );
     }
     durations.sort_unstable();
     let us = |d: Duration| d.as_secs_f64() * 1e6;
@@ -184,7 +256,6 @@ fn measure(effect: Option<Kind>, frames: usize, load: bool, bypassed: bool) -> u
         p50 / budget, p99 / budget, max / budget);
     digest
 }
-
 
 #[test]
 #[ignore = "uses the global FX rack; run with --test-threads=1"]
@@ -218,5 +289,7 @@ fn oversized_stereo_callback_uses_fixed_fx_scratch_without_allocating() {
     assert_eq!(scratch, crate::fx::SCRATCH_SAMPLES);
     assert_eq!(state.lock().pos, (out.len() / 2) as f64);
     assert!(out.iter().all(|&x| x.is_finite()));
-    assert!(out[crate::fx::SCRATCH_SAMPLES..].iter().any(|&x| x.abs() > 0.001));
+    assert!(out[crate::fx::SCRATCH_SAMPLES..]
+        .iter()
+        .any(|&x| x.abs() > 0.001));
 }

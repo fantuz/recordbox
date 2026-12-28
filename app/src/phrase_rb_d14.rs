@@ -38,7 +38,13 @@ pub fn abmelo(p0: &Mat2, pos: &[i32], bar: i32, nbeats: i32) -> Option<Vec<Vec<u
     let cols = p0.cols;
     // similarity of every pair of rows
     let mut v189 = vec![vec![0f64; rows]; rows.saturating_sub(1)];
-    let mean = |r: &[f64]| if r.is_empty() { 0.0 } else { crate::phrase_rb_dsp::sum8(r) / r.len() as f64 };
+    let mean = |r: &[f64]| {
+        if r.is_empty() {
+            0.0
+        } else {
+            crate::phrase_rb_dsp::sum8(r) / r.len() as f64
+        }
+    };
     if rows >= 2 {
         for i in 0..rows - 1 {
             let a = p0.row(i);
@@ -63,13 +69,19 @@ pub fn abmelo(p0: &Mat2, pos: &[i32], bar: i32, nbeats: i32) -> Option<Vec<Vec<u
     let v53 = v192 - 1;
     let mut v186 = vec![vec![0f64; v53]; v53];
     let mut out = vec![vec![0u8; v53]; v53];
-    let v56: Vec<i32> = v191.iter().map(|x| (((x - bar) as f64).mul_add(0.5, 1.0) as i32).max(1)).collect();
+    let v56: Vec<i32> = v191
+        .iter()
+        .map(|x| (((x - bar) as f64).mul_add(0.5, 1.0) as i32).max(1))
+        .collect();
     let v190 = rows as i32;
     let g189 = |r: i32, c: i32| -> f64 {
         if r < 0 || c < 0 {
             return 0.0;
         }
-        v189.get(r as usize).and_then(|x| x.get(c as usize)).copied().unwrap_or(0.0)
+        v189.get(r as usize)
+            .and_then(|x| x.get(c as usize))
+            .copied()
+            .unwrap_or(0.0)
     };
     if v192 >= 3 {
         for v61 in 0..v192 - 2 {
@@ -104,10 +116,16 @@ pub fn abmelo(p0: &Mat2, pos: &[i32], bar: i32, nbeats: i32) -> Option<Vec<Vec<u
     let mut ss = 0.0;
     let mut c2 = 0usize;
     for r in &v186 {
-        ss = lanes8(r, ss, |x, acc| (if x > 0.0 { (x - m) * (x - m) } else { -0.0 }) + acc);
+        ss = lanes8(r, ss, |x, acc| {
+            (if x > 0.0 { (x - m) * (x - m) } else { -0.0 }) + acc
+        });
         c2 += r.iter().filter(|x| **x > 0.0).count();
     }
-    let sd = if c2 < 2 { ss } else { (ss / (c2 - 1) as f64).sqrt() };
+    let sd = if c2 < 2 {
+        ss
+    } else {
+        (ss / (c2 - 1) as f64).sqrt()
+    };
     if v186.is_empty() {
         return Some(out);
     }
@@ -124,7 +142,11 @@ pub fn abmelo(p0: &Mat2, pos: &[i32], bar: i32, nbeats: i32) -> Option<Vec<Vec<u
 
 fn normalize(v: &mut [f64], n: usize) {
     let mx = crate::phrase_rb_dsp::max_val(v);
-    let f = if mx == 0.0 { 333.33333333333331 } else { 1.0 / mx };
+    let f = if mx == 0.0 {
+        333.33333333333331
+    } else {
+        1.0 / mx
+    };
     for x in v.iter_mut().take(n) {
         *x *= f;
     }
@@ -219,15 +241,33 @@ pub fn hooksolo(mid: &[f64], lvl: &[f64], pos: &[i32], uta: &[f64], mood: i32) -
     v148.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let k0 = v148.iter().take_while(|x| **x == 0.0).count();
     v148.drain(..k0);
-    let v107 = if v148.is_empty() { 0.0 } else { crate::phrase_rb_dsp::sum8(&v148) / v148.len() as f64 };
-    let v106 = if v47.is_empty() { 0.0 } else { crate::phrase_rb_dsp::sum8(&v47) / v47.len() as f64 };
+    let v107 = if v148.is_empty() {
+        0.0
+    } else {
+        crate::phrase_rb_dsp::sum8(&v148) / v148.len() as f64
+    };
+    let v106 = if v47.is_empty() {
+        0.0
+    } else {
+        crate::phrase_rb_dsp::sum8(&v47) / v47.len() as f64
+    };
     if v143 <= 1 {
         return Some(p5);
     }
-    let hook = |s: f64, u: f64| !(v106 <= 0.80000000000000004 || s <= 0.92000000000000004) || (s > 0.91000000000000003 && v106 <= 0.80000000000000004) || (s > 0.80000000000000004 && u > 0.88);
+    let hook = |s: f64, u: f64| {
+        !(v106 <= 0.80000000000000004 || s <= 0.92000000000000004)
+            || (s > 0.91000000000000003 && v106 <= 0.80000000000000004)
+            || (s > 0.80000000000000004 && u > 0.88)
+    };
     {
         let (m, u) = (v48[0], v49[0]);
-        let go = if m < 0.40000000000000002 { false } else if v107 < 0.40000000000000002 { true } else { u >= 0.40000000000000002 };
+        let go = if m < 0.40000000000000002 {
+            false
+        } else if v107 < 0.40000000000000002 {
+            true
+        } else {
+            u >= 0.40000000000000002
+        };
         if go && hook(v47[0], v49[0]) {
             p5[0] = 40;
         }
@@ -237,7 +277,11 @@ pub fn hooksolo(mid: &[f64], lvl: &[f64], pos: &[i32], uta: &[f64], mood: i32) -
     }
     for k in 1..v104 {
         let (m, u) = (v48[k], v49[k]);
-        let go = if m < 0.40000000000000002 || v107 < 0.40000000000000002 { m >= 0.40000000000000002 && v107 < 0.40000000000000002 } else { !(u < 0.40000000000000002 && v107 >= 0.40000000000000002) };
+        let go = if m < 0.40000000000000002 || v107 < 0.40000000000000002 {
+            m >= 0.40000000000000002 && v107 < 0.40000000000000002
+        } else {
+            !(u < 0.40000000000000002 && v107 >= 0.40000000000000002)
+        };
         if !go {
             continue;
         }
@@ -264,7 +308,9 @@ pub fn hooksolo(mid: &[f64], lvl: &[f64], pos: &[i32], uta: &[f64], mood: i32) -
         if v47[k - 1] == 0.0 {
             v47[k - 1] = 0.003;
         }
-        if (v126 > 0.84999999999999998 && v126 / v47[k - 1] > 1.5) || (p5[k - 1] == 40 && v126 / v47[k - 1] > 0.88) {
+        if (v126 > 0.84999999999999998 && v126 / v47[k - 1] > 1.5)
+            || (p5[k - 1] == 40 && v126 / v47[k - 1] > 0.88)
+        {
             p5[k] = 40;
         }
     }
@@ -273,7 +319,11 @@ pub fn hooksolo(mid: &[f64], lvl: &[f64], pos: &[i32], uta: &[f64], mood: i32) -
     }
     for k in 1..v104 {
         let v129 = p5[k - 1];
-        let mut v130 = if v129 == 40 { 0.62 } else { 0.54000000000000004 };
+        let mut v130 = if v129 == 40 {
+            0.62
+        } else {
+            0.54000000000000004
+        };
         let v131 = if v129 != 40 { 0.5 } else { 0.59999999999999998 };
         if mood == 2 {
             v130 = v131;
@@ -380,19 +430,35 @@ pub fn yokuyo(lvl: &[f64], pos: &[i32]) -> (i32, f64) {
     let mut v12 = vec![0f64; n - 1];
     for k in 0..n - 1 {
         let (a, b) = (v10[k] - 1, v10[k + 1] - 1);
-        v12[k] = if b - a < 0 { 0.0 } else { sr(lvl, a, b) / (b - a + 1) as f64 };
+        v12[k] = if b - a < 0 {
+            0.0
+        } else {
+            sr(lvl, a, b) / (b - a + 1) as f64
+        };
     }
     let v22 = (n - 1) as i32;
-    let mut v23 = if v22 > 2 { sr(&v12, 1, v22 - 2) / (v22 - 2) as f64 } else { 0.0 };
+    let mut v23 = if v22 > 2 {
+        sr(&v12, 1, v22 - 2) / (v22 - 2) as f64
+    } else {
+        0.0
+    };
     let v25 = v12[1];
     let v26 = v23 * 0.5;
     if v25 < v26 {
-        v23 = if n >= 4 { sr(&v12, 2, n as i32 - 2) / (n as f64 - 3.0) } else { 0.0 };
+        v23 = if n >= 4 {
+            sr(&v12, 2, n as i32 - 2) / (n as f64 - 3.0)
+        } else {
+            0.0
+        };
     }
     let v60 = v23;
     let low = v25 < v26 && n > 3;
     let v30 = if low { 3 } else { 2 };
-    let v31 = if low { 0.074999999999999997 } else { 0.089999999999999997 };
+    let v31 = if low {
+        0.074999999999999997
+    } else {
+        0.089999999999999997
+    };
     if v30 >= v22 {
         return (0, 0.0);
     }

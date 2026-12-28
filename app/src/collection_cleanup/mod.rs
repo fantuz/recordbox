@@ -207,7 +207,9 @@ fn scan(
     cancelled: &AtomicBool,
 ) -> Result<Report> {
     let inspector = PathInspector::current();
-    scan_with_inspector(db, compare_bytes, scope, cancelled, |path| inspector.inspect(path, false))
+    scan_with_inspector(db, compare_bytes, scope, cancelled, |path| {
+        inspector.inspect(path, false)
+    })
 }
 
 fn scan_with_inspector(
@@ -269,14 +271,7 @@ fn scan_with_inspector(
             HASH_BUDGET,
             cancelled,
             |row, remaining, used| {
-                hash_local(
-                    &inspect,
-                    row,
-                    &mut buffer,
-                    remaining,
-                    used,
-                    cancelled,
-                )
+                hash_local(&inspect, row, &mut buffer, remaining, used, cancelled)
             },
         )?;
     }
@@ -334,14 +329,22 @@ pub(crate) fn windows_spelling_key(path: &str) -> Option<String> {
         return None;
     }
     let components: Vec<_> = drive[3..].split(['/', '\\']).collect();
-    ordinary(&components).then(|| format!("{}:/{}", char::from(letter.to_ascii_uppercase()), components.join("/")))
+    ordinary(&components).then(|| {
+        format!(
+            "{}:/{}",
+            char::from(letter.to_ascii_uppercase()),
+            components.join("/")
+        )
+    })
 }
 
 fn mark_legacy_windows_spellings(rows: &mut [Row], cancelled: &AtomicBool) -> Result<()> {
     let mut first = HashMap::<String, usize>::new();
     for i in 0..rows.len() {
         ensure!(!cancelled.load(Ordering::Relaxed), "Scan cancelled");
-        let Some(key) = windows_spelling_key(&rows[i].path) else { continue };
+        let Some(key) = windows_spelling_key(&rows[i].path) else {
+            continue;
+        };
         if let Some(&previous) = first.get(&key) {
             if rows[i].path != rows[previous].path {
                 rows[i].legacy_windows_spelling = true;

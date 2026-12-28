@@ -1,0 +1,5 @@
+# Formatting-only commits, skipped by git blame (git config blame.ignoreRevsFile .git-blame-ignore-revs).
+# Apply rustfmt to the application crate
+03f57cbe439466ee55c4e39742ca5fdf75048dad
+# Keep the beat-grid harness sources out of rustfmt (restores their previous text)
+be430029e870c3c2eded1eec7eee88655a4f8b10

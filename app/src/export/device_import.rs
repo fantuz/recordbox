@@ -151,8 +151,18 @@ fn cache_device_analysis(data_dir: &Path, files: &[(&str, Vec<u8>)]) -> Result<P
 /// Copy one device track into `music_dir` and read everything the device knows about it.
 /// Nothing on the device is changed. `data_dir` receives the copy of its analysis files and
 /// `artwork_dir` its artwork when the audio file has none embedded.
-pub fn import_track(root: &Path, lib: &DeviceLibrary, id: u32, music_dir: &Path, data_dir: &Path, artwork_dir: &Path) -> Result<ImportedTrack> {
-    let dt = lib.tracks.get(&id).ok_or_else(|| anyhow!("the track is no longer on the device"))?;
+pub fn import_track(
+    root: &Path,
+    lib: &DeviceLibrary,
+    id: u32,
+    music_dir: &Path,
+    data_dir: &Path,
+    artwork_dir: &Path,
+) -> Result<ImportedTrack> {
+    let dt = lib
+        .tracks
+        .get(&id)
+        .ok_or_else(|| anyhow!("the track is no longer on the device"))?;
     let src = root.join(dt.file_path.trim_start_matches('/'));
     super::usb_target::confined(root, &src)?;
     let size = match std::fs::metadata(&src) {
@@ -164,7 +174,8 @@ pub fn import_track(root: &Path, lib: &DeviceLibrary, id: u32, music_dir: &Path,
     };
     let mut analysis = Vec::new();
     if !dt.analyze_path.is_empty() {
-        let base = usb::anlz_base(&dt.analyze_path).context("Invalid device analysis path in the USB catalog")?;
+        let base = usb::anlz_base(&dt.analyze_path)
+            .context("Invalid device analysis path in the USB catalog")?;
         let base = root.join(base.trim_start_matches('/'));
         for extension in usb::ANLZ_EXTS {
             let path = base.with_extension(extension);
@@ -229,21 +240,36 @@ pub fn import_track(root: &Path, lib: &DeviceLibrary, id: u32, music_dir: &Path,
     if dt.date_added.len() == 10 {
         t.date_added = dt.date_added.clone();
     }
-    let companion = |wanted| analysis.iter().find(|(ext, _)| *ext == wanted).map(|(_, bytes)| bytes.as_slice());
+    let companion = |wanted| {
+        analysis
+            .iter()
+            .find(|(ext, _)| *ext == wanted)
+            .map(|(_, bytes)| bytes.as_slice())
+    };
     let dat = companion("DAT");
     let dat_sections = dat.map(anlz::section_list).unwrap_or_default();
     let ext_sections = companion("EXT").map(anlz::section_list).unwrap_or_default();
     let cues = anlz::parse_cues(&ext_sections, &dat_sections);
     let grid = dat.and_then(|bytes| {
-        companion("EXT").and_then(|ext| anlz::grid_pair::read(std::io::Cursor::new(bytes), std::io::Cursor::new(ext)))
+        companion("EXT")
+            .and_then(|ext| {
+                anlz::grid_pair::read(std::io::Cursor::new(bytes), std::io::Cursor::new(ext))
+            })
             .or_else(|| crate::rbimport::parse_pqtz_grid(bytes))
     });
-    let anlz_base = if dat.is_some() { Some(cache_device_analysis(data_dir, &analysis)?) } else { None };
+    let anlz_base = if dat.is_some() {
+        Some(cache_device_analysis(data_dir, &analysis)?)
+    } else {
+        None
+    };
     // Artwork: the file's embedded picture when it has one, else the device's (the larger
     // "_m" version when it exists).
     if t.artwork.is_empty() && !dt.artwork_path.is_empty() {
         let small = root.join(dt.artwork_path.trim_start_matches('/'));
-        let big = small.with_file_name(format!("{}_m.jpg", small.file_stem().unwrap_or_default().to_string_lossy()));
+        let big = small.with_file_name(format!(
+            "{}_m.jpg",
+            small.file_stem().unwrap_or_default().to_string_lossy()
+        ));
         super::usb_target::confined(root, &small)?;
         super::usb_target::confined(root, &big)?;
         if let Some(from) = [big, small].into_iter().find(|p| p.is_file()) {
@@ -264,22 +290,41 @@ pub fn import_track(root: &Path, lib: &DeviceLibrary, id: u32, music_dir: &Path,
             None => (String::new(), k.clone()),
         })
         .collect();
-    Ok(ImportedTrack { dev_id: id, track: t, cues, grid, anlz_base, tags, reused_file })
+    Ok(ImportedTrack {
+        dev_id: id,
+        track: t,
+        cues,
+        grid,
+        anlz_base,
+        tags,
+        reused_file,
+    })
 }
 
 /// The My Settings files on a drive: (file name, payload length, checksum over whole file).
-const SETTING_FILES: [(&str, usize, bool); 4] = [("MYSETTING.DAT", 40, false), ("MYSETTING2.DAT", 40, false), ("DEVSETTING.DAT", 32, false), ("DJMMYSETTING.DAT", 52, true)];
+const SETTING_FILES: [(&str, usize, bool); 4] = [
+    ("MYSETTING.DAT", 40, false),
+    ("MYSETTING2.DAT", 40, false),
+    ("DEVSETTING.DAT", 32, false),
+    ("DJMMYSETTING.DAT", 52, true),
+];
 /// The files "Delete My Settings" removes (the players' and mixers' settings; DEVSETTING.DAT
 /// holds the device's display settings and stays).
 pub const MY_SETTING_FILES: [&str; 3] = ["MYSETTING.DAT", "MYSETTING2.DAT", "DJMMYSETTING.DAT"];
 
 /// Payload of a settings file when its lengths and CRC-16/XMODEM checksum are right.
 fn valid_payload(bytes: &[u8], len: usize, whole: bool) -> Option<Vec<u8>> {
-    if bytes.len() != 108 + len || u32::from_le_bytes(bytes.get(100..104)?.try_into().ok()?) as usize != len {
+    if bytes.len() != 108 + len
+        || u32::from_le_bytes(bytes.get(100..104)?.try_into().ok()?) as usize != len
+    {
         return None;
     }
     let crc = u32::from_le_bytes(bytes[104 + len..108 + len].try_into().ok()?) as u16;
-    let covered = if whole { &bytes[..104 + len] } else { &bytes[104..104 + len] };
+    let covered = if whole {
+        &bytes[..104 + len]
+    } else {
+        &bytes[104..104 + len]
+    };
     (crc == crc16_xmodem(covered)).then(|| bytes[104..104 + len].to_vec())
 }
 
@@ -294,8 +339,12 @@ pub fn read_my_settings(root: &Path, current: &UsbSettings) -> (UsbSettings, Vec
             if found.contains(&name) {
                 continue;
             }
-            let Ok(bytes) = std::fs::read(root.join(dir).join(name)) else { continue };
-            let Some(p) = valid_payload(&bytes, len, whole) else { continue };
+            let Ok(bytes) = std::fs::read(root.join(dir).join(name)) else {
+                continue;
+            };
+            let Some(p) = valid_payload(&bytes, len, whole) else {
+                continue;
+            };
             match name {
                 "MYSETTING.DAT" => out.my = p,
                 "MYSETTING2.DAT" => out.my2 = p,
@@ -310,13 +359,23 @@ pub fn read_my_settings(root: &Path, current: &UsbSettings) -> (UsbSettings, Vec
 
 /// Whether the drive has any of the My Settings files.
 pub fn has_my_settings(root: &Path) -> bool {
-    ["PIONEER", ".PIONEER"].iter().any(|d| MY_SETTING_FILES.iter().any(|f| root.join(d).join(f).is_file()))
+    ["PIONEER", ".PIONEER"].iter().any(|d| {
+        MY_SETTING_FILES
+            .iter()
+            .any(|f| root.join(d).join(f).is_file())
+    })
 }
 
 /// "Delete My Settings": remove the players' and mixers' settings files from the drive.
 /// Returns how many files were deleted.
 pub fn delete_my_settings(root: &Path) -> Result<usize> {
-    anyhow::ensure!(matches!(usb::check_preference_target(root)?, usb::DeviceLayout::Classic | usb::DeviceLayout::Empty), "Shared player settings on a mixed-format drive are protected");
+    anyhow::ensure!(
+        matches!(
+            usb::check_preference_target(root)?,
+            usb::DeviceLayout::Classic | usb::DeviceLayout::Empty
+        ),
+        "Shared player settings on a mixed-format drive are protected"
+    );
     let mut n = 0;
     for dir in ["PIONEER", ".PIONEER"] {
         for f in MY_SETTING_FILES {
@@ -344,7 +403,10 @@ pub struct DeviceProps {
 }
 
 pub fn read_props(root: &Path) -> DeviceProps {
-    std::fs::read_to_string(root.join(".Recordbox").join("props.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    std::fs::read_to_string(root.join(".Recordbox").join("props.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
 }
 
 pub fn write_props(root: &Path, p: &DeviceProps) -> Result<()> {
@@ -369,12 +431,19 @@ pub struct SyncConfig {
 
 impl Default for SyncConfig {
     fn default() -> Self {
-        SyncConfig { all: false, playlists: vec![], auto: false, cues: true, library: String::new() }
+        SyncConfig {
+            all: false,
+            playlists: vec![],
+            auto: false,
+            cues: true,
+            library: String::new(),
+        }
     }
 }
 
 pub fn read_sync(root: &Path) -> Option<SyncConfig> {
-    serde_json::from_str(&std::fs::read_to_string(root.join(".Recordbox").join("sync.json")).ok()?).ok()
+    serde_json::from_str(&std::fs::read_to_string(root.join(".Recordbox").join("sync.json")).ok()?)
+        .ok()
 }
 
 pub fn write_sync(root: &Path, c: &SyncConfig) -> Result<()> {
@@ -430,29 +499,63 @@ mod tests {
         // Reconstruct the two fitted 11025 Hz sample clocks offline. Pin both
         // complete sections so a shared import/export bug cannot pass by symmetry.
         let sections = |files: &anlz::AnlzFiles| {
-            let find = |bytes: &[u8], name: &str| anlz::section_list(bytes)
-                .into_iter().find(|(tag, _)| tag == name).unwrap().1;
+            let find = |bytes: &[u8], name: &str| {
+                anlz::section_list(bytes)
+                    .into_iter()
+                    .find(|(tag, _)| tag == name)
+                    .unwrap()
+                    .1
+            };
             (find(&files.dat, "PQTZ"), find(&files.ext, "PQT2"))
         };
         for (name, count, start, step, bpm, digest) in [
-            ("P016", 368usize, 285u64, 5_167_944_365u64, 128.0,
-                "9d0819aa7dc189c9cb41ba09af908326c6c0b8c503820ba207998701f59abf33"),
-            ("P053", 257, 281, 5_512_557_861, 120.0,
-                "508518a42f015b770bfc5b2066d27d9968deb48337f6be1d194a054e682ca458"),
+            (
+                "P016",
+                368usize,
+                285u64,
+                5_167_944_365u64,
+                128.0,
+                "9d0819aa7dc189c9cb41ba09af908326c6c0b8c503820ba207998701f59abf33",
+            ),
+            (
+                "P053",
+                257,
+                281,
+                5_512_557_861,
+                120.0,
+                "508518a42f015b770bfc5b2066d27d9968deb48337f6be1d194a054e682ca458",
+            ),
         ] {
-            let expected: Vec<_> = (0..count).map(|index| {
-                let sample = start + (index as u64 * step + 500_000) / 1_000_000;
-                let micros = sample * 1_000_000 / 11_025;
-                Beat { index, beat: (index % 4 + 1) as u8, bpm, time: micros as f64 / 1e6 }
-            }).collect();
+            let expected: Vec<_> = (0..count)
+                .map(|index| {
+                    let sample = start + (index as u64 * step + 500_000) / 1_000_000;
+                    let micros = sample * 1_000_000 / 11_025;
+                    Beat {
+                        index,
+                        beat: (index % 4 + 1) as u8,
+                        bpm,
+                        time: micros as f64 / 1e6,
+                    }
+                })
+                .collect();
             let dir = tempfile::tempdir()?;
             let device = dir.path().join("usb");
             let mut track = device_track();
             track.analyze_path = format!("/PIONEER/USBANLZ/{name}/00000001/ANLZ0000.DAT");
             let dat = device.join(track.analyze_path.trim_start_matches('/'));
-            let source = anlz::build(&track.file_path, &expected, &Waveform::default(), &[], 0, 44100);
+            let source = anlz::build(
+                &track.file_path,
+                &expected,
+                &Waveform::default(),
+                &[],
+                0,
+                44100,
+            );
             let (raw, mirror) = sections(&source);
-            let hash = Sha256::new().chain_update(&raw).chain_update(&mirror).finalize();
+            let hash = Sha256::new()
+                .chain_update(&raw)
+                .chain_update(&mirror)
+                .finalize();
             assert_eq!(format!("{hash:x}"), digest, "{name} source grid");
             std::fs::create_dir_all(dat.parent().unwrap())?;
             std::fs::write(device.join("song.mp3"), b"fixture")?;
@@ -460,8 +563,14 @@ mod tests {
             std::fs::write(dat.with_extension("EXT"), &source.ext)?;
             let mut lib = DeviceLibrary::default();
             lib.tracks.insert(1, track);
-            let imported = import_track(&device, &lib, 1, &dir.path().join("music"),
-                &dir.path().join("data"), &dir.path().join("art"))?;
+            let imported = import_track(
+                &device,
+                &lib,
+                1,
+                &dir.path().join("music"),
+                &dir.path().join("data"),
+                &dir.path().join("art"),
+            )?;
             let path = dir.path().join("library.db");
             let id = {
                 let db = crate::db::Db::open(&path)?;
@@ -474,7 +583,14 @@ mod tests {
             assert!(grid.has_listed_beats());
             let actual = grid.beats(200.0);
             assert_eq!(actual.len(), count, "{name}");
-            let row = |b: &Beat| (b.index, b.beat, (b.bpm * 100.).round() as u16, (b.time * 1e6).round() as u64);
+            let row = |b: &Beat| {
+                (
+                    b.index,
+                    b.beat,
+                    (b.bpm * 100.).round() as u16,
+                    (b.time * 1e6).round() as u64,
+                )
+            };
             for (beat, reference) in actual.iter().zip(&expected) {
                 assert_eq!(row(beat), row(reference), "{name} row {}", reference.index);
             }
@@ -601,26 +717,63 @@ mod tests {
         let dat = device.join(track.analyze_path.trim_start_matches('/'));
         std::fs::create_dir_all(dat.parent().unwrap())?;
         std::fs::write(device.join("song.mp3"), b"fixture")?;
-        let beats: Vec<_> = [0.100501, 0.900866, 1.400011].iter().enumerate()
-            .map(|(i,&time)| Beat { time, index: i, beat: i as u8 + 1, bpm: 120.0 }).collect();
-        let source = anlz::build(&track.file_path, &beats, &Waveform::default(), &[], 0, 44100);
+        let beats: Vec<_> = [0.100501, 0.900866, 1.400011]
+            .iter()
+            .enumerate()
+            .map(|(i, &time)| Beat {
+                time,
+                index: i,
+                beat: i as u8 + 1,
+                bpm: 120.0,
+            })
+            .collect();
+        let source = anlz::build(
+            &track.file_path,
+            &beats,
+            &Waveform::default(),
+            &[],
+            0,
+            44100,
+        );
         std::fs::write(&dat, &source.dat)?;
-        let section = source.ext.windows(4).position(|tag| tag == b"PQT2").context("missing extended grid")?;
+        let section = source
+            .ext
+            .windows(4)
+            .position(|tag| tag == b"PQT2")
+            .context("missing extended grid")?;
         let mut lib = DeviceLibrary::default();
         lib.tracks.insert(1, track);
         let data = dir.path().join("data");
-        for (field, value) in [(16, 2u8), (16, 9), (47, source.ext[section + 47] ^ 1), (56, 0xff)] {
+        for (field, value) in [
+            (16, 2u8),
+            (16, 9),
+            (47, source.ext[section + 47] ^ 1),
+            (56, 0xff),
+        ] {
             let mut modified = source.ext.clone();
             modified[section + field] = value;
             std::fs::write(dat.with_extension("EXT"), &modified)?;
-            let import = import_track(&device, &lib, 1, &dir.path().join("music"), &data, &dir.path().join("art"))?;
+            let import = import_track(
+                &device,
+                &lib,
+                1,
+                &dir.path().join("music"),
+                &data,
+                &dir.path().join("art"),
+            )?;
             let grid = import.grid.context("DAT beats should remain readable")?;
             // A DAT fallback must retain this irregular spacing. The rejected
             // mirror has fractional milliseconds that must never reach the deck.
             assert!(grid.has_listed_beats());
-            let decoded: Vec<_> = grid.beats(2.0).into_iter().map(|b| (b.time, b.beat)).collect();
+            let decoded: Vec<_> = grid
+                .beats(2.0)
+                .into_iter()
+                .map(|b| (b.time, b.beat))
+                .collect();
             assert_eq!(decoded, [(0.100, 1), (0.900, 2), (1.400, 3)]);
-            let cached = import.anlz_base.context("USB analysis files remain available")?;
+            let cached = import
+                .anlz_base
+                .context("USB analysis files remain available")?;
             assert_eq!(std::fs::read(cached.with_extension("EXT"))?, modified);
             assert_eq!(std::fs::read(dat.with_extension("EXT"))?, modified);
         }
@@ -644,11 +797,16 @@ mod tests {
         let generate = |path| anlz::build(path, &[], &Waveform::default(), &[], 0, 0);
         let native = generate(&track.file_path);
         std::fs::write(&dat, &native.dat)?;
-        std::fs::write(dat.with_extension("EXT"), generate("/Contents/other.mp3").ext)?;
+        std::fs::write(
+            dat.with_extension("EXT"),
+            generate("/Contents/other.mp3").ext,
+        )?;
         let mut lib = DeviceLibrary::default();
         lib.tracks.insert(1, track);
         let import = || import_track(&device, &lib, 1, &music, &data, &art);
-        let error = import().err().context("A mismatched companion was imported")?;
+        let error = import()
+            .err()
+            .context("A mismatched companion was imported")?;
         assert!(error.to_string().contains("conflicting track path"));
         assert!(!music.exists() && !data.exists());
 
@@ -656,7 +814,9 @@ mod tests {
         let first = import()?.anlz_base.context("Missing device analysis")?;
         assert!(first.with_extension("EXT").is_file());
         std::fs::remove_file(dat.with_extension("EXT"))?;
-        let second = import()?.anlz_base.context("Missing updated device analysis")?;
+        let second = import()?
+            .anlz_base
+            .context("Missing updated device analysis")?;
         assert_ne!(first, second);
         assert!(!second.with_extension("EXT").exists());
         assert_eq!(std::fs::read(second.with_extension("DAT"))?, native.dat);

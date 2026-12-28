@@ -1,11 +1,13 @@
 //! Windows: Preferences, track Property editor, intelligent playlist editor, export to device,
 //! confirmations.
 
-use eframe::egui;
+use crate::app::lookup_query::{
+    catalog_query, review_query, LookupChoice, LookupCounts, LookupOrigin, LookupQuery, SkipLookup,
+};
 use crate::app::*;
 use crate::model::*;
 use crate::onetagger::{InstalledServices, Provider};
-use crate::app::lookup_query::{catalog_query, review_query, LookupChoice, LookupCounts, LookupOrigin, LookupQuery, SkipLookup};
+use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 mod file_inspection;
@@ -26,7 +28,12 @@ impl QueryReview {
     fn counts(&self, app: &App, ids: &[i64], providers: &[Provider]) -> LookupCounts {
         let mut counts = LookupCounts::default();
         for id in ids {
-            counts.record(&review_query(app.track(*id), providers, app.match_tags(*id), self.approved.get(id)));
+            counts.record(&review_query(
+                app.track(*id),
+                providers,
+                app.match_tags(*id),
+                self.approved.get(id),
+            ));
         }
         counts
     }
@@ -49,7 +56,12 @@ pub fn library_dialogs(app: &mut App, ctx: &Context) {
 }
 
 pub(crate) enum MatchLookupDialog {
-    Selection { ids: Vec<i64>, analyze_audio: bool, providers: Vec<Provider>, review: Box<QueryReview> },
+    Selection {
+        ids: Vec<i64>,
+        analyze_audio: bool,
+        providers: Vec<Provider>,
+        review: Box<QueryReview>,
+    },
     TooMany(usize),
     Progress,
 }
@@ -59,12 +71,22 @@ impl MatchLookupDialog {
         match ids.len() {
             0 => Self::Progress,
             n if n > MATCH_LOOKUP_LIMIT => Self::TooMany(n),
-            _ => Self::Selection { ids: { let mut seen = HashSet::new(); ids.iter().copied().filter(|id| seen.insert(*id)).collect() }, analyze_audio: false, providers: vec![Provider::MusicBrainz], review: Box::default() },
+            _ => Self::Selection {
+                ids: {
+                    let mut seen = HashSet::new();
+                    ids.iter().copied().filter(|id| seen.insert(*id)).collect()
+                },
+                analyze_audio: false,
+                providers: vec![Provider::MusicBrainz],
+                review: Box::default(),
+            },
         }
     }
 
     fn can_start(&self, cli_selected: bool, running: bool) -> bool {
-        cli_selected && !running && matches!(self, Self::Selection { providers, .. } if !providers.is_empty())
+        cli_selected
+            && !running
+            && matches!(self, Self::Selection { providers, .. } if !providers.is_empty())
     }
 }
 
@@ -74,7 +96,8 @@ pub fn open_match_lookup(app: &mut App, ids: &[i64]) {
         if app.dialogs.match_lookup.is_none() {
             app.dialogs.match_lookup = Some(MatchLookupDialog::Progress);
         }
-    } else if !matches!(&app.dialogs.match_lookup, Some(MatchLookupDialog::Selection { ids: current, .. }) if current == ids) {
+    } else if !matches!(&app.dialogs.match_lookup, Some(MatchLookupDialog::Selection { ids: current, .. }) if current == ids)
+    {
         app.dialogs.match_lookup = Some(MatchLookupDialog::for_selection(ids));
     }
 }
@@ -93,11 +116,13 @@ impl LookupServices {
         let (tx, rx) = std::sync::mpsc::channel();
         let viewport = ctx.viewport_id();
         let ctx = ctx.clone();
-        match std::thread::Builder::new().name("onetagger-providers".into()).spawn(move || {
-            let _ = tx.send(crate::onetagger::discover(&path).map_err(|e| e.to_string()));
-            ctx.request_repaint_of(viewport);
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
-        }) {
+        match std::thread::Builder::new()
+            .name("onetagger-providers".into())
+            .spawn(move || {
+                let _ = tx.send(crate::onetagger::discover(&path).map_err(|e| e.to_string()));
+                ctx.request_repaint_of(viewport);
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }) {
             Ok(_) => Self::Checking(rx),
             Err(e) => Self::Failed(e.to_string()),
         }
@@ -118,7 +143,9 @@ impl LookupServices {
         if let Self::Ready(rows) = self {
             match rows.providers.iter().find(|(p, _)| *p == provider) {
                 Some((_, true)) => None,
-                Some((_, false)) => provider.setup_hint().or(Some("This provider still needs configuration.")),
+                Some((_, false)) => provider
+                    .setup_hint()
+                    .or(Some("This provider still needs configuration.")),
                 None => Some("The selected OneTagger CLI does not include this provider."),
             }
         } else {
@@ -135,82 +162,160 @@ impl LookupServices {
 }
 
 fn show_lookup_window(
-    ctx: &Context, open: &mut bool, selection: bool, running: bool,
+    ctx: &Context,
+    open: &mut bool,
+    selection: bool,
+    running: bool,
     contents: impl FnOnce(&mut Ui) -> Option<(&'static str, bool)>,
 ) -> (bool, bool, bool) {
     let bounds = ctx.input(|i| {
         let screen = i.screen_rect();
-        let size = i.viewport().inner_rect.filter(|r| r.is_positive())
+        let size = i
+            .viewport()
+            .inner_rect
+            .filter(|r| r.is_positive())
             .map_or(screen.size(), |native| native.size().min(screen.size()));
         egui::Rect::from_min_size(screen.min, size)
     });
     // Window's resize limits apply to its body. Account for the kit frame around
     // the body and the independently padded title bar on every viewport resize.
     let frame = kit::dialog_frame(ctx);
-    let title_height = ctx.fonts(|fonts| fonts.row_height(&kit::inter_bold(13.0)))
+    let title_height = ctx
+        .fonts(|fonts| fonts.row_height(&kit::inter_bold(13.0)))
         .max(ctx.style().spacing.interact_size.y);
     let chrome = frame.total_margin().sum()
-        + vec2(0.0, title_height + frame.inner_margin.sum().y + frame.stroke.width);
+        + vec2(
+            0.0,
+            title_height + frame.inner_margin.sum().y + frame.stroke.width,
+        );
     let max = (bounds.size() - chrome - vec2(2.0, 2.0)).max(vec2(1.0, 1.0));
-    kit::dialog(ctx, "Related track metadata").id(egui::Id::new("onetagger_track_review"))
-        .open(open).resizable(true).constrain_to(bounds)
-        .min_size(max.min(vec2(280.0, 160.0))).max_size(max).default_size(max.min(vec2(860.0, 580.0)))
+    kit::dialog(ctx, "Related track metadata")
+        .id(egui::Id::new("onetagger_track_review"))
+        .open(open)
+        .resizable(true)
+        .constrain_to(bounds)
+        .min_size(max.min(vec2(280.0, 160.0)))
+        .max_size(max)
+        .default_size(max.min(vec2(860.0, 580.0)))
         .show(ctx, |ui| {
             kit::apply_style(ui);
-            let buttons = |ui: &mut Ui, primary: Option<(&str, bool)>| ui.horizontal_wrapped(|ui| {
-                let start = primary.is_some_and(|(label, enabled)| ui.add_enabled(enabled, btn(label)).clicked());
-                let cancel = (selection || running) && ui.add_enabled(running, btn("Cancel lookup")).clicked();
-                let close = ui.add(btn("Close")).clicked();
-                (start, cancel, close)
-            });
+            let buttons = |ui: &mut Ui, primary: Option<(&str, bool)>| {
+                ui.horizontal_wrapped(|ui| {
+                    let start = primary.is_some_and(|(label, enabled)| {
+                        ui.add_enabled(enabled, btn(label)).clicked()
+                    });
+                    let cancel = (selection || running)
+                        && ui.add_enabled(running, btn("Cancel lookup")).clicked();
+                    let close = ui.add(btn("Close")).clicked();
+                    (start, cancel, close)
+                })
+            };
             // A wrapped action row needs its actual height before the scrolling
             // body claims the remaining space. The measuring widgets are inert.
-            let mut measure = ui.new_child(egui::UiBuilder::new().id_salt("measure_lookup_footer").invisible());
-            let footer = buttons(&mut measure, selection.then_some(("Look up and analyze", false))).response.rect.height();
+            let mut measure = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("measure_lookup_footer")
+                    .invisible(),
+            );
+            let footer = buttons(
+                &mut measure,
+                selection.then_some(("Look up and analyze", false)),
+            )
+            .response
+            .rect
+            .height();
             let body = (ui.available_height() - footer - ui.spacing().item_spacing.y).max(1.0);
-            let primary = egui::ScrollArea::both().auto_shrink(false).max_height(body)
-                .min_scrolled_height(1.0).min_scrolled_width(1.0).show(ui, |ui| {
+            let primary = egui::ScrollArea::both()
+                .auto_shrink(false)
+                .max_height(body)
+                .min_scrolled_height(1.0)
+                .min_scrolled_width(1.0)
+                .show(ui, |ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                     contents(ui)
-                }).inner;
+                })
+                .inner;
             buttons(ui, primary).inner
-        }).and_then(|response| response.inner).unwrap_or_default()
+        })
+        .and_then(|response| response.inner)
+        .unwrap_or_default()
 }
 
-fn lookup_review(app: &App, ui: &mut Ui, ids: &[i64], providers: &[Provider], mut review: Option<&mut QueryReview>) {
-    if ids.is_empty() { return; }
+fn lookup_review(
+    app: &App,
+    ui: &mut Ui,
+    ids: &[i64],
+    providers: &[Provider],
+    mut review: Option<&mut QueryReview>,
+) {
+    if ids.is_empty() {
+        return;
+    }
     ui.separator();
     ui.strong("Track review");
     if let Some(review) = review.as_deref_mut() {
-        if matches!(review.grids, GridReview::Unchecked) { review.grids.check(&app.db, ids, ui.ctx()); }
+        if matches!(review.grids, GridReview::Unchecked) {
+            review.grids.check(&app.db, ids, ui.ctx());
+        }
         review.grids.poll();
-        if ui.add_enabled(!matches!(review.grids, GridReview::Reading(_)), btn("Check saved beat grids")).on_hover_text("Read the selected tracks’ saved beat-grid anchors in this library.").clicked() {
+        if ui
+            .add_enabled(
+                !matches!(review.grids, GridReview::Reading(_)),
+                btn("Check saved beat grids"),
+            )
+            .on_hover_text("Read the selected tracks’ saved beat-grid anchors in this library.")
+            .clicked()
+        {
             review.grids.check(&app.db, ids, ui.ctx());
         }
         if let GridReview::Checked(result) = &review.grids {
             match result {
-                Ok(missing) => { ui.label(format!("{} of {} selected tracks have a readable saved grid with anchors.", ids.len() - missing.len(), ids.len())); }
-                Err(e) => { ui.label(format!("Could not read saved beat grids. {e}")); }
+                Ok(missing) => {
+                    ui.label(format!(
+                        "{} of {} selected tracks have a readable saved grid with anchors.",
+                        ids.len() - missing.len(),
+                        ids.len()
+                    ));
+                }
+                Err(e) => {
+                    ui.label(format!("Could not read saved beat grids. {e}"));
+                }
             }
         }
         if !providers.is_empty() {
             let counts = review.counts(app, ids, providers);
             ui.label(counts.summary());
             if counts.suggestions > 0 {
-                ui.collapsing(format!("Review {} suggested artist/title pairs", counts.suggestions), |ui| {
-                    let mut suggestions = Vec::new();
-                    for id in ids {
-                        let Some(track) = app.track(*id) else { continue };
-                        if let Err(SkipLookup::Suggestion(query)) = review_query(Some(track), providers, app.match_tags(*id), review.approved.get(id)) {
-                            ui.label(format!("{} · {}", query.artist, query.title));
-                            suggestions.push((*id, LookupChoice::new(track, query)));
+                ui.collapsing(
+                    format!("Review {} suggested artist/title pairs", counts.suggestions),
+                    |ui| {
+                        let mut suggestions = Vec::new();
+                        for id in ids {
+                            let Some(track) = app.track(*id) else {
+                                continue;
+                            };
+                            if let Err(SkipLookup::Suggestion(query)) = review_query(
+                                Some(track),
+                                providers,
+                                app.match_tags(*id),
+                                review.approved.get(id),
+                            ) {
+                                ui.label(format!("{} · {}", query.artist, query.title));
+                                suggestions.push((*id, LookupChoice::new(track, query)));
+                            }
                         }
-                    }
-                    if ui.add_enabled(!app.match_enrichment_running(), egui::Button::new("Use all pairs listed above")).clicked() {
-                        review.approved.extend(suggestions);
-                    }
-                    ui.weak("Open a track below to choose or edit a single pair.");
-                });
+                        if ui
+                            .add_enabled(
+                                !app.match_enrichment_running(),
+                                egui::Button::new("Use all pairs listed above"),
+                            )
+                            .clicked()
+                        {
+                            review.approved.extend(suggestions);
+                        }
+                        ui.weak("Open a track below to choose or edit a single pair.");
+                    },
+                );
             }
         }
     }
@@ -218,12 +323,26 @@ fn lookup_review(app: &App, ui: &mut Ui, ids: &[i64], providers: &[Provider], mu
         let Some(track) = app.track(id) else { continue };
         let evidence = app.match_tags(id);
         let lookup_title = edition_title(&track.title, &track.mix_name);
-        let title = if lookup_title.is_empty() { track.display_title() } else { lookup_title };
-        let name = if track.artist.trim().is_empty() { title } else { format!("{} · {title}", track.artist) };
+        let title = if lookup_title.is_empty() {
+            track.display_title()
+        } else {
+            lookup_title
+        };
+        let name = if track.artist.trim().is_empty() {
+            title
+        } else {
+            format!("{} · {title}", track.artist)
+        };
         // CollapsingHeader normally extends its title on one line and also expands
         // its entire body to that width. Preserve the entire artist and edition.
-        let width = (ui.available_width() - ui.spacing().indent - ui.spacing().button_padding.x).max(1.0);
-        let name = egui::WidgetText::from(name).into_galley(ui, Some(egui::TextWrapMode::Wrap), width, egui::TextStyle::Button);
+        let width =
+            (ui.available_width() - ui.spacing().indent - ui.spacing().button_padding.x).max(1.0);
+        let name = egui::WidgetText::from(name).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Wrap),
+            width,
+            egui::TextStyle::Button,
+        );
         egui::CollapsingHeader::new(name).id_salt(("match_track", id))
             .default_open(ids.len() == 1).show(ui, |ui| {
                 if let Some(review) = review.as_deref_mut() {
@@ -331,7 +450,13 @@ fn lookup_review(app: &App, ui: &mut Ui, ids: &[i64], providers: &[Provider], mu
 
 fn lookup_cli_setup(app: &mut App, ui: &mut Ui, review: &mut QueryReview, running: bool) {
     ui.horizontal_wrapped(|ui| {
-        if ui.add_enabled(!running && !review.files.running(), btn("Choose OneTagger CLI…")).clicked() {
+        if ui
+            .add_enabled(
+                !running && !review.files.running(),
+                btn("Choose OneTagger CLI…"),
+            )
+            .clicked()
+        {
             let picker = rfd::FileDialog::new().set_title("Choose the OneTagger CLI executable");
             #[cfg(windows)]
             let picker = picker.add_filter("Executable", &["exe"]);
@@ -339,7 +464,12 @@ fn lookup_cli_setup(app: &mut App, ui: &mut Ui, review: &mut QueryReview, runnin
                 if path.is_absolute() && path.is_file() {
                     if app.dialogs.onetagger_cli.as_ref() != Some(&path) {
                         review.files = Default::default();
-                        review.approved.retain(|_, choice| !matches!(choice.query.origin, LookupOrigin::Embedded | LookupOrigin::Recognition));
+                        review.approved.retain(|_, choice| {
+                            !matches!(
+                                choice.query.origin,
+                                LookupOrigin::Embedded | LookupOrigin::Recognition
+                            )
+                        });
                     }
                     app.dialogs.lookup_services = LookupServices::check(path.clone(), ui.ctx());
                     app.dialogs.onetagger_cli = Some(path);
@@ -348,28 +478,56 @@ fn lookup_cli_setup(app: &mut App, ui: &mut Ui, review: &mut QueryReview, runnin
                 }
             }
         }
-        ui.hyperlink_to("Get OneTagger CLI", "https://github.com/fantuz/onetagger/releases");
+        ui.hyperlink_to(
+            "Get OneTagger 2.6.9 CLI",
+            "https://github.com/fantuz/onetagger/releases/tag/v2.6.9",
+        );
     });
+    #[cfg(target_os = "macos")]
+    if app.dialogs.onetagger_cli.is_none() {
+        ui.weak("Extract the notarized CLI ZIP for your Mac, then select the onetagger-cli executable. Keep your Mac online for its first check.");
+    }
     if let Some(path) = &app.dialogs.onetagger_cli {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        ui.label(format!("Selected executable · {name}")).on_hover_text(path.display().to_string());
+        ui.label(format!("Selected executable · {name}"))
+            .on_hover_text(path.display().to_string());
     }
     match &app.dialogs.lookup_services {
-        LookupServices::Checking(_) => { ui.label("Checking installed lookup providers…"); }
+        LookupServices::Checking(_) => {
+            ui.label("Checking installed lookup providers…");
+        }
         LookupServices::Ready(rows) => {
-            let n = rows.providers.iter().filter(|(_, configured)| *configured).count();
+            let n = rows
+                .providers
+                .iter()
+                .filter(|(_, configured)| *configured)
+                .count();
             ui.label(format!("{n} catalog choices configured in the selected CLI. Services confirm access during lookup."));
-            let setup: Vec<_> = rows.providers.iter().filter_map(|(provider, ready)| {
-                if *ready { None } else { provider.setup_hint().map(|hint| (provider, hint)) }
-            }).collect();
+            let setup: Vec<_> = rows
+                .providers
+                .iter()
+                .filter_map(|(provider, ready)| {
+                    if *ready {
+                        None
+                    } else {
+                        provider.setup_hint().map(|hint| (provider, hint))
+                    }
+                })
+                .collect();
             if !setup.is_empty() {
                 ui.collapsing("Set up additional catalog services", |ui| {
-                    for (provider, hint) in setup { ui.label(format!("{} · {hint}", provider.name())); }
+                    for (provider, hint) in setup {
+                        ui.label(format!("{} · {hint}", provider.name()));
+                    }
                 });
             }
         }
-        LookupServices::Failed(msg) => { ui.label(format!("Could not check available providers. {msg}")); }
-        LookupServices::Unselected => { ui.label("Choose a OneTagger CLI to check its available providers."); }
+        LookupServices::Failed(msg) => {
+            ui.label(format!("Could not check available providers. {msg}"));
+        }
+        LookupServices::Unselected => {
+            ui.label("Choose a OneTagger CLI to check its available providers.");
+        }
     }
 }
 
@@ -389,16 +547,29 @@ fn lookup_catalog_options(
             _ => None,
         };
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(configured.is_some(), egui::Button::new("Select all configured services").small()).clicked() {
+            if ui
+                .add_enabled(
+                    configured.is_some(),
+                    egui::Button::new("Select all configured services").small(),
+                )
+                .clicked()
+            {
                 if let Some(configured) = configured {
                     for provider in Provider::ALL {
-                        if configured.contains(&(provider, true)) && !providers.contains(&provider) {
+                        if configured.contains(&(provider, true)) && !providers.contains(&provider)
+                        {
                             providers.push(provider);
                         }
                     }
                 }
             }
-            if ui.add_enabled(configured.is_some(), egui::Button::new("Clear services").small()).clicked() {
+            if ui
+                .add_enabled(
+                    configured.is_some(),
+                    egui::Button::new("Clear services").small(),
+                )
+                .clicked()
+            {
                 providers.clear();
             }
         });
@@ -419,8 +590,10 @@ fn lookup_catalog_options(
                 providers.retain(|p| *p != provider);
                 selected = false;
             }
-            if ui.add_enabled(reason.is_none(), egui::Checkbox::new(&mut selected, label))
-                .on_disabled_hover_text(reason.unwrap_or_default()).changed()
+            if ui
+                .add_enabled(reason.is_none(), egui::Checkbox::new(&mut selected, label))
+                .on_disabled_hover_text(reason.unwrap_or_default())
+                .changed()
             {
                 if selected {
                     providers.push(provider);
@@ -432,16 +605,27 @@ fn lookup_catalog_options(
         if providers.is_empty() {
             ui.label("Choose at least one service to look up tags.");
         } else {
-            ui.label("Saved results are reused. A paused service can be retried in another lookup.");
+            ui.label(
+                "Saved results are reused. A paused service can be retried in another lookup.",
+            );
         }
         if providers.contains(&Provider::Itunes) && providers.contains(&Provider::ItunesGb) {
-            ui.weak("Apple US and UK share a request limit. Select one storefront for a quicker pass.");
+            ui.weak(
+                "Apple US and UK share a request limit. Select one storefront for a quicker pass.",
+            );
         }
-        ui.checkbox(analyze_audio, "Also analyze tracks that are not yet analyzed")
-            .on_hover_text("Queues local analysis using your current settings alongside catalog lookup.");
+        ui.checkbox(
+            analyze_audio,
+            "Also analyze tracks that are not yet analyzed",
+        )
+        .on_hover_text(
+            "Queues local analysis using your current settings alongside catalog lookup.",
+        );
         if *analyze_audio {
             ui.checkbox(reanalyze_audio, "Include tracks that already have analysis")
-                .on_hover_text("Re-analyzes tracks using your current settings and respects Analysis Lock.");
+                .on_hover_text(
+                    "Re-analyzes tracks using your current settings and respects Analysis Lock.",
+                );
         }
     });
 }
@@ -460,63 +644,127 @@ fn lookup_option_columns(ui: &mut Ui, catalog: impl FnOnce(&mut Ui), file: impl 
 }
 
 fn match_lookup_window(app: &mut App, ctx: &Context) {
-    let Some(mut dialog) = app.dialogs.match_lookup.take() else { return };
+    let Some(mut dialog) = app.dialogs.match_lookup.take() else {
+        return;
+    };
     app.dialogs.lookup_services.poll();
     let mut open = true;
     let running = app.match_enrichment_running();
     let selection = matches!(&dialog, MatchLookupDialog::Selection { .. });
     let (start, cancel, close) = show_lookup_window(ctx, &mut open, selection, running, |ui| {
-            match &mut dialog {
-                MatchLookupDialog::Selection { ids, analyze_audio, providers, review } => {
-                    let count = ids.len();
-                    let noun = if count == 1 { "track" } else { "tracks" };
-                    ui.label(format!("{count} selected {noun}"));
-                    lookup_cli_setup(app, ui, review, running);
-                    ui.separator();
-                    let QueryReview { files, reanalyze_audio, .. } = review.as_mut();
-                    let catalog = |ui: &mut Ui| {
-                        lookup_catalog_options(ui, &app.dialogs.lookup_services, providers, analyze_audio, reanalyze_audio, running);
-                    };
-                    let supported = matches!(&app.dialogs.lookup_services, LookupServices::Ready(services) if services.file_inspection);
-                    // Catalog workers own a snapshot of their approved queries. File inspection
-                    // can run alongside them and offer new evidence for the next lookup.
-                    lookup_option_columns(ui, catalog, |ui| {
-                        files.controls(app, ui, ids, app.dialogs.onetagger_cli.as_deref(), supported);
-                    });
-                    if running && review.files.running() {
-                        ui.weak("The active lookup uses its approved queries. Inspection results can be used in a later lookup.");
-                    }
-                    review.approved.retain(|id, choice| app.track(*id).is_some_and(|t| review.files.retains_choice(t, choice)));
-                }
-                MatchLookupDialog::TooMany(n) => {
-                    ui.label(format!("{n} tracks selected. Choose up to {MATCH_LOOKUP_LIMIT} tracks for each lookup."));
-                }
-                MatchLookupDialog::Progress => {}
-            }
-            let status = app.match_enrichment_status();
-            if !status.is_empty() {
+        match &mut dialog {
+            MatchLookupDialog::Selection {
+                ids,
+                analyze_audio,
+                providers,
+                review,
+            } => {
+                let count = ids.len();
+                let noun = if count == 1 { "track" } else { "tracks" };
+                ui.label(format!("{count} selected {noun}"));
+                lookup_cli_setup(app, ui, review, running);
                 ui.separator();
-                if matches!(&dialog, MatchLookupDialog::Progress) || matches!(&dialog, MatchLookupDialog::Selection { review, .. } if review.submitted) {
-                    ui.label(status);
-                } else {
-                    ui.collapsing("Last lookup in this library", |ui| { ui.label(status); });
+                let QueryReview {
+                    files,
+                    reanalyze_audio,
+                    ..
+                } = review.as_mut();
+                let catalog = |ui: &mut Ui| {
+                    lookup_catalog_options(
+                        ui,
+                        &app.dialogs.lookup_services,
+                        providers,
+                        analyze_audio,
+                        reanalyze_audio,
+                        running,
+                    );
+                };
+                let supported = matches!(&app.dialogs.lookup_services, LookupServices::Ready(services) if services.file_inspection);
+                // Catalog workers own a snapshot of their approved queries. File inspection
+                // can run alongside them and offer new evidence for the next lookup.
+                lookup_option_columns(ui, catalog, |ui| {
+                    files.controls(
+                        app,
+                        ui,
+                        ids,
+                        app.dialogs.onetagger_cli.as_deref(),
+                        supported,
+                    );
+                });
+                if running && review.files.running() {
+                    ui.weak("The active lookup uses its approved queries. Inspection results can be used in a later lookup.");
                 }
+                review.approved.retain(|id, choice| {
+                    app.track(*id)
+                        .is_some_and(|t| review.files.retains_choice(t, choice))
+                });
             }
-            match &mut dialog {
-                MatchLookupDialog::Selection { ids, providers, review, .. } => lookup_review(app, ui, ids, providers, Some(review)),
-                MatchLookupDialog::Progress => lookup_review(app, ui, app.match_review_ids(), &[], None),
-                MatchLookupDialog::TooMany(_) => {}
+            MatchLookupDialog::TooMany(n) => {
+                ui.label(format!("{n} tracks selected. Choose up to {MATCH_LOOKUP_LIMIT} tracks for each lookup."));
             }
-            if let MatchLookupDialog::Selection { analyze_audio, review, .. } = &dialog {
-                let label = if *analyze_audio { "Look up and analyze" } else { "Look up tags" };
-                let cli_ready = app.dialogs.onetagger_cli.is_some() && !matches!(app.dialogs.lookup_services, LookupServices::Checking(_));
-                // A user who inspects first can review the identities before sending queries.
-                Some((label, dialog.can_start(cli_ready, running || review.files.running())))
-            } else { None }
+            MatchLookupDialog::Progress => {}
+        }
+        let status = app.match_enrichment_status();
+        if !status.is_empty() {
+            ui.separator();
+            if matches!(&dialog, MatchLookupDialog::Progress)
+                || matches!(&dialog, MatchLookupDialog::Selection { review, .. } if review.submitted)
+            {
+                ui.label(status);
+            } else {
+                ui.collapsing("Last lookup in this library", |ui| {
+                    ui.label(status);
+                });
+            }
+        }
+        match &mut dialog {
+            MatchLookupDialog::Selection {
+                ids,
+                providers,
+                review,
+                ..
+            } => lookup_review(app, ui, ids, providers, Some(review)),
+            MatchLookupDialog::Progress => {
+                lookup_review(app, ui, app.match_review_ids(), &[], None)
+            }
+            MatchLookupDialog::TooMany(_) => {}
+        }
+        if let MatchLookupDialog::Selection {
+            analyze_audio,
+            review,
+            ..
+        } = &dialog
+        {
+            let label = if *analyze_audio {
+                "Look up and analyze"
+            } else {
+                "Look up tags"
+            };
+            let cli_ready = app.dialogs.onetagger_cli.is_some()
+                && !matches!(app.dialogs.lookup_services, LookupServices::Checking(_));
+            // A user who inspects first can review the identities before sending queries.
+            Some((
+                label,
+                dialog.can_start(cli_ready, running || review.files.running()),
+            ))
+        } else {
+            None
+        }
     });
-    if cancel { app.cancel_match_enrichment(); }
+    if cancel {
+        app.cancel_match_enrichment();
+    }
     if start {
-        if let (MatchLookupDialog::Selection { ids, analyze_audio, providers, review }, Some(cli)) = (&mut dialog, app.dialogs.onetagger_cli.clone()) {
+        if let (
+            MatchLookupDialog::Selection {
+                ids,
+                analyze_audio,
+                providers,
+                review,
+            },
+            Some(cli),
+        ) = (&mut dialog, app.dialogs.onetagger_cli.clone())
+        {
             app.queue_match_enrichment(ids, &cli, providers, &review.approved);
             if *analyze_audio {
                 if review.reanalyze_audio {
@@ -539,10 +787,20 @@ mod match_lookup_dialog_tests {
 
     #[test]
     fn availability_distinguishes_missing_credentials_from_an_older_cli() {
-        let services = LookupServices::Ready(InstalledServices {providers: vec![(Provider::MusicBrainz, true), (Provider::Discogs, false)], file_inspection: false, lookup_delays: Vec::new()});
+        let services = LookupServices::Ready(InstalledServices {
+            providers: vec![(Provider::MusicBrainz, true), (Provider::Discogs, false)],
+            file_inspection: false,
+            lookup_delays: Vec::new(),
+        });
         assert!(services.unavailable(Provider::MusicBrainz).is_none());
-        assert!(services.unavailable(Provider::Discogs).unwrap().contains("ONETAGGER_DISCOGS_TOKEN"));
-        assert!(services.unavailable(Provider::ItunesGb).unwrap().contains("does not include"));
+        assert!(services
+            .unavailable(Provider::Discogs)
+            .unwrap()
+            .contains("ONETAGGER_DISCOGS_TOKEN"));
+        assert!(services
+            .unavailable(Provider::ItunesGb)
+            .unwrap()
+            .contains("does not include"));
     }
 
     #[test]
@@ -563,7 +821,11 @@ mod match_lookup_dialog_tests {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, desktop)),
                     ..Default::default()
                 };
-                input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().inner_rect = Some(bounds.translate(vec2(31.0, 53.0)));
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .inner_rect = Some(bounds.translate(vec2(31.0, 53.0)));
                 output = ctx.run(input, |ctx| {
                     show_lookup_window(ctx, &mut true, true, true, |ui| {
                         scroll_clip = ui.clip_rect();
@@ -579,40 +841,69 @@ mod match_lookup_dialog_tests {
                     });
                 });
             }
-            let window = ctx.memory(|m| m.area_rect(egui::Id::new("onetagger_track_review"))).unwrap();
-            assert!(bounds.expand(1.0).contains_rect(window), "{bounds:?} {window:?}");
+            let window = ctx
+                .memory(|m| m.area_rect(egui::Id::new("onetagger_track_review")))
+                .unwrap();
+            assert!(
+                bounds.expand(1.0).contains_rect(window),
+                "{bounds:?} {window:?}"
+            );
             if size == desktop {
                 assert!(window.width() > 850.0 && window.height() > 570.0);
-                assert!((catalog_heading.top() - inspection_heading.top()).abs() < 1.0
-                    && inspection_heading.left() > catalog_heading.left() + 200.0);
+                assert!(
+                    (catalog_heading.top() - inspection_heading.top()).abs() < 1.0
+                        && inspection_heading.left() > catalog_heading.left() + 200.0
+                );
             } else {
-                assert!(edition.height() > 20.0 && scroll_clip.expand(1.0).contains_rect(edition), "{edition:?} {scroll_clip:?}");
-                assert!((catalog_heading.left() - inspection_heading.left()).abs() < 1.0
-                    && inspection_heading.top() > catalog_heading.bottom());
+                assert!(
+                    edition.height() > 20.0 && scroll_clip.expand(1.0).contains_rect(edition),
+                    "{edition:?} {scroll_clip:?}"
+                );
+                assert!(
+                    (catalog_heading.left() - inspection_heading.left()).abs() < 1.0
+                        && inspection_heading.top() > catalog_heading.bottom()
+                );
             }
             for name in ["Look up and analyze", "Cancel lookup", "Close"] {
-                let (button, clip) = output.shapes.iter().find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(t) if t.galley.text() == name => Some((t.visual_bounding_rect(), shape.clip_rect)),
-                    _ => None,
-                }).unwrap_or_else(|| panic!("missing footer button {name}"));
-                assert!(window.contains_rect(button) && clip.contains_rect(button) && button.top() >= scroll_clip.bottom() - 2.0,
-                    "{name}: {button:?} window {window:?} clip {clip:?} scroll {scroll_clip:?}");
+                let (button, clip) = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text() == name => {
+                            Some((t.visual_bounding_rect(), shape.clip_rect))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing footer button {name}"));
+                assert!(
+                    window.contains_rect(button)
+                        && clip.contains_rect(button)
+                        && button.top() >= scroll_clip.bottom() - 2.0,
+                    "{name}: {button:?} window {window:?} clip {clip:?} scroll {scroll_clip:?}"
+                );
             }
         }
     }
 
     #[test]
     fn every_selection_starts_metadata_only_and_large_requests_are_never_truncated() {
-        assert!(matches!(MatchLookupDialog::for_selection(&[]), MatchLookupDialog::Progress));
+        assert!(matches!(
+            MatchLookupDialog::for_selection(&[]),
+            MatchLookupDialog::Progress
+        ));
         let ids: Vec<_> = (1..=MATCH_LOOKUP_LIMIT as i64).collect();
         let selection = MatchLookupDialog::for_selection(&ids);
         assert!(selection.can_start(true, false));
         assert!(!selection.can_start(false, false));
         assert!(!selection.can_start(true, true));
-        assert!(matches!(selection, MatchLookupDialog::Selection { ids: saved, analyze_audio: false, providers, .. }
-            if saved == ids && providers == [Provider::MusicBrainz]));
+        assert!(
+            matches!(selection, MatchLookupDialog::Selection { ids: saved, analyze_audio: false, providers, .. }
+            if saved == ids && providers == [Provider::MusicBrainz])
+        );
         let too_many = vec![0; MATCH_LOOKUP_LIMIT + 1];
-        assert!(matches!(MatchLookupDialog::for_selection(&too_many), MatchLookupDialog::TooMany(n) if n == too_many.len()));
+        assert!(
+            matches!(MatchLookupDialog::for_selection(&too_many), MatchLookupDialog::TooMany(n) if n == too_many.len())
+        );
     }
 
     #[test]
@@ -626,18 +917,25 @@ mod match_lookup_dialog_tests {
             providers.extend([Provider::Deezer, Provider::Itunes]);
         }
         assert!(first.can_start(true, false));
-        assert!(matches!(MatchLookupDialog::for_selection(&[2]), MatchLookupDialog::Selection { providers, .. }
-            if providers == [Provider::MusicBrainz]));
+        assert!(
+            matches!(MatchLookupDialog::for_selection(&[2]), MatchLookupDialog::Selection { providers, .. }
+            if providers == [Provider::MusicBrainz])
+        );
         assert!(!MatchLookupDialog::Progress.can_start(true, false));
     }
 }
 
 fn info_window(app: &mut App, ctx: &Context) {
-    let Some(mut t) = app.dialogs.info_track.clone() else { return };
+    let Some(mut t) = app.dialogs.info_track.clone() else {
+        return;
+    };
     // The track as it was when the window opened (for this track), so only fields edited here
     // are saved. One slot: switching the window to another track starts a new snapshot.
     let orig_id = egui::Id::new("prop_orig");
-    let orig: Track = match ctx.data(|d| d.get_temp::<Track>(orig_id)).filter(|o| o.id == t.id) {
+    let orig: Track = match ctx
+        .data(|d| d.get_temp::<Track>(orig_id))
+        .filter(|o| o.id == t.id)
+    {
         Some(o) => o,
         None => {
             ctx.data_mut(|d| d.insert_temp(orig_id, t.clone()));
@@ -646,70 +944,105 @@ fn info_window(app: &mut App, ctx: &Context) {
     };
     let mut open = true;
     let mut save = false;
-    kit::dialog(ctx, "Property").open(&mut open).default_width(460.0).show(ctx, |ui| {
-        kit::apply_style(ui);
-        egui::Grid::new("prop").num_columns(2).spacing(vec2(10.0, 5.0)).show(ui, |ui| {
-            let field = |ui: &mut Ui, label: &str, v: &mut String| {
-                ui.label(RichText::new(label).color(INFO_LBL));
-                ui.add(egui::TextEdit::singleline(v).desired_width(320.0));
-                ui.end_row();
-            };
-            field(ui, "Track Title", &mut t.title);
-            field(ui, "Artist", &mut t.artist);
-            field(ui, "Album", &mut t.album);
-            field(ui, "Album Artist", &mut t.album_artist);
-            field(ui, "Genre", &mut t.genre);
-            field(ui, "Label", &mut t.label);
-            field(ui, "Remixer", &mut t.remixer);
-            field(ui, "Original Artist", &mut t.original_artist);
-            field(ui, "Composer", &mut t.composer);
-            field(ui, "Lyricist", &mut t.lyricist);
-            field(ui, "Mix Name", &mut t.mix_name);
-            field(ui, "Grouping", &mut t.grouping);
-            field(ui, "Comments", &mut t.comment);
-            field(ui, "Message", &mut t.message);
-            field(ui, "Release Date", &mut t.release_date);
-            ui.label(RichText::new("Year / Track / Disc").color(INFO_LBL));
-            ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut t.year).range(0..=9999));
-                ui.add(egui::DragValue::new(&mut t.track_no).range(0..=999));
-                ui.add(egui::DragValue::new(&mut t.disc_no).range(0..=99));
-            });
-            ui.end_row();
-            ui.label(RichText::new("Key").color(INFO_LBL));
-            let alnum = app.prefs.key_alnum;
-            kit::combo_plain("propkey").selected_text(if t.key < 0 { "—".to_string() } else { key_name(t.key, alnum) }).show_ui(ui, |ui| {
-                ui.selectable_value(&mut t.key, -1, "—");
-                for k in 0..24 {
-                    ui.selectable_value(&mut t.key, k, format!("{} ({})", key_name(k, alnum), key_name(k, !alnum)));
-                }
-            });
-            ui.end_row();
-            ui.label(RichText::new("Rating").color(INFO_LBL));
-            ui.add(egui::Slider::new(&mut t.rating, 0..=5));
-            ui.end_row();
-            ui.label(RichText::new("Color").color(INFO_LBL));
-            kit::combo_plain("propcolor").selected_text(app.prefs.color_name(t.color)).show_ui(ui, |ui| {
-                for i in 0..9u8 {
-                    ui.selectable_value(&mut t.color, i, app.prefs.color_name(i));
-                }
-            });
-            ui.end_row();
-            ui.label(RichText::new("Location").color(INFO_LBL));
-            ui.label(RichText::new(&t.path).size(10.5).color(DIM));
-            ui.end_row();
-            ui.label(RichText::new("File").color(INFO_LBL));
-            ui.label(RichText::new(format!("{} · {} kbps · {} Hz · {:.1} MB · {}", t.file_type.to_uppercase(), t.bitrate, t.sample_rate, t.file_size as f64 / 1e6, fmt_time(t.duration, false))).size(10.5).color(DIM));
-            ui.end_row();
+    kit::dialog(ctx, "Property")
+        .open(&mut open)
+        .default_width(460.0)
+        .show(ctx, |ui| {
+            kit::apply_style(ui);
+            egui::Grid::new("prop")
+                .num_columns(2)
+                .spacing(vec2(10.0, 5.0))
+                .show(ui, |ui| {
+                    let field = |ui: &mut Ui, label: &str, v: &mut String| {
+                        ui.label(RichText::new(label).color(INFO_LBL));
+                        ui.add(egui::TextEdit::singleline(v).desired_width(320.0));
+                        ui.end_row();
+                    };
+                    field(ui, "Track Title", &mut t.title);
+                    field(ui, "Artist", &mut t.artist);
+                    field(ui, "Album", &mut t.album);
+                    field(ui, "Album Artist", &mut t.album_artist);
+                    field(ui, "Genre", &mut t.genre);
+                    field(ui, "Label", &mut t.label);
+                    field(ui, "Remixer", &mut t.remixer);
+                    field(ui, "Original Artist", &mut t.original_artist);
+                    field(ui, "Composer", &mut t.composer);
+                    field(ui, "Lyricist", &mut t.lyricist);
+                    field(ui, "Mix Name", &mut t.mix_name);
+                    field(ui, "Grouping", &mut t.grouping);
+                    field(ui, "Comments", &mut t.comment);
+                    field(ui, "Message", &mut t.message);
+                    field(ui, "Release Date", &mut t.release_date);
+                    ui.label(RichText::new("Year / Track / Disc").color(INFO_LBL));
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut t.year).range(0..=9999));
+                        ui.add(egui::DragValue::new(&mut t.track_no).range(0..=999));
+                        ui.add(egui::DragValue::new(&mut t.disc_no).range(0..=99));
+                    });
+                    ui.end_row();
+                    ui.label(RichText::new("Key").color(INFO_LBL));
+                    let alnum = app.prefs.key_alnum;
+                    kit::combo_plain("propkey")
+                        .selected_text(if t.key < 0 {
+                            "—".to_string()
+                        } else {
+                            key_name(t.key, alnum)
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut t.key, -1, "—");
+                            for k in 0..24 {
+                                ui.selectable_value(
+                                    &mut t.key,
+                                    k,
+                                    format!("{} ({})", key_name(k, alnum), key_name(k, !alnum)),
+                                );
+                            }
+                        });
+                    ui.end_row();
+                    ui.label(RichText::new("Rating").color(INFO_LBL));
+                    ui.add(egui::Slider::new(&mut t.rating, 0..=5));
+                    ui.end_row();
+                    ui.label(RichText::new("Color").color(INFO_LBL));
+                    kit::combo_plain("propcolor")
+                        .selected_text(app.prefs.color_name(t.color))
+                        .show_ui(ui, |ui| {
+                            for i in 0..9u8 {
+                                ui.selectable_value(&mut t.color, i, app.prefs.color_name(i));
+                            }
+                        });
+                    ui.end_row();
+                    ui.label(RichText::new("Location").color(INFO_LBL));
+                    ui.label(RichText::new(&t.path).size(10.5).color(DIM));
+                    ui.end_row();
+                    ui.label(RichText::new("File").color(INFO_LBL));
+                    ui.label(
+                        RichText::new(format!(
+                            "{} · {} kbps · {} Hz · {:.1} MB · {}",
+                            t.file_type.to_uppercase(),
+                            t.bitrate,
+                            t.sample_rate,
+                            t.file_size as f64 / 1e6,
+                            fmt_time(t.duration, false)
+                        ))
+                        .size(10.5)
+                        .color(DIM),
+                    );
+                    ui.end_row();
+                });
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(
+                    "Changes are saved in your library only; the audio file is not modified.",
+                )
+                .size(10.5)
+                .color(DIM),
+            );
+            match kit::dialog_buttons(ui, &["OK", "Cancel"]) {
+                Some(0) => save = true,
+                Some(_) => app.dialogs.info_track = None,
+                None => {}
+            }
         });
-        ui.add_space(6.0);
-        ui.label(RichText::new("Changes are saved in your library only; the audio file is not modified.").size(10.5).color(DIM));
-        match kit::dialog_buttons(ui, &["OK", "Cancel"]) {
-            Some(0) => save = true,
-            Some(_) => app.dialogs.info_track = None,
-            None => {}
-        }
-    });
     if save {
         let id = t.id;
         if let Some(cur) = app.track_mut(id) {
@@ -718,7 +1051,28 @@ fn info_window(app: &mut App, ctx: &Context) {
             macro_rules! take {
                 ($($f:ident),*) => { $( if t.$f != orig.$f { cur.$f = t.$f.clone(); } )* };
             }
-            take!(title, artist, album, album_artist, genre, label, remixer, original_artist, composer, lyricist, mix_name, grouping, comment, message, release_date, year, track_no, disc_no, rating, color);
+            take!(
+                title,
+                artist,
+                album,
+                album_artist,
+                genre,
+                label,
+                remixer,
+                original_artist,
+                composer,
+                lyricist,
+                mix_name,
+                grouping,
+                comment,
+                message,
+                release_date,
+                year,
+                track_no,
+                disc_no,
+                rating,
+                color
+            );
             if t.key != orig.key {
                 cur.set_key(t.key);
                 cur.key_manual = t.key >= 0;
@@ -736,146 +1090,212 @@ fn info_window(app: &mut App, ctx: &Context) {
 }
 
 fn smart_window(app: &mut App, ctx: &Context) {
-    let Some((id, parent, mut name, mut rule)) = app.dialogs.smart_edit.clone() else { return };
+    let Some((id, parent, mut name, mut rule)) = app.dialogs.smart_edit.clone() else {
+        return;
+    };
     let mut open = true;
     let mut done: Option<bool> = None;
-    let title = if id.is_some() { "Edit the Intelligent Playlist" } else { "Create New Intelligent Playlist" };
-    kit::dialog(ctx, title).open(&mut open).default_width(640.0).show(ctx, |ui| {
-        kit::apply_style(ui);
-        ui.horizontal(|ui| {
-            ui.label("List Name");
-            ui.add(egui::TextEdit::singleline(&mut name).desired_width(300.0));
-        });
-        ui.horizontal(|ui| {
-            ui.label("Match the following condition:");
-            kit::combo_plain("matchall").selected_text(if rule.match_all { "Match all of the items" } else { "Match any of the items" }).show_ui(ui, |ui| {
-                ui.selectable_value(&mut rule.match_all, true, "Match all of the items");
-                ui.selectable_value(&mut rule.match_all, false, "Match any of the items");
-            });
-            ui.label("");
-        });
-        ui.separator();
-        let mut remove = None;
-        let alnum = app.prefs.key_alnum;
-        let tags: Vec<MyTag> = app.mytags.clone();
-        for (i, c) in rule.conditions.iter_mut().enumerate() {
+    let title = if id.is_some() {
+        "Edit the Intelligent Playlist"
+    } else {
+        "Create New Intelligent Playlist"
+    };
+    kit::dialog(ctx, title)
+        .open(&mut open)
+        .default_width(640.0)
+        .show(ctx, |ui| {
+            kit::apply_style(ui);
             ui.horizontal(|ui| {
-                kit::combo_plain(("field", i)).width(130.0).selected_text(c.field.label()).show_ui(ui, |ui| {
-                    for f in FIELDS {
-                        if ui.selectable_label(c.field == f, f.label()).clicked() {
-                            c.field = f;
-                            let ops = Op::for_type(f.ftype());
-                            if !ops.contains(&c.op) {
-                                c.op = ops[0];
-                            }
-                            c.value.clear();
-                            c.value2.clear();
-                        }
-                    }
-                });
-                let ops = Op::for_type(c.field.ftype());
-                kit::combo_plain(("op", i)).width(120.0).selected_text(c.op.label()).show_ui(ui, |ui| {
-                    for o in ops {
-                        ui.selectable_value(&mut c.op, *o, o.label());
-                    }
-                });
-                match c.field.ftype() {
-                    FieldType::Key => {
-                        let k = parse_key(&c.value);
-                        kit::combo_plain(("kv", i)).selected_text(if k < 0 { "—".to_string() } else { key_name(k, alnum) }).show_ui(ui, |ui| {
-                            for k in 0..24 {
-                                if ui.selectable_label(false, key_name(k, alnum)).clicked() {
-                                    c.value = key_name(k, false);
+                ui.label("List Name");
+                ui.add(egui::TextEdit::singleline(&mut name).desired_width(300.0));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Match the following condition:");
+                kit::combo_plain("matchall")
+                    .selected_text(if rule.match_all {
+                        "Match all of the items"
+                    } else {
+                        "Match any of the items"
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut rule.match_all, true, "Match all of the items");
+                        ui.selectable_value(&mut rule.match_all, false, "Match any of the items");
+                    });
+                ui.label("");
+            });
+            ui.separator();
+            let mut remove = None;
+            let alnum = app.prefs.key_alnum;
+            let tags: Vec<MyTag> = app.mytags.clone();
+            for (i, c) in rule.conditions.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    kit::combo_plain(("field", i))
+                        .width(130.0)
+                        .selected_text(c.field.label())
+                        .show_ui(ui, |ui| {
+                            for f in FIELDS {
+                                if ui.selectable_label(c.field == f, f.label()).clicked() {
+                                    c.field = f;
+                                    let ops = Op::for_type(f.ftype());
+                                    if !ops.contains(&c.op) {
+                                        c.op = ops[0];
+                                    }
+                                    c.value.clear();
+                                    c.value2.clear();
                                 }
                             }
                         });
-                    }
-                    FieldType::Color => {
-                        let v = c.value.parse::<usize>().unwrap_or(0).min(8);
-                        kit::combo_plain(("cv", i)).selected_text(app.prefs.color_name(v as u8)).show_ui(ui, |ui| {
-                            for k in 0..9 {
-                                if ui.selectable_label(v == k, app.prefs.color_name(k as u8)).clicked() {
-                                    c.value = k.to_string();
-                                }
+                    let ops = Op::for_type(c.field.ftype());
+                    kit::combo_plain(("op", i))
+                        .width(120.0)
+                        .selected_text(c.op.label())
+                        .show_ui(ui, |ui| {
+                            for o in ops {
+                                ui.selectable_value(&mut c.op, *o, o.label());
                             }
                         });
-                    }
-                    FieldType::Tag => {
-                        let cur = c.value.parse::<i64>().unwrap_or(-1);
-                        let label = tags.iter().find(|t| t.id == cur).map(|t| t.name.clone()).unwrap_or("—".into());
-                        kit::combo_plain(("tv", i)).selected_text(label).show_ui(ui, |ui| {
-                            for t in tags.iter().filter(|t| t.parent != 0) {
-                                if ui.selectable_label(cur == t.id, &t.name).clicked() {
-                                    c.value = t.id.to_string();
-                                }
-                            }
-                        });
-                    }
-                    FieldType::Rating => {
-                        let mut v = c.value.parse::<i32>().unwrap_or(0);
-                        if ui.add(egui::DragValue::new(&mut v).range(0..=5).suffix(" ★")).changed() {
-                            c.value = v.to_string();
+                    match c.field.ftype() {
+                        FieldType::Key => {
+                            let k = parse_key(&c.value);
+                            kit::combo_plain(("kv", i))
+                                .selected_text(if k < 0 {
+                                    "—".to_string()
+                                } else {
+                                    key_name(k, alnum)
+                                })
+                                .show_ui(ui, |ui| {
+                                    for k in 0..24 {
+                                        if ui.selectable_label(false, key_name(k, alnum)).clicked()
+                                        {
+                                            c.value = key_name(k, false);
+                                        }
+                                    }
+                                });
                         }
-                        if c.op == Op::InRange {
-                            ui.label("to");
-                            let mut v2 = c.value2.parse::<i32>().unwrap_or(5);
-                            if ui.add(egui::DragValue::new(&mut v2).range(0..=5).suffix(" ★")).changed() {
-                                c.value2 = v2.to_string();
-                            }
+                        FieldType::Color => {
+                            let v = c.value.parse::<usize>().unwrap_or(0).min(8);
+                            kit::combo_plain(("cv", i))
+                                .selected_text(app.prefs.color_name(v as u8))
+                                .show_ui(ui, |ui| {
+                                    for k in 0..9 {
+                                        if ui
+                                            .selectable_label(v == k, app.prefs.color_name(k as u8))
+                                            .clicked()
+                                        {
+                                            c.value = k.to_string();
+                                        }
+                                    }
+                                });
                         }
-                    }
-                    _ => {
-                        let hint = match c.field.ftype() {
-                            FieldType::Date => "YYYY-MM-DD",
-                            FieldType::Number if c.field == Field::Time => "mm:ss",
-                            _ => "",
-                        };
-                        if matches!(c.op, Op::InLast | Op::NotInLast) {
-                            ui.add(egui::TextEdit::singleline(&mut c.value).desired_width(50.0));
-                            kit::combo_plain(("unit", i)).width(80.0).selected_text(if c.months { "month(s)" } else { "day(s)" }).show_ui(ui, |ui| {
-                                ui.selectable_value(&mut c.months, false, "day(s)");
-                                ui.selectable_value(&mut c.months, true, "month(s)");
-                            });
-                        } else {
-                            ui.add(egui::TextEdit::singleline(&mut c.value).desired_width(140.0).hint_text(hint));
+                        FieldType::Tag => {
+                            let cur = c.value.parse::<i64>().unwrap_or(-1);
+                            let label = tags
+                                .iter()
+                                .find(|t| t.id == cur)
+                                .map(|t| t.name.clone())
+                                .unwrap_or("—".into());
+                            kit::combo_plain(("tv", i))
+                                .selected_text(label)
+                                .show_ui(ui, |ui| {
+                                    for t in tags.iter().filter(|t| t.parent != 0) {
+                                        if ui.selectable_label(cur == t.id, &t.name).clicked() {
+                                            c.value = t.id.to_string();
+                                        }
+                                    }
+                                });
+                        }
+                        FieldType::Rating => {
+                            let mut v = c.value.parse::<i32>().unwrap_or(0);
+                            if ui
+                                .add(egui::DragValue::new(&mut v).range(0..=5).suffix(" ★"))
+                                .changed()
+                            {
+                                c.value = v.to_string();
+                            }
                             if c.op == Op::InRange {
                                 ui.label("to");
-                                ui.add(egui::TextEdit::singleline(&mut c.value2).desired_width(120.0).hint_text(hint));
+                                let mut v2 = c.value2.parse::<i32>().unwrap_or(5);
+                                if ui
+                                    .add(egui::DragValue::new(&mut v2).range(0..=5).suffix(" ★"))
+                                    .changed()
+                                {
+                                    c.value2 = v2.to_string();
+                                }
+                            }
+                        }
+                        _ => {
+                            let hint = match c.field.ftype() {
+                                FieldType::Date => "YYYY-MM-DD",
+                                FieldType::Number if c.field == Field::Time => "mm:ss",
+                                _ => "",
+                            };
+                            if matches!(c.op, Op::InLast | Op::NotInLast) {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut c.value).desired_width(50.0),
+                                );
+                                kit::combo_plain(("unit", i))
+                                    .width(80.0)
+                                    .selected_text(if c.months { "month(s)" } else { "day(s)" })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut c.months, false, "day(s)");
+                                        ui.selectable_value(&mut c.months, true, "month(s)");
+                                    });
+                            } else {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut c.value)
+                                        .desired_width(140.0)
+                                        .hint_text(hint),
+                                );
+                                if c.op == Op::InRange {
+                                    ui.label("to");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut c.value2)
+                                            .desired_width(120.0)
+                                            .hint_text(hint),
+                                    );
+                                }
                             }
                         }
                     }
-                }
-                if ui.add(btn("−").small()).clicked() {
-                    remove = Some(i);
-                }
-            });
-        }
-        if let Some(i) = remove {
-            rule.conditions.remove(i);
-        }
-        if ui.add(btn("+ Add condition").small()).clicked() {
-            rule.conditions.push(Condition::default());
-        }
-        ui.separator();
-        kit::checkbox_raw(ui, &mut rule.auto_update, "Update automatically");
-        let n = app.smart_tracks(&rule).len();
-        ui.label(RichText::new(format!("{n} track(s) match now")).color(DIM));
-        match kit::dialog_buttons(ui, &["OK", "Cancel"]) {
-            Some(0) => done = Some(true),
-            Some(_) => done = Some(false),
-            None => {}
-        }
-    });
+                    if ui.add(btn("−").small()).clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                rule.conditions.remove(i);
+            }
+            if ui.add(btn("+ Add condition").small()).clicked() {
+                rule.conditions.push(Condition::default());
+            }
+            ui.separator();
+            kit::checkbox_raw(ui, &mut rule.auto_update, "Update automatically");
+            let n = app.smart_tracks(&rule).len();
+            ui.label(RichText::new(format!("{n} track(s) match now")).color(DIM));
+            match kit::dialog_buttons(ui, &["OK", "Cancel"]) {
+                Some(0) => done = Some(true),
+                Some(_) => done = Some(false),
+                None => {}
+            }
+        });
     match done {
         Some(true) => {
-            let nm = if name.trim().is_empty() { "Untitled Intelligent List".to_string() } else { name.trim().to_string() };
+            let nm = if name.trim().is_empty() {
+                "Untitled Intelligent List".to_string()
+            } else {
+                name.trim().to_string()
+            };
             match id {
                 Some(id) => {
                     crate::db::logged(app.db.rename_node(id, &nm), "rename_node");
                     crate::db::logged(app.db.set_smart(id, &rule), "set_smart");
                 }
                 None => {
-                    crate::db::logged(app.db.create_node(parent, &nm, NodeKind::Smart, Some(&rule)), "create_node");
+                    crate::db::logged(
+                        app.db
+                            .create_node(parent, &nm, NodeKind::Smart, Some(&rule)),
+                        "create_node",
+                    );
                 }
             }
             app.reload_playlists();
@@ -1085,7 +1505,11 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
     if let Some((root, id, name)) = app.dialogs.device_remove.clone() {
         let mut answer = None;
         let del = app.prefs.delete_device_tracks;
-        let mixed = app.devices.iter().find(|d| d.root == root).is_some_and(|d| d.layout == Some(crate::export::usb::DeviceLayout::Mixed));
+        let mixed = app
+            .devices
+            .iter()
+            .find(|d| d.root == root)
+            .is_some_and(|d| d.layout == Some(crate::export::usb::DeviceLayout::Mixed));
         kit::dialog(ctx, "Delete Playlist").id(egui::Id::new("Delete from device")).resizable(true).scroll([true, true]).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(400.0);
@@ -1103,7 +1527,10 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
                 }
             }
             app.scan_devices();
-            app.set_view(View::Device { root: root.clone(), node: None });
+            app.set_view(View::Device {
+                root: root.clone(),
+                node: None,
+            });
         }
         if answer.is_some() {
             app.dialogs.device_remove = None;

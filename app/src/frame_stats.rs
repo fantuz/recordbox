@@ -292,16 +292,22 @@ impl FrameStats {
         let Some(capture) = &mut self.capture else {
             return;
         };
-        let next = (at, frame.locks, frame.over_budget, frame.master_nonfinite_samples);
-        let (interval_ms, lock_deltas, over_budget_delta, master_nonfinite_delta) = match capture.last_row {
-            Some((last, locks, over, nonfinite)) => (
-                Some(at.saturating_duration_since(last).as_secs_f32() * 1000.0),
-                std::array::from_fn(|i| frame.locks[i].saturating_sub(locks[i])),
-                frame.over_budget.saturating_sub(over),
-                frame.master_nonfinite_samples.saturating_sub(nonfinite),
-            ),
-            None => (None, [0; 5], 0, 0),
-        };
+        let next = (
+            at,
+            frame.locks,
+            frame.over_budget,
+            frame.master_nonfinite_samples,
+        );
+        let (interval_ms, lock_deltas, over_budget_delta, master_nonfinite_delta) =
+            match capture.last_row {
+                Some((last, locks, over, nonfinite)) => (
+                    Some(at.saturating_duration_since(last).as_secs_f32() * 1000.0),
+                    std::array::from_fn(|i| frame.locks[i].saturating_sub(locks[i])),
+                    frame.over_budget.saturating_sub(over),
+                    frame.master_nonfinite_samples.saturating_sub(nonfinite),
+                ),
+                None => (None, [0; 5], 0, 0),
+            };
         let row = Row {
             elapsed_s: at.saturating_duration_since(capture.start).as_secs_f64(),
             interval_ms,
@@ -349,13 +355,29 @@ fn write_capture(path: &Path, rows: Receiver<Row>) -> io::Result<String> {
     writeln!(out, "{HEADER}")?;
     let mut intervals = Vec::new();
     let mut updates = Vec::new();
+    let mut previous_playback = None;
+    let mut sampled_playback = false;
     let mut flush_at = Instant::now() + FLUSH_INTERVAL;
     loop {
         match rows.recv_timeout(flush_at.saturating_duration_since(Instant::now())) {
             Ok(row) => {
                 row.write(&mut out)?;
-                if let Some(interval) = row.interval_ms {
-                    if row.skipped == 0 && intervals.len() < SUMMARY_LIMIT {
+                // Only adjacent playback frames at the same redraw setting measure the
+                // visible deck cadence. A start, stop or hidden deck can span an idle gap.
+                let playback = row
+                    .frame
+                    .playback_redraw_fps
+                    .filter(|_| row.frame.transport_running)
+                    .map(|fps| (row.frame.performance, fps));
+                let steady = playback.is_some() && playback == previous_playback;
+                previous_playback = playback;
+                if let Some(interval) = row.interval_ms.filter(|_| row.skipped == 0) {
+                    if steady && !sampled_playback {
+                        intervals.clear();
+                        updates.clear();
+                        sampled_playback = true;
+                    }
+                    if (steady || !sampled_playback) && intervals.len() < SUMMARY_LIMIT {
                         intervals.push(interval);
                         updates.push(row.frame.update_ms);
                     }
@@ -370,7 +392,15 @@ fn write_capture(path: &Path, rows: Receiver<Row>) -> io::Result<String> {
         }
     }
     out.flush()?;
-    Ok(summary(&mut intervals, &mut updates))
+    let scope = if sampled_playback {
+        "steady playback"
+    } else {
+        "all updates"
+    };
+    Ok(format!(
+        "{scope}: {}",
+        summary(&mut intervals, &mut updates)
+    ))
 }
 
 impl Row {
@@ -580,7 +610,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .unwrap();
         assert!(
-            result.contains("Frame stats saved (1 sampled intervals"),
+            result.contains("Frame stats saved (all updates: 1 sampled intervals"),
             "{result}"
         );
         let csv = std::fs::read_to_string(path).unwrap();
@@ -596,6 +626,47 @@ mod tests {
             );
         }
         assert_eq!(lines.next(), None);
+    }
+
+    #[test]
+    fn playback_summary_excludes_startup_stops_and_redraw_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("frames.csv");
+        let (rows, queue) = mpsc::channel();
+        for (interval, running, performance, fps, skipped) in [
+            (None, false, false, None, 0),
+            (Some(900.0), true, false, Some(30), 0),
+            (Some(30.0), true, false, Some(30), 0),
+            (Some(600.0), true, true, Some(30), 0),
+            (Some(400.0), true, true, Some(30), 1),
+            (Some(400.0), true, true, Some(0), 0),
+            (Some(16.0), true, true, Some(0), 0),
+            (Some(700.0), true, true, None, 0),
+            (Some(600.0), true, true, None, 0),
+            (Some(800.0), false, true, None, 0),
+        ] {
+            let mut frame = sample();
+            frame.transport_running = running;
+            frame.performance = performance;
+            frame.playback_redraw_fps = fps;
+            rows.send(Row {
+                elapsed_s: 0.0,
+                interval_ms: interval,
+                lock_deltas: [0; 5],
+                over_budget_delta: 0,
+                master_nonfinite_delta: 0,
+                skipped,
+                frame,
+            })
+            .unwrap();
+        }
+        drop(rows);
+        let result = write_capture(&path, queue).unwrap();
+        assert!(
+            result.starts_with("steady playback: 2 sampled intervals, p50 16.0"),
+            "{result}"
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap().lines().count(), 11);
     }
 
     #[test]

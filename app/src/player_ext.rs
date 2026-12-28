@@ -77,11 +77,30 @@ impl DeckExt {
     /// the deck itself (MT, BEAT SYNC, KEY SYNC, isolator), not the settings made for a track.
     /// The deck's switches and tempo as plain values (for handing to the audio thread).
     pub fn carried_all(&self) -> DeckSwitches {
-        DeckSwitches { bend: self.bend, master_tempo: self.master_tempo, key_shift: self.key_shift, slip: self.slip, eq_kill: self.eq_kill }
+        DeckSwitches {
+            bend: self.bend,
+            master_tempo: self.master_tempo,
+            key_shift: self.key_shift,
+            slip: self.slip,
+            eq_kill: self.eq_kill,
+        }
     }
 
     pub fn carried(&self) -> DeckExt {
-        DeckExt { master_tempo: self.master_tempo, beat_sync: self.beat_sync, key_sync: self.key_sync, eq_kill: self.eq_kill, tempo_range: self.tempo_range, slip: self.slip, pad_page: self.pad_page, dk: crate::deck::DeckUi { again: self.dk.again, ..Default::default() }, ..Default::default() }
+        DeckExt {
+            master_tempo: self.master_tempo,
+            beat_sync: self.beat_sync,
+            key_sync: self.key_sync,
+            eq_kill: self.eq_kill,
+            tempo_range: self.tempo_range,
+            slip: self.slip,
+            pad_page: self.pad_page,
+            dk: crate::deck::DeckUi {
+                again: self.dk.again,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
     }
 }
 
@@ -102,7 +121,11 @@ struct StemWaveJob {
 }
 
 /// Playback uses the mix minus the other parts for instruments when the original rate matches.
-fn render_stem_wave(stems: &crate::stems::Stems, on: [bool; 4], original: Option<&crate::audio::Decoded>) -> Waveform {
+fn render_stem_wave(
+    stems: &crate::stems::Stems,
+    on: [bool; 4],
+    original: Option<&crate::audio::Decoded>,
+) -> Waveform {
     let n = stems.len;
     let channels: [(&[f32], &[f32]); 4] = std::array::from_fn(|src| {
         (
@@ -151,14 +174,20 @@ fn render_stem_wave_buffered_reference(
     let n = stems.len;
     let mut mono = vec![0.0f32; n];
     let mut add = |src: usize, k: f32| {
-        let (l, r) = (&stems.data[src * 2 * n..(src * 2 + 1) * n],
-            &stems.data[(src * 2 + 1) * n..(src * 2 + 2) * n]);
-        for i in 0..n { mono[i] += k * 0.5 * (l[i] + r[i]); }
+        let (l, r) = (
+            &stems.data[src * 2 * n..(src * 2 + 1) * n],
+            &stems.data[(src * 2 + 1) * n..(src * 2 + 2) * n],
+        );
+        for i in 0..n {
+            mono[i] += k * 0.5 * (l[i] + r[i]);
+        }
     };
     match original.filter(|_| on[2]) {
         Some(a) => {
             for src in [0, 1, 3] {
-                if !on[src] { add(src, -1.0); }
+                if !on[src] {
+                    add(src, -1.0);
+                }
             }
             for (i, m) in mono.iter_mut().enumerate().take(a.frames()) {
                 *m += 0.5 * (a.samples[i * 2] + a.samples[i * 2 + 1]);
@@ -166,7 +195,9 @@ fn render_stem_wave_buffered_reference(
         }
         None => {
             for (src, enabled) in on.iter().enumerate() {
-                if *enabled { add(src, 1.0); }
+                if *enabled {
+                    add(src, 1.0);
+                }
             }
         }
     }
@@ -256,13 +287,58 @@ pub struct MixStrip {
 
 impl MixStrip {
     fn new(assign: u8) -> MixStrip {
-        MixStrip { trim: 0.5, eq: [0.5; 3], fader: 1.0, cue: false, stem_iso_on: false, stem_iso: [0.5; 3], assign, shown_db: [-120.0; 2] }
+        MixStrip {
+            trim: 0.5,
+            eq: [0.5; 3],
+            fader: 1.0,
+            cue: false,
+            stem_iso_on: false,
+            stem_iso: [0.5; 3],
+            assign,
+            shown_db: [-120.0; 2],
+        }
     }
 }
 
 impl Default for PlayerExt {
     fn default() -> Self {
-        PlayerExt { stem_wave_jobs: Default::default(), published: [None; 4], last_reading: [(0.0, false); 4], parked: std::array::from_fn(|_| Deck::default()), parked_backup: [None, None, None, None], active: 0, muted: false, master: 0, crossfader: 0.5, hardware_crossfader: None, dual_control: false, wave_link: false, mix: [MixStrip::new(1), MixStrip::new(2), MixStrip::new(1), MixStrip::new(2)], hp_mix: 0.5, hp_master_cue: true, hp_preview_cue: true, hp_level: 0.5, master_db: [-120.0; 2], pad_mode: [0; 4], loop_manual: [false; 4], stem_fx: [true; 4], fx: [crate::ui_fx::FxUi::new(), crate::ui_fx::FxUi::new()], cfx_kind: 0, cfx_user: false, cfx_param: 0.5, cfx_color: [0.5; 5], fxx: Default::default(), parked_quantize: [true; 4], parked_loop: [None; 4], sampler: crate::ui_sampler::SamplerUi::new() }
+        PlayerExt {
+            stem_wave_jobs: Default::default(),
+            published: [None; 4],
+            last_reading: [(0.0, false); 4],
+            parked: std::array::from_fn(|_| Deck::default()),
+            parked_backup: [None, None, None, None],
+            active: 0,
+            muted: false,
+            master: 0,
+            crossfader: 0.5,
+            hardware_crossfader: None,
+            dual_control: false,
+            wave_link: false,
+            mix: [
+                MixStrip::new(1),
+                MixStrip::new(2),
+                MixStrip::new(1),
+                MixStrip::new(2),
+            ],
+            hp_mix: 0.5,
+            hp_master_cue: true,
+            hp_preview_cue: true,
+            hp_level: 0.5,
+            master_db: [-120.0; 2],
+            pad_mode: [0; 4],
+            loop_manual: [false; 4],
+            stem_fx: [true; 4],
+            fx: [crate::ui_fx::FxUi::new(), crate::ui_fx::FxUi::new()],
+            cfx_kind: 0,
+            cfx_user: false,
+            cfx_param: 0.5,
+            cfx_color: [0.5; 5],
+            fxx: Default::default(),
+            parked_quantize: [true; 4],
+            parked_loop: [None; 4],
+            sampler: crate::ui_sampler::SamplerUi::new(),
+        }
     }
 }
 
@@ -440,7 +516,24 @@ pub fn gain_angle(db: f32) -> f32 {
 }
 
 /// Auto beat loop lengths rekordbox offers, in beats ("1/64 Beat Loop" … "512 Beat Loop").
-pub const LOOP_SIZES: [f64; 16] = [1.0 / 64.0, 1.0 / 32.0, 1.0 / 16.0, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0];
+pub const LOOP_SIZES: [f64; 16] = [
+    1.0 / 64.0,
+    1.0 / 32.0,
+    1.0 / 16.0,
+    0.125,
+    0.25,
+    0.5,
+    1.0,
+    2.0,
+    4.0,
+    8.0,
+    16.0,
+    32.0,
+    64.0,
+    128.0,
+    256.0,
+    512.0,
+];
 /// Beat jump lengths in beats, and in bars (shown as bars; a bar is four beats).
 pub const JUMP_BEATS: [f64; 9] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
 pub const JUMP_BARS: [f64; 6] = [1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
@@ -479,7 +572,12 @@ pub fn bars_label(beats: &[Beat], t: f64) -> String {
     }
     let b = beats[i - 1];
     let first_down = beats.iter().position(|x| x.beat == 1).unwrap_or(0);
-    let bars = beats[..i].iter().skip(first_down).filter(|x| x.beat == 1).count().max(1);
+    let bars = beats[..i]
+        .iter()
+        .skip(first_down)
+        .filter(|x| x.beat == 1)
+        .count()
+        .max(1);
     format!("{}.{}Bars", bars, b.beat)
 }
 
@@ -490,7 +588,11 @@ pub fn beats_to_next_memory(beats: &[Beat], memory: &[f64], t: f64) -> Option<us
     if beats.is_empty() {
         return None;
     }
-    let m = memory.iter().copied().filter(|m| *m > t + 1e-4).fold(f64::NAN, f64::min);
+    let m = memory
+        .iter()
+        .copied()
+        .filter(|m| *m > t + 1e-4)
+        .fold(f64::NAN, f64::min);
     if m.is_nan() {
         return None;
     }
@@ -526,7 +628,10 @@ pub fn adjust_loop(l: (f64, f64), edge: u8, delta: f64, duration: f64) -> (f64, 
     let (a, b) = l;
     match edge {
         1 => ((a + delta).clamp(0.0, (b - MIN_LOOP).max(0.0)), b),
-        2 => (a, (b + delta).clamp(a + MIN_LOOP, duration.max(a + MIN_LOOP))),
+        2 => (
+            a,
+            (b + delta).clamp(a + MIN_LOOP, duration.max(a + MIN_LOOP)),
+        ),
         _ => l,
     }
 }
@@ -545,7 +650,11 @@ pub fn wav16_bytes(sr: u32, channels: u16, samples: &[f32]) -> Vec<u8> {
 }
 
 /// Let file-only capture processing feed the encoder without a second float buffer.
-pub(crate) fn wav16_from_iter(sr: u32, channels: u16, samples: impl ExactSizeIterator<Item = f32>) -> Vec<u8> {
+pub(crate) fn wav16_from_iter(
+    sr: u32,
+    channels: u16,
+    samples: impl ExactSizeIterator<Item = f32>,
+) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + samples.len() * 2);
     out.extend_from_slice(b"RIFF");
@@ -567,14 +676,24 @@ pub(crate) fn wav16_from_iter(sr: u32, channels: u16, samples: impl ExactSizeIte
     out
 }
 
-pub fn write_wav16(path: &std::path::Path, sr: u32, channels: u16, samples: &[f32]) -> std::io::Result<()> {
+pub fn write_wav16(
+    path: &std::path::Path,
+    sr: u32,
+    channels: u16,
+    samples: &[f32],
+) -> std::io::Result<()> {
     std::fs::write(path, wav16_bytes(sr, channels, samples))
 }
 
 /// Row to load for Previous Track (-1) / Next Track (+1): the neighbour of the loaded track
 /// in the list that passes `ok`, or the first / last usable row when the loaded track is not
 /// in the list.
-pub fn adjacent_row(list: &[i64], current: Option<i64>, dir: i32, ok: impl Fn(i64) -> bool) -> Option<usize> {
+pub fn adjacent_row(
+    list: &[i64],
+    current: Option<i64>,
+    dir: i32,
+    ok: impl Fn(i64) -> bool,
+) -> Option<usize> {
     let n = list.len() as i64;
     let mut i = match current.and_then(|c| list.iter().position(|x| *x == c)) {
         Some(i) => i as i64 + dir as i64,
@@ -627,7 +746,9 @@ impl App {
 
     /// EXPORT (0) or PERFORMANCE (1).
     pub fn set_app_mode(&mut self, mode: u8) {
-        if crate::ui_edit::intercept_mode(self, mode) { return; }
+        if crate::ui_edit::intercept_mode(self, mode) {
+            return;
+        }
         crate::midi::change_mode(self, mode.min(1));
         self.poll_decks();
         self.save_prefs();
@@ -660,7 +781,10 @@ impl App {
     pub fn performance_height(&self) -> f32 {
         // (Every Performance layout's height: ui_perf_layouts.rs.) The GROOVE CIRCUIT rows
         // come on top (ui_groove.rs).
-        crate::ui_perf_layouts::height(self) + crate::ui_perf_layouts::groove_row(self) * if self.deck_count() == 4 { 2.0 } else { 1.0 } + crate::ui_perf_layouts::mpl_extra(self)
+        crate::ui_perf_layouts::height(self)
+            + crate::ui_perf_layouts::groove_row(self)
+                * if self.deck_count() == 4 { 2.0 } else { 1.0 }
+            + crate::ui_perf_layouts::mpl_extra(self)
     }
 
     /// How many decks exist in the layout showing: 4 (Performance, 4Deck), 2 or 1.
@@ -681,11 +805,19 @@ impl App {
 
     /// Deck `n`, whether it is the active one or parked.
     pub fn deck_of(&self, n: u8) -> &Deck {
-        if n == self.px.active { &self.deck } else { &self.px.parked[n.min(3) as usize] }
+        if n == self.px.active {
+            &self.deck
+        } else {
+            &self.px.parked[n.min(3) as usize]
+        }
     }
 
     pub fn deck_of_mut(&mut self, n: u8) -> &mut Deck {
-        if n == self.px.active { &mut self.deck } else { &mut self.px.parked[n.min(3) as usize] }
+        if n == self.px.active {
+            &mut self.deck
+        } else {
+            &mut self.px.parked[n.min(3) as usize]
+        }
     }
 
     /// The partner deck (see `partner`).
@@ -724,12 +856,18 @@ impl App {
     /// Instant Doubles (Preferences > Controller > Deck > Load): the track just loaded is also
     /// on the other deck, so this deck takes over its position, tempo and play state.
     pub fn instant_double(&mut self) {
-        if !(self.performance() && (self.prefs.instant_doubles || self.deck.x.dk.double_pending)) || self.deck.track.is_none() {
+        if !(self.performance() && (self.prefs.instant_doubles || self.deck.x.dk.double_pending))
+            || self.deck.track.is_none()
+        {
             return;
         }
         self.deck.x.dk.double_pending = false;
         // The first other deck (1, 2, 3, 4 in that order) that has the same track.
-        let Some(src) = (0..self.deck_count()).find(|n| *n != self.px.active && self.deck_of(*n).track == self.deck.track) else { return };
+        let Some(src) = (0..self.deck_count())
+            .find(|n| *n != self.px.active && self.deck_of(*n).track == self.deck.track)
+        else {
+            return;
+        };
         let (pos, playing, rate) = {
             let o = lock_for_control(&self.player.decks[src as usize]);
             (o.pos, o.playing, o.audio.as_ref().map(|a| a.sr))
@@ -785,7 +923,13 @@ impl App {
     /// Load a track into deck 0 (A) or 1 (B); B exists only in the 2 Players layout.
     pub fn load_track_to(&mut self, deck: u8, id: i64) {
         // Performance: the deck that was last clicked (its number is lit) takes the track.
-        let d = if self.performance() { self.px.active } else if self.two_players() { deck.min(self.deck_count() - 1) } else { self.px.active };
+        let d = if self.performance() {
+            self.px.active
+        } else if self.two_players() {
+            deck.min(self.deck_count() - 1)
+        } else {
+            self.px.active
+        };
         self.with_deck(d, |a| a.load_track_here(id));
     }
 
@@ -922,15 +1066,28 @@ impl App {
             let (position, can_take_over) = reading
                 .or_else(|| {
                     let state = self.player.decks[index].try_lock()?;
-                    let can = state.playing && state.search == 0.0 && state.dk.jog == crate::deck::Jog::None && !state.dk.reverse;
-                    Some((state.audio.as_ref().map_or(0.0, |audio| state.pos / f64::from(audio.sr)), can))
+                    let can = state.playing
+                        && state.search == 0.0
+                        && state.dk.jog == crate::deck::Jog::None
+                        && !state.dk.reverse;
+                    Some((
+                        state
+                            .audio
+                            .as_ref()
+                            .map_or(0.0, |audio| state.pos / f64::from(audio.sr)),
+                        can,
+                    ))
                 })
                 .unwrap_or(self.px.last_reading[index]);
             self.px.last_reading[index] = (position, can_take_over);
             let deck = self.deck_of(n);
             eligible[index] = may_handover && can_take_over && deck.beats.len() >= 2;
             let track = deck.track.and_then(|id| self.track(id));
-            bpms[index] = if deck.beats.is_empty() { track.map_or(0.0, |track| track.bpm) } else { bpm_at(&deck.beats, position) };
+            bpms[index] = if deck.beats.is_empty() {
+                track.map_or(0.0, |track| track.bpm)
+            } else {
+                bpm_at(&deck.beats, position)
+            };
             keys_at_deck[index] = track.map_or(-1, |track| track.key);
         }
         // Reuse the position reads for handover instead of taking another deck lock.
@@ -943,16 +1100,20 @@ impl App {
         crate::midi::before_push(self);
         // Consume only fresh observations. This runs in the existing control
         // hand-off, never on the network worker or audio callback.
-        if let Some((deck, bpm)) = self.link_follow.as_mut()
+        if let Some((deck, bpm)) = self
+            .link_follow
+            .as_mut()
             .and_then(|follower| follower.observation(std::time::Instant::now()))
         {
             if perf && deck < count {
                 let d = self.deck_of(deck);
                 // Do not change the local master underneath another synced
                 // deck or fight sync already enabled on the target.
-                let drives_other = deck == master && !smp_master
-                    && (0..count).any(|n| n != deck
-                        && self.deck_of(n).track.is_some() && self.deck_of(n).x.beat_sync);
+                let drives_other = deck == master
+                    && !smp_master
+                    && (0..count).any(|n| {
+                        n != deck && self.deck_of(n).track.is_some() && self.deck_of(n).x.beat_sync
+                    });
                 if crate::pro_link_follow::may_drive(
                     link_playing[usize::from(deck)],
                     d.track.is_some(),
@@ -961,7 +1122,10 @@ impl App {
                 ) {
                     let range = TEMPO_RANGES[(usize::from(d.x.tempo_range) + 1) % 4] / 100.0;
                     if let Some(adjusted) = crate::pro_link_follow::adjustment(
-                        bpms[usize::from(deck)], bpm, range, d.x.tempo_adj,
+                        bpms[usize::from(deck)],
+                        bpm,
+                        range,
+                        d.x.tempo_adj,
                     ) {
                         self.deck_of_mut(deck).x.tempo_adj = adjusted;
                     }
@@ -976,23 +1140,36 @@ impl App {
         let hp_cue = crate::midi::headphones::publish(self);
         let (isolator, curve) = (self.prefs.eq_isolator, self.prefs.ch_fader_curve);
         // The sampler deck as the sync master: every deck is a follower of its tempo.
-        crate::audio::MASTER_DECK.store(if smp_master { 255 } else { master }, std::sync::atomic::Ordering::Relaxed);
+        crate::audio::MASTER_DECK.store(
+            if smp_master { 255 } else { master },
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let crossfader = self.px.crossfader;
         let hardware_crossfader = self.px.hardware_crossfader;
-        let cross_curve = crate::automix::curve_override(self).unwrap_or(self.prefs.deck.crossfader_curve);
+        let cross_curve =
+            crate::automix::curve_override(self).unwrap_or(self.prefs.deck.crossfader_curve);
         let faders = crate::audio::performance_crossfader_gains(crossfader, hardware_crossfader);
-        let routed_faders = crate::audio::routed_crossfader_gains(crossfader, hardware_crossfader, cross_curve);
+        let routed_faders =
+            crate::audio::routed_crossfader_gains(crossfader, hardware_crossfader, cross_curve);
         let (m_adj, m_shift) = {
             let mx = &self.deck_of(master).x;
             (mx.tempo_adj, mx.key_shift)
         };
         // A controller's tempo fader can be ahead of the interface: followers take the
         // engine's master tempo, as the controller worker does (#117).
-        let m_adj = self.midi.pending_tempo(master).filter(|_| perf).map_or(m_adj, f64::from);
+        let m_adj = self
+            .midi
+            .pending_tempo(master)
+            .filter(|_| perf)
+            .map_or(m_adj, f64::from);
         let rules = self.sync_rules(master);
         let master_bpm = crate::deck_actions::master_bpm(
             &rules,
-            &crate::deck_actions::SyncDeck { bpm: bpms[usize::from(master)], tempo_adj: m_adj, ..Default::default() },
+            &crate::deck_actions::SyncDeck {
+                bpm: bpms[usize::from(master)],
+                tempo_adj: m_adj,
+                ..Default::default()
+            },
             self.prefs.sampler.bpm.clamp(40.0, 499.0) as f64,
         );
         let master_key = shift_key(keys_at_deck[usize::from(master)], m_shift);
@@ -1002,8 +1179,19 @@ impl App {
         // switch must never leave bass behind in three-part mode.
         let [vocal, inst, bass, drums] = self.px.stem_fx;
         let stem_fx = if perf && !self.prefs.rb.mixer_external {
-            [drums, if self.prefs.stem_parts == 3 { inst } else { bass }, inst, vocal]
-        } else { [true; 4] };
+            [
+                drums,
+                if self.prefs.stem_parts == 3 {
+                    inst
+                } else {
+                    bass
+                },
+                inst,
+                vocal,
+            ]
+        } else {
+            [true; 4]
+        };
         for n in 0..count {
             let index = usize::from(n);
             let engine = engines[index];
@@ -1013,109 +1201,176 @@ impl App {
             if follower && !smp_master && d.x.key_sync && d.track.is_some() {
                 d.x.key_shift = key_sync_shift(own_key, master_key);
             }
-            let sync_deck = crate::deck_actions::SyncDeck { beat_sync: d.x.beat_sync, bpm: own_bpm, tempo_adj: d.x.tempo_adj, ..Default::default() };
-            let (tempo, synced) = crate::deck_actions::deck_tempo(&rules, n, &sync_deck, master_bpm, engine.sync);
+            let sync_deck = crate::deck_actions::SyncDeck {
+                beat_sync: d.x.beat_sync,
+                bpm: own_bpm,
+                tempo_adj: d.x.tempo_adj,
+                ..Default::default()
+            };
+            let (tempo, synced) =
+                crate::deck_actions::deck_tempo(&rules, n, &sync_deck, master_bpm, engine.sync);
             let x = d.x.carried_all();
-            let ui_bend = if two { x.bend as f64 * BEND_AMOUNT } else { 0.0 } + engine.jog_bend;
+            let ui_bend = if two {
+                x.bend as f64 * BEND_AMOUNT
+            } else {
+                0.0
+            } + engine.jog_bend;
             let (ck, cc, cp) = crate::ui_fx::routed_color(self, index);
             // A COLOR knob the controller worker applied before the interface mirrored it (#117).
             let colour_passes = crate::ui_fx::colour_passes(self, index);
             let m = self.px.mix[index];
             // Headphones CUE: the deck's share, by the MIX and LEVEL knobs (rekordbox's law).
             let cue_gain = if m.cue { hp_cue } else { 0.0 };
-            let eq_gain = if dual { x.eq_kill.map(|kill| f32::from(u8::from(!kill))) } else { [1.0; 3] };
-            let audio_id = self.deck_of(n).audio.as_ref().map_or(0, |a| std::sync::Arc::as_ptr(a) as usize);
+            let eq_gain = if dual {
+                x.eq_kill.map(|kill| f32::from(u8::from(!kill)))
+            } else {
+                [1.0; 3]
+            };
+            let audio_id = self
+                .deck_of(n)
+                .audio
+                .as_ref()
+                .map_or(0, |a| std::sync::Arc::as_ptr(a) as usize);
             let published = &mut self.px.published[index];
             let decks = &self.player.decks;
-            self.midi.with_pending_deck_controls(n, perf, m.stem_iso_on, |pending| {
-                let (faders, routed_faders) = if let Some(position) = pending.crossfader {
-                    (
-                        crate::audio::performance_crossfader_gains(position, hardware_crossfader),
-                        crate::audio::routed_crossfader_gains(position, hardware_crossfader, cross_curve),
-                    )
-                } else {
-                    (faders, routed_faders)
-                };
-                let fader = if perf {
-                    // Crossfader side as assigned (THRU: not through the crossfader at all).
-                    match m.assign {
-                        1 => faders.0,
-                        2 => faders.1,
-                        _ => 1.0,
-                    }
-                } else if two {
-                    if n % 2 == 0 { faders.0 } else { faders.1 }
-                } else {
-                    1.0
-                };
-                let strip = if !perf { 0 } else if isolator { 2 } else if engine.eq_nxs { 3 } else { 1 };
-                let trim = if perf {
-                    crate::mixer::trim_gain(pending.trim.unwrap_or(m.trim)) * engine.headroom
-                } else {
-                    1.0
-                };
-                let ch_fader = if perf { crate::mixer::channel_fader_gain(pending.channel_fader.unwrap_or(m.fader), curve) } else { 1.0 };
-                // In STEM ISO mode the knobs set the parts' levels (INST also sets BASS).
-                let (eq_pos, stem_iso) = if perf && m.stem_iso_on {
-                    let [drums, inst, vocal] = std::array::from_fn(|i| crate::audio::stem_iso_gain(pending.eq[i].unwrap_or(m.stem_iso[i])));
-                    ([0.5; 3], [drums, inst, inst, vocal])
-                } else if perf {
-                    (std::array::from_fn(|i| pending.eq[i].unwrap_or(m.eq[i])), [1.0; 4])
-                } else {
-                    ([0.5; 3], [1.0; 4])
-                };
+            self.midi
+                .with_pending_deck_controls(n, perf, m.stem_iso_on, |pending| {
+                    let (faders, routed_faders) = if let Some(position) = pending.crossfader {
+                        (
+                            crate::audio::performance_crossfader_gains(
+                                position,
+                                hardware_crossfader,
+                            ),
+                            crate::audio::routed_crossfader_gains(
+                                position,
+                                hardware_crossfader,
+                                cross_curve,
+                            ),
+                        )
+                    } else {
+                        (faders, routed_faders)
+                    };
+                    let fader = if perf {
+                        // Crossfader side as assigned (THRU: not through the crossfader at all).
+                        match m.assign {
+                            1 => faders.0,
+                            2 => faders.1,
+                            _ => 1.0,
+                        }
+                    } else if two {
+                        if n % 2 == 0 {
+                            faders.0
+                        } else {
+                            faders.1
+                        }
+                    } else {
+                        1.0
+                    };
+                    let strip = if !perf {
+                        0
+                    } else if isolator {
+                        2
+                    } else if engine.eq_nxs {
+                        3
+                    } else {
+                        1
+                    };
+                    let trim = if perf {
+                        crate::mixer::trim_gain(pending.trim.unwrap_or(m.trim)) * engine.headroom
+                    } else {
+                        1.0
+                    };
+                    let ch_fader = if perf {
+                        crate::mixer::channel_fader_gain(
+                            pending.channel_fader.unwrap_or(m.fader),
+                            curve,
+                        )
+                    } else {
+                        1.0
+                    };
+                    // In STEM ISO mode the knobs set the parts' levels (INST also sets BASS).
+                    let (eq_pos, stem_iso) = if perf && m.stem_iso_on {
+                        let [drums, inst, vocal] = std::array::from_fn(|i| {
+                            crate::audio::stem_iso_gain(pending.eq[i].unwrap_or(m.stem_iso[i]))
+                        });
+                        ([0.5; 3], [drums, inst, inst, vocal])
+                    } else if perf {
+                        (
+                            std::array::from_fn(|i| pending.eq[i].unwrap_or(m.eq[i])),
+                            [1.0; 4],
+                        )
+                    } else {
+                        ([0.5; 3], [1.0; 4])
+                    };
 
-                let controls = DeckControls {
-                    tempo: pending.tempo.map_or(tempo, |value| 1.0 + f64::from(value)),
-                    ui_bend,
-                    master_tempo: two && x.master_tempo,
-                    key_shift: if keys { x.key_shift as f32 } else { 0.0 },
-                    cfx_kind: ck,
-                    cfx_color: pending.cfx_color.map_or(cc, |p| if colour_passes { p } else { 0.5 }),
-                    cfx_param: cp,
-                    gate_parity,
-                    cue_gain: pending.cue_gain.unwrap_or(cue_gain),
-                    deck_no: n,
-                    slip: perf && x.slip,
-                    fader,
-                    strip,
-                    trim,
-                    trim_headroom: engine.headroom,
-                    ch_fader,
-                    eq_pos,
-                    stem_iso,
-                    stem_fx,
-                    eq_on: dual,
-                    eq_gain,
-                    sync_follow: synced,
-                    start_ms: engine.start_ms,
-                    stop_ms: engine.stop_ms,
-                    route: engine.route,
-                    xf: perf.then_some([routed_faders.0, routed_faders.1]),
-                    sync_rate: engine.sync.map(|(_, _, rate)| rate),
-                };
-                let now = std::time::Instant::now();
-                let unchanged = published.filter(|p| p.controls == controls && p.audio == audio_id);
-                if let (true, Some(last)) = (frame, unchanged) {
-                    // Nothing the frame would write has changed: no deck lock at all, so a
-                    // frame never waits for the audio callback or a controller (#60). Now and
-                    // then it hands the same values over again, only if the deck is free.
-                    if now.duration_since(last.at) < DECK_REFRESH {
+                    let controls = DeckControls {
+                        tempo: pending.tempo.map_or(tempo, |value| 1.0 + f64::from(value)),
+                        ui_bend,
+                        master_tempo: two && x.master_tempo,
+                        key_shift: if keys { x.key_shift as f32 } else { 0.0 },
+                        cfx_kind: ck,
+                        cfx_color: pending.cfx_color.map_or(cc, |p| {
+                            if colour_passes {
+                                p
+                            } else {
+                                0.5
+                            }
+                        }),
+                        cfx_param: cp,
+                        gate_parity,
+                        cue_gain: pending.cue_gain.unwrap_or(cue_gain),
+                        deck_no: n,
+                        slip: perf && x.slip,
+                        fader,
+                        strip,
+                        trim,
+                        trim_headroom: engine.headroom,
+                        ch_fader,
+                        eq_pos,
+                        stem_iso,
+                        stem_fx,
+                        eq_on: dual,
+                        eq_gain,
+                        sync_follow: synced,
+                        start_ms: engine.start_ms,
+                        stop_ms: engine.stop_ms,
+                        route: engine.route,
+                        xf: perf.then_some([routed_faders.0, routed_faders.1]),
+                        sync_rate: engine.sync.map(|(_, _, rate)| rate),
+                    };
+                    let now = std::time::Instant::now();
+                    let unchanged =
+                        published.filter(|p| p.controls == controls && p.audio == audio_id);
+                    if let (true, Some(last)) = (frame, unchanged) {
+                        // Nothing the frame would write has changed: no deck lock at all, so a
+                        // frame never waits for the audio callback or a controller (#60). Now and
+                        // then it hands the same values over again, only if the deck is free.
+                        if now.duration_since(last.at) < DECK_REFRESH {
+                            return;
+                        }
+                        let Some(mut s) = decks[index].try_lock() else {
+                            return;
+                        };
+                        #[cfg(test)]
+                        FRAME_DECK_LOCKS.with(|n| n.set(n.get() + 1));
+                        controls.write(&mut s);
+                        *published = Some(PublishedDeck {
+                            controls,
+                            audio: audio_id,
+                            at: now,
+                        });
                         return;
                     }
-                    let Some(mut s) = decks[index].try_lock() else { return };
                     #[cfg(test)]
                     FRAME_DECK_LOCKS.with(|n| n.set(n.get() + 1));
+                    let mut s = lock_for_control(&decks[index]);
                     controls.write(&mut s);
-                    *published = Some(PublishedDeck { controls, audio: audio_id, at: now });
-                    return;
-                }
-                #[cfg(test)]
-                FRAME_DECK_LOCKS.with(|n| n.set(n.get() + 1));
-                let mut s = lock_for_control(&decks[index]);
-                controls.write(&mut s);
-                *published = Some(PublishedDeck { controls, audio: audio_id, at: now });
-            });
+                    *published = Some(PublishedDeck {
+                        controls,
+                        audio: audio_id,
+                        at: now,
+                    });
+                });
             after_deck(self, n);
         }
     }
@@ -1133,16 +1388,21 @@ impl App {
 
     /// The active deck follows the master's tempo (BEAT SYNC on, and it is not the master).
     pub fn sync_follower(&self) -> bool {
-        self.two_players() && self.deck.x.beat_sync && (self.px.active != self.px.master || self.sampler_is_master())
+        self.two_players()
+            && self.deck.x.beat_sync
+            && (self.px.active != self.px.master || self.sampler_is_master())
     }
 
     /// TEMPO − / +: one step slower or faster, inside the tempo range.
     pub fn tempo_step(&mut self, dir: i32) {
         if self.sync_follower() {
-            self.toast_err("Invalid operation. In Sync mode, Tempo Slider is only available for Master Deck.");
+            self.toast_err(
+                "Invalid operation. In Sync mode, Tempo Slider is only available for Master Deck.",
+            );
             return;
         }
-        let v = ((self.deck.x.tempo_adj + dir.signum() as f64 * TEMPO_STEP) * 1000.0).round() / 1000.0;
+        let v =
+            ((self.deck.x.tempo_adj + dir.signum() as f64 * TEMPO_STEP) * 1000.0).round() / 1000.0;
         let range = self.tempo_range();
         self.deck.x.tempo_adj = v.clamp(-range, range);
         self.push_deck_controls();
@@ -1168,7 +1428,9 @@ impl App {
     /// A BPM typed into the tempo field: the deck plays at it when it is inside the range.
     pub fn tempo_enter_bpm(&mut self, text: &str) {
         if self.sync_follower() {
-            self.toast_err("Invalid operation. In Sync mode, Tempo Slider is only available for Master Deck.");
+            self.toast_err(
+                "Invalid operation. In Sync mode, Tempo Slider is only available for Master Deck.",
+            );
             return;
         }
         let own = self.current_bpm();
@@ -1221,9 +1483,21 @@ impl App {
         // Act on any SYNC press the controller worker applied first (#117).
         crate::midi::take_worker_changes(self);
         // The tempo it was synced to stays, as on a player (shared with the controller worker).
-        let deck = crate::deck_actions::SyncDeck { beat_sync: self.deck.x.beat_sync, tempo_adj: self.deck.x.tempo_adj, ..Default::default() };
-        let (on, tempo_adj) = crate::deck_actions::sync_toggled(&deck, self.px.active == self.px.master, self.deck_speed());
-        if on && self.px.active != self.px.master && self.deck.track.is_some() && self.deck.beats.len() < 2 {
+        let deck = crate::deck_actions::SyncDeck {
+            beat_sync: self.deck.x.beat_sync,
+            tempo_adj: self.deck.x.tempo_adj,
+            ..Default::default()
+        };
+        let (on, tempo_adj) = crate::deck_actions::sync_toggled(
+            &deck,
+            self.px.active == self.px.master,
+            self.deck_speed(),
+        );
+        if on
+            && self.px.active != self.px.master
+            && self.deck.track.is_some()
+            && self.deck.beats.len() < 2
+        {
             self.toast_err("Beat Sync is unavailable. The track has no beat grid information.");
         }
         self.deck.x.tempo_adj = tempo_adj;
@@ -1247,11 +1521,22 @@ impl App {
             return;
         }
         let (pf, pm, gf, gm, both) = {
-            let (f, m) = (lock_for_control(&self.player.state), lock_for_control(&self.player.decks[self.px.master.min(3) as usize]));
+            let (f, m) = (
+                lock_for_control(&self.player.state),
+                lock_for_control(&self.player.decks[self.px.master.min(3) as usize]),
+            );
             let t = |s: &crate::audio::PlayState| s.audio.as_ref().map(|a| s.pos / a.sr as f64);
-            (t(&f), t(&m), f.grid.clone(), m.grid.clone(), f.playing && m.playing)
+            (
+                t(&f),
+                t(&m),
+                f.grid.clone(),
+                m.grid.clone(),
+                f.playing && m.playing,
+            )
         };
-        let (Some(pf), Some(pm), Some(gf), Some(gm), true) = (pf, pm, gf, gm, both) else { return };
+        let (Some(pf), Some(pm), Some(gf), Some(gm), true) = (pf, pm, gf, gm, both) else {
+            return;
+        };
         if let Some(t) = crate::deck_actions::sync_align(&gf, pf, &gm, pm, self.beat_len()) {
             self.seek(t);
         }
@@ -1292,8 +1577,14 @@ impl App {
 
     /// The key the active deck sounds in (the track's key moved by the key shift), as shown.
     pub fn result_key_label(&self) -> String {
-        let Some(t) = self.deck.track.and_then(|id| self.track(id)) else { return String::new() };
-        let shift = if self.key_controls() { self.deck.x.key_shift } else { 0 };
+        let Some(t) = self.deck.track.and_then(|id| self.track(id)) else {
+            return String::new();
+        };
+        let shift = if self.key_controls() {
+            self.deck.x.key_shift
+        } else {
+            0
+        };
         if shift == 0 {
             t.key_label(self.prefs.key_alnum)
         } else {
@@ -1332,7 +1623,10 @@ impl App {
         let db = (db.clamp(-GAIN_RANGE_DB, 12.0) * 10.0).round() / 10.0;
         lock_for_control(&self.player.state).gain = 10f32.powf(db / 20.0);
         if store {
-            let changed = self.track(id).map(|t| !(t.gain_db - db).abs().lt(&0.05)).unwrap_or(false);
+            let changed = self
+                .track(id)
+                .map(|t| !(t.gain_db - db).abs().lt(&0.05))
+                .unwrap_or(false);
             if changed {
                 if let Some(t) = self.track_mut(id) {
                     t.gain_db = db;
@@ -1350,7 +1644,13 @@ impl App {
             return false;
         }
         let on = lock_for_control(&self.player.state).stem_on;
-        self.deck.x.stem_wave.as_ref().map(|w| w.0 == on).unwrap_or(false) && !on.iter().all(|x| *x)
+        self.deck
+            .x
+            .stem_wave
+            .as_ref()
+            .map(|w| w.0 == on)
+            .unwrap_or(false)
+            && !on.iter().all(|x| *x)
     }
 
     /// The enlarged waveform is being worked out again for the parts that now sound. rekordbox
@@ -1360,7 +1660,16 @@ impl App {
             return false;
         }
         let s = lock_for_control(&self.player.state);
-        s.stems.is_some() && !s.stem_on.iter().all(|x| *x) && self.deck.x.stem_wave_failed != Some(s.stem_on) && !self.deck.x.stem_wave.as_ref().map(|w| w.0 == s.stem_on).unwrap_or(false)
+        s.stems.is_some()
+            && !s.stem_on.iter().all(|x| *x)
+            && self.deck.x.stem_wave_failed != Some(s.stem_on)
+            && !self
+                .deck
+                .x
+                .stem_wave
+                .as_ref()
+                .map(|w| w.0 == s.stem_on)
+                .unwrap_or(false)
     }
 
     /// The stem waveform of every deck, each frame and in every mode. (It used to be polled
@@ -1378,7 +1687,12 @@ impl App {
         self.poll_stem_wave_with(render_stem_wave);
     }
 
-    pub(crate) fn poll_stem_wave_with(&mut self, render: impl FnOnce(&crate::stems::Stems, [bool; 4], Option<&crate::audio::Decoded>) -> Waveform + Send + 'static) {
+    pub(crate) fn poll_stem_wave_with(
+        &mut self,
+        render: impl FnOnce(&crate::stems::Stems, [bool; 4], Option<&crate::audio::Decoded>) -> Waveform
+            + Send
+            + 'static,
+    ) {
         // Empty decks and disabled waveforms have no new work. Still retire
         // a finished job below without touching the engine on every frame.
         let (stems, on) = if self.prefs.stem_waveform && self.deck.track.is_some() {
@@ -1393,32 +1707,66 @@ impl App {
         }
         let slot = &mut self.px.stem_wave_jobs[self.px.active as usize];
         if let Some(job) = slot {
-            let current = wanted && self.deck.track == Some(job.track) && job.mask == on
-                && stems.as_ref().is_some_and(|parts| job.parts.ptr_eq(&std::sync::Arc::downgrade(parts)));
+            let current = wanted
+                && self.deck.track == Some(job.track)
+                && job.mask == on
+                && stems
+                    .as_ref()
+                    .is_some_and(|parts| job.parts.ptr_eq(&std::sync::Arc::downgrade(parts)));
             match job.rx.try_recv() {
-                Ok(wave) => { if current { self.deck.x.stem_wave = Some((on, wave)); } }
+                Ok(wave) => {
+                    if current {
+                        self.deck.x.stem_wave = Some((on, wave));
+                    }
+                }
                 Err(crossbeam_channel::TryRecvError::Empty) => return,
                 Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                    if current { self.deck.x.stem_wave_failed = Some(on); }
+                    if current {
+                        self.deck.x.stem_wave_failed = Some(on);
+                    }
                 }
             }
             *slot = None;
         }
-        let (Some(stems), Some(track), true) = (stems, self.deck.track, wanted) else { return };
-        if self.deck.x.stem_wave_failed == Some(on) || self.deck.x.stem_wave.as_ref().is_some_and(|(mask, _)| *mask == on) { return; }
+        let (Some(stems), Some(track), true) = (stems, self.deck.track, wanted) else {
+            return;
+        };
+        if self.deck.x.stem_wave_failed == Some(on)
+            || self
+                .deck
+                .x
+                .stem_wave
+                .as_ref()
+                .is_some_and(|(mask, _)| *mask == on)
+        {
+            return;
+        }
         let (tx, rx) = crossbeam_channel::bounded(1);
         let parts = std::sync::Arc::downgrade(&stems);
-        let original = self.deck.audio.clone().filter(|a| a.sr == crate::stems::htdemucs::SAMPLE_RATE as u32);
+        let original = self
+            .deck
+            .audio
+            .clone()
+            .filter(|a| a.sr == crate::stems::htdemucs::SAMPLE_RATE as u32);
         let ctx = self.ctx.clone();
-        let worker = std::thread::Builder::new().name("rb-stems-wave".into()).spawn(move || {
-            if let Ok(wave) = guard_stem_work("Stem waveform", || Ok(render(&stems, on, original.as_deref()))) {
-                let _ = tx.send(wave);
-            }
-            drop(tx);
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
-        });
+        let worker = std::thread::Builder::new()
+            .name("rb-stems-wave".into())
+            .spawn(move || {
+                if let Ok(wave) = guard_stem_work("Stem waveform", || {
+                    Ok(render(&stems, on, original.as_deref()))
+                }) {
+                    let _ = tx.send(wave);
+                }
+                drop(tx);
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            });
         if worker.is_ok() {
-            *slot = Some(StemWaveJob { track, mask: on, parts, rx });
+            *slot = Some(StemWaveJob {
+                track,
+                mask: on,
+                parts,
+                rx,
+            });
         } else {
             self.deck.x.stem_wave_failed = Some(on);
         }
@@ -1431,13 +1779,21 @@ impl App {
 
     /// The phrases a track was given with PHRASE EDIT, if any.
     pub fn stored_phrases(&self, id: i64) -> Option<crate::phrase::Structure> {
-        self.db.setting(&Self::phrase_key(id)).filter(|s| !s.is_empty()).and_then(|s| serde_json::from_str(&s).ok())
+        self.db
+            .setting(&Self::phrase_key(id))
+            .filter(|s| !s.is_empty())
+            .and_then(|s| serde_json::from_str(&s).ok())
     }
 
     /// Keep (or with None, forget) a track's edited phrases, and show them on any deck that
     /// has the track. Forgetting brings the analysed phrases back.
     pub fn store_phrases(&mut self, id: i64, st: Option<crate::phrase::Structure>) {
-        self.db.set_setting(&Self::phrase_key(id), &st.as_ref().and_then(|s| serde_json::to_string(s).ok()).unwrap_or_default());
+        self.db.set_setting(
+            &Self::phrase_key(id),
+            &st.as_ref()
+                .and_then(|s| serde_json::to_string(s).ok())
+                .unwrap_or_default(),
+        );
         let edited = st.is_some();
         for n in 0..self.deck_count() {
             let has = self.deck_of(n).track == Some(id);
@@ -1471,8 +1827,13 @@ impl App {
         crate::phrase::index_at(st, self.playhead_beat()).map(|i| (st.mood, st.phrases[i].kind))
     }
 
-    fn phrase_change(&mut self, f: impl FnOnce(&mut crate::phrase::Structure, u16) -> bool) -> bool {
-        let (Some(id), Some(mut st)) = (self.deck.track, self.deck.phrases.clone()) else { return false };
+    fn phrase_change(
+        &mut self,
+        f: impl FnOnce(&mut crate::phrase::Structure, u16) -> bool,
+    ) -> bool {
+        let (Some(id), Some(mut st)) = (self.deck.track, self.deck.phrases.clone()) else {
+            return false;
+        };
         if self.deck.beats.is_empty() {
             return false;
         }
@@ -1537,7 +1898,9 @@ impl App {
         if self.list_dirty {
             self.rebuild_list();
         }
-        let row = adjacent_row(&self.list, self.deck.track, dir, |id| self.track(id).map(|t| !t.missing).unwrap_or(false));
+        let row = adjacent_row(&self.list, self.deck.track, dir, |id| {
+            self.track(id).map(|t| !t.missing).unwrap_or(false)
+        });
         if let Some(i) = row {
             let id = self.list[i];
             self.load_track_here(id);
@@ -1564,7 +1927,11 @@ impl App {
     /// Hold a SEARCH button: -1 backward, +1 forward, 0 released.
     pub fn search(&mut self, dir: i32) {
         let mut s = lock_for_control(&self.player.state);
-        s.search = if !self.deck_options.disable_play && s.audio.is_some() { dir.signum() as f64 * SEARCH_SPEED } else { 0.0 };
+        s.search = if !self.deck_options.disable_play && s.audio.is_some() {
+            dir.signum() as f64 * SEARCH_SPEED
+        } else {
+            0.0
+        };
     }
 
     pub fn searching(&self) -> i32 {
@@ -1581,7 +1948,9 @@ impl App {
     /// Empty the active deck (click on the artwork).
     pub fn unload_track(&mut self) {
         self.forget_keyboard_midi_route();
-        self.deck.cancel_work.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.deck
+            .cancel_work
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         let previous = {
             let mut s = lock_for_control(&self.player.state);
             s.playing = false;
@@ -1593,13 +1962,27 @@ impl App {
             s.stem_on = [true; 4];
             s.search = 0.0;
             s.reset_live_pitch();
-            (s.audio.take(), s.metronome.take(), s.grid.take(), s.stems.take(), s.stem_preview.take(), s.grid_bpm.take())
+            (
+                s.audio.take(),
+                s.metronome.take(),
+                s.grid.take(),
+                s.stems.take(),
+                s.stem_preview.take(),
+                s.grid_bpm.take(),
+            )
         };
         // Releasing the last reference to decoded audio or separated parts can free a large buffer.
         drop(previous);
-        let (ctrl_tab, panel_tab, metronome) = (self.deck.ctrl_tab, self.deck.panel_tab, self.deck.metronome);
+        let (ctrl_tab, panel_tab, metronome) =
+            (self.deck.ctrl_tab, self.deck.panel_tab, self.deck.metronome);
         let x = self.deck.x.carried();
-        self.deck = Deck { ctrl_tab, panel_tab, metronome, x, ..Deck::default() };
+        self.deck = Deck {
+            ctrl_tab,
+            panel_tab,
+            metronome,
+            x,
+            ..Deck::default()
+        };
         self.deck_backup = None;
         self.cancel_orphaned_stems();
     }
@@ -1607,7 +1990,9 @@ impl App {
     // ------------------------------------------------------------------ cues and loops at a position
     /// The loop in play, or the last one set.
     pub fn defined_loop(&self) -> Option<(f64, f64)> {
-        self.loop_active().or(self.deck.last_loop).filter(|(a, b)| b > a)
+        self.loop_active()
+            .or(self.deck.last_loop)
+            .filter(|(a, b)| b > a)
     }
 
     /// "Set Cue(In) Point": the cue point, which is also where a loop set with "Set Out
@@ -1646,8 +2031,21 @@ impl App {
         if self.deck.audio.is_none() {
             return;
         }
-        let cue = Cue { id: 0, track_id: tid, kind: CueKind::Hot, slot, start, end,
-            color: crate::pads::hot_cue_set_color(self.prefs.pads.hot_cue_color, slot, end.is_some()), comment: String::new(), active_loop: false };
+        let cue = Cue {
+            id: 0,
+            track_id: tid,
+            kind: CueKind::Hot,
+            slot,
+            start,
+            end,
+            color: crate::pads::hot_cue_set_color(
+                self.prefs.pads.hot_cue_color,
+                slot,
+                end.is_some(),
+            ),
+            comment: String::new(),
+            active_loop: false,
+        };
         self.edit_hot_cue(slot, Some(&cue));
     }
 
@@ -1667,15 +2065,38 @@ impl App {
     /// "Set Memory Loop": the loop in play (or last set) as a memory loop.
     pub fn set_memory_loop(&mut self) {
         let Some(tid) = self.deck.track else { return };
-        let Some((a, b)) = self.defined_loop() else { return };
-        if self.deck.cues.iter().any(|c| c.kind == CueKind::Memory && (c.start - a).abs() < 0.001 && c.end.map(|e| (e - b).abs() < 0.001).unwrap_or(false)) {
+        let Some((a, b)) = self.defined_loop() else {
+            return;
+        };
+        if self.deck.cues.iter().any(|c| {
+            c.kind == CueKind::Memory
+                && (c.start - a).abs() < 0.001
+                && c.end.map(|e| (e - b).abs() < 0.001).unwrap_or(false)
+        }) {
             return;
         }
-        if self.deck.cues.iter().filter(|c| c.kind == CueKind::Memory).count() >= 10 {
+        if self
+            .deck
+            .cues
+            .iter()
+            .filter(|c| c.kind == CueKind::Memory)
+            .count()
+            >= 10
+        {
             self.toast_err("This track already has 10 memory cues and loops, the most it can hold. Delete one to add another.");
             return;
         }
-        self.add_memory_cue(Cue { id: 0, track_id: tid, kind: CueKind::Memory, slot: -1, start: a, end: Some(b), color: 0, comment: String::new(), active_loop: false });
+        self.add_memory_cue(Cue {
+            id: 0,
+            track_id: tid,
+            kind: CueKind::Memory,
+            slot: -1,
+            start: a,
+            end: Some(b),
+            color: 0,
+            comment: String::new(),
+            active_loop: false,
+        });
     }
 
     /// "Export Loop As Wav": the loop's audio as a 16-bit WAV file the user chooses.
@@ -1685,15 +2106,35 @@ impl App {
             return;
         }
         let t = self.deck.track.and_then(|id| self.track(id)).cloned();
-        let title: String = t.as_ref().map(|t| t.display_title()).unwrap_or_else(|| "Loop".into()).chars().map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect();
-        let Some(path) = rfd::FileDialog::new().set_title("Export Loop As Wav").add_filter("WAV File", &["wav"]).set_file_name(format!("{title} (Loop).wav")).save_file() else { return };
+        let title: String = t
+            .as_ref()
+            .map(|t| t.display_title())
+            .unwrap_or_else(|| "Loop".into())
+            .chars()
+            .map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c })
+            .collect();
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Export Loop As Wav")
+            .add_filter("WAV File", &["wav"])
+            .set_file_name(format!("{title} (Loop).wav"))
+            .save_file()
+        else {
+            return;
+        };
         // Never write over the track itself.
-        if t.map(|t| std::path::Path::new(&t.path) == path).unwrap_or(false) {
+        if t.map(|t| std::path::Path::new(&t.path) == path)
+            .unwrap_or(false)
+        {
             self.toast_err("Choose another name: that is the track's own file.");
             return;
         }
         match self.export_loop_to(&path) {
-            Ok(()) => self.toast(format!("Loop exported: {}", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())),
+            Ok(()) => self.toast(format!(
+                "Loop exported: {}",
+                path.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            )),
             Err(e) => self.toast_err(format!("The loop could not be exported: {e}")),
         }
     }
@@ -1701,11 +2142,22 @@ impl App {
     /// Write the defined loop's audio to `path` as a 16-bit WAV file.
     pub fn export_loop_to(&self, path: &std::path::Path) -> std::io::Result<()> {
         let (Some((a, b)), Some(audio)) = (self.defined_loop(), self.deck.audio.clone()) else {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "no loop is set"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "no loop is set",
+            ));
         };
         // (Advanced > Others > Export Loop As WAV > Sample Rate: 48 kHz or 44.1 kHz.)
-        let rate = if matches!(self.prefs.rb.loop_wav_rate, 44100 | 48000) { self.prefs.rb.loop_wav_rate } else { audio.sr };
-        let s = crate::prefs_bridge::resample_stereo(loop_samples(&audio.samples, audio.sr, a, b), audio.sr, rate);
+        let rate = if matches!(self.prefs.rb.loop_wav_rate, 44100 | 48000) {
+            self.prefs.rb.loop_wav_rate
+        } else {
+            audio.sr
+        };
+        let s = crate::prefs_bridge::resample_stereo(
+            loop_samples(&audio.samples, audio.sr, a, b),
+            audio.sr,
+            rate,
+        );
         write_wav16(path, rate, 2, &s)
     }
 
@@ -1720,7 +2172,8 @@ impl App {
     pub fn loop_in_pressed(&mut self) {
         // Performance: the result the controller worker also gives (#117). It refuses only
         // before the track's start, which `loop_in` reports.
-        if self.performance() && self.deck.audio.is_some()
+        if self.performance()
+            && self.deck.audio.is_some()
             && self.deck_action(crate::deck_actions::loop_in_pressed)
         {
             return;
@@ -1734,7 +2187,8 @@ impl App {
 
     /// Loop Out: closes the loop; during a loop it switches out-point adjust on and off.
     pub fn loop_out_pressed(&mut self) {
-        if self.performance() && self.deck.audio.is_some()
+        if self.performance()
+            && self.deck.audio.is_some()
             && self.deck_action(crate::deck_actions::loop_out_pressed)
         {
             return;
@@ -1815,21 +2269,25 @@ mod tests {
     #[test]
     fn streamed_stem_wave_matches_the_buffered_mix_for_every_mask() {
         let n: usize = 5_003;
-        let data = (0usize..8).flat_map(|plane| {
-            (0usize..n).map(move |i| {
-                let raw =
-                    (i.wrapping_mul((plane + 3) * 97).wrapping_add(plane * 211) % 2_003) as f32;
-                (raw - 1_001.0) / 1_001.0 * (0.08 + plane as f32 * 0.007)
+        let data = (0usize..8)
+            .flat_map(|plane| {
+                (0usize..n).map(move |i| {
+                    let raw =
+                        (i.wrapping_mul((plane + 3) * 97).wrapping_add(plane * 211) % 2_003) as f32;
+                    (raw - 1_001.0) / 1_001.0 * (0.08 + plane as f32 * 0.007)
+                })
             })
-        }).collect();
+            .collect();
         let stems = crate::stems::Stems { len: n, data };
         // A shorter original exercises the suffix where the old buffer contains only the
         // subtraction of muted parts.
         let original_frames = n - 137;
-        let samples = (0usize..original_frames).flat_map(|i| {
-            let x = ((i.wrapping_mul(313).wrapping_add(17) % 1_009) as f32 - 504.0) / 504.0;
-            [x * 0.21, x * -0.13]
-        }).collect();
+        let samples = (0usize..original_frames)
+            .flat_map(|i| {
+                let x = ((i.wrapping_mul(313).wrapping_add(17) % 1_009) as f32 - 504.0) / 504.0;
+                [x * 0.21, x * -0.13]
+            })
+            .collect();
         let original = crate::audio::Decoded {
             sr: crate::stems::htdemucs::SAMPLE_RATE,
             samples,
@@ -1843,15 +2301,26 @@ mod tests {
             for decoded in [None, Some(&original)] {
                 let expected = render_stem_wave_buffered_reference(&stems, on, decoded).to_bytes();
                 let actual = render_stem_wave(&stems, on, decoded).to_bytes();
-                assert_eq!(actual, expected,
-                    "mask={bits:04b}, original={}", decoded.is_some());
+                assert_eq!(
+                    actual,
+                    expected,
+                    "mask={bits:04b}, original={}",
+                    decoded.is_some()
+                );
             }
         }
     }
 
     fn grid(n: usize) -> Vec<Beat> {
         // 120 BPM from 1.0 s; the first beat is a downbeat.
-        (0..n).map(|i| Beat { time: 1.0 + i as f64 * 0.5, bpm: 120.0, beat: (i % 4) as u8 + 1, index: i }).collect()
+        (0..n)
+            .map(|i| Beat {
+                time: 1.0 + i as f64 * 0.5,
+                bpm: 120.0,
+                beat: (i % 4) as u8 + 1,
+                index: i,
+            })
+            .collect()
     }
 
     #[test]
@@ -1862,14 +2331,33 @@ mod tests {
         assert_eq!(u32::from_le_bytes(b[4..8].try_into().unwrap()), 36 + 12);
         assert_eq!(&b[8..16], b"WAVEfmt ");
         assert_eq!(u16::from_le_bytes(b[20..22].try_into().unwrap()), 1, "PCM");
-        assert_eq!(u16::from_le_bytes(b[22..24].try_into().unwrap()), 2, "channels");
+        assert_eq!(
+            u16::from_le_bytes(b[22..24].try_into().unwrap()),
+            2,
+            "channels"
+        );
         assert_eq!(u32::from_le_bytes(b[24..28].try_into().unwrap()), 44100);
-        assert_eq!(u32::from_le_bytes(b[28..32].try_into().unwrap()), 44100 * 4, "byte rate");
-        assert_eq!(u16::from_le_bytes(b[32..34].try_into().unwrap()), 4, "block align");
-        assert_eq!(u16::from_le_bytes(b[34..36].try_into().unwrap()), 16, "bits");
+        assert_eq!(
+            u32::from_le_bytes(b[28..32].try_into().unwrap()),
+            44100 * 4,
+            "byte rate"
+        );
+        assert_eq!(
+            u16::from_le_bytes(b[32..34].try_into().unwrap()),
+            4,
+            "block align"
+        );
+        assert_eq!(
+            u16::from_le_bytes(b[34..36].try_into().unwrap()),
+            16,
+            "bits"
+        );
         assert_eq!(&b[36..40], b"data");
         assert_eq!(u32::from_le_bytes(b[40..44].try_into().unwrap()), 12);
-        let s: Vec<i16> = b[44..].chunks(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+        let s: Vec<i16> = b[44..]
+            .chunks(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect();
         // Full scale, half scale, and clipping of out-of-range input.
         assert_eq!(s, vec![0, 32767, -32767, 16384, 32767, -32767]);
     }
@@ -1878,7 +2366,12 @@ mod tests {
     fn wav_file_decodes_back_to_the_loop() {
         // One second of a ramp at 8 kHz; export 0.25–0.75 s and read it back with the decoder.
         let sr = 8000u32;
-        let samples: Vec<f32> = (0..sr as usize).flat_map(|i| { let v = i as f32 / sr as f32 - 0.5; [v, -v] }).collect();
+        let samples: Vec<f32> = (0..sr as usize)
+            .flat_map(|i| {
+                let v = i as f32 / sr as f32 - 0.5;
+                [v, -v]
+            })
+            .collect();
         let part = loop_samples(&samples, sr, 0.25, 0.75);
         assert_eq!(part.len(), 4000 * 2);
         assert_eq!(part[0], samples[2000 * 2]);
@@ -1966,7 +2459,12 @@ mod tests {
         assert_eq!(shift_key(k("Am"), 12), k("Am"));
         assert_eq!(shift_key(-1, 3), -1);
         // Compatible: same key, relative major / minor, a fifth either way.
-        assert!(keys_compatible(k("Am"), k("Am")) && keys_compatible(k("Am"), k("C")) && keys_compatible(k("Am"), k("Em")) && keys_compatible(k("Am"), k("Dm")));
+        assert!(
+            keys_compatible(k("Am"), k("Am"))
+                && keys_compatible(k("Am"), k("C"))
+                && keys_compatible(k("Am"), k("Em"))
+                && keys_compatible(k("Am"), k("Dm"))
+        );
         assert!(!keys_compatible(k("Am"), k("Bm")) && !keys_compatible(k("Am"), k("G")));
         // KEY SYNC: already compatible keys stay; otherwise the smallest shift that fits.
         assert_eq!(key_sync_shift(k("Am"), k("Am")), 0);
@@ -1978,7 +2476,10 @@ mod tests {
         for own in 0..24 {
             for master in 0..24 {
                 let d = key_sync_shift(own, master);
-                assert!((-6..=6).contains(&d) && keys_compatible(shift_key(own, d), master), "{own} {master} {d}");
+                assert!(
+                    (-6..=6).contains(&d) && keys_compatible(shift_key(own, d), master),
+                    "{own} {master} {d}"
+                );
             }
         }
         assert_eq!(key_sync_shift(-1, 3), 0);
@@ -2004,12 +2505,45 @@ mod tests {
         use crate::phrase::*;
         // A track whose phrases were cut and relabelled: the EXT file's PSSI section is the edit.
         let beats = grid(128);
-        let mut st = Structure { mood: 1, phrases: vec![Phrase { beat: 1, kind: INTRO }, Phrase { beat: 33, kind: UP }, Phrase { beat: 65, kind: CHORUS }], end_beat: 128, rb: None };
+        let mut st = Structure {
+            mood: 1,
+            phrases: vec![
+                Phrase {
+                    beat: 1,
+                    kind: INTRO,
+                },
+                Phrase { beat: 33, kind: UP },
+                Phrase {
+                    beat: 65,
+                    kind: CHORUS,
+                },
+            ],
+            end_beat: 128,
+            rb: None,
+        };
         assert!(cut(&mut st, 49) && set_kind(&mut st, 49, DOWN));
-        let ov = crate::export::anlz::Overrides { sections: Default::default(), grid_same: false, pssi: Some(pssi(&st)), device: Default::default(), pvdi: None };
-        let files = crate::export::anlz::build_with("/Contents/a.mp3", &beats, &Waveform::default(), &[], 0, 44100, Some(&ov));
+        let ov = crate::export::anlz::Overrides {
+            sections: Default::default(),
+            grid_same: false,
+            pssi: Some(pssi(&st)),
+            device: Default::default(),
+            pvdi: None,
+        };
+        let files = crate::export::anlz::build_with(
+            "/Contents/a.mp3",
+            &beats,
+            &Waveform::default(),
+            &[],
+            0,
+            44100,
+            Some(&ov),
+        );
         let ext = crate::export::anlz::section_list(&files.ext);
-        let sec = ext.iter().find(|(t, _)| t == "PSSI").map(|(_, b)| b.clone()).expect("PSSI written");
+        let sec = ext
+            .iter()
+            .find(|(t, _)| t == "PSSI")
+            .map(|(_, b)| b.clone())
+            .expect("PSSI written");
         assert!(is_masked(&sec));
         assert_eq!(parse(&sec), Some(st));
     }
@@ -2036,7 +2570,9 @@ mod tests {
 /// `padclear`, `dropload`, `selftest`: scripted checks that print to stderr (scratch library
 /// only). Combine with PREPDECK_SHOT_VIEW=grid for the GRID panel and PREPDECK_SHOT_CLICK.
 fn shot_flags() -> Vec<String> {
-    std::env::var("PREPDECK_SHOT_PLAYER").map(|v| v.split(',').map(|s| s.trim().to_string()).collect()).unwrap_or_default()
+    std::env::var("PREPDECK_SHOT_PLAYER")
+        .map(|v| v.split(',').map(|s| s.trim().to_string()).collect())
+        .unwrap_or_default()
 }
 
 impl App {
@@ -2063,7 +2599,12 @@ impl App {
             self.prefs.browser_only = false;
             self.prefs.player_layout = 1;
             let a = self.deck.track;
-            let second = self.tracks.iter().filter(|t| t.analyzed == 1 && !t.missing && Some(t.id) != a && t.duration > 60.0).map(|t| t.id).nth(3);
+            let second = self
+                .tracks
+                .iter()
+                .filter(|t| t.analyzed == 1 && !t.missing && Some(t.id) != a && t.duration > 60.0)
+                .map(|t| t.id)
+                .nth(3);
             if let Some(id) = second {
                 self.load_track_to(1, id);
                 self.with_deck(1, |app| {
@@ -2100,7 +2641,13 @@ impl App {
         }
         if has("dualb") {
             let a = self.deck.track;
-            if let Some(id) = self.tracks.iter().filter(|t| t.analyzed == 1 && !t.missing && Some(t.id) != a && t.duration > 60.0).map(|t| t.id).nth(3) {
+            if let Some(id) = self
+                .tracks
+                .iter()
+                .filter(|t| t.analyzed == 1 && !t.missing && Some(t.id) != a && t.duration > 60.0)
+                .map(|t| t.id)
+                .nth(3)
+            {
                 self.load_track_to(1, id);
                 self.with_deck(1, |app| app.shot_wait_load());
             }
@@ -2168,25 +2715,54 @@ impl App {
     /// PREPDECK_SHOT_PLAYER=ctltest: run the two-deck controls and PHRASE EDIT on real tracks
     /// (use a scratch library) and print what happened to stderr.
     fn shot_controls_selftest(&mut self) {
-        let Some(tid) = self.deck.track else { return eprintln!("ctltest: no track loaded") };
+        let Some(tid) = self.deck.track else {
+            return eprintln!("ctltest: no track loaded");
+        };
         self.prefs.browser_only = false;
         self.prefs.player_layout = 3;
-        let other = self.tracks.iter().filter(|t| t.analyzed == 1 && !t.missing && t.id != tid && t.duration > 60.0 && t.bpm > 0.0).map(|t| t.id).nth(3);
-        let Some(oid) = other else { return eprintln!("ctltest: needs a second analysed track") };
+        let other = self
+            .tracks
+            .iter()
+            .filter(|t| {
+                t.analyzed == 1 && !t.missing && t.id != tid && t.duration > 60.0 && t.bpm > 0.0
+            })
+            .map(|t| t.id)
+            .nth(3);
+        let Some(oid) = other else {
+            return eprintln!("ctltest: needs a second analysed track");
+        };
         self.load_track_to(1, oid);
         self.with_deck(1, |a| a.shot_wait_load());
         self.poll_decks();
         let (ba, bb) = (self.current_bpm(), self.with_deck(1, |a| a.current_bpm()));
-        eprintln!("ctltest: deck A {:.2} BPM, deck B {:.2} BPM, device {}", ba, bb, self.player.error.clone().unwrap_or_else(|| "ok".into()));
+        eprintln!(
+            "ctltest: deck A {:.2} BPM, deck B {:.2} BPM, device {}",
+            ba,
+            bb,
+            self.player.error.clone().unwrap_or_else(|| "ok".into())
+        );
         // Tempo steps, typed BPM, range, reset.
         for _ in 0..10 {
             self.tempo_step(1);
         }
-        eprintln!("ctltest: TEMPO + ×10 -> speed {:.4}, {:.2} BPM", self.deck_speed(), self.effective_bpm());
+        eprintln!(
+            "ctltest: TEMPO + ×10 -> speed {:.4}, {:.2} BPM",
+            self.deck_speed(),
+            self.effective_bpm()
+        );
         self.tempo_enter_bpm(&format!("{:.2}", ba * 1.05));
-        eprintln!("ctltest: typed {:.2} -> speed {:.4}", ba * 1.05, self.deck_speed());
+        eprintln!(
+            "ctltest: typed {:.2} -> speed {:.4}",
+            ba * 1.05,
+            self.deck_speed()
+        );
         self.tempo_enter_bpm(&format!("{:.2}", ba * 1.5));
-        eprintln!("ctltest: typed {:.2} (out of range) -> speed {:.4}, message {:?}", ba * 1.5, self.deck_speed(), self.toasts.last().map(|t| t.text.clone()));
+        eprintln!(
+            "ctltest: typed {:.2} (out of range) -> speed {:.4}, message {:?}",
+            ba * 1.5,
+            self.deck_speed(),
+            self.toasts.last().map(|t| t.text.clone())
+        );
         // Playing at +5 % with and without Master Tempo: the position moves 5 % faster.
         self.toggle_master_tempo();
         let p0 = self.pos();
@@ -2194,7 +2770,11 @@ impl App {
         std::thread::sleep(std::time::Duration::from_millis(1000));
         self.set_playing(false);
         let mt = self.player.state.lock().master_tempo;
-        eprintln!("ctltest: 1 s at +5 % with MT -> moved {:.3} s of track (MT {})", self.pos() - p0, mt);
+        eprintln!(
+            "ctltest: 1 s at +5 % with MT -> moved {:.3} s of track (MT {})",
+            self.pos() - p0,
+            mt
+        );
         self.tempo_reset();
         eprintln!("ctltest: RST -> speed {:.4}", self.deck_speed());
         // BEAT SYNC: B follows A (the master).
@@ -2203,13 +2783,22 @@ impl App {
             let o = self.player.decks[self.partner() as usize].lock();
             (o.tempo, o.sync_follow)
         };
-        eprintln!("ctltest: BEAT SYNC on B -> B speed {:.4} ({:.2} BPM, master {:.2}), follower {}", ot, bb * ot, ba, of);
+        eprintln!(
+            "ctltest: BEAT SYNC on B -> B speed {:.4} ({:.2} BPM, master {:.2}), follower {}",
+            ot,
+            bb * ot,
+            ba,
+            of
+        );
         self.tempo_step(1);
         self.poll_decks();
         let ot = self.player.decks[self.partner() as usize].lock().tempo;
         eprintln!("ctltest: A +0.1 % -> B {:.2} BPM", bb * ot);
         self.with_deck(1, |a| a.tempo_step(1));
-        eprintln!("ctltest: TEMPO + on the follower -> {:?}", self.toasts.last().map(|t| t.text.clone()));
+        eprintln!(
+            "ctltest: TEMPO + on the follower -> {:?}",
+            self.toasts.last().map(|t| t.text.clone())
+        );
         self.set_playing(true);
         self.with_deck(1, |a| {
             let t = a.deck.beats.get(40).map(|b| b.time + 0.11).unwrap_or(5.0);
@@ -2217,8 +2806,16 @@ impl App {
             a.play_pause_synced();
         });
         let err = |a: &App| -> Option<f64> {
-            let (m, f) = (a.player.state.lock(), a.player.decks[a.partner() as usize].lock());
-            crate::audio::phase_error(f.grid.as_ref()?, f.pos / f.audio.as_ref()?.sr as f64, m.grid.as_ref()?, m.pos / m.audio.as_ref()?.sr as f64)
+            let (m, f) = (
+                a.player.state.lock(),
+                a.player.decks[a.partner() as usize].lock(),
+            );
+            crate::audio::phase_error(
+                f.grid.as_ref()?,
+                f.pos / f.audio.as_ref()?.sr as f64,
+                m.grid.as_ref()?,
+                m.pos / m.audio.as_ref()?.sr as f64,
+            )
         };
         let e0 = err(self);
         std::thread::sleep(std::time::Duration::from_millis(3000));
@@ -2229,16 +2826,35 @@ impl App {
         self.with_deck(1, |a| a.set_master());
         eprintln!("ctltest: MASTER on B -> master {}", self.px.master);
         self.with_deck(0, |a| a.set_master());
-        let keys = (self.track(tid).map(|t| t.key_label(false)).unwrap_or_default(), self.track(oid).map(|t| t.key_label(false)).unwrap_or_default());
+        let keys = (
+            self.track(tid)
+                .map(|t| t.key_label(false))
+                .unwrap_or_default(),
+            self.track(oid)
+                .map(|t| t.key_label(false))
+                .unwrap_or_default(),
+        );
         self.with_deck(1, |a| a.toggle_key_sync());
         self.poll_decks();
-        eprintln!("ctltest: keys A {} / B {}; KEY SYNC on B -> shift {} = {}", keys.0, keys.1, shift_text(self.other_deck().x.key_shift), self.with_deck(1, |a| a.result_key_label()));
+        eprintln!(
+            "ctltest: keys A {} / B {}; KEY SYNC on B -> shift {} = {}",
+            keys.0,
+            keys.1,
+            shift_text(self.other_deck().x.key_shift),
+            self.with_deck(1, |a| a.result_key_label())
+        );
         self.with_deck(1, |a| {
             a.key_shift_step(1);
             a.key_shift_step(1);
         });
         let ks = self.player.decks[self.partner() as usize].lock().key_shift;
-        eprintln!("ctltest: key shift ›› on B -> {} = {}, audio key_shift {}, KEY SYNC {}", shift_text(self.other_deck().x.key_shift), self.with_deck(1, |a| a.result_key_label()), ks, self.other_deck().x.key_sync);
+        eprintln!(
+            "ctltest: key shift ›› on B -> {} = {}, audio key_shift {}, KEY SYNC {}",
+            shift_text(self.other_deck().x.key_shift),
+            self.with_deck(1, |a| a.result_key_label()),
+            ks,
+            self.other_deck().x.key_sync
+        );
         self.with_deck(1, |a| a.key_reset());
         // Crossfader, isolator, gain.
         self.set_crossfader(0.0);
@@ -2249,7 +2865,11 @@ impl App {
         };
         let f = faders(self);
         self.set_crossfader(0.5);
-        eprintln!("ctltest: crossfader at A -> gains {:?}; centre -> {:?}", f, faders(self));
+        eprintln!(
+            "ctltest: crossfader at A -> gains {:?}; centre -> {:?}",
+            f,
+            faders(self)
+        );
         self.toggle_eq_kill(0);
         let eq = {
             let st = self.player.state.lock();
@@ -2259,10 +2879,21 @@ impl App {
         self.toggle_eq_kill(0);
         let g0 = self.gain_db();
         self.set_gain_db(g0 + 1.5, true);
-        eprintln!("ctltest: A-GAIN {:.1} dB -> {:.1} dB, stored {:.1}", g0, self.gain_db(), self.db.track(tid).map(|t| t.gain_db).unwrap_or(f32::NAN));
+        eprintln!(
+            "ctltest: A-GAIN {:.1} dB -> {:.1} dB, stored {:.1}",
+            g0,
+            self.gain_db(),
+            self.db.track(tid).map(|t| t.gain_db).unwrap_or(f32::NAN)
+        );
         self.undo_edit();
         // PHRASE EDIT.
-        self.seek(self.deck.beats.get(48).map(|b| b.time + 0.05).unwrap_or(20.0));
+        self.seek(
+            self.deck
+                .beats
+                .get(48)
+                .map(|b| b.time + 0.05)
+                .unwrap_or(20.0),
+        );
         for _ in 0..200 {
             if self.deck.phrases.is_some() {
                 break;
@@ -2270,19 +2901,51 @@ impl App {
             std::thread::sleep(std::time::Duration::from_millis(50));
             self.poll_phrases();
         }
-        let show = |a: &App| a.deck.phrases.as_ref().map(|s| s.phrases.iter().take(5).map(|p| format!("{}:{}", p.beat, crate::phrase::label(s.mood, p.kind))).collect::<Vec<_>>().join(" ")).unwrap_or_else(|| "none".into());
-        eprintln!("ctltest: phrases {} … at beat {}: {:?}", show(self), crate::phrase::beat_number(&self.deck.beats, self.pos()), self.current_phrase());
+        let show = |a: &App| {
+            a.deck
+                .phrases
+                .as_ref()
+                .map(|s| {
+                    s.phrases
+                        .iter()
+                        .take(5)
+                        .map(|p| format!("{}:{}", p.beat, crate::phrase::label(s.mood, p.kind)))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_else(|| "none".into())
+        };
+        eprintln!(
+            "ctltest: phrases {} … at beat {}: {:?}",
+            show(self),
+            crate::phrase::beat_number(&self.deck.beats, self.pos()),
+            self.current_phrase()
+        );
         let u0 = self.undo_len();
         self.phrase_cut();
-        eprintln!("ctltest: CUT -> {} … (edited {}, stored {}, undo +{})", show(self), self.deck.x.phrases_edited, self.stored_phrases(tid).is_some(), self.undo_len() - u0);
+        eprintln!(
+            "ctltest: CUT -> {} … (edited {}, stored {}, undo +{})",
+            show(self),
+            self.deck.x.phrases_edited,
+            self.stored_phrases(tid).is_some(),
+            self.undo_len() - u0
+        );
         self.phrase_set_kind(crate::phrase::DOWN);
-        eprintln!("ctltest: type Down -> {} …, current {:?}", show(self), self.current_phrase());
+        eprintln!(
+            "ctltest: type Down -> {} …, current {:?}",
+            show(self),
+            self.current_phrase()
+        );
         self.undo_edit();
         eprintln!("ctltest: Undo -> {} …", show(self));
         self.redo_edit();
         // What a USB export would write for this track.
         let pssi = self.stored_phrases(tid).map(|s| crate::phrase::pssi(&s));
-        eprintln!("ctltest: Redo -> {} …; PSSI for export parses back equal: {:?}", show(self), pssi.as_ref().and_then(|b| crate::phrase::parse(b)) == self.stored_phrases(tid));
+        eprintln!(
+            "ctltest: Redo -> {} …; PSSI for export parses back equal: {:?}",
+            show(self),
+            pssi.as_ref().and_then(|b| crate::phrase::parse(b)) == self.stored_phrases(tid)
+        );
         self.phrase_clear();
         for _ in 0..200 {
             if self.deck.phrases.is_some() {
@@ -2291,33 +2954,76 @@ impl App {
             std::thread::sleep(std::time::Duration::from_millis(50));
             self.poll_phrases();
         }
-        eprintln!("ctltest: CLEAR -> {} … (edited {}, stored {})", show(self), self.deck.x.phrases_edited, self.stored_phrases(tid).is_some());
+        eprintln!(
+            "ctltest: CLEAR -> {} … (edited {}, stored {})",
+            show(self),
+            self.deck.x.phrases_edited,
+            self.stored_phrases(tid).is_some()
+        );
         self.seek(0.3);
     }
 
     /// PREPDECK_SHOT_PLAYER=selftest: run the player's operations on the loaded track (use a
     /// scratch library) and print what happened to stderr.
     fn shot_player_selftest(&mut self) {
-        let Some(tid) = self.deck.track else { return eprintln!("selftest: no track loaded") };
+        let Some(tid) = self.deck.track else {
+            return eprintln!("selftest: no track loaded");
+        };
         let beats = self.deck.beats.clone();
         if beats.len() < 200 || self.deck.audio.is_none() {
             return eprintln!("selftest: needs an analysed, decoded track");
         }
-        let hot = |a: &App, slot: i32| a.deck.cues.iter().find(|c| c.kind == CueKind::Hot && c.slot == slot).map(|c| (c.start, c.end));
-        let saved_hot = |a: &App, slot: i32| a.db.cues(tid).unwrap_or_default().into_iter().find(|c| c.kind == CueKind::Hot && c.slot == slot).map(|c| (c.start, c.end));
+        let hot = |a: &App, slot: i32| {
+            a.deck
+                .cues
+                .iter()
+                .find(|c| c.kind == CueKind::Hot && c.slot == slot)
+                .map(|c| (c.start, c.end))
+        };
+        let saved_hot = |a: &App, slot: i32| {
+            a.db.cues(tid)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|c| c.kind == CueKind::Hot && c.slot == slot)
+                .map(|c| (c.start, c.end))
+        };
         self.prefs.quantize = true;
         self.prefs.quantize_div = 1;
         // Waveform menu actions at a position 0.1 s after beat 40 (quantize snaps to the beat).
         let (b40, b48) = (beats[40].time, beats[48].time);
         self.set_cue_at(b40 + 0.1);
-        eprintln!("selftest: Set Cue(In) Point -> cue {:.3} (beat 40 at {:.3}), deck at {:.3}", self.deck.cue_point, b40, self.pos());
+        eprintln!(
+            "selftest: Set Cue(In) Point -> cue {:.3} (beat 40 at {:.3}), deck at {:.3}",
+            self.deck.cue_point,
+            b40,
+            self.pos()
+        );
         self.set_out_at(b48 + 0.1);
-        eprintln!("selftest: Set Out Point -> loop {:?} (beats 40..48 = {:.3}..{:.3})", self.loop_active(), b40, b48);
+        eprintln!(
+            "selftest: Set Out Point -> loop {:?} (beats 40..48 = {:.3}..{:.3})",
+            self.loop_active(),
+            b40,
+            b48
+        );
         let u0 = self.undo_len();
         self.set_hot_cue_at(1, beats[60].time + 0.05);
-        eprintln!("selftest: Set Hot Cue B -> deck {:?}, saved {:?} (beat 60 at {:.3}), undo +{}", hot(self, 1), saved_hot(self, 1), beats[60].time, self.undo_len() - u0);
+        eprintln!(
+            "selftest: Set Hot Cue B -> deck {:?}, saved {:?} (beat 60 at {:.3}), undo +{}",
+            hot(self, 1),
+            saved_hot(self, 1),
+            beats[60].time,
+            self.undo_len() - u0
+        );
         self.set_hot_cue_at(1, beats[64].time);
-        eprintln!("selftest: Set Hot Cue B again -> {:?}, hot cues in slot B: {}", hot(self, 1), self.deck.cues.iter().filter(|c| c.kind == CueKind::Hot && c.slot == 1).count());
+        eprintln!(
+            "selftest: Set Hot Cue B again -> {:?}, hot cues in slot B: {}",
+            hot(self, 1),
+            self.deck
+                .cues
+                .iter()
+                .filter(|c| c.kind == CueKind::Hot && c.slot == 1)
+                .count()
+        );
         self.undo_edit();
         eprintln!("selftest: Undo -> B {:?}", saved_hot(self, 1));
         self.set_hot_loop(2);
@@ -2325,69 +3031,158 @@ impl App {
         let m0 = self.memory_cues().len();
         self.set_memory_loop();
         self.set_memory_loop();
-        let ml = self.memory_cues().into_iter().find(|c| c.is_loop()).map(|c| (c.start, c.end));
-        eprintln!("selftest: Set Memory Loop (twice) -> {} new, {:?}", self.memory_cues().len() - m0, ml);
+        let ml = self
+            .memory_cues()
+            .into_iter()
+            .find(|c| c.is_loop())
+            .map(|c| (c.start, c.end));
+        eprintln!(
+            "selftest: Set Memory Loop (twice) -> {} new, {:?}",
+            self.memory_cues().len() - m0,
+            ml
+        );
         // Export Loop As Wav.
-        let wav = std::env::temp_dir().join(format!("recordbox-selftest-{}.wav", std::process::id()));
-        match self.export_loop_to(&wav).map_err(|e| e.to_string()).and_then(|_| crate::audio::decode_file(wav.to_str().unwrap_or_default()).map_err(|e| e.to_string())) {
-            Ok(d) => eprintln!("selftest: Export Loop As Wav -> {} bytes, {:.3} s at {} Hz (loop is {:.3} s)", std::fs::metadata(&wav).map(|m| m.len()).unwrap_or(0), d.duration(), d.sr, b48 - b40),
+        let wav =
+            std::env::temp_dir().join(format!("recordbox-selftest-{}.wav", std::process::id()));
+        match self
+            .export_loop_to(&wav)
+            .map_err(|e| e.to_string())
+            .and_then(|_| {
+                crate::audio::decode_file(wav.to_str().unwrap_or_default())
+                    .map_err(|e| e.to_string())
+            }) {
+            Ok(d) => eprintln!(
+                "selftest: Export Loop As Wav -> {} bytes, {:.3} s at {} Hz (loop is {:.3} s)",
+                std::fs::metadata(&wav).map(|m| m.len()).unwrap_or(0),
+                d.duration(),
+                d.sr,
+                b48 - b40
+            ),
             Err(e) => eprintln!("selftest: Export Loop As Wav FAILED: {e}"),
         }
         let _ = std::fs::remove_file(&wav);
         // Loop adjust and Exit/Reloop.
         self.loop_out_pressed();
         self.loop_adjust_step(1, false);
-        eprintln!("selftest: OUT adjust, → -> loop {:?} (one beat longer: {:.3}), adjust {}", self.loop_active(), beats[49].time, self.deck.x.loop_adjust);
+        eprintln!(
+            "selftest: OUT adjust, → -> loop {:?} (one beat longer: {:.3}), adjust {}",
+            self.loop_active(),
+            beats[49].time,
+            self.deck.x.loop_adjust
+        );
         self.loop_adjust_step(-1, true);
         eprintln!("selftest: Shift+← -> loop {:?}", self.loop_active());
         self.loop_in_pressed();
         self.loop_adjust_to(beats[42].time + 0.02);
-        eprintln!("selftest: IN adjust, drag to beat 42 -> loop {:?} ({:.3})", self.loop_active(), beats[42].time);
+        eprintln!(
+            "selftest: IN adjust, drag to beat 42 -> loop {:?} ({:.3})",
+            self.loop_active(),
+            beats[42].time
+        );
         self.exit_reloop();
         let off = self.loop_active();
         self.exit_reloop();
-        eprintln!("selftest: Exit/Reloop -> {:?}, again -> {:?}, deck at {:.3}", off, self.loop_active(), self.pos());
+        eprintln!(
+            "selftest: Exit/Reloop -> {:?}, again -> {:?}, deck at {:.3}",
+            off,
+            self.loop_active(),
+            self.pos()
+        );
         self.exit_reloop();
         self.pick_auto_loop(0.25);
-        eprintln!("selftest: 1/4 Beat Loop from the list -> {:?} (beat = {:.4} s)", self.loop_active().map(|(a, b)| b - a), self.beat_len());
+        eprintln!(
+            "selftest: 1/4 Beat Loop from the list -> {:?} (beat = {:.4} s)",
+            self.loop_active().map(|(a, b)| b - a),
+            self.beat_len()
+        );
         self.loop_exit();
         self.prefs.loop_beats = 4.0;
         // Grid: Center, BPM entry and its limits, Undo.
         let p = beats[80].time + 0.013;
         self.seek(p);
-        let g0 = self.deck.grid.anchors.first().map(|a| a.time).unwrap_or(0.0);
+        let g0 = self
+            .deck
+            .grid
+            .anchors
+            .first()
+            .map(|a| a.time)
+            .unwrap_or(0.0);
         self.grid_center();
-        let near = nearest_beat(&self.deck.beats, p).map(|b| b.time).unwrap_or(0.0);
-        eprintln!("selftest: grid Center at {:.3} -> nearest beat {:.3}, first anchor moved {:+.3} s", p, near, self.deck.grid.anchors.first().map(|a| a.time).unwrap_or(0.0) - g0);
+        let near = nearest_beat(&self.deck.beats, p)
+            .map(|b| b.time)
+            .unwrap_or(0.0);
+        eprintln!(
+            "selftest: grid Center at {:.3} -> nearest beat {:.3}, first anchor moved {:+.3} s",
+            p,
+            near,
+            self.deck
+                .grid
+                .anchors
+                .first()
+                .map(|a| a.time)
+                .unwrap_or(0.0)
+                - g0
+        );
         self.grid_undo();
-        eprintln!("selftest: grid Undo -> first anchor back by {:+.3}", self.deck.grid.anchors.first().map(|a| a.time).unwrap_or(0.0) - g0);
+        eprintln!(
+            "selftest: grid Undo -> first anchor back by {:+.3}",
+            self.deck
+                .grid
+                .anchors
+                .first()
+                .map(|a| a.time)
+                .unwrap_or(0.0)
+                - g0
+        );
         let bpm0 = self.current_bpm();
         self.grid_enter_bpm("30");
         self.grid_enter_bpm("abc");
-        eprintln!("selftest: BPM 30 / abc refused -> {:.2} (was {:.2}), message: {:?}", self.current_bpm(), bpm0, self.toasts.last().map(|t| t.text.clone()));
+        eprintln!(
+            "selftest: BPM 30 / abc refused -> {:.2} (was {:.2}), message: {:?}",
+            self.current_bpm(),
+            bpm0,
+            self.toasts.last().map(|t| t.text.clone())
+        );
         self.grid_enter_bpm("126.5");
         eprintln!("selftest: BPM 126.5 -> {:.2}", self.current_bpm());
         self.grid_undo();
         eprintln!("selftest: grid Undo -> {:.2}", self.current_bpm());
         // Beat Count Display with the memory loop at beat 40.
         let mem: Vec<f64> = self.memory_cues().iter().map(|c| c.start).collect();
-        eprintln!("selftest: Beat Count at beat 24: {} / {} / {}", beat_count_label(&self.deck.beats, &mem, beats[24].time, 0), beat_count_label(&self.deck.beats, &mem, beats[24].time, 1), beat_count_label(&self.deck.beats, &mem, beats[24].time, 2));
+        eprintln!(
+            "selftest: Beat Count at beat 24: {} / {} / {}",
+            beat_count_label(&self.deck.beats, &mem, beats[24].time, 0),
+            beat_count_label(&self.deck.beats, &mem, beats[24].time, 1),
+            beat_count_label(&self.deck.beats, &mem, beats[24].time, 2)
+        );
         // Search: the audio callback moves the deck while the button is held.
         let before = self.pos();
         self.search(1);
         std::thread::sleep(std::time::Duration::from_millis(500));
         self.search(0);
-        eprintln!("selftest: Search Forward held 0.5 s -> moved {:+.2} s (audio device: {}), playing {}", self.pos() - before, self.player.error.clone().unwrap_or_else(|| "ok".into()), self.playing());
+        eprintln!(
+            "selftest: Search Forward held 0.5 s -> moved {:+.2} s (audio device: {}), playing {}",
+            self.pos() - before,
+            self.player.error.clone().unwrap_or_else(|| "ok".into()),
+            self.playing()
+        );
         // Metronome volume reaches the audio state.
         self.deck.metronome = true;
         self.set_metronome_volume(3);
-        let (mv, mon) = { let s = self.player.state.lock(); (s.metronome_vol, s.metronome.is_some()) };
+        let (mv, mon) = {
+            let s = self.player.state.lock();
+            (s.metronome_vol, s.metronome.is_some())
+        };
         eprintln!("selftest: metronome on at volume 3 -> level {mv}, clicks {mon}");
         self.deck.metronome = false;
         self.set_metronome_volume(2);
         // Tracks: Next, Previous (restart first), unload, and two decks.
         self.rebuild_list();
-        let row = |a: &App| a.deck.track.and_then(|t| a.list.iter().position(|x| *x == t));
+        let row = |a: &App| {
+            a.deck
+                .track
+                .and_then(|t| a.list.iter().position(|x| *x == t))
+        };
         let r0 = row(self);
         self.load_adjacent(1);
         self.shot_wait_load();
@@ -2400,7 +3195,13 @@ impl App {
         eprintln!("selftest: rows: start {:?}, Next Track {:?}, Previous Track at 30 s -> {:?} at {:.1} s, again -> {:?}", r0, r1, restarted.0, restarted.1, row(self));
         self.prefs.player_layout = 1;
         self.prefs.browser_only = false;
-        let other = self.list.iter().copied().find(|id| Some(*id) != self.deck.track && self.track(*id).map(|t| !t.missing && t.duration > 60.0).unwrap_or(false));
+        let other = self.list.iter().copied().find(|id| {
+            Some(*id) != self.deck.track
+                && self
+                    .track(*id)
+                    .map(|t| !t.missing && t.duration > 60.0)
+                    .unwrap_or(false)
+        });
         if let Some(id) = other {
             self.load_target = 1;
             self.load_track(id);
@@ -2412,14 +3213,23 @@ impl App {
             let (ta, tb) = (self.deck.track, self.other_deck().track);
             eprintln!("selftest: 2 Players: A track {:?} at {:.2} s playing {}, B track {:?} at {:.2} s playing {}, active {}", ta, pa, self.playing(), tb, pb, self.player.decks[self.partner() as usize].lock().playing, self.px.active);
             self.activate_deck(1);
-            eprintln!("selftest: deck B active -> deck.track {:?}, other {:?}, active {}", self.deck.track, self.other_deck().track, self.px.active);
+            eprintln!(
+                "selftest: deck B active -> deck.track {:?}, other {:?}, active {}",
+                self.deck.track,
+                self.other_deck().track,
+                self.px.active
+            );
             self.prefs.player_layout = 0;
             self.poll_decks();
             eprintln!("selftest: back to 1 Player -> active {}, deck.track {:?}, B playing {}, load target {}", self.px.active, self.deck.track, self.player.decks[self.partner() as usize].lock().playing, self.load_target);
             self.set_playing(false);
         }
         self.unload_track();
-        eprintln!("selftest: unload -> track {:?}, audio {}", self.deck.track, self.player.state.lock().audio.is_some());
+        eprintln!(
+            "selftest: unload -> track {:?}, audio {}",
+            self.deck.track,
+            self.player.state.lock().audio.is_some()
+        );
     }
 
     /// Pointer events for PREPDECK_SHOT_PLAYER=menu (right-click on the enlarged waveform,
@@ -2428,13 +3238,27 @@ impl App {
     pub fn shot_player_events(&mut self, frame: u32, raw: &mut egui::RawInput) {
         let flags = shot_flags();
         let has = |f: &str| flags.iter().any(|x| x == f);
-        let button = |pos: egui::Pos2, button: egui::PointerButton, pressed: bool| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+        let button = |pos: egui::Pos2, button: egui::PointerButton, pressed: bool| {
+            egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: Default::default(),
+            }
+        };
         // PREPDECK_SHOT_CLICK=x,y (window points; ",r" for the right button): one click at
         // frame 100, to open a menu or press a button for the picture.
         if let Ok(v) = std::env::var("PREPDECK_SHOT_CLICK") {
             let parts: Vec<&str> = v.split(',').collect();
-            if let (Some(Ok(x)), Some(Ok(y))) = (parts.first().map(|s| s.trim().parse::<f32>()), parts.get(1).map(|s| s.trim().parse::<f32>())) {
-                let b = if parts.get(2).map(|s| s.trim() == "r").unwrap_or(false) { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
+            if let (Some(Ok(x)), Some(Ok(y))) = (
+                parts.first().map(|s| s.trim().parse::<f32>()),
+                parts.get(1).map(|s| s.trim().parse::<f32>()),
+            ) {
+                let b = if parts.get(2).map(|s| s.trim() == "r").unwrap_or(false) {
+                    egui::PointerButton::Secondary
+                } else {
+                    egui::PointerButton::Primary
+                };
                 match frame {
                     98 => raw.events.push(egui::Event::PointerMoved(egui::pos2(x, y))),
                     100 => raw.events.push(button(egui::pos2(x, y), b, true)),
@@ -2443,29 +3267,52 @@ impl App {
                 }
             }
         }
-        let Some((r, _, _)) = self.deck.detail_map else { return };
+        let Some((r, _, _)) = self.deck.detail_map else {
+            return;
+        };
         if has("menu") {
             let at = egui::pos2(r.center().x + 150.0, r.center().y - 20.0);
             match frame {
                 80 => raw.events.push(egui::Event::PointerMoved(at)),
-                82 => raw.events.push(button(at, egui::PointerButton::Secondary, true)),
-                83 => raw.events.push(button(at, egui::PointerButton::Secondary, false)),
+                82 => raw
+                    .events
+                    .push(button(at, egui::PointerButton::Secondary, true)),
+                83 => raw
+                    .events
+                    .push(button(at, egui::PointerButton::Secondary, false)),
                 _ => {}
             }
         }
         if has("padclear") {
             // Pad A: centred 420.4 pt on the 1512 pt design, 22.6 pt into the strip that starts
             // 121 pt below the waveform's top; its cross is in the top right corner.
-            let at = egui::pos2(r.min.x + (420.4 - 81.0) * (r.width() / 1219.0) + 9.5, r.min.y + 121.0 + 22.6 - 9.5);
-            let a = |app: &App| app.deck.cues.iter().filter(|c| c.kind == CueKind::Hot && c.slot == 0).count();
+            let at = egui::pos2(
+                r.min.x + (420.4 - 81.0) * (r.width() / 1219.0) + 9.5,
+                r.min.y + 121.0 + 22.6 - 9.5,
+            );
+            let a = |app: &App| {
+                app.deck
+                    .cues
+                    .iter()
+                    .filter(|c| c.kind == CueKind::Hot && c.slot == 0)
+                    .count()
+            };
             match frame {
                 80 => {
                     eprintln!("padclear: hot cue A set: {}", a(self));
                     raw.events.push(egui::Event::PointerMoved(at));
                 }
-                100 => raw.events.push(button(at, egui::PointerButton::Primary, true)),
-                101 => raw.events.push(button(at, egui::PointerButton::Primary, false)),
-                104 => eprintln!("padclear: after clicking the cross: {} (playing {})", a(self), self.playing()),
+                100 => raw
+                    .events
+                    .push(button(at, egui::PointerButton::Primary, true)),
+                101 => raw
+                    .events
+                    .push(button(at, egui::PointerButton::Primary, false)),
+                104 => eprintln!(
+                    "padclear: after clicking the cross: {} (playing {})",
+                    a(self),
+                    self.playing()
+                ),
                 105 => {
                     self.undo_edit();
                     eprintln!("padclear: after Undo: {}", a(self));
@@ -2478,12 +3325,24 @@ impl App {
             match frame {
                 80 => raw.events.push(egui::Event::PointerMoved(at)),
                 82 => {
-                    let other = self.tracks.iter().find(|t| Some(t.id) != self.deck.track && !t.missing && t.analyzed == 1).map(|t| t.id);
-                    eprintln!("dropload: loaded {:?}, dragging {:?}", self.deck.track, other);
+                    let other = self
+                        .tracks
+                        .iter()
+                        .find(|t| Some(t.id) != self.deck.track && !t.missing && t.analyzed == 1)
+                        .map(|t| t.id);
+                    eprintln!(
+                        "dropload: loaded {:?}, dragging {:?}",
+                        self.deck.track, other
+                    );
                     self.drag = other.map(|id| vec![id]);
                 }
-                100 => raw.events.push(button(at, egui::PointerButton::Primary, false)),
-                103 => eprintln!("dropload: after the drop: loaded {:?}, drag {:?}", self.deck.track, self.drag),
+                100 => raw
+                    .events
+                    .push(button(at, egui::PointerButton::Primary, false)),
+                103 => eprintln!(
+                    "dropload: after the drop: loaded {:?}, drag {:?}",
+                    self.deck.track, self.drag
+                ),
                 _ => {}
             }
         }

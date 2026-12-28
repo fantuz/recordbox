@@ -18,13 +18,24 @@ fn draw(ctx: &egui::Context, app: &mut App, events: Vec<Event>) -> egui::FullOut
     draw_at(ctx, app, events, vec2(1440.0, 900.0), 1.0)
 }
 
-fn draw_at(ctx: &egui::Context, app: &mut App, events: Vec<Event>, size: egui::Vec2, scale: f32) -> egui::FullOutput {
+fn draw_at(
+    ctx: &egui::Context,
+    app: &mut App,
+    events: Vec<Event>,
+    size: egui::Vec2,
+    scale: f32,
+) -> egui::FullOutput {
     keep_layers(ctx);
     let mut input = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
-        events, ..Default::default()
+        events,
+        ..Default::default()
     };
-    input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(scale);
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .native_pixels_per_point = Some(scale);
     ctx.run(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             let button = Rect::from_min_size(pos2(1250.0, 8.0), vec2(30.0, 16.0));
@@ -516,12 +527,37 @@ fn a_too_long_button_label_is_squashed_then_elided_with_its_text_on_hover() {
     assert_eq!(tips, 1, "the full label is on hover");
 }
 
-fn review_template_labels(frame: &egui::FullOutput, size: egui::Vec2, scale: f32, templates: &[String]) {
+fn review_template_labels(
+    frame: &egui::FullOutput,
+    size: egui::Vec2,
+    scale: f32,
+    templates: &[String],
+) {
     let screen = Rect::from_min_size(Pos2::ZERO, size);
-    for label in ["Function", "Deck", "MIDI IN", "Type", "MIDI OUT", "Comment",
-                  "Template…", "Controller setup…", "DEFAULT", "LEARN", "ADD", "DUPLICATE",
-                  "DELETE", "IMPORT", "EXPORT"].into_iter().chain(templates.iter().map(String::as_str)) {
-        assert!(label_fits(frame, screen, label, false), "Missing or clipped {label:?} at {size:?} × {scale}");
+    for label in [
+        "Function",
+        "Deck",
+        "MIDI IN",
+        "Type",
+        "MIDI OUT",
+        "Comment",
+        "Template…",
+        "Controller setup…",
+        "DEFAULT",
+        "LEARN",
+        "ADD",
+        "DUPLICATE",
+        "DELETE",
+        "IMPORT",
+        "EXPORT",
+    ]
+    .into_iter()
+    .chain(templates.iter().map(String::as_str))
+    {
+        assert!(
+            label_fits(frame, screen, label, false),
+            "Missing or clipped {label:?} at {size:?} × {scale}"
+        );
     }
 }
 
@@ -532,8 +568,13 @@ fn a_visible_fragment_is_not_a_passing_label() {
         egui::CentralPanel::default().show(ctx, |ui| {
             let pos = pos2(30.0, 30.0);
             let clip = Rect::from_min_size(pos, vec2(24.0, 40.0));
-            ui.painter().with_clip_rect(clip).text(pos, egui::Align2::LEFT_TOP, "Template…",
-                egui::FontId::proportional(15.0), egui::Color32::WHITE);
+            ui.painter().with_clip_rect(clip).text(
+                pos,
+                egui::Align2::LEFT_TOP,
+                "Template…",
+                egui::FontId::proportional(15.0),
+                egui::Color32::WHITE,
+            );
             ui.label("Unclipped");
         });
     });
@@ -546,26 +587,44 @@ fn review_track_headers(ctx: &egui::Context, app: &mut App) {
     assert!(app.prefs.tooltips);
     for (size, scale) in REVIEW_SIZES {
         let screen = Rect::from_min_size(Pos2::ZERO, size);
-        let mut raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
-        raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(scale);
+        let mut raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(scale);
         let frame = ctx.run(raw, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_max_width(size.x - 300.0);
                 crate::ui_browser::track_list(app, ui);
             });
         });
-        for label in app.prefs.columns.iter().map(|c| c.label()).filter(|s| !s.is_empty()) {
-            assert!(label_fits(&frame, screen, label, app.prefs.tooltips),
-                "Missing or clipped track heading {label:?} at {size:?} × {scale}");
+        for label in app
+            .prefs
+            .columns
+            .iter()
+            .map(|c| c.label())
+            .filter(|s| !s.is_empty())
+        {
+            assert!(
+                label_fits(&frame, screen, label, app.prefs.tooltips),
+                "Missing or clipped track heading {label:?} at {size:?} × {scale}"
+            );
         }
     }
 }
 
 fn painted_labels<'a>(shape: &'a egui::Shape, clip: Rect, out: &mut Vec<&'a str>) {
     match shape {
-        egui::Shape::Text(t) if clip.intersects(t.visual_bounding_rect()) => out.push(t.galley.text()),
+        egui::Shape::Text(t) if clip.intersects(t.visual_bounding_rect()) => {
+            out.push(t.galley.text())
+        }
         egui::Shape::Vec(shapes) => {
-            for shape in shapes { painted_labels(shape, clip, out); }
+            for shape in shapes {
+                painted_labels(shape, clip, out);
+            }
         }
         _ => {}
     }
@@ -606,15 +665,30 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
             .env(CHILD, "1").env("PREPDECK_DATA", profile.path())
             .env("PREPDECK_SHOT_MIDI", "template").env("PREPDECK_MIDI", "off").output().unwrap();
         let out = String::from_utf8_lossy(&result.stdout);
-        assert!(result.status.success() && out.contains("1 passed"), "{out}\n{}", String::from_utf8_lossy(&result.stderr));
+        assert!(
+            result.status.success() && out.contains("1 passed"),
+            "{out}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
         return;
     }
     let ctx = egui::Context::default();
     crate::theme::apply(&ctx);
-    let mut app = App::open_library(&ctx, None, crate::DeckOptions { disable_play: true, disable_load: true });
+    let mut app = App::open_library(
+        &ctx,
+        None,
+        crate::DeckOptions {
+            disable_play: true,
+            disable_load: true,
+        },
+    );
     review_track_headers(&ctx, &mut app);
     app.prefs.app_mode = 1;
-    let (hub, rx) = Hub::new(app.player.decks.clone(), crate::db::data_dir().join("MidiMappings"), true);
+    let (hub, rx) = Hub::new(
+        app.player.decks.clone(),
+        crate::db::data_dir().join("MidiMappings"),
+        true,
+    );
     hub.routing.lock().performance = true;
     *hub.snap.lock() = snapshot(&app);
     app.midi.hub = Some(hub.clone());
@@ -630,9 +704,20 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     // New session with one primary port. Only the OS connection is simulated.
     app.midi.win = Default::default();
     let factory = b"@file,1,Setup test controller\r\nQuantize,Quantize,Button,,9012,,,,,,,,,,\r\nPlayPause,,Button,,9000,,,,,,,,,,\r\nCue,,Button,,9001,,,,,,,,,,\r\nJogScratch,,JogRotate,,B006,,,,,,,,,JogSignedSplit=100;,\r\nJogTouch,,JogTouch,,9006,,,,,,,,,,\r\n";
-    let dev = Device::mapped(NAME, "primary port".into(), MidiMap::load(NAME, Some(factory), None).unwrap(), true, None);
+    let dev = Device::mapped(
+        NAME,
+        "primary port".into(),
+        MidiMap::load(NAME, Some(factory), None).unwrap(),
+        true,
+        None,
+    );
     hub.devices.lock().push(dev.clone());
-    hub.tx.send(UiEvent::Ports { removed: vec![], paused: vec![] }).unwrap();
+    hub.tx
+        .send(UiEvent::Ports {
+            removed: vec![],
+            paused: vec![],
+        })
+        .unwrap();
     apply_pending(&mut app, &hub);
     draw(&ctx, &mut app, vec![]);
     click(&ctx, &mut app, "MIDI");
@@ -646,7 +731,9 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
             && s.clip_rect.contains_rect(t.visual_bounding_rect())
             && t.visual_bounding_rect().expand(2.0).contains(target))));
     click(&ctx, &mut app, "controller_template");
-    let templates: Vec<_> = crate::midi_csv::TrialProfile::templates().map(|p| p.template_menu_label()).collect();
+    let templates: Vec<_> = crate::midi_csv::TrialProfile::templates()
+        .map(|p| p.template_menu_label())
+        .collect();
     assert!(!templates.is_empty());
     let page = "MIDI window with Template… open";
     for (size, scale) in REVIEW_SIZES {
@@ -686,7 +773,13 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     let native_name = "DDJ-WEGO4";
     assert!(needs_auth(native_name) && crate::midi_csv::trial_profile(native_name).is_none());
     let port = |name: &str| {
-        Device::mapped(name, format!("{name} port"), MidiMap::new(name), false, None)
+        Device::mapped(
+            name,
+            format!("{name} port"),
+            MidiMap::new(name),
+            false,
+            None,
+        )
     };
     let (trial, native) = (port(trial_name), port(native_name));
     hub.devices.lock().extend([trial.clone(), native]);
@@ -723,14 +816,23 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     }
     app.midi.win.ask = None;
     draw(&ctx, &mut app, vec![]);
-    let row = app.midi.win.rows[0].iter().position(|row| row.name == "Quantize").unwrap();
+    let row = app.midi.win.rows[0]
+        .iter()
+        .position(|row| row.name == "Quantize")
+        .unwrap();
     click(&ctx, &mut app, &format!("row:{row}"));
     click(&ctx, &mut app, "LEARN");
     assert!(app.midi.win.learn);
     let prior = app.prefs.quantize;
     let key = [0x90, 0x35, 127];
     let receive = |packet| {
-        hub.input_message(&dev, packet, 0.0, hub.mode_epoch.load(Relaxed), dev.input_epoch.load(Relaxed));
+        hub.input_message(
+            &dev,
+            packet,
+            0.0,
+            hub.mode_epoch.load(Relaxed),
+            dev.input_epoch.load(Relaxed),
+        );
     };
     receive(key);
     apply_pending(&mut app, &hub);
@@ -738,7 +840,11 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     assert_eq!(app.prefs.quantize, prior);
     let saved = std::fs::read(hub.user_file(NAME)).unwrap();
     let restored = MidiMap::load(NAME, Some(factory), Some(&saved)).unwrap();
-    assert!(restored.inputs.iter().flatten().any(|i| i.e.name == "Quantize" && i.e.code == 0x9035));
+    assert!(restored
+        .inputs
+        .iter()
+        .flatten()
+        .any(|i| i.e.name == "Quantize" && i.e.code == 0x9035));
     click(&ctx, &mut app, "LEARN");
     receive([0x80, 0x35, 0]);
     receive(key);
@@ -748,14 +854,22 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     assert!(!app.midi.win.open);
     click(&ctx, &mut app, "MIDI");
     assert!(app.midi.win.open && !app.midi.win.learn);
-    assert!(app.midi.win.rows[0].iter().any(|row| row.name == "Quantize" && row.input == Some(0x9035)));
+    assert!(app.midi.win.rows[0]
+        .iter()
+        .any(|row| row.name == "Quantize" && row.input == Some(0x9035)));
 
     // Exercise the actual Controller Setup button, active-port input worker, and
     // mapping with the just-saved user overlay. The check never persists settings.
     click(&ctx, &mut app, "auto_setup");
     click(&ctx, &mut app, &format!("check_input:{NAME}"));
-    for bytes in [[0x90, 0, 127], [0x90, 1, 127], [0x90, 6, 127],
-                  [0xb0, 6, 99], [0xb0, 6, 100], [0x80, 6, 64]] {
+    for bytes in [
+        [0x90, 0, 127],
+        [0x90, 1, 127],
+        [0x90, 6, 127],
+        [0xb0, 6, 99],
+        [0xb0, 6, 100],
+        [0x80, 6, 64],
+    ] {
         receive(bytes);
     }
     let report = dev.input_check_report();
@@ -767,10 +881,18 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     draw(&ctx, &mut app, vec![]);
     let frame = draw(&ctx, &mut app, vec![]);
     let mut labels = Vec::new();
-    for clipped in &frame.shapes { painted_labels(&clipped.shape, clipped.clip_rect, &mut labels); }
+    for clipped in &frame.shapes {
+        painted_labels(&clipped.shape, clipped.clip_rect, &mut labels);
+    }
     assert!(labels.contains(&"Play: Seen"), "{labels:?}");
-    assert!(labels.contains(&"Jog +: Seen") && labels.contains(&"Jog −: Seen"), "{labels:?}");
-    assert!(labels.contains(&"Touch: Seen") && labels.contains(&"Release: Seen"), "{labels:?}");
+    assert!(
+        labels.contains(&"Jog +: Seen") && labels.contains(&"Jog −: Seen"),
+        "{labels:?}"
+    );
+    assert!(
+        labels.contains(&"Touch: Seen") && labels.contains(&"Release: Seen"),
+        "{labels:?}"
+    );
     assert_eq!(std::fs::read(hub.user_file(NAME)).unwrap(), saved);
     // The Controller setup page with the input check report, at every size.
     for (size, scale) in REVIEW_SIZES.into_iter().chain([SMALL]) {

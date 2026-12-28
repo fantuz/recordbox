@@ -83,16 +83,18 @@ pub(super) fn linked_tracks(db: &Db) -> Result<(HashSet<i64>, HashSet<i64>)> {
     }
     // A user can re-import the audio after removing a native track. The ANLZ map
     // and the sync exclusion list may still hold its path across the row-ID change.
-    let mut native_paths: HashSet<_> = db.rb_analysis_paths()?.iter().map(|p| slot_path(p)).collect();
+    let mut native_paths: HashSet<_> = db
+        .rb_analysis_paths()?
+        .iter()
+        .map(|p| slot_path(p))
+        .collect();
     if let Some(json) = db.setting_checked("rb_removed_paths")? {
         let removed: Vec<String> =
             serde_json::from_str(&json).context("Cannot verify the native sync exclusions")?;
         native_paths.extend(removed.iter().map(|p| slot_path(p)));
     }
     if !paths.is_empty() || !native_paths.is_empty() {
-        let mut statement = db
-            .conn
-            .prepare("SELECT id,path FROM tracks")?;
+        let mut statement = db.conn.prepare("SELECT id,path FROM tracks")?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             let path = slot_path(row.get_ref(1)?.as_str()?);
@@ -123,8 +125,15 @@ pub(super) fn protections(db: &Db) -> Result<Protections> {
         UNION ALL SELECT id FROM tracks WHERE EXISTS (
             SELECT 1 FROM settings WHERE key='phrase_edit:'||tracks.id AND value!='')")?;
     // A read-only review can still open a pre-v6 library.
-    if db.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? >= 6 {
-        prepared.extend(id_set(db, "SELECT track_id FROM wave_owners WHERE track_id IS NOT NULL")?);
+    if db
+        .conn
+        .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?
+        >= 6
+    {
+        prepared.extend(id_set(
+            db,
+            "SELECT track_id FROM wave_owners WHERE track_id IS NOT NULL",
+        )?);
     }
     let (linked, paths) = linked_tracks(db)?;
     prepared.extend(linked);
@@ -206,14 +215,21 @@ fn move_reviewed(
 
 pub(super) fn write_cleanup_backup(path: &Path, artwork: &Path, archive: &Path) -> Result<()> {
     backup::write_backup(
-        path, artwork, archive, false, &|_, _, _| {}, &AtomicBool::new(false),
+        path,
+        artwork,
+        archive,
+        false,
+        &|_, _, _| {},
+        &AtomicBool::new(false),
     )?;
     Ok(())
 }
 
 pub(super) fn check_schema(db: &Db) -> Result<()> {
     ensure!(
-        db.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == SCHEMA_VERSION,
+        db.conn
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?
+            == SCHEMA_VERSION,
         "The library schema changed. Reopen Recordbox."
     );
     Ok(())
@@ -366,8 +382,11 @@ mod tests {
         let (_dir, _path, db) = collection();
         let id = db.insert_local_file(&track("protected.wav")).unwrap();
         assert!(!protections(&db).unwrap().prepared.contains(&id));
-        db.save_wave(id, &crate::model::Waveform::default(), &[9]).unwrap();
-        db.conn.execute("DELETE FROM wave_previews WHERE track_id=?1", [id]).unwrap();
+        db.save_wave(id, &crate::model::Waveform::default(), &[9])
+            .unwrap();
+        db.conn
+            .execute("DELETE FROM wave_previews WHERE track_id=?1", [id])
+            .unwrap();
         assert!(protections(&db).unwrap().prepared.contains(&id));
     }
 
@@ -490,12 +509,17 @@ mod tests {
             "ALTER TABLE waves RENAME COLUMN legacy_data TO data;
              DROP TABLE wave_payloads; DROP TABLE wave_owners; PRAGMA user_version=5",
         )?;
-        db.conn.execute("INSERT INTO waves VALUES(?1,x'02',x'77')", [id])?;
+        db.conn
+            .execute("INSERT INTO waves VALUES(?1,x'02',x'77')", [id])?;
         let archive = dir.path().join("before.zip");
         let artwork = dir.path().join("artwork");
         write_cleanup_backup(&path, &artwork, &archive)?;
         let stage = backup::stage_restore(
-            &archive, &dir.path().join("stage"), &artwork, false, &|_, _, _| {},
+            &archive,
+            &dir.path().join("stage"),
+            &artwork,
+            false,
+            &|_, _, _| {},
             &AtomicBool::new(false),
         )?;
         let recovered = Db::open(&stage.db)?;
@@ -504,7 +528,11 @@ mod tests {
         assert_eq!(recovered.previews()?[&id], [0x77]);
         assert!(protections(&recovered)?.native.contains(&id));
         assert_eq!(backup::read_manifest(&archive)?.schema, 5);
-        assert_eq!(db.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?, 5);
+        assert_eq!(
+            db.conn
+                .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+            5
+        );
         Ok(())
     }
 
@@ -556,17 +584,33 @@ mod tests {
         let selected = db.insert_local_file(&track("A.mp3")).unwrap();
         let writer = Connection::open(&path).unwrap();
         writer.busy_timeout(std::time::Duration::ZERO).unwrap();
-        let result = move_reviewed_with_backup(&db, &path, &[selected], || Ok(()),
+        let result = move_reviewed_with_backup(
+            &db,
+            &path,
+            &[selected],
+            || Ok(()),
             |library, artwork, archive| {
                 // Change an existing row, keeping the track count unchanged.
                 // This succeeds only when cleanup does not reserve the write lock.
-                writer.execute("UPDATE tracks SET title='keep concurrent edit' WHERE id=?1", [selected])?;
+                writer.execute(
+                    "UPDATE tracks SET title='keep concurrent edit' WHERE id=?1",
+                    [selected],
+                )?;
                 write_cleanup_backup(library, artwork, archive)
-            });
-        assert!(result.unwrap_err().to_string().contains("library changed while preparing"));
+            },
+        );
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("library changed while preparing"));
         assert_eq!(db.track(selected).unwrap().title, "keep concurrent edit");
         assert!(db.trash_list().unwrap().is_empty());
-        assert_eq!(fs::read_dir(dir.path().join("cleanup-backups")).unwrap().count(), 0);
+        assert_eq!(
+            fs::read_dir(dir.path().join("cleanup-backups"))
+                .unwrap()
+                .count(),
+            0
+        );
     }
 
     #[test]

@@ -37,17 +37,19 @@ mod power_windows;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod helper;
-#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
-mod requests;
 #[cfg(any(target_os = "linux", test))]
 mod power_profile;
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
+mod requests;
 
 /// Raises the calling thread above normal priority, below the audio thread's. Call it at
 /// the start of a controller input or output worker.
 pub(crate) fn raise_control_priority() {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+        };
         // SAFETY: the pseudo-handle of the calling thread is always valid for this call.
         unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
     }
@@ -81,7 +83,10 @@ pub(crate) fn raise_control_priority_once() {
 /// Runs `raise` the first time the calling thread passes `flag`. Linux niceness changes are
 /// relative, so a second `nice -5` on the same thread would lower it to `-10`.
 #[cfg(any(target_os = "linux", test))]
-fn once_per_thread(flag: &'static std::thread::LocalKey<std::cell::Cell<bool>>, raise: impl FnOnce()) {
+fn once_per_thread(
+    flag: &'static std::thread::LocalKey<std::cell::Cell<bool>>,
+    raise: impl FnOnce(),
+) {
     if !flag.replace(true) {
         raise();
     }
@@ -208,7 +213,11 @@ trait Inhibitor {
 
 /// Applies each requested state that differs from the held one; reports every transition.
 #[cfg(any(target_os = "linux", test))]
-fn serve_inhibit<I: Inhibitor>(inhibitor: &mut I, requests: &requests::Receiver, mut report: impl FnMut(String)) {
+fn serve_inhibit<I: Inhibitor>(
+    inhibitor: &mut I,
+    requests: &requests::Receiver,
+    mut report: impl FnMut(String),
+) {
     let mut held: Option<I::Held> = None;
     while let Ok(Some(on)) = requests.wait(None) {
         match (on, held.take()) {
@@ -218,11 +227,17 @@ fn serve_inhibit<I: Inhibitor>(inhibitor: &mut I, requests: &requests::Receiver,
                     held = Some(kept);
                     report("Performance mode: desktop screen saver inhibited".into());
                 }
-                Err(why) => report(format!("Performance mode: desktop screen-saver inhibit unavailable ({why})")),
+                Err(why) => report(format!(
+                    "Performance mode: desktop screen-saver inhibit unavailable ({why})"
+                )),
             },
             (false, Some(kept)) => match inhibitor.release(kept) {
-                Ok(()) => report("Performance mode ended: desktop screen-saver inhibit released".into()),
-                Err(why) => report(format!("Performance mode ended: desktop screen-saver release unconfirmed ({why})")),
+                Ok(()) => {
+                    report("Performance mode ended: desktop screen-saver inhibit released".into())
+                }
+                Err(why) => report(format!(
+                    "Performance mode ended: desktop screen-saver release unconfirmed ({why})"
+                )),
             },
             (false, None) => {}
         }
@@ -244,19 +259,38 @@ mod screensaver {
     struct SessionBus;
 
     impl super::Inhibitor for SessionBus {
-        type Held = (zbus::blocking::Connection, u32);
+        type Held = (zbus::Connection, u32);
 
         fn inhibit(&mut self) -> Result<Self::Held, String> {
-            let connection = zbus::blocking::Connection::session().map_err(|e| format!("no session D-Bus: {e}"))?;
-            let reply = connection
-                .call_method(Some(NAME), PATH, Some(NAME), "Inhibit", &("Recordbox", "Performance mode"))
-                .map_err(|e| e.to_string())?;
-            let cookie: u32 = reply.body().deserialize().map_err(|e| e.to_string())?;
-            Ok((connection, cookie))
+            zbus::block_on(async {
+                let connection = zbus::Connection::session()
+                    .await
+                    .map_err(|e| format!("no session D-Bus: {e}"))?;
+                let reply = connection
+                    .call_method(
+                        Some(NAME),
+                        PATH,
+                        Some(NAME),
+                        "Inhibit",
+                        &("Recordbox", "Performance mode"),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let cookie: u32 = reply.body().deserialize().map_err(|e| e.to_string())?;
+                Ok((connection, cookie))
+            })
         }
 
         fn release(&mut self, (connection, cookie): Self::Held) -> Result<(), String> {
-            connection.call_method(Some(NAME), PATH, Some(NAME), "UnInhibit", &(cookie,)).map(drop).map_err(|e| e.to_string())
+            zbus::block_on(connection.call_method(
+                Some(NAME),
+                PATH,
+                Some(NAME),
+                "UnInhibit",
+                &(cookie,),
+            ))
+            .map(drop)
+            .map_err(|e| e.to_string())
         }
     }
 
@@ -341,8 +375,14 @@ mod app_nap {
 
 #[cfg(windows)]
 fn apply(_: &mut Hold, on: bool) -> Option<AwakeStatus> {
-    use windows_sys::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
-    let flags = if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED } else { ES_CONTINUOUS };
+    use windows_sys::Win32::System::Power::{
+        SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+    };
+    let flags = if on {
+        ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+    } else {
+        ES_CONTINUOUS
+    };
     // SAFETY: takes only flags. The state belongs to the calling (interface) thread, which
     // lives as long as the window; the system clears it when the process ends.
     let accepted = unsafe { SetThreadExecutionState(flags) } != 0;
@@ -373,8 +413,12 @@ mod tests {
         thread_local! { static RAISED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
         static CALLS: AtomicUsize = AtomicUsize::new(0);
         // One driver thread delivering three messages, as midir's ALSA input handler does.
-        let deliver = || for _ in 0..3 {
-            super::once_per_thread(&RAISED, || { CALLS.fetch_add(1, Relaxed); });
+        let deliver = || {
+            for _ in 0..3 {
+                super::once_per_thread(&RAISED, || {
+                    CALLS.fetch_add(1, Relaxed);
+                });
+            }
         };
         std::thread::spawn(deliver).join().unwrap();
         assert_eq!(CALLS.load(Relaxed), 1);
@@ -386,7 +430,9 @@ mod tests {
     #[test]
     fn raising_a_worker_priority_never_fails_the_thread() {
         // Best effort: without permission the call is refused and the thread carries on.
-        std::thread::spawn(super::raise_control_priority).join().unwrap();
+        std::thread::spawn(super::raise_control_priority)
+            .join()
+            .unwrap();
     }
 
     #[test]
@@ -423,8 +469,15 @@ mod tests {
         let mut fake = Fake::default();
         let mut reports = Vec::new();
         serve_inhibit(&mut fake, &rx, |m| reports.push(m));
-        assert_eq!(fake.calls, ["inhibit", "release"], "coalesced to one hold, released at exit");
-        assert_eq!(reports, ["Performance mode: desktop screen saver inhibited"]);
+        assert_eq!(
+            fake.calls,
+            ["inhibit", "release"],
+            "coalesced to one hold, released at exit"
+        );
+        assert_eq!(
+            reports,
+            ["Performance mode: desktop screen saver inhibited"]
+        );
 
         // On, then off as a separate request: one inhibit and one reported release.
         let (tx, rx) = super::requests::channel();
@@ -434,17 +487,27 @@ mod tests {
             serve_inhibit(&mut fake, &rx, |m| report_tx.send(m).unwrap());
             fake.calls
         });
-        let wait = || reports.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let wait = || {
+            reports
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+        };
         tx.send(true).unwrap();
         assert_eq!(wait(), "Performance mode: desktop screen saver inhibited");
         tx.send(true).unwrap();
         tx.send(false).unwrap();
-        assert_eq!(wait(), "Performance mode ended: desktop screen-saver inhibit released");
+        assert_eq!(
+            wait(),
+            "Performance mode ended: desktop screen-saver inhibit released"
+        );
         drop(tx);
         assert_eq!(worker.join().unwrap(), ["inhibit", "release"]);
 
         let (tx, rx) = super::requests::channel();
-        let mut refusing = Fake { refuse: true, ..Default::default() };
+        let mut refusing = Fake {
+            refuse: true,
+            ..Default::default()
+        };
         let mut reports = Vec::new();
         tx.send(true).unwrap();
         drop(tx);
@@ -464,7 +527,10 @@ mod tests {
         super::hold_power_profile(true);
         super::release_power_profile_at_exit();
         #[cfg(target_os = "linux")]
-        assert!(!super::power_profile::started(), "no worker and no system bus in tests");
+        assert!(
+            !super::power_profile::started(),
+            "no worker and no system bus in tests"
+        );
         assert!(!crate::app::Prefs::default().perf_power_profile);
         // Saved preferences from before the setting existed keep it off.
         let saved: crate::app::Prefs = serde_json::from_str("{\"app_mode\": 1}").unwrap();

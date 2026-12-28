@@ -36,7 +36,11 @@ impl Fixture {
     /// and hot cue B at 8 s carrying FLAC seek info, mirrored in contentCue.
     /// Track 11, never imported, has a cue of its own that must stay untouched.
     fn new(grid: bool, cues: bool, mirror: bool) -> Result<Self> {
-        Self::with_beats(grid.then_some(constant_beats as fn() -> Vec<Beat>), cues, mirror)
+        Self::with_beats(
+            grid.then_some(constant_beats as fn() -> Vec<Beat>),
+            cues,
+            mirror,
+        )
     }
 
     /// As `new`, with the given native beat grid instead of the constant one.
@@ -189,10 +193,19 @@ fn dynamic_beats() -> Vec<Beat> {
                 _ => 128.0 + 0.1 * (index as f64 * 1.3).sin(),
             };
             let bpm = (bpm * 100.0).round() / 100.0;
-            let beat = if index >= 42 { (index - 42) % 4 + 1 } else { index % 4 + 1 } as u8;
+            let beat = if index >= 42 {
+                (index - 42) % 4 + 1
+            } else {
+                index % 4 + 1
+            } as u8;
             let at = (time * 1000.0_f64).round() / 1000.0;
             time += 60.0 / bpm;
-            Beat { index, beat, time: at, bpm }
+            Beat {
+                index,
+                beat,
+                time: at,
+                bpm,
+            }
         })
         .collect()
 }
@@ -250,15 +263,25 @@ fn cue_xml_preserves_current_native_fields_and_rechecks_before_save() -> Result<
     let before = fx.native_state()?;
     let review = || cue_xml::review(&f.local, &f.source, plan.clone());
     let approved = review()?;
-    assert!(approved.output.skipped.is_empty(), "{:?}", approved.output.skipped);
+    assert!(
+        approved.output.skipped.is_empty(),
+        "{:?}",
+        approved.output.skipped
+    );
     assert_eq!(approved.output.included.len(), 1);
     let path = f.local.with_file_name("cues.xml");
     cue_xml::save(&f.local, &f.source, approved, &path)?;
     let xml = std::fs::read_to_string(&path)?;
     for expected in [
-        "Entries=\"1\"", "TrackID=\"10\"", "AverageBpm=\"123.45\"",
-        "Tonality=\"Gm\"", "PlayCount=\"42\"", "Rating=\"204\"",
-        "Inizio=\"0.250\" Bpm=\"120.00\"", "Start=\"6.625\"", "Test &amp; &lt;review&gt;",
+        "Entries=\"1\"",
+        "TrackID=\"10\"",
+        "AverageBpm=\"123.45\"",
+        "Tonality=\"Gm\"",
+        "PlayCount=\"42\"",
+        "Rating=\"204\"",
+        "Inizio=\"0.250\" Bpm=\"120.00\"",
+        "Start=\"6.625\"",
+        "Test &amp; &lt;review&gt;",
     ] {
         assert!(xml.contains(expected), "Missing {expected} in {xml}");
     }
@@ -284,15 +307,26 @@ fn cues_on_a_dynamic_grid_are_written_without_a_grid_hold() -> Result<()> {
         cues.push(new_cue(id, 2, 17.5, None, 41, ""));
     })?;
     let (plan, row) = x.cue_row()?;
-    assert_eq!(plan.rows[row].reason, None, "a Dynamic grid must not read as a different grid: {:#?}", plan.rows);
+    assert_eq!(
+        plan.rows[row].reason, None,
+        "a Dynamic grid must not read as a different grid: {:#?}",
+        plan.rows
+    );
     assert!(plan.rows[row].timing);
     apply(&x.f.local, &x.f.source, &plan, &[row])?;
     let db = native(&x.master)?;
     let timing = |sql: &str| -> Result<(i64, i64)> {
-        Ok(db.query_row(&format!("SELECT InMsec,InFrame FROM djmdCue WHERE rb_local_deleted=0 AND {sql}"), [], |r| Ok((r.get(0)?, r.get(1)?)))?)
+        Ok(db.query_row(
+            &format!("SELECT InMsec,InFrame FROM djmdCue WHERE rb_local_deleted=0 AND {sql}"),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
     };
     assert_eq!(timing("ID='deckcue'")?, (9376, 9376 * 3 / 20));
-    assert_eq!(timing("ContentID='10' AND Kind=3")?, (17500, 17500 * 3 / 20));
+    assert_eq!(
+        timing("ContentID='10' AND Kind=3")?,
+        (17500, 17500 * 3 / 20)
+    );
     Ok(())
 }
 
@@ -301,7 +335,11 @@ fn a_nudged_dynamic_grid_still_holds_new_cues() -> Result<()> {
     let x = Fixture::with_beats(Some(dynamic_beats), true, true)?;
     let (db, id) = x.local()?;
     let mut grid = db.grid_checked(id)?.context("imported grid")?;
-    assert!(grid.anchors.len() > 2, "the import kept the tempo changes: {:?}", grid.anchors.len());
+    assert!(
+        grid.anchors.len() > 2,
+        "the import kept the tempo changes: {:?}",
+        grid.anchors.len()
+    );
     // The drifting section only: a grid that matches at the start but not later.
     let last = grid.anchors.len() - 1;
     grid.anchors[last].time += 0.010;
@@ -311,7 +349,10 @@ fn a_nudged_dynamic_grid_still_holds_new_cues() -> Result<()> {
     x.edit_cues(|cues, id| cues.push(new_cue(id, 3, 4.25, None, 12, "")))?;
     let (plan, row) = x.cue_row()?;
     let reason = plan.rows[row].reason.clone().unwrap_or_default();
-    assert!(reason.contains(cues::text::GRID_DIFFERS), "expected the grid hold, got {reason:?}");
+    assert!(
+        reason.contains(cues::text::GRID_DIFFERS),
+        "expected the grid hold, got {reason:?}"
+    );
     let mut forced = plan.clone();
     forced.rows[row].reason = None;
     assert!(apply(&x.f.local, &x.f.source, &forced, &[row]).is_err());
@@ -331,10 +372,22 @@ fn a_cue_past_the_native_track_length_is_held_as_the_xml_route_refuses_it() -> R
     for (start, end) in [(12.5, None), (11.0, Some(12.5))] {
         let x = short()?;
         let before = x.native_state()?;
-        x.edit_cues(|cues, id| cues.push(new_cue(id, if end.is_some() { -1 } else { 3 }, start, end, 3, "")))?;
+        x.edit_cues(|cues, id| {
+            cues.push(new_cue(
+                id,
+                if end.is_some() { -1 } else { 3 },
+                start,
+                end,
+                3,
+                "",
+            ))
+        })?;
         let (plan, row) = x.cue_row()?;
         let reason = plan.rows[row].reason.clone().unwrap_or_default();
-        assert!(reason.contains(cues::text::BEYOND_LENGTH), "{start} s / {end:?}: expected the length hold, got {reason:?}");
+        assert!(
+            reason.contains(cues::text::BEYOND_LENGTH),
+            "{start} s / {end:?}: expected the length hold, got {reason:?}"
+        );
         let mut forced = plan.clone();
         forced.rows[row].reason = None;
         assert!(apply(&x.f.local, &x.f.source, &forced, &[row]).is_err());
@@ -355,11 +408,19 @@ fn cue_xml_carries_every_tempo_of_a_dynamic_grid() -> Result<()> {
     fx.edit_cues(|cues, _| retime(cues, 1, 6.0))?;
     let (plan, _) = fx.cue_row()?;
     let approved = cue_xml::review(&f.local, &f.source, plan)?;
-    assert!(approved.output.skipped.is_empty(), "{:?}", approved.output.skipped);
+    assert!(
+        approved.output.skipped.is_empty(),
+        "{:?}",
+        approved.output.skipped
+    );
     let path = f.local.with_file_name("dynamic.xml");
     cue_xml::save(&f.local, &f.source, approved, &path)?;
     let xml = std::fs::read_to_string(&path)?;
-    assert_eq!(xml.matches("<TEMPO ").count(), 48, "one TEMPO per beat: {xml}");
+    assert_eq!(
+        xml.matches("<TEMPO ").count(),
+        48,
+        "one TEMPO per beat: {xml}"
+    );
     for expected in ["Inizio=\"0.250\" Bpm=\"120.00\"", "Bpm=\"128.00\""] {
         assert!(xml.contains(expected), "Missing {expected} in {xml}");
     }
@@ -368,7 +429,10 @@ fn cue_xml_carries_every_tempo_of_a_dynamic_grid() -> Result<()> {
         .skip(33)
         .filter_map(|t| t.split("Bpm=\"").nth(1)?.split('"').next())
         .collect();
-    assert!(drift.len() >= 3, "the drifting tempos survive the export: {drift:?}");
+    assert!(
+        drift.len() >= 3,
+        "the drifting tempos survive the export: {drift:?}"
+    );
     Ok(())
 }
 
@@ -456,7 +520,7 @@ fn cue_xml_rechecks_competing_entries_with_unknown_deletion_flags() -> Result<()
     for column in ["OrgFolderPath", "FolderPath"] {
         if column == "FolderPath" {
             native(&fx.master)?.execute_batch(
-                "UPDATE djmdContent SET FolderPath=OrgFolderPath,OrgFolderPath=NULL WHERE ID='30';"
+                "UPDATE djmdContent SET FolderPath=OrgFolderPath,OrgFolderPath=NULL WHERE ID='30';",
             )?;
         }
         for flag in ["NULL", "2", "'unknown'"] {
@@ -471,7 +535,10 @@ fn cue_xml_rechecks_competing_entries_with_unknown_deletion_flags() -> Result<()
             assert!(output.skipped[0].contains("ID 30 has an unknown deletion flag"));
             assert!(cue_xml::save(&f.local, &f.source, approved, &path).is_err());
             assert!(!path.exists());
-            native(&fx.master)?.execute("UPDATE djmdContent SET rb_local_deleted=1 WHERE ID='30'", [])?;
+            native(&fx.master)?.execute(
+                "UPDATE djmdContent SET rb_local_deleted=1 WHERE ID='30'",
+                [],
+            )?;
         }
     }
     Ok(())
@@ -495,11 +562,16 @@ fn cue_xml_names_the_oldest_cloud_or_local_match_and_never_exports_twins() -> Re
         ("2026-12-13T11:00:00+01:00", "oldest entry is uncertain"),
         ("", "oldest entry is uncertain"),
     ] {
-        native(&fx.master)?.execute("UPDATE djmdContent SET created_at=? WHERE ID='30'", [stamp])?;
+        native(&fx.master)?
+            .execute("UPDATE djmdContent SET created_at=? WHERE ID='30'", [stamp])?;
         let report = cue_xml::review(&fx.f.local, &fx.f.source, plan.clone())?.output;
         assert!(report.included.is_empty());
         assert_eq!(report.skipped.len(), 1);
-        assert!(report.skipped[0].contains(prediction), "{:?}", report.skipped);
+        assert!(
+            report.skipped[0].contains(prediction),
+            "{:?}",
+            report.skipped
+        );
     }
     Ok(())
 }

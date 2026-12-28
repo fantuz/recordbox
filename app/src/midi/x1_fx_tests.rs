@@ -34,8 +34,8 @@ pub(super) fn check_sweep(native: bool, mut turn: impl FnMut(&Hub, usize, u16)) 
         .map(|raw| position(6, raw, Act::FxLevel(0, 0)));
     assert_eq!(&levels[..3], &[0.25, 0.5, 1.0]);
     assert_eq!(levels[5], if native { 1547.0 / 4096.0 } else { 0.375 });
-    let colors = [2048, 0, 4095, 1024, 3072, 0, 4095, 2048]
-        .map(|raw| position(4, raw, Act::CfxColor(0)));
+    let colors =
+        [2048, 0, 4095, 1024, 3072, 0, 4095, 2048].map(|raw| position(4, raw, Act::CfxColor(0)));
     assert_eq!(&colors[..3], &[0.5, 0.0, 1.0]);
     for (rate, block) in [(48_000, 64), (96_000, 257)] {
         check_delay(rate, block, &levels);
@@ -58,14 +58,23 @@ fn check_delay(rate: u32, block: usize, levels: &[f32]) {
     settings.slots[0].time_ms = Some(25.0);
     let shared = Mutex::new(None);
     let mut rack = fx::lock_prepared_at(
-        &shared, [settings, UnitParams::new()], [false; 4], [PadSet::NONE; 4], false, false, rate,
+        &shared,
+        [settings, UnitParams::new()],
+        [false; 4],
+        [PadSet::NONE; 4],
+        false,
+        false,
+        rate,
     );
     rack.enabled = true;
     rack.units[0].params = settings;
     // One 10 ms stereo burst, isolated from DELAY's single repeat. Separate
     // dry and wet windows make the check independent of the ECHO decay law.
     let mut burst = vec![0.0; 2 * 50 * ms];
-    for (i, frame) in burst[2 * 5 * ms..2 * 15 * ms].chunks_exact_mut(2).enumerate() {
+    for (i, frame) in burst[2 * 5 * ms..2 * 15 * ms]
+        .chunks_exact_mut(2)
+        .enumerate()
+    {
         let phase = std::f32::consts::TAU * 400.0 * i as f32 / rate as f32;
         frame.copy_from_slice(&[0.2 * phase.sin(), 0.1 * (2.0 * phase).sin()]);
     }
@@ -86,10 +95,14 @@ fn check_delay(rate: u32, block: usize, levels: &[f32]) {
             }
             assert_eq!(&audio[..2 * 20 * ms], &burst[..2 * 20 * ms]);
             let wet = rms_peak(&audio[2 * 25 * ms..2 * 45 * ms]);
-            println!("X1 DELAY {rate} Hz {limit:?} level {level} [RMS, peak] dry {dry:?}, wet {wet:?}");
+            println!(
+                "X1 DELAY {rate} Hz {limit:?} level {level} [RMS, peak] dry {dry:?}, wet {wet:?}"
+            );
             for (w, d) in wet.into_iter().zip(dry) {
-                assert!((w / d - gain * ceiling).abs() < 0.0005,
-                    "{rate} Hz {limit:?} level {level} dry {dry:?}, wet {wet:?}");
+                assert!(
+                    (w / d - gain * ceiling).abs() < 0.0005,
+                    "{rate} Hz {limit:?} level {level} dry {dry:?}, wet {wet:?}"
+                );
             }
         }
         // Constant input isolates zipper noise. Let the line fill, then
@@ -108,8 +121,10 @@ fn check_delay(rate: u32, block: usize, levels: &[f32]) {
             for pair in step.chunks_exact(2) {
                 for ch in 0..2 {
                     // Two simultaneous gain ramps over about 3.33 ms.
-                    assert!((pair[ch] - last[ch]).abs() < 0.45 / (3 * ms) as f32,
-                        "{rate} Hz {limit:?} level {level} step {last:?} to {pair:?}");
+                    assert!(
+                        (pair[ch] - last[ch]).abs() < 0.45 / (3 * ms) as f32,
+                        "{rate} Hz {limit:?} level {level} step {last:?} to {pair:?}"
+                    );
                 }
                 last.copy_from_slice(pair);
             }
@@ -128,10 +143,12 @@ fn check_filter(rate: u32, block: usize, colors: &[f32]) {
     let mut filter = crate::cfx::Cfx::new();
     let mut last = [0.0; 2];
     // Five complete cycles keep the test carrier continuous between turns.
-    let dry: Vec<_> = (0..rate / 100).flat_map(|i| {
-        let phase = std::f32::consts::TAU * 500.0 * i as f32 / rate as f32;
-        [0.1 * phase.sin(), 0.08 * (2.0 * phase).sin()]
-    }).collect();
+    let dry: Vec<_> = (0..rate / 100)
+        .flat_map(|i| {
+            let phase = std::f32::consts::TAU * 500.0 * i as f32 / rate as f32;
+            [0.1 * phase.sin(), 0.08 * (2.0 * phase).sin()]
+        })
+        .collect();
     for &color in colors {
         let mut wet = dry.clone();
         for chunk in wet.chunks_mut(2 * block) {
@@ -139,8 +156,10 @@ fn check_filter(rate: u32, block: usize, colors: &[f32]) {
         }
         for pair in wet.chunks_exact(2) {
             for ch in 0..2 {
-                assert!(pair[ch].abs() < 0.45 && (pair[ch] - last[ch]).abs() < 0.09,
-                    "{rate} Hz COLOR {color} step {last:?} to {pair:?}");
+                assert!(
+                    pair[ch].abs() < 0.45 && (pair[ch] - last[ch]).abs() < 0.09,
+                    "{rate} Hz COLOR {color} step {last:?} to {pair:?}"
+                );
             }
             last.copy_from_slice(pair);
         }
@@ -156,10 +175,16 @@ fn check_filter(rate: u32, block: usize, colors: &[f32]) {
             filter.process_live(0, endpoint, 0.5, chunk, rate);
         }
         let [settled, _] = rms_peak(&held[held.len() - dry.len()..]);
-        assert!(settled < reference * 0.1,
-            "{rate} Hz COLOR {endpoint} did not attenuate the carrier: {settled} vs {reference}");
+        assert!(
+            settled < reference * 0.1,
+            "{rate} Hz COLOR {endpoint} did not attenuate the carrier: {settled} vs {reference}"
+        );
     }
     let mut settle = vec![0.1; rate as usize / 2];
     filter.process_live(0, *colors.last().unwrap(), 0.5, &mut settle, rate);
-    assert_eq!(&settle[settle.len() - 16..], &[0.1; 16], "center must restore dry audio");
+    assert_eq!(
+        &settle[settle.len() - 16..],
+        &[0.1; 16],
+        "center must restore dry audio"
+    );
 }

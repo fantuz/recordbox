@@ -100,7 +100,15 @@ pub fn fillin_snare_ana(pos: &[i32], p1: usize, lowpeak: &[f64]) -> (i32, i32) {
 /// `UpFeatureAna`: build-ups (kinds 30..33) with a fill before the next section get +300 and
 /// their fill beat in `v199`. → (p7, p8) per entry.
 #[allow(clippy::too_many_arguments)]
-pub fn up_feature_ana(pos: &[i32], kinds: &mut [i32], lowpeak: &[f64], blk: &[f64], v199: &mut [i32], hp: &[f64], p6: i32) -> (Vec<i32>, Vec<i32>) {
+pub fn up_feature_ana(
+    pos: &[i32],
+    kinds: &mut [i32],
+    lowpeak: &[f64],
+    blk: &[f64],
+    v199: &mut [i32],
+    hp: &[f64],
+    p6: i32,
+) -> (Vec<i32>, Vec<i32>) {
     let n = kinds.len();
     let mut v36 = vec![0i32; n.saturating_sub(1)];
     let mut v35 = vec![0i32; n.saturating_sub(1)];
@@ -121,7 +129,11 @@ pub fn up_feature_ana(pos: &[i32], kinds: &mut [i32], lowpeak: &[f64], blk: &[f6
             let (a, b) = fillin_cut_ana(pos, v23 + 2, lowpeak, blk);
             v36[k] = a;
             v35[k] = b;
-            let a = if a != 0 { a } else { fillin_snare_ana_ex(pos, hp, p6, v23 + 2) };
+            let a = if a != 0 {
+                a
+            } else {
+                fillin_snare_ana_ex(pos, hp, p6, v23 + 2)
+            };
             if a != 0 {
                 kinds[k] += 300;
                 v199[k] = a;
@@ -134,7 +146,16 @@ pub fn up_feature_ana(pos: &[i32], kinds: &mut [i32], lowpeak: &[f64], blk: &[f6
 /// `HookFeatureAna`: choruses (40) with a fill before them become 440 (fill beat in `v199`),
 /// steady 4-beat ones get +1. → (p8, p9) per entry.
 #[allow(clippy::too_many_arguments)]
-pub fn hook_feature_ana(pos: &[i32], kinds: &mut [i32], lowpeak: &[f64], q: &[f64], blk: &[f64], v199: &mut [i32], hp: &[f64], p7: i32) -> (Vec<i32>, Vec<i32>) {
+pub fn hook_feature_ana(
+    pos: &[i32],
+    kinds: &mut [i32],
+    lowpeak: &[f64],
+    q: &[f64],
+    blk: &[f64],
+    v199: &mut [i32],
+    hp: &[f64],
+    p7: i32,
+) -> (Vec<i32>, Vec<i32>) {
     let n = kinds.len();
     let mut v41 = vec![0i32; n.saturating_sub(1)];
     let mut v40 = vec![0i32; n.saturating_sub(1)];
@@ -146,14 +167,20 @@ pub fn hook_feature_ana(pos: &[i32], kinds: &mut [i32], lowpeak: &[f64], q: &[f6
             let (a, b) = fillin_cut_ana(pos, v24 + 1, lowpeak, blk);
             v41[v24] = a;
             v40[v24] = b;
-            let a = if a != 0 { a } else { fillin_snare_ana_ex(pos, hp, p7, v24 + 1) };
+            let a = if a != 0 {
+                a
+            } else {
+                fillin_snare_ana_ex(pos, hp, p7, v24 + 1)
+            };
             if a != 0 {
                 kinds[v24] = 440;
                 v199[v24] = a;
             }
         }
         for v27 in 1..n - 1 {
-            if (kinds[v27] == 40 || kinds[v27] == 440) && crate::phrase_rb_d10::beat4_ana(pos, v27 + 1, lowpeak, q) == 1 {
+            if (kinds[v27] == 40 || kinds[v27] == 440)
+                && crate::phrase_rb_d10::beat4_ana(pos, v27 + 1, lowpeak, q) == 1
+            {
                 kinds[v27] += 1;
             }
         }

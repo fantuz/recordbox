@@ -9,7 +9,14 @@ fn frame_features(mono: &[f32], sr: f64, lo: f64, hi: f64) -> Vec<[f64; 8]> {
     use crate::analysis::Biquad;
     let hop = sr / 150.0;
     let n = (mono.len() as f64 / hop).ceil() as usize;
-    let mut f = [Biquad::new("lp", lo, 0.707, sr, 0.0), Biquad::new("lp", lo, 0.707, sr, 0.0), Biquad::new("hp", hi, 0.707, sr, 0.0), Biquad::new("hp", hi, 0.707, sr, 0.0), Biquad::new("hp", lo, 0.707, sr, 0.0), Biquad::new("lp", hi, 0.707, sr, 0.0)];
+    let mut f = [
+        Biquad::new("lp", lo, 0.707, sr, 0.0),
+        Biquad::new("lp", lo, 0.707, sr, 0.0),
+        Biquad::new("hp", hi, 0.707, sr, 0.0),
+        Biquad::new("hp", hi, 0.707, sr, 0.0),
+        Biquad::new("hp", lo, 0.707, sr, 0.0),
+        Biquad::new("lp", hi, 0.707, sr, 0.0),
+    ];
     let mut out = vec![[0f64; 8]; n];
     let mut cnt = vec![0f64; n];
     for (i, &x) in mono.iter().enumerate() {
@@ -69,11 +76,30 @@ struct Fit {
 }
 const NF: usize = 13;
 fn feats(x: &[f64; 8]) -> [f64; NF] {
-    [1.0, x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[0].sqrt(), x[1].sqrt(), x[2].sqrt(), x[3].sqrt()]
+    [
+        1.0,
+        x[0],
+        x[1],
+        x[2],
+        x[3],
+        x[4],
+        x[5],
+        x[6],
+        x[7],
+        x[0].sqrt(),
+        x[1].sqrt(),
+        x[2].sqrt(),
+        x[3].sqrt(),
+    ]
 }
 impl Fit {
     fn new() -> Fit {
-        Fit { ata: vec![vec![0.0; NF]; NF], aty: vec![0.0; NF], xs: vec![], ys: vec![] }
+        Fit {
+            ata: vec![vec![0.0; NF]; NF],
+            aty: vec![0.0; NF],
+            xs: vec![],
+            ys: vec![],
+        }
     }
     fn add(&mut self, x: &[f64; 8], y: f64) {
         let f = feats(x);
@@ -96,7 +122,9 @@ impl Fit {
         }
         let mut b = self.aty.clone();
         for c in 0..n {
-            let p = (c..n).max_by(|i, j| a[*i][c].abs().partial_cmp(&a[*j][c].abs()).unwrap()).unwrap();
+            let p = (c..n)
+                .max_by(|i, j| a[*i][c].abs().partial_cmp(&a[*j][c].abs()).unwrap())
+                .unwrap();
             a.swap(c, p);
             b.swap(c, p);
             for r in 0..n {
@@ -112,7 +140,11 @@ impl Fit {
         (0..n).map(|i| b[i] / a[i][i]).collect()
     }
     fn corr(&self, w: &[f64]) -> f64 {
-        let pred: Vec<f64> = self.xs.iter().map(|x| x.iter().zip(w).map(|(a, b)| a * b).sum()).collect();
+        let pred: Vec<f64> = self
+            .xs
+            .iter()
+            .map(|x| x.iter().zip(w).map(|(a, b)| a * b).sum())
+            .collect();
         pearson(&pred, &self.ys)
     }
 }
@@ -120,9 +152,26 @@ impl Fit {
 #[test]
 #[ignore]
 fn fit_waveforms() {
-    let Ok(f) = std::env::var("PREPDECK_ANLZ_PAIRS") else { return };
-    let pairs: Vec<(String, String)> = std::fs::read_to_string(f).unwrap().lines().filter_map(|l| l.split_once('\t').map(|(a, b)| (a.to_string(), b.to_string()))).take(70).collect();
-    let splits: [(f64, f64); 6] = [(200.0, 2500.0), (150.0, 1500.0), (300.0, 4000.0), (120.0, 3000.0), (250.0, 6000.0), (400.0, 8000.0)];
+    let Ok(f) = std::env::var("PREPDECK_ANLZ_PAIRS") else {
+        return;
+    };
+    let pairs: Vec<(String, String)> = std::fs::read_to_string(f)
+        .unwrap()
+        .lines()
+        .filter_map(|l| {
+            l.split_once('\t')
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+        })
+        .take(70)
+        .collect();
+    let splits: [(f64, f64); 6] = [
+        (200.0, 2500.0),
+        (150.0, 1500.0),
+        (300.0, 4000.0),
+        (120.0, 3000.0),
+        (250.0, 6000.0),
+        (400.0, 8000.0),
+    ];
     // targets: (name, file, tag, stride, channel, mask/shift fn id, columns or 0 for 150 fps)
     let targets: Vec<(&str, &str, &[u8; 4], usize, usize, u8)> = vec![
         ("PWAV height", "DAT", b"PWAV", 1, 0, 0),
@@ -154,18 +203,39 @@ fn fit_waveforms() {
             let targets = &targets;
             s.spawn(move || {
                 for (audio, base) in ch {
-                    let Ok(d) = crate::audio::decode_file(audio) else { continue };
+                    let Ok(d) = crate::audio::decode_file(audio) else {
+                        continue;
+                    };
                     let mono = d.mono();
-                    let files: Vec<(String, Vec<u8>)> = ["DAT", "EXT", "2EX"].iter().map(|e| (e.to_string(), std::fs::read(format!("{base}.{e}")).unwrap_or_default())).collect();
+                    let files: Vec<(String, Vec<u8>)> = ["DAT", "EXT", "2EX"]
+                        .iter()
+                        .map(|e| {
+                            (
+                                e.to_string(),
+                                std::fs::read(format!("{base}.{e}")).unwrap_or_default(),
+                            )
+                        })
+                        .collect();
                     for (si, (lo, hi)) in splits.iter().enumerate() {
                         let fr = frame_features(&mono, d.sr as f64, *lo, *hi);
                         let mut local = vec![Fit::new(); targets.len()];
                         for (ti, (_, file, tag, stride, ch, kind)) in targets.iter().enumerate() {
-                            let Some(body) = files.iter().find(|f| f.0 == *file).and_then(|f| sections(&f.1).into_iter().find(|x| &x.0 == *tag)).map(|x| x.2) else { continue };
+                            let Some(body) = files
+                                .iter()
+                                .find(|f| f.0 == *file)
+                                .and_then(|f| sections(&f.1).into_iter().find(|x| &x.0 == *tag))
+                                .map(|x| x.2)
+                            else {
+                                continue;
+                            };
                             let vals: Vec<f64> = body
                                 .chunks_exact(*stride)
                                 .map(|c| {
-                                    let w = if *stride == 2 { u16::from_be_bytes([c[0], c[1]]) as u32 } else { c[*ch] as u32 };
+                                    let w = if *stride == 2 {
+                                        u16::from_be_bytes([c[0], c[1]]) as u32
+                                    } else {
+                                        c[*ch] as u32
+                                    };
                                     (match kind {
                                         0 => w & 31,
                                         1 => w >> 5,
@@ -178,7 +248,12 @@ fn fit_waveforms() {
                                     }) as f64
                                 })
                                 .collect();
-                            let cols = if vals.len() == 400 || vals.len() == 100 || vals.len() == 1200 { bucket(&fr, vals.len()) } else { fr.clone() };
+                            let cols =
+                                if vals.len() == 400 || vals.len() == 100 || vals.len() == 1200 {
+                                    bucket(&fr, vals.len())
+                                } else {
+                                    fr.clone()
+                                };
                             for (i, y) in vals.iter().enumerate() {
                                 if let Some(x) = cols.get(i) {
                                     if i % 3 == 0 || vals.len() <= 1200 {
@@ -218,7 +293,17 @@ fn fit_waveforms() {
         }
         let w0 = fits[0][ti].solve();
         let c0 = fits[0][ti].corr(&w0);
-        eprintln!("{:<12} split0 r={:.3} best split {:?} r={:.3}", t.0, c0, splits[best.0], best.1);
-        eprintln!("RUST (\"{}\", [{}]),", t.0, w0.iter().map(|x| format!("{:.5}", x)).collect::<Vec<_>>().join(", "));
+        eprintln!(
+            "{:<12} split0 r={:.3} best split {:?} r={:.3}",
+            t.0, c0, splits[best.0], best.1
+        );
+        eprintln!(
+            "RUST (\"{}\", [{}]),",
+            t.0,
+            w0.iter()
+                .map(|x| format!("{:.5}", x))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
 }

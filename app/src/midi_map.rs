@@ -37,17 +37,27 @@ impl Val {
     /// Normalize an absolute MIDI control into the native 14-bit range, with 8192
     /// steps below centre and 8191 above. Native positions pass through exactly.
     pub fn position14(self) -> Option<i32> {
-        let Val::Abs { v, lo, mid, hi } = self else { return None };
-        if hi <= lo { return None; }
+        let Val::Abs { v, lo, mid, hi } = self else {
+            return None;
+        };
+        if hi <= lo {
+            return None;
+        }
         let v = v.clamp(lo, hi);
-        if (lo, mid, hi) == (0, 8192, 16383) { return Some(v); }
+        if (lo, mid, hi) == (0, 8192, 16383) {
+            return Some(v);
+        }
         let scale = |a: i32, b: i32, steps: i64| {
             let span = i64::from(b) - i64::from(a);
             (((i64::from(v) - i64::from(a)) * steps + span / 2) / span) as i32
         };
-        Some(if mid <= lo || mid >= hi { scale(lo, hi, 16383) }
-            else if v <= mid { scale(lo, mid, 8192) }
-            else { 8192 + scale(mid, hi, 8191) })
+        Some(if mid <= lo || mid >= hi {
+            scale(lo, hi, 16383)
+        } else if v <= mid {
+            scale(lo, mid, 8192)
+        } else {
+            8192 + scale(mid, hi, 8191)
+        })
     }
 
     /// The hardware needle strip has 401 positions. Preserve the traced scale factor
@@ -64,7 +74,9 @@ impl Val {
     pub fn unit(&self) -> Option<f32> {
         match *self {
             Val::Abs { v, lo, mid, hi } => {
-                if hi <= lo { return Some(0.0); }
+                if hi <= lo {
+                    return Some(0.0);
+                }
                 let v = v.clamp(lo, hi);
                 Some(if mid <= lo || mid >= hi {
                     (v - lo) as f32 / (hi - lo) as f32
@@ -117,7 +129,29 @@ pub fn pad_family(device: &str) -> PadFamily {
         PadFamily::Sx2
     } else if has("DDJ-SZ") {
         PadFamily::Sz
-    } else if ["DDJ-RX", "DDJ-RR", "DDJ-XP", "DDJ-1000", "DDJ-800", "DDJ-FLX10", "DDJ-REV5", "DDJ-REV7", "XDJ-XZ", "XDJ-AZ", "XDJ-RX2", "XDJ-RX3", "XDJ-RR", "OPUS-QUAD", "DJM-S9", "DJM-S11", "DJM-S7", "PLX-CRSS12"].iter().any(|s| has(s)) {
+    } else if [
+        "DDJ-RX",
+        "DDJ-RR",
+        "DDJ-XP",
+        "DDJ-1000",
+        "DDJ-800",
+        "DDJ-FLX10",
+        "DDJ-REV5",
+        "DDJ-REV7",
+        "XDJ-XZ",
+        "XDJ-AZ",
+        "XDJ-RX2",
+        "XDJ-RX3",
+        "XDJ-RR",
+        "OPUS-QUAD",
+        "DJM-S9",
+        "DJM-S11",
+        "DJM-S7",
+        "PLX-CRSS12",
+    ]
+    .iter()
+    .any(|s| has(s))
+    {
         PadFamily::Rx
     } else {
         PadFamily::Sx
@@ -140,7 +174,13 @@ pub fn pad_type_family(t: crate::midi_csv::PadType, device: PadFamily) -> PadFam
 /// The value a pad LED is sent for the value the app asks for (`Midi*Pad::setCharValue`).
 pub fn pad_led(family: PadFamily, v: u8) -> u8 {
     // The RX family's remap of the codes 31 to 41 (two of the device's codes are skipped).
-    let rx = |v: u8| if (31..=41).contains(&v) { v + 1 + (v >= 32) as u8 - (v >= 35) as u8 + (v >= 40) as u8 - (v >= 41) as u8 } else { v };
+    let rx = |v: u8| {
+        if (31..=41).contains(&v) {
+            v + 1 + (v >= 32) as u8 - (v >= 35) as u8 + (v >= 40) as u8 - (v >= 41) as u8
+        } else {
+            v
+        }
+    };
     match family {
         PadFamily::Rz => match v {
             127 => 121,
@@ -148,9 +188,27 @@ pub fn pad_led(family: PadFamily, v: u8) -> u8 {
             v => v,
         },
         PadFamily::Rx => rx(v),
-        PadFamily::Sz => if v <= 64 { v } else { 0 },
-        PadFamily::Sx2 => if v > 64 { 0 } else { rx(v) },
-        PadFamily::Sx => if button_lit(v) { 127 } else { 0 },
+        PadFamily::Sz => {
+            if v <= 64 {
+                v
+            } else {
+                0
+            }
+        }
+        PadFamily::Sx2 => {
+            if v > 64 {
+                0
+            } else {
+                rx(v)
+            }
+        }
+        PadFamily::Sx => {
+            if button_lit(v) {
+                127
+            } else {
+                0
+            }
+        }
     }
 }
 
@@ -164,7 +222,11 @@ fn button_lit(v: u8) -> bool {
 /// gives them ("Button(for Pad)"), else 127 / 0.
 pub fn button_led(v: u8, o: &Opts) -> u8 {
     if button_lit(v) {
-        if o.max != -1 { o.max as u8 } else { 127 }
+        if o.max != -1 {
+            o.max as u8
+        } else {
+            127
+        }
     } else if o.min != -1 {
         o.min as u8
     } else {
@@ -191,14 +253,25 @@ pub fn named_messages(e: &Entry, value: u16) -> Option<([u8; 3], Option<[u8; 3]>
     named_messages_with_lsb(e, value, 0x10)
 }
 
-pub(super) fn named_messages_with_lsb(e: &Entry, value: u16, lsb_offset: u8) -> Option<([u8; 3], Option<[u8; 3]>)> {
+pub(super) fn named_messages_with_lsb(
+    e: &Entry,
+    value: u16,
+    lsb_offset: u8,
+) -> Option<([u8; 3], Option<[u8; 3]>)> {
     let [status, data] = e.code.to_be_bytes();
-    if !matches!(status, 0x80..=0xbf | 0xe0..=0xef) || data > 0x7f { return None; }
+    if !matches!(status, 0x80..=0xbf | 0xe0..=0xef) || data > 0x7f {
+        return None;
+    }
     if matches!(e.kind, Kind::IndicatorHiRes | Kind::JogIndicatorHiRes) {
         let low = data.checked_add(lsb_offset).filter(|&cc| cc <= 0x7f)?;
-        if status >> 4 != 0xb { return None; }
+        if status >> 4 != 0xb {
+            return None;
+        }
         let v = value.min(0x3fff);
-        Some(([status, data, (v >> 7) as u8], Some([status, low, (v & 0x7f) as u8])))
+        Some((
+            [status, data, (v >> 7) as u8],
+            Some([status, low, (v & 0x7f) as u8]),
+        ))
     } else {
         Some(([status, data, value.min(127) as u8], None))
     }
@@ -209,8 +282,20 @@ pub(super) fn named_messages_with_lsb(e: &Entry, value: u16, lsb_offset: u8) -> 
 fn bounds(kind: Kind, o: &Opts) -> (i32, i32, f64) {
     let lo = if (o.min as u32) < 0x4000 { o.min } else { 0 };
     let hi = match kind {
-        Kind::KnobSlider => if (o.max as u32) >= 0x3FFF { 0x3FFF } else { o.max },
-        _ => if (o.max as u32) < 0x4000 { o.max } else { 0x7F },
+        Kind::KnobSlider => {
+            if (o.max as u32) >= 0x3FFF {
+                0x3FFF
+            } else {
+                o.max
+            }
+        }
+        _ => {
+            if (o.max as u32) < 0x4000 {
+                o.max
+            } else {
+                0x7F
+            }
+        }
     };
     // (rekordbox works this out in 16 bits and halves towards zero.)
     let span = (hi - lo + 1) as i16;
@@ -249,9 +334,13 @@ pub fn rotary_steps(b: u8) -> i32 {
 
 /// 0x40 is neutral, 0x3f/0x41 are the first steps, and both endpoints are 4x.
 fn centered_jog_speed(value: u8, first_hundredths: u8) -> Option<f64> {
-    if value > 127 { return None; }
+    if value > 127 {
+        return None;
+    }
     let offset = i32::from(value) - 64;
-    if offset == 0 { return Some(0.0); }
+    if offset == 0 {
+        return Some(0.0);
+    }
     let endpoint = if offset < 0 { 64.0 } else { 63.0 };
     let first = f64::from(first_hundredths) / 100.0;
     let speed = first + (4.0 - first) * (f64::from(offset.abs()) - 1.0) / (endpoint - 1.0);
@@ -262,7 +351,11 @@ fn centered_jog_speed(value: u8, first_hundredths: u8) -> Option<f64> {
 /// (0..30), `-base^(-n-1)` backward (-29..0), truncated. `Value=` gives the base x 100
 /// (default 2.22); a `Value` of 0 or less switches it off.
 pub fn rotary_accel(steps: i32, value_opt: i32) -> i32 {
-    let (base, on) = if value_opt == -1 { (2.22, true) } else { (value_opt as f64 * 0.01, value_opt > 0) };
+    let (base, on) = if value_opt == -1 {
+        (2.22, true)
+    } else {
+        (value_opt as f64 * 0.01, value_opt > 0)
+    };
     if !on {
         return steps;
     }
@@ -312,7 +405,9 @@ impl JogTimestamp {
         if let Some(last) = previous {
             let wraps = ((last.at(host_ms) - device_ms) / WRAP_MS).round().max(0.0);
             device_ms += wraps * WRAP_MS;
-            if device_ms < last.device_ms { device_ms += WRAP_MS; }
+            if device_ms < last.device_ms {
+                device_ms += WRAP_MS;
+            }
         }
         Self { device_ms, host_ms }
     }
@@ -361,7 +456,11 @@ fn key_of(msg: &[u8]) -> Option<usize> {
     if msg.len() < 3 || msg[0] < 0x80 || msg[0] == 0xF0 {
         return None;
     }
-    Some(if msg[0] <= 0xDF { (msg[0] as usize) << 8 | msg[1] as usize } else { msg[0] as usize })
+    Some(if msg[0] <= 0xDF {
+        (msg[0] as usize) << 8 | msg[1] as usize
+    } else {
+        msg[0] as usize
+    })
 }
 
 impl MidiMap {
@@ -370,9 +469,29 @@ impl MidiMap {
         let rx3 = profile == Some(crate::midi_csv::TrialProfile::Rx3);
         let hercules = crate::midi::hercules::Model::from_profile(profile);
         let mixtrack_pro_fx = profile == Some(crate::midi_csv::TrialProfile::MixtrackProFx);
-        let ddj_rx = device.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-').any(|word| word.eq_ignore_ascii_case("DDJ-RX"));
-        MidiMap { device: device.to_string(), inputs: vec![], outputs: vec![], table: vec![Slot::Empty; 65536], params: HashMap::new(), user_params: BTreeMap::new(), family: pad_family(device), stamp: [None; 4], rejected: 0,
-                  ddj_rx, rx3, rx3_layout: None, hercules, mixtrack_pro_fx, numark: None, host: [1, 2], dual_on: [false; 2], mirrored_presses: HashMap::new() }
+        let ddj_rx = device
+            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-')
+            .any(|word| word.eq_ignore_ascii_case("DDJ-RX"));
+        MidiMap {
+            device: device.to_string(),
+            inputs: vec![],
+            outputs: vec![],
+            table: vec![Slot::Empty; 65536],
+            params: HashMap::new(),
+            user_params: BTreeMap::new(),
+            family: pad_family(device),
+            stamp: [None; 4],
+            rejected: 0,
+            ddj_rx,
+            rx3,
+            rx3_layout: None,
+            hercules,
+            mixtrack_pro_fx,
+            numark: None,
+            host: [1, 2],
+            dual_on: [false; 2],
+            mirrored_presses: HashMap::new(),
+        }
     }
 
     /// The factory file, when the installed rekordbox has one for the device, then the user's
@@ -413,7 +532,10 @@ impl MidiMap {
                 Some("RX3SlipLoopMode") => Some(Rx3Layout::Bundled),
                 Some("PadFx1") if name(0x22) == Some("HotCue") => Some(Rx3Layout::Native),
                 _ if name(0x22) == Some("RX3HotCueMode")
-                    && name(0x26) == Some("RX3GateCueMode") => Some(Rx3Layout::Bundled),
+                    && name(0x26) == Some("RX3GateCueMode") =>
+                {
+                    Some(Rx3Layout::Bundled)
+                }
                 _ => None,
             }
         })
@@ -424,7 +546,9 @@ impl MidiMap {
     pub fn add_row(&mut self, row: &Row, user: bool, overlay: bool) {
         if row.kind == Kind::Parameter {
             self.params.insert(row.name.clone(), row.opts.value);
-            if user { self.user_params.insert(row.name.clone(), row.clone()); }
+            if user {
+                self.user_params.insert(row.name.clone(), row.clone());
+            }
             return;
         }
         let (ins, outs) = entries(row, user);
@@ -432,7 +556,11 @@ impl MidiMap {
             if row.kind.output_only() {
                 continue;
             }
-            let peer = if e.opts.dual && e.deck >= 1 { row.input[[0, 3, 4, 1, 2][e.deck as usize]].filter(|c| *c != e.code) } else { None };
+            let peer = if e.opts.dual && e.deck >= 1 {
+                row.input[[0, 3, 4, 1, 2][e.deck as usize]].filter(|c| *c != e.code)
+            } else {
+                None
+            };
             if overlay {
                 self.remove_input_code(e.code);
                 if e.kind.is_14bit() {
@@ -445,7 +573,8 @@ impl MidiMap {
         }
         for e in outs {
             if overlay {
-                self.outputs.retain(|o| !(o.code == e.code && o.deck == e.deck));
+                self.outputs
+                    .retain(|o| !(o.code == e.code && o.deck == e.deck));
             }
             self.outputs.push(e);
         }
@@ -468,7 +597,14 @@ impl MidiMap {
             (Kind::RotaryAsKnob, v) if v >= 1 => (v.min(0x3FFF) as f64 * 0.5).round() as i32,
             _ => 64,
         };
-        self.inputs.push(Some(Input { e, peer, tag: 0, coarse: None, acc, last_pos: None }));
+        self.inputs.push(Some(Input {
+            e,
+            peer,
+            tag: 0,
+            coarse: None,
+            acc,
+            last_pos: None,
+        }));
         true
     }
 
@@ -479,7 +615,9 @@ impl MidiMap {
             Slot::Empty => return None,
         };
         let e = self.inputs[i as usize].take()?.e;
-        if let Some(state) = &mut self.numark { state.forget(i as usize); }
+        if let Some(state) = &mut self.numark {
+            state.forget(i as usize);
+        }
         self.mirrored_presses.remove(&(i as usize));
         self.table[e.code as usize] = Slot::Empty;
         if e.kind.is_14bit() {
@@ -515,7 +653,11 @@ impl MidiMap {
     }
 
     pub fn outputs_at(&self, code: u16) -> Vec<Entry> {
-        self.outputs.iter().filter(|o| o.code == code).cloned().collect()
+        self.outputs
+            .iter()
+            .filter(|o| o.code == code)
+            .cloned()
+            .collect()
     }
 
     pub fn live_inputs(&self) -> impl Iterator<Item = &Input> {
@@ -542,17 +684,25 @@ impl MidiMap {
     /// One deliberate difference from rekordbox: a real Note Off (8n) is looked up as the
     /// Note On of the same note with velocity 0, so pads of other makers release.
     pub fn handle(&mut self, msg: &[u8], t_ms: f64) -> Option<Event> {
-        let mut m = [msg.first().copied()?, msg.get(1).copied().unwrap_or(0), msg.get(2).copied().unwrap_or(0)];
+        let mut m = [
+            msg.first().copied()?,
+            msg.get(1).copied().unwrap_or(0),
+            msg.get(2).copied().unwrap_or(0),
+        ];
         if msg.len() < 3 && m[0] <= 0xDF {
             return None;
         }
-        if self.numark.is_some() && (m[1] >= 128 || m[2] >= 128) { return None; }
+        if self.numark.is_some() && (m[1] >= 128 || m[2] >= 128) {
+            return None;
+        }
         if m[0] & 0xF0 == 0x80 {
             m = [0x90 | (m[0] & 0x0F), m[1], 0];
         }
         if m[2] == 0 {
             if let Some(state) = &mut self.numark {
-                if let Some(release) = state.release_pad(m[0], m[1]) { return Some(release); }
+                if let Some(release) = state.release_pad(m[0], m[1]) {
+                    return Some(release);
+                }
             }
         }
         self.note_host(&m);
@@ -567,9 +717,15 @@ impl MidiMap {
                 // Only the stock wheel row can serve as a fallback. Exact
                 // custom bindings (including NoFunction) have priority.
                 let factory_addr = 0xb100 | (k & 0x7f);
-                let Slot::Whole(index) = self.table[factory_addr] else { return None };
+                let Slot::Whole(index) = self.table[factory_addr] else {
+                    return None;
+                };
                 let wheel = &self.inputs[index as usize].as_ref()?.e;
-                if wheel.user || !wheel.opts.ro || wheel.kind != Kind::JogRotate || wheel.name != "JogPitchBend" {
+                if wheel.user
+                    || !wheel.opts.ro
+                    || wheel.kind != Kind::JogRotate
+                    || wheel.name != "JogPitchBend"
+                {
                     return None;
                 }
                 (index as usize, false)
@@ -580,23 +736,34 @@ impl MidiMap {
         let inp = self.inputs[i].as_mut()?;
         let (kind, o, deck) = (inp.e.kind, inp.e.opts, inp.e.deck);
         let b = m[2];
-        if (self.hercules.is_some() || self.mixtrack_pro_fx) && b >= 128 { return None; }
+        if (self.hercules.is_some() || self.mixtrack_pro_fx) && b >= 128 {
+            return None;
+        }
         let signed_steps = || {
             if !inp.e.user {
-                if let Some(steps) = self.numark.as_ref().and_then(|state| state.relative(inp.e.code, b)) {
+                if let Some(steps) = self
+                    .numark
+                    .as_ref()
+                    .and_then(|state| state.relative(inp.e.code, b))
+                {
                     return Some(steps);
                 }
             }
             if self.mixtrack_pro_fx {
                 let last_positive = match inp.e.code {
                     0xb006 | 0xb106 => 63, // Jog wheel
-                    0xbf00 => 64, // Browse encoder
+                    0xbf00 => 64,          // Browse encoder
                     _ => return None,
                 };
                 let steps = i32::from(b);
-                return Some(if b <= last_positive { steps } else { steps - 128 });
+                return Some(if b <= last_positive {
+                    steps
+                } else {
+                    steps - 128
+                });
             }
-            self.hercules.and_then(|model| model.relative(inp.e.code, b))
+            self.hercules
+                .and_then(|model| model.relative(inp.e.code, b))
         };
         let val = match kind {
             Kind::Button => {
@@ -620,20 +787,31 @@ impl MidiMap {
                 }
             },
             Kind::JogTouch => {
-                if b >= 128 { return None; }
+                if b >= 128 {
+                    return None;
+                }
                 Val::On(if o.jog_touch_any { b != 0 } else { b == 127 }, b)
             }
             Kind::KnobSlider | Kind::Value => {
                 let (lo, hi, half) = bounds(kind, &o);
-                let b = self.hercules.map_or(b, |model| model.absolute(inp.e.code, b));
+                let b = self
+                    .hercules
+                    .map_or(b, |model| model.absolute(inp.e.code, b));
                 let b = if o.invert { 127u8.checked_sub(b)? } else { b };
-                Val::Abs { v: scale7(b, lo, hi, half), lo, mid: lo + half as i32, hi }
+                Val::Abs {
+                    v: scale7(b, lo, hi, half),
+                    lo,
+                    mid: lo + half as i32,
+                    hi,
+                }
             }
             Kind::RawValue => Val::Raw(b),
             Kind::KnobSliderHiRes | Kind::Slider | Kind::Knob => {
                 // Both halves are MIDI data bytes. A malformed MSB must not
                 // poison the position used by later, valid fine-only updates.
-                if b >= 0x80 { return None; }
+                if b >= 0x80 {
+                    return None;
+                }
                 if !lsb {
                     // The MSB alone is kept and not passed on.
                     inp.coarse = Some((b as u16) << 7);
@@ -646,14 +824,21 @@ impl MidiMap {
                 let coarse = inp.coarse?;
                 let raw = i32::from(coarse | u16::from(b));
                 let v = if inverted_tempo { 16383 - raw } else { raw };
-                Val::Abs { v, lo: 0, mid: 8192, hi: 16383 }
+                Val::Abs {
+                    v,
+                    lo: 0,
+                    mid: 8192,
+                    hi: 16383,
+                }
             }
             Kind::JogRotate if o.jog_speed != 0 => Val::JogSpeed {
                 speed: centered_jog_speed(b, o.jog_speed)?,
                 t_ms,
             },
             Kind::Difference | Kind::JogRotate => {
-                if b >= 128 { return None; }
+                if b >= 128 {
+                    return None;
+                }
                 let delta = if rmx_wheel {
                     // Known physical wheel, even if an older user row was
                     // labelled "40h centre" on a different MIDI channel.
@@ -667,12 +852,30 @@ impl MidiMap {
                 };
                 Val::Jog { delta, t_ms }
             }
-            Kind::Rotary => Val::Rel(rotary_accel(signed_steps().unwrap_or_else(|| rotary_steps(b)), o.value)),
+            Kind::Rotary => Val::Rel(rotary_accel(
+                signed_steps().unwrap_or_else(|| rotary_steps(b)),
+                o.value,
+            )),
             Kind::RotaryAsKnob => {
-                let limit = if o.value >= 1 { o.value.min(0x3FFF) } else { 127 };
-                let d = if b == 0 { 0 } else if b <= 63 { b as i32 } else { b as i32 - 128 };
+                let limit = if o.value >= 1 {
+                    o.value.min(0x3FFF)
+                } else {
+                    127
+                };
+                let d = if b == 0 {
+                    0
+                } else if b <= 63 {
+                    b as i32
+                } else {
+                    b as i32 - 128
+                };
                 inp.acc = (inp.acc + d).clamp(0, limit);
-                Val::Abs { v: (inp.acc as f64 * 16383.0 / limit as f64) as i32, lo: 0, mid: 8192, hi: 16383 }
+                Val::Abs {
+                    v: (inp.acc as f64 * 16383.0 / limit as f64) as i32,
+                    lo: 0,
+                    mid: 8192,
+                    hi: 16383,
+                }
             }
             Kind::JogTimestamp => {
                 // A 14-bit count (0.0004 ms each) kept for the deck's next position message.
@@ -692,12 +895,30 @@ impl MidiMap {
                     d += 128;
                 }
                 let clock = self.stamp[(deck as usize).saturating_sub(1)];
-                Val::Jog { delta: d, t_ms: clock.map_or(t_ms, |stamp| stamp.at(t_ms)) }
+                Val::Jog {
+                    delta: d,
+                    t_ms: clock.map_or(t_ms, |stamp| stamp.at(t_ms)),
+                }
             }
-            Kind::Toggle | Kind::Indicator | Kind::IndicatorHiRes | Kind::JogIndicator | Kind::JogIndicatorHiRes | Kind::Parameter => return None,
+            Kind::Toggle
+            | Kind::Indicator
+            | Kind::IndicatorHiRes
+            | Kind::JogIndicator
+            | Kind::JogIndicatorHiRes
+            | Kind::Parameter => return None,
         };
-        let fast = o.fast || matches!(kind, Kind::JogRotate | Kind::JogRotateAbsPos | Kind::JogTouch | Kind::Difference);
-        let event = Event { entry: i, deck, val, fast, tag: inp.tag };
+        let fast = o.fast
+            || matches!(
+                kind,
+                Kind::JogRotate | Kind::JogRotateAbsPos | Kind::JogTouch | Kind::Difference
+            );
+        let event = Event {
+            entry: i,
+            deck,
+            val,
+            fast,
+            tag: inp.tag,
+        };
         if let Some(state) = &mut self.numark {
             return state.route(&inp.e, event);
         }
@@ -713,12 +934,20 @@ impl MidiMap {
     /// right. Mirror the decoded value so split 14-bit controls and Note Off retain
     /// their meaning. Deliver releases to the deck that received the mirrored press.
     pub fn dual_event(&mut self, ev: &Event) -> Option<Event> {
-        if !self.ddj_rx { return None; }
+        if !self.ddj_rx {
+            return None;
+        }
         if matches!(ev.val, Val::On(false, _)) {
-            return self.mirrored_presses.remove(&ev.entry).map(|press| Event { val: ev.val, ..press });
+            return self.mirrored_presses.remove(&ev.entry).map(|press| Event {
+                val: ev.val,
+                ..press
+            });
         }
         if let Some(press) = self.mirrored_presses.get(&ev.entry) {
-            return Some(Event { val: ev.val, ..*press });
+            return Some(Event {
+                val: ev.val,
+                ..*press
+            });
         }
         let inp = self.inputs.get(ev.entry)?.as_ref()?;
         if !inp.e.opts.dual || inp.e.deck == 0 {
@@ -728,10 +957,22 @@ impl MidiMap {
         if !self.dual_on[side] || self.host[side] != inp.e.deck {
             return None;
         }
-        let Slot::Whole(index) = self.table[inp.peer? as usize] else { return None };
+        let Slot::Whole(index) = self.table[inp.peer? as usize] else {
+            return None;
+        };
         let peer = self.inputs[index as usize].as_ref()?;
-        if peer.e.kind != inp.e.kind || peer.e.name != inp.e.name || peer.e.deck != ((ev.deck - 1) ^ 2) + 1 { return None; }
-        let mirrored = Event { entry: !ev.entry, deck: peer.e.deck, tag: peer.tag, ..*ev };
+        if peer.e.kind != inp.e.kind
+            || peer.e.name != inp.e.name
+            || peer.e.deck != ((ev.deck - 1) ^ 2) + 1
+        {
+            return None;
+        }
+        let mirrored = Event {
+            entry: !ev.entry,
+            deck: peer.e.deck,
+            tag: peer.tag,
+            ..*ev
+        };
         if matches!(ev.val, Val::On(true, _)) {
             self.mirrored_presses.insert(ev.entry, mirrored);
         }
@@ -740,7 +981,9 @@ impl MidiMap {
 
     /// Clear input state that cannot be carried across a routing boundary.
     pub fn reset_transient_input(&mut self) {
-        if let Some(state) = &mut self.numark { state.reset(); }
+        if let Some(state) = &mut self.numark {
+            state.reset();
+        }
         self.mirrored_presses.clear();
         self.dual_on = [false; 2];
         for input in self.inputs.iter_mut().flatten() {
@@ -768,7 +1011,9 @@ impl MidiMap {
     /// colour value): status, data1, the value after the row's rule.
     pub fn led_message(&self, e: &Entry, v: u8) -> [u8; 3] {
         let val = match e.kind {
-            Kind::Pad(pt) => self.hercules.and_then(|model| model.pad_lamp(e.code, v, button_lit(v)))
+            Kind::Pad(pt) => self
+                .hercules
+                .and_then(|model| model.pad_lamp(e.code, v, button_lit(v)))
                 .unwrap_or_else(|| pad_led(pad_type_family(pt, self.family), v)),
             Kind::Button => button_led(v, &e.opts),
             _ => v,
@@ -785,7 +1030,9 @@ impl MidiMap {
         } else {
             None
         };
-        let val = colour.and_then(|bank| [23, 36, 47, 15, 23, 36, 49, 15].get(bank).copied()).unwrap_or(val);
+        let val = colour
+            .and_then(|bank| [23, 36, 47, 15, 23, 36, 49, 15].get(bank).copied())
+            .unwrap_or(val);
         [status, key, val & 0x7F]
     }
 
@@ -793,7 +1040,13 @@ impl MidiMap {
 
     /// MIDI IN of a row changed from `old` to `new` (`modifyMidiData`, column 4).
     /// `learnable`: the name is one of the Learn window's commands.
-    pub fn change_input(&mut self, row: &LearnEntry, old: Option<u16>, new: Option<u16>, learnable: &dyn Fn(&str) -> bool) -> Result<(), Reject> {
+    pub fn change_input(
+        &mut self,
+        row: &LearnEntry,
+        old: Option<u16>,
+        new: Option<u16>,
+        learnable: &dyn Fn(&str) -> bool,
+    ) -> Result<(), Reject> {
         if row.kind.output_only() {
             return Err(Reject::Revert);
         }
@@ -809,7 +1062,11 @@ impl MidiMap {
                     return Err(Reject::Taken(o));
                 }
             }
-            let codes: Vec<u16> = if row.kind.is_14bit() { vec![c, c.wrapping_add(0x20)] } else { vec![c] };
+            let codes: Vec<u16> = if row.kind.is_14bit() {
+                vec![c, c.wrapping_add(0x20)]
+            } else {
+                vec![c]
+            };
             for cc in codes {
                 if let Some(i) = self.input_at(cc) {
                     if i.name.starts_with("Shift") {
@@ -842,7 +1099,13 @@ impl MidiMap {
     }
 
     /// MIDI OUT of a row changed (`modifyMidiData`, column 7): only for types that can light.
-    pub fn change_output(&mut self, row: &LearnEntry, old: Option<u16>, new: Option<u16>, learnable: &dyn Fn(&str) -> bool) -> Result<(), Reject> {
+    pub fn change_output(
+        &mut self,
+        row: &LearnEntry,
+        old: Option<u16>,
+        new: Option<u16>,
+        learnable: &dyn Fn(&str) -> bool,
+    ) -> Result<(), Reject> {
         if !row.kind.can_light() {
             return Err(Reject::Revert);
         }
@@ -882,7 +1145,11 @@ impl MidiMap {
         if let Some(c) = input {
             if let Some(old) = self.remove_input_code(c) {
                 let mut e = row.entry(c, &self.device);
-                e.opts = Opts { min: row.min, max: row.max, ..old.opts };
+                e.opts = Opts {
+                    min: row.min,
+                    max: row.max,
+                    ..old.opts
+                };
                 let keep = old.clone();
                 e.function = keep.function.clone();
                 if !self.add_input(e, None) {
@@ -956,7 +1223,16 @@ impl LearnEntry {
         if self.kind == Kind::Rotary && device.contains("PIONEER XDJ-RX") {
             opts.value = 130;
         }
-        Entry { name: self.name.clone(), function: self.name.clone(), kind: self.kind, deck: self.deck, code, opts, comment: self.comment.clone(), user: true }
+        Entry {
+            name: self.name.clone(),
+            function: self.name.clone(),
+            kind: self.kind,
+            deck: self.deck,
+            code,
+            opts,
+            comment: self.comment.clone(),
+            user: true,
+        }
     }
 }
 
@@ -972,7 +1248,41 @@ pub enum Reject {
 /// rekordbox's options for a learned row (`MidiLearnComponent::setOption` 0x10165cbb4).
 pub fn learn_opts(name: &str) -> Opts {
     let mut o = Opts::default();
-    const FAST: [&str; 33] = ["TempoSlider", "CrossFader", "Gain", "EQHigh", "EQMid", "EQLow", "CFXParameterCH1", "CFXParameterCH2", "CFXParameterCH3", "CFXParameterCH4", "CFXParameterSampler", "CFXParameterMaster", "HotCue", "BeatJump", "PadFx1", "PadFx2", "Slicer", "SlicerLoop", "Sampler", "VelocitySampler", "SequenceCall", "ActiveCensor", "BeatLoop", "KeyShift", "Keyboard", "SlipReverse", "4BeatLoop", "LoopIn", "LoopOut", "ReloopExit", "LoopHalf", "LoopDouble", "4BeatLoopLongPress"];
+    const FAST: [&str; 33] = [
+        "TempoSlider",
+        "CrossFader",
+        "Gain",
+        "EQHigh",
+        "EQMid",
+        "EQLow",
+        "CFXParameterCH1",
+        "CFXParameterCH2",
+        "CFXParameterCH3",
+        "CFXParameterCH4",
+        "CFXParameterSampler",
+        "CFXParameterMaster",
+        "HotCue",
+        "BeatJump",
+        "PadFx1",
+        "PadFx2",
+        "Slicer",
+        "SlicerLoop",
+        "Sampler",
+        "VelocitySampler",
+        "SequenceCall",
+        "ActiveCensor",
+        "BeatLoop",
+        "KeyShift",
+        "Keyboard",
+        "SlipReverse",
+        "4BeatLoop",
+        "LoopIn",
+        "LoopOut",
+        "ReloopExit",
+        "LoopHalf",
+        "LoopDouble",
+        "4BeatLoopLongPress",
+    ];
     match name {
         "PlayPause" => {
             o.fast = true;
@@ -1000,7 +1310,14 @@ pub fn learn_opts(name: &str) -> Opts {
 
 /// `PAD1_...` to `PAD16_...`.
 pub fn is_pad_name(n: &str) -> bool {
-    n.strip_prefix("PAD").and_then(|r| r.split_once('_')).map(|(d, _)| d.parse::<u8>().map(|v| (1..=16).contains(&v)).unwrap_or(false)).unwrap_or(false)
+    n.strip_prefix("PAD")
+        .and_then(|r| r.split_once('_'))
+        .map(|(d, _)| {
+            d.parse::<u8>()
+                .map(|v| (1..=16).contains(&v))
+                .unwrap_or(false)
+        })
+        .unwrap_or(false)
 }
 
 fn valid_jog_code(status: u8, data: u8, touch: bool) -> bool {
@@ -1025,8 +1342,11 @@ pub fn learn_jog_code(name: &str, [status, data, value]: [u8; 3]) -> Option<u16>
 pub(crate) fn learn_jog_code_for_port(port: &str, name: &str, msg: [u8; 3]) -> Option<u16> {
     use crate::midi::hercules::Model;
     let code = u16::from_be_bytes([msg[0], msg[1]]);
-    let rmx = matches!(name, "LearnJogCentered" | "LearnJogSigned" | "LearnJogSeekCentered" | "LearnJogSeekSigned")
-        && Model::from_profile(crate::midi_csv::trial_profile(port)).is_some_and(|m| m.rmx_wheel(code));
+    let rmx = matches!(
+        name,
+        "LearnJogCentered" | "LearnJogSigned" | "LearnJogSeekCentered" | "LearnJogSeekSigned"
+    ) && Model::from_profile(crate::midi_csv::trial_profile(port))
+        .is_some_and(|m| m.rmx_wheel(code));
     learn_jog_code(if rmx { "LearnJogSigned" } else { name }, msg)
 }
 
@@ -1043,11 +1363,17 @@ impl LearnFilter {
         self.prev = [0; 3];
     }
     pub fn feed(&mut self, msg: &[u8]) -> Option<u16> {
-        let &[status @ (0x80..=0xBF | 0xE0..=0xEF), data @ 0..=127, value @ 0..=127] = msg else { return None };
+        let &[status @ (0x80..=0xBF | 0xE0..=0xEF), data @ 0..=127, value @ 0..=127] = msg else {
+            return None;
+        };
         let prev = self.prev;
         let same_channel = status & 0x0F == prev[0] & 0x0F;
-        let lsb = status & 0xF0 == 0xB0 && status == prev[0] && prev[1] < 32 && prev[1] + 32 == data;
-        let release = same_channel && prev[0] & 0xF0 == 0x90 && prev[2] != 0 && prev[1] == data
+        let lsb =
+            status & 0xF0 == 0xB0 && status == prev[0] && prev[1] < 32 && prev[1] + 32 == data;
+        let release = same_channel
+            && prev[0] & 0xF0 == 0x90
+            && prev[2] != 0
+            && prev[1] == data
             && (status & 0xF0 == 0x80 || (status & 0xF0 == 0x90 && value == 0));
         self.prev = [msg[0], msg[1], msg[2]];
         if lsb || release {
@@ -1070,16 +1396,24 @@ pub struct OutQueue {
 
 impl OutQueue {
     pub fn push(&mut self, msg: [u8; 3], priority: i32) {
-        self.items.retain(|(_, m)| !(m[0] == msg[0] && m[1] == msg[1]));
-        let at = self.items.iter().position(|(p, _)| *p < priority).unwrap_or(self.items.len());
+        self.items
+            .retain(|(_, m)| !(m[0] == msg[0] && m[1] == msg[1]));
+        let at = self
+            .items
+            .iter()
+            .position(|(p, _)| *p < priority)
+            .unwrap_or(self.items.len());
         self.items.insert(at, (priority, msg));
     }
     pub fn pop(&mut self) -> Option<[u8; 3]> {
         self.items.pop_front().map(|x| x.1)
     }
     pub fn pop_if_address(&mut self, status: u8, data: u8) -> Option<[u8; 3]> {
-        self.items.front().is_some_and(|(_, msg)| msg[0] == status && msg[1] == data)
-            .then(|| self.pop()).flatten()
+        self.items
+            .front()
+            .is_some_and(|(_, msg)| msg[0] == status && msg[1] == data)
+            .then(|| self.pop())
+            .flatten()
     }
     pub fn len(&self) -> usize {
         self.items.len()
@@ -1097,7 +1431,13 @@ pub struct Blinker {
 impl Blinker {
     /// Start (or keep) blinking a code. Returns true when it was not blinking before.
     pub fn start(&mut self, code: u16, blink_opt: i32, op_ms: i32) -> bool {
-        let ms = if op_ms > 0 { op_ms } else if blink_opt != 0 { blink_opt } else { 500 };
+        let ms = if op_ms > 0 {
+            op_ms
+        } else if blink_opt != 0 {
+            blink_opt
+        } else {
+            500
+        };
         let ticks = (ms / 50).max(2) as u32;
         match self.items.iter_mut().find(|i| i.0 == code) {
             Some(i) => {
@@ -1177,7 +1517,14 @@ impl TempoTakeover {
         }
     }
 
-    pub fn position(&mut self, raw: i32, deck: f64, loaded: bool, follower: bool, range_pct: f64) -> Option<f64> {
+    pub fn position(
+        &mut self,
+        raw: i32,
+        deck: f64,
+        loaded: bool,
+        follower: bool,
+        range_pct: f64,
+    ) -> Option<f64> {
         self.raw = Some(raw);
         self.feed(tempo_slider_percent(raw, range_pct), deck, loaded, follower)
     }
@@ -1199,7 +1546,11 @@ impl TempoTakeover {
             self.state = if (slider - deck).abs() <= NEAR {
                 5
             } else if slider < deck {
-                if follower { 2 } else { 1 }
+                if follower {
+                    2
+                } else {
+                    1
+                }
             } else if follower {
                 4
             } else {
@@ -1214,7 +1565,9 @@ impl TempoTakeover {
             3 | 4 => self.state = if follower { 4 } else { 3 },
             _ => {}
         }
-        if self.state == 5 || follower { self.notice = false; }
+        if self.state == 5 || follower {
+            self.notice = false;
+        }
         (self.state == 5 && !follower).then_some(slider)
     }
 
@@ -1241,7 +1594,10 @@ impl Pickup {
     /// The hardware is at `hw` (0..1), the software at `sw`: does the hardware set the value?
     pub fn feed(&mut self, hw: f32, sw: f32) -> bool {
         if self.waiting {
-            let crossed = self.last.map(|l| (l - sw) * (hw - sw) <= 0.0).unwrap_or(false);
+            let crossed = self
+                .last
+                .map(|l| (l - sw) * (hw - sw) <= 0.0)
+                .unwrap_or(false);
             if (hw - sw).abs() < 0.02 || crossed {
                 self.waiting = false;
             }
@@ -1285,7 +1641,14 @@ pub fn jog_counts(device: &str) -> f64 {
         450.0
     } else if has(&["XDJ-R1"]) {
         594.0
-    } else if has(&["DDJ-400", "DDJ-FLX4", "DDJ-SB", "DDJ-SR", "OMNIS-DUO", "XDJ-AN"]) {
+    } else if has(&[
+        "DDJ-400",
+        "DDJ-FLX4",
+        "DDJ-SB",
+        "DDJ-SR",
+        "OMNIS-DUO",
+        "XDJ-AN",
+    ]) {
         720.0
     } else if has(&["XDJ-AERO"]) {
         1200.0
@@ -1370,7 +1733,10 @@ impl Scan {
         if delta == 0 {
             return None;
         }
-        if self.last_skip.is_some_and(|last| t_ms >= last && t_ms - last < 200.0) {
+        if self
+            .last_skip
+            .is_some_and(|last| t_ms >= last && t_ms - last < 200.0)
+        {
             return None;
         }
         self.last_skip = Some(t_ms);
@@ -1392,7 +1758,25 @@ impl Scan {
 
 impl Jog {
     pub fn new(cpr: f64) -> Jog {
-        Jog { cpr, bend_ratio: 1.5, rpm: 100.0 / 3.0, vinyl: true, spin_over: 3, state: 0, touched: false, last_t: None, last_speed: 0.0, speed_bend: false, slow_releases: 0, window: VecDeque::new(), carry: 0.0, until: 0.0, last_dt: 56.0, tie_counts: 0, tie_carry: 0.0 }
+        Jog {
+            cpr,
+            bend_ratio: 1.5,
+            rpm: 100.0 / 3.0,
+            vinyl: true,
+            spin_over: 3,
+            state: 0,
+            touched: false,
+            last_t: None,
+            last_speed: 0.0,
+            speed_bend: false,
+            slow_releases: 0,
+            window: VecDeque::new(),
+            carry: 0.0,
+            until: 0.0,
+            last_dt: 56.0,
+            tie_counts: 0,
+            tie_carry: 0.0,
+        }
     }
 
     /// Counts per millisecond to speed: 1.0 when the platter turns at its nominal rpm.
@@ -1427,7 +1811,11 @@ impl Jog {
             self.last_speed = 0.0;
             // Vinyl on: the hand has the record. Vinyl off: a bend while the deck plays.
             self.state = if self.vinyl || !playing { 1 } else { 4 };
-            return if self.state == 1 { JogOut::Scratch(0.0) } else { JogOut::Nothing };
+            return if self.state == 1 {
+                JogOut::Scratch(0.0)
+            } else {
+                JogOut::Nothing
+            };
         }
         match self.state {
             1 => {
@@ -1467,7 +1855,9 @@ impl Jog {
     /// A player reporting signed speed has already applied its own platter calibration.
     /// Integrate for a bounded observed interval; tied timestamps contribute no extra motion.
     pub(crate) fn report_speed(&mut self, speed: f64, t_ms: f64) -> (JogOut, f64) {
-        if !speed.is_finite() || !t_ms.is_finite() { return (JogOut::Nothing, 0.0); }
+        if !speed.is_finite() || !t_ms.is_finite() {
+            return (JogOut::Nothing, 0.0);
+        }
         let dt = match self.last_t {
             Some(last) if (0.0..=60.0).contains(&(t_ms - last)) => t_ms - last,
             _ => 8.0, // one provisional interval until the player's cadence is observed
@@ -1492,7 +1882,13 @@ impl Jog {
         (out, speed * dt)
     }
 
-    pub(crate) fn rotate_with_nudge(&mut self, delta: i32, t_ms: f64, _row: bool, responsive: bool) -> JogOut {
+    pub(crate) fn rotate_with_nudge(
+        &mut self,
+        delta: i32,
+        t_ms: f64,
+        _row: bool,
+        responsive: bool,
+    ) -> JogOut {
         if responsive && delta == 0 {
             // Neutral packets should not renew the idle deadline.
             return JogOut::Nothing;
@@ -1541,13 +1937,22 @@ impl Jog {
             return JogOut::Scratch(self.last_speed);
         }
         // A bend: the counts of the last 60 ms.
-        while self.window.front().map(|(t, _)| t_ms - *t > 60.0).unwrap_or(false) {
+        while self
+            .window
+            .front()
+            .map(|(t, _)| t_ms - *t > 60.0)
+            .unwrap_or(false)
+        {
             self.window.pop_front();
         }
         if responsive {
             // A reversal should nudge immediately, not fight the old direction
             // in the moving window. Bound the retained events on dense bursts.
-            if self.window.back().is_some_and(|&(_, previous)| previous.signum() != delta.signum()) {
+            if self
+                .window
+                .back()
+                .is_some_and(|&(_, previous)| previous.signum() != delta.signum())
+            {
                 self.window.clear();
             }
             if self.window.len() >= 64 {
@@ -1560,7 +1965,11 @@ impl Jog {
         self.state = 4;
         // A soft response for compact relative encoders: no dead zone, with
         // a symmetric limit. Leave the existing factory feel for other wheels.
-        let bend = if responsive { 0.08 * speed / (3.0 + speed.abs()) } else { self.bend_for(speed) };
+        let bend = if responsive {
+            0.08 * speed / (3.0 + speed.abs())
+        } else {
+            self.bend_for(speed)
+        };
         JogOut::Bend(bend)
     }
 
@@ -1593,7 +2002,9 @@ impl Jog {
     /// Nothing came for a while (`now_ms`): a bend ends 60 ms after its last count, and a
     /// held platter that stopped moving holds the record still.
     pub fn idle(&mut self, now_ms: f64) -> JogOut {
-        let Some(l) = self.last_t else { return JogOut::Nothing };
+        let Some(l) = self.last_t else {
+            return JogOut::Nothing;
+        };
         // A held platter: the record has moved as far as the last counts said.
         if self.state == 1 && self.last_speed != 0.0 && now_ms >= self.until {
             return self.idle_scratch(now_ms);
@@ -1644,7 +2055,10 @@ mod tests {
         m.handle(&[0x92, 0x3C, 0x7F], 0.0);
         let release = m.handle(&[0x80, 0x10, 0x40], 0.0).unwrap();
         let peer = m.dual_event(&release).unwrap();
-        assert_eq!((peer.entry, peer.deck, peer.val), (press.entry, 3, Val::On(false, 0)));
+        assert_eq!(
+            (peer.entry, peer.deck, peer.val),
+            (press.entry, 3, Val::On(false, 0))
+        );
         m.handle(&[0x96, 0x7C, 0x7F], 0.0);
         let ev = m.handle(&[0x92, 0x10, 0x7F], 0.0).unwrap();
         assert_eq!(m.dual_event(&ev).unwrap().deck, 1);
@@ -1671,12 +2085,20 @@ mod tests {
         assert_eq!(m.release_binding(&down), source);
         assert_eq!(m.release_binding(&peer), source);
         m.handle(&[0x92, 0x3C, 127], 2.0);
-        assert_eq!(m.release_binding(&peer), source, "changing deck layer leaves the original release routable");
+        assert_eq!(
+            m.release_binding(&peer),
+            source,
+            "changing deck layer leaves the original release routable"
+        );
         let mut replaced = MidiMap::new("DDJ-RX");
         replaced.add_row(&row, false, false);
         replaced.tag_inputs(|_| 123);
         assert_eq!(replaced.release_binding(&down), source);
-        assert_eq!(replaced.release_binding(&peer), None, "a new map cannot reproduce a pending mirrored release");
+        assert_eq!(
+            replaced.release_binding(&peer),
+            None,
+            "a new map cannot reproduce a pending mirrored release"
+        );
         m.remove_input_code(0x9010);
         assert_eq!(m.release_binding(&down), None);
         assert_eq!(m.release_binding(&peer), None);
@@ -1684,26 +2106,46 @@ mod tests {
 
     #[test]
     fn dual_deck_faders_mirror_all_fourteen_bits_and_ignore_a_reassigned_peer() {
-        let row = Row::parse("ChannelFader,,KnobSliderHiRes,B013,0,1,2,3,,,,,,Fast;Dual;,").unwrap();
+        let row =
+            Row::parse("ChannelFader,,KnobSliderHiRes,B013,0,1,2,3,,,,,,Fast;Dual;,").unwrap();
         let mut m = MidiMap::new("PIONEER DDJ-RX");
         m.add_row(&row, false, false);
         m.handle(&[0x96, 0x7c, 127], 1.0);
         assert!(m.handle(&[0xb0, 0x13, 64], 2.0).is_none());
         let ev = m.handle(&[0xb0, 0x33, 2], 3.0).unwrap();
         let peer = m.dual_event(&ev).unwrap();
-        assert_eq!((peer.deck, peer.val), (3, Val::Abs { v: 8194, lo: 0, mid: 8192, hi: 16383 }));
+        assert_eq!(
+            (peer.deck, peer.val),
+            (
+                3,
+                Val::Abs {
+                    v: 8194,
+                    lo: 0,
+                    mid: 8192,
+                    hi: 16383
+                }
+            )
+        );
         let override_row = Row::parse("TempoSlider,,KnobSliderHiRes,,B213,,,,,,,,,Fast;,").unwrap();
         m.add_row(&override_row, true, true);
         assert!(m.handle(&[0xb0, 0x13, 64], 4.0).is_none());
         let ev = m.handle(&[0xb0, 0x33, 1], 4.0).unwrap();
-        assert_eq!(ev.val, Val::Abs { v: 8193, lo: 0, mid: 8192, hi: 16383 });
+        assert_eq!(
+            ev.val,
+            Val::Abs {
+                v: 8193,
+                lo: 0,
+                mid: 8192,
+                hi: 16383
+            }
+        );
         assert!(m.dual_event(&ev).is_none());
     }
 
     #[test]
     fn flx2_and_xdj_az_replay_their_own_jog_mixer_and_tempo_codes() {
         use crate::midi::{mapped_input_acts, mapped_output_acts, registry};
-        use crate::midi_csv::{Opts, trial_profile};
+        use crate::midi_csv::{trial_profile, Opts};
         for (port, decks, play, touch) in [
             ("MIDIIN (DDJ-FLX2)", 2u8, 0x0b, 0x36),
             ("MIDIIN (XDJ-AZ)", 4, 0x00, 0x20),
@@ -1728,38 +2170,71 @@ mod tests {
             assert_eq!(map.rejected, 0, "{port}");
             for n in 0..decks {
                 let e = map.handle(&[0x90 + n, play, 127], 1.0).unwrap();
-                assert_eq!((e.tag, e.deck, e.val), (registry().tag("PlayPause"), n+1, Val::On(true, 127)));
+                assert_eq!(
+                    (e.tag, e.deck, e.val),
+                    (registry().tag("PlayPause"), n + 1, Val::On(true, 127))
+                );
                 let e = map.handle(&[0x80 + n, touch, 0x40], 1.0).unwrap();
-                assert_eq!((e.tag, e.deck, e.val), (registry().tag("JogTouch"), n+1, Val::On(false, 0)));
-                let e = map.handle(&[0xb0+n, 0x22, 63], 1.0).unwrap();
-                assert_eq!((e.deck, e.val), (n+1, Val::Jog { delta: -1, t_ms: 1.0 }));
-                assert!(map.handle(&[0xb0+n, 0x20, 0], 1.0).is_none());
-                assert!(map.handle(&[0xb0+n, 0x00, 64], 1.0).is_none());
-                let tempo = map.handle(&[0xb0+n, 0x20, 0], 1.0).unwrap();
-                assert_eq!((tempo.tag, tempo.deck, tempo.val.position14()), (registry().tag("TempoSlider"), n+1, Some(8192)));
+                assert_eq!(
+                    (e.tag, e.deck, e.val),
+                    (registry().tag("JogTouch"), n + 1, Val::On(false, 0))
+                );
+                let e = map.handle(&[0xb0 + n, 0x22, 63], 1.0).unwrap();
+                assert_eq!(
+                    (e.deck, e.val),
+                    (
+                        n + 1,
+                        Val::Jog {
+                            delta: -1,
+                            t_ms: 1.0
+                        }
+                    )
+                );
+                assert!(map.handle(&[0xb0 + n, 0x20, 0], 1.0).is_none());
+                assert!(map.handle(&[0xb0 + n, 0x00, 64], 1.0).is_none());
+                let tempo = map.handle(&[0xb0 + n, 0x20, 0], 1.0).unwrap();
+                assert_eq!(
+                    (tempo.tag, tempo.deck, tempo.val.position14()),
+                    (registry().tag("TempoSlider"), n + 1, Some(8192))
+                );
             }
             if decks == 2 {
                 let e = map.handle(&[0x99, 7, 127], 1.0).unwrap();
                 assert_eq!((e.tag, e.deck), (registry().tag("PAD8_HotCue"), 2));
                 assert!(map.handle(&[0x92, play, 127], 1.0).is_none());
-                assert!(map.handle(&[0x96, 1, 127], 1.0).is_none(), "Smart Fader stays untouched");
+                assert!(
+                    map.handle(&[0x96, 1, 127], 1.0).is_none(),
+                    "Smart Fader stays untouched"
+                );
                 for channel in 0..2 {
                     assert!(map.handle(&[0x9f, channel, 127], 1.0).is_none());
-                    assert_eq!(map.outputs_at(0x9f00 + u16::from(channel))[0].name, "LoadIllumination");
+                    assert_eq!(
+                        map.outputs_at(0x9f00 + u16::from(channel))[0].name,
+                        "LoadIllumination"
+                    );
                 }
             } else {
                 for n in 0..4u8 {
-                    let low = map.handle(&[0xb4, 0x11+n, 127], 1.0).unwrap();
-                    assert_eq!((low.tag, low.deck, low.val.unit()), (registry().tag("ChannelFader"), n+1, Some(0.0)));
-                    let high = map.handle(&[0xb4, 0x11+n, 0], 1.0).unwrap();
-                    assert_eq!((high.deck, high.val.unit()), (n+1, Some(1.0)));
-                    assert!(map.handle(&[0xb4, 0x11+n, 255], 1.0).is_none());
+                    let low = map.handle(&[0xb4, 0x11 + n, 127], 1.0).unwrap();
+                    assert_eq!(
+                        (low.tag, low.deck, low.val.unit()),
+                        (registry().tag("ChannelFader"), n + 1, Some(0.0))
+                    );
+                    let high = map.handle(&[0xb4, 0x11 + n, 0], 1.0).unwrap();
+                    assert_eq!((high.deck, high.val.unit()), (n + 1, Some(1.0)));
+                    assert!(map.handle(&[0xb4, 0x11 + n, 255], 1.0).is_none());
                 }
                 let cue = map.handle(&[0xb4, 0x48, 127], 1.0).unwrap();
-                assert_eq!((cue.tag, cue.deck, cue.val), (registry().tag("HeadphoneCue"), 3, Val::On(true, 127)));
-                let e = map.handle(&[0x98, 19*7, 127], 1.0).unwrap();
+                assert_eq!(
+                    (cue.tag, cue.deck, cue.val),
+                    (registry().tag("HeadphoneCue"), 3, Val::On(true, 127))
+                );
+                let e = map.handle(&[0x98, 19 * 7, 127], 1.0).unwrap();
                 assert_eq!((e.tag, e.deck), (registry().tag("PAD8_HotCue"), 4));
-                assert!(map.handle(&[0x9c, 0, 127], 1.0).is_none(), "other pad bank is not guessed");
+                assert!(
+                    map.handle(&[0x9c, 0, 127], 1.0).is_none(),
+                    "other pad bank is not guessed"
+                );
             }
         }
         assert!(trial_profile("DDJ-FLX2X").is_none());
@@ -1771,7 +2246,7 @@ mod tests {
 
     #[test]
     fn inpulse_300_shared_name_never_selects_the_mk2_loop_layout() {
-        use crate::midi_csv::{TrialProfile, trial_profile};
+        use crate::midi_csv::{trial_profile, TrialProfile};
 
         let port = "DJControl Inpulse 300";
         let original = trial_profile(port).unwrap();
@@ -1780,7 +2255,10 @@ mod tests {
             .find(|p| p.model() == "DJControl Inpulse 300 MK2")
             .unwrap();
         assert_eq!(trial_profile(mk2.model()), None);
-        assert_eq!(trial_profile("MIDIIN (Hercules DJControl Inpulse 300)"), Some(original));
+        assert_eq!(
+            trial_profile("MIDIIN (Hercules DJControl Inpulse 300)"),
+            Some(original)
+        );
         assert_eq!(trial_profile("MIDIIN2 (DJControl Inpulse 300)"), None);
 
         // A template loads against the connected port, just as in set_session_profile.
@@ -1795,8 +2273,14 @@ mod tests {
                 for (note, action) in [(9, actions[0]), (10, actions[1])] {
                     let entry = map.input_at(u16::from_be_bytes([status, note])).unwrap();
                     assert_eq!((entry.name.as_str(), entry.deck), (action, deck));
-                    assert_eq!(map.handle(&[status, note, 127], 1.0).unwrap().val, Val::On(true, 127));
-                    assert_eq!(map.handle(&[status, note, 0], 2.0).unwrap().val, Val::On(false, 0));
+                    assert_eq!(
+                        map.handle(&[status, note, 127], 1.0).unwrap().val,
+                        Val::On(true, 127)
+                    );
+                    assert_eq!(
+                        map.handle(&[status, note, 0], 2.0).unwrap().val,
+                        Val::On(false, 0)
+                    );
                 }
                 if profile == mk2 {
                     let auto = map.input_at(u16::from_be_bytes([status, 3])).unwrap();
@@ -1862,7 +2346,14 @@ mod tests {
             (3, [12, 14, 15, 21, 19, 67, 72]),
             (4, [80, 81, 92, 82, 20, 68, 73]),
         ] {
-            let names = ["Gain", "EQHigh", "EQMid", "EQLow", "ChannelFader", "CrossfaderAssign"];
+            let names = [
+                "Gain",
+                "EQHigh",
+                "EQMid",
+                "EQLow",
+                "ChannelFader",
+                "CrossfaderAssign",
+            ];
             for (cc, name) in controls.into_iter().zip(names) {
                 assert_eq!(send(cc, 0, name, deck).unit(), Some(0.0));
                 let middle = send(cc, 64, name, deck).unit().unwrap();
@@ -1870,17 +2361,30 @@ mod tests {
                 assert_eq!(send(cc, 127, name, deck).unit(), Some(1.0));
             }
             for value in [127, 0, 127, 0] {
-                assert_eq!(send(controls[6], value, "HeadphoneCue", deck), Val::On(value != 0, value));
+                assert_eq!(
+                    send(controls[6], value, "HeadphoneCue", deck),
+                    Val::On(value != 0, value)
+                );
             }
         }
-        for (cc, name) in [(11, "CrossFader"), (24, "MasterLevel"), (26, "HeadphonesVolume"), (27, "HeadphonesMix")] {
+        for (cc, name) in [
+            (11, "CrossFader"),
+            (24, "MasterLevel"),
+            (26, "HeadphonesVolume"),
+            (27, "HeadphonesMix"),
+        ] {
             assert_eq!(send(cc, 0, name, 0).unit(), Some(0.0));
             assert_eq!(send(cc, 127, name, 0).unit(), Some(1.0));
         }
         assert_eq!(send(74, 127, "MasterCue", 0), Val::On(true, 127));
         assert_eq!(send(74, 0, "MasterCue", 0), Val::On(false, 0));
 
-        for msg in [[0xb1, 17, 127], [0x90, 103, 127], [0xb0, 87, 127], [0xb0, 255, 18]] {
+        for msg in [
+            [0xb1, 17, 127],
+            [0x90, 103, 127],
+            [0xb0, 87, 127],
+            [0xb0, 255, 18],
+        ] {
             assert!(map.handle(&msg, 2.0).is_none(), "{msg:02x?}");
         }
         assert!(map.handle(&[0xf8], 2.0).is_none());
@@ -1894,24 +2398,43 @@ mod tests {
             ("DJM-750", &["DJM-750-K", "DJM-750-S"][..]),
             ("DJM-750MK2", &["DJM-750 MK2"][..]),
             ("DJM-850", &["DJM-850-W", "DJM-850-K", "DJM-850-S"][..]),
-            ("DJM-900NXS", &["DJM-900nexus", "DJM-900NXS-M", "DJM-900NXS-W"][..]),
+            (
+                "DJM-900NXS",
+                &["DJM-900nexus", "DJM-900NXS-M", "DJM-900NXS-W"][..],
+            ),
             ("DJM-900NXS2", &["DJM-900nexus2", "DJM-900 NXS2"][..]),
             ("DJM-250MK2", &["DJM-250 MK2"][..]),
             ("DJM-450", &[][..]),
         ] {
             let profile = trial_profile(model).unwrap();
             assert_eq!(profile.model(), model);
-            for port in [format!("MIDIIN (Pioneer {model})"), format!("Pioneer DJ {model}:{model} MIDI 1 32:0")] {
+            for port in [
+                format!("MIDIIN (Pioneer {model})"),
+                format!("Pioneer DJ {model}:{model} MIDI 1 32:0"),
+            ] {
                 assert_eq!(trial_profile(&port), Some(profile), "{port}");
             }
             for &alias in aliases {
                 assert_eq!(trial_profile(alias), Some(profile), "{alias}");
             }
-            for port in [format!("MIDIIN2 ({model})"), format!("MIDIOUT ({model})"), format!("{model}:{model} MIDI 1 32:1")] {
+            for port in [
+                format!("MIDIIN2 ({model})"),
+                format!("MIDIOUT ({model})"),
+                format!("{model}:{model} MIDI 1 32:1"),
+            ] {
                 assert_eq!(trial_profile(&port), None, "{port}");
             }
         }
-        for unknown in ["DJM-250", "DJM-350", "DJM-450MK2", "DJM-750MK3", "DJM-900SRT", "DJM-900NXS20", "DJM-A9", "DJM-V10-LF"] {
+        for unknown in [
+            "DJM-250",
+            "DJM-350",
+            "DJM-450MK2",
+            "DJM-750MK3",
+            "DJM-900SRT",
+            "DJM-900NXS20",
+            "DJM-A9",
+            "DJM-V10-LF",
+        ] {
             assert_eq!(trial_profile(unknown), None, "{unknown}");
         }
     }
@@ -1931,7 +2454,10 @@ mod tests {
         ] {
             let profile = trial_profile(model).unwrap();
             let csv = CsvFile::parse(profile.csv()).unwrap();
-            assert!(csv.rows().all(|row| mapped_input_acts(model, row)), "{model}");
+            assert!(
+                csv.rows().all(|row| mapped_input_acts(model, row)),
+                "{model}"
+            );
             let mut map = MidiMap::load(model, Some(profile.csv()), None).unwrap();
             map.tag_inputs(|name| registry().tag(name));
             assert_eq!(map.rejected, 0, "{model}");
@@ -1939,7 +2465,8 @@ mod tests {
             assert!(map.outputs.is_empty(), "{model}");
 
             let mut send = |cc, value, action, deck| {
-                let event = map.handle(&[0xb0, cc, value], 1.0)
+                let event = map
+                    .handle(&[0xb0, cc, value], 1.0)
                     .unwrap_or_else(|| panic!("{model}: unmapped CC {cc:02X}"));
                 let tag = registry().tag(action);
                 assert_ne!(tag, 0, "{action}");
@@ -1951,13 +2478,22 @@ mod tests {
                 (2, [0x06, 0x07, 0x08, 0x09, 0x12, 0x47, 0x42]),
                 (3, [0x0c, 0x0e, 0x0f, 0x15, 0x13, 0x48, 0x43]),
                 (4, [0x50, 0x51, 0x5c, 0x52, 0x14, 0x49, 0x44]),
-            ].into_iter().take(strips) {
-                for (number, action) in cc.into_iter().zip(["Gain", "EQHigh", "EQMid", "EQLow", "ChannelFader"]) {
+            ]
+            .into_iter()
+            .take(strips)
+            {
+                for (number, action) in
+                    cc.into_iter()
+                        .zip(["Gain", "EQHigh", "EQMid", "EQLow", "ChannelFader"])
+                {
                     assert_eq!(send(number, 0, action, deck).unit(), Some(0.0));
                     assert_eq!(send(number, 127, action, deck).unit(), Some(1.0));
                 }
                 for value in [127, 0, 127, 0] {
-                    assert_eq!(send(cc[5], value, "HeadphoneCue", deck), Val::On(value != 0, value));
+                    assert_eq!(
+                        send(cc[5], value, "HeadphoneCue", deck),
+                        Val::On(value != 0, value)
+                    );
                 }
                 if strips == 4 {
                     assert_eq!(send(cc[6], 0, "CrossfaderAssign", deck).unit(), Some(0.0));
@@ -1966,7 +2502,12 @@ mod tests {
                     assert_eq!(send(cc[6], 127, "CrossfaderAssign", deck).unit(), Some(1.0));
                 }
             }
-            for (cc, action) in [(0x0b, "CrossFader"), (0x18, "MasterLevel"), (0x1a, "HeadphonesVolume"), (0x1b, "HeadphonesMix")] {
+            for (cc, action) in [
+                (0x0b, "CrossFader"),
+                (0x18, "MasterLevel"),
+                (0x1a, "HeadphonesVolume"),
+                (0x1b, "HeadphonesMix"),
+            ] {
                 assert_eq!(send(cc, 0, action, 0).unit(), Some(0.0));
                 assert_eq!(send(cc, 127, action, 0).unit(), Some(1.0));
             }
@@ -1978,17 +2519,26 @@ mod tests {
             }
             if strips == 2 {
                 for cc in [0x13, 0x14, 0x41, 0x42, 0x48, 0x49] {
-                    assert!(map.handle(&[0xb0, cc, 127], 2.0).is_none(), "{model}: CC {cc:02X}");
+                    assert!(
+                        map.handle(&[0xb0, cc, 127], 2.0).is_none(),
+                        "{model}: CC {cc:02X}"
+                    );
                 }
             }
             for note in [0x35, 0x46, 0x47, 0x48, 0x49, 0x4a] {
-                assert!(map.handle(&[0x90, note, 127], 2.0).is_none(), "{model}: note {note:02X}");
+                assert!(
+                    map.handle(&[0x90, note, 127], 2.0).is_none(),
+                    "{model}: note {note:02X}"
+                );
             }
             for msg in [[0xb1, 0x46, 127], [0xb0, 0x72, 127], [0xb0, 0x73, 127]] {
                 assert!(map.handle(&msg, 2.0).is_none(), "{model}: {msg:02x?}");
             }
             for status in [0xf8, 0xfa, 0xfc] {
-                assert!(map.handle(&[status], 2.0).is_none(), "{model}: {status:02X}");
+                assert!(
+                    map.handle(&[status], 2.0).is_none(),
+                    "{model}: {status:02X}"
+                );
             }
         }
     }
@@ -1997,8 +2547,16 @@ mod tests {
     fn cdj_and_xdj_every_published_binding_reaches_its_deck_and_releases() {
         use crate::midi::registry;
         use crate::midi_csv::trial_profile;
-        for model in ["CDJ-2000", "CDJ-2000NXS", "CDJ-2000NXS2", "CDJ-3000", "CDJ-3000X",
-                      "XDJ-700", "XDJ-1000", "XDJ-1000MK2"] {
+        for model in [
+            "CDJ-2000",
+            "CDJ-2000NXS",
+            "CDJ-2000NXS2",
+            "CDJ-3000",
+            "CDJ-3000X",
+            "XDJ-700",
+            "XDJ-1000",
+            "XDJ-1000MK2",
+        ] {
             let profile = trial_profile(model).unwrap();
             assert_eq!(profile.model(), model);
             let csv = CsvFile::parse(profile.csv()).unwrap();
@@ -2007,24 +2565,43 @@ mod tests {
             let mut seen = std::collections::HashSet::new();
             for row in csv.rows() {
                 assert_eq!(row.input[0], None);
-                let deck_count = if matches!(row.name.as_str(), "VinylAdjustBrake" | "VinylAdjustStart" | "VinylAdjustTouchRelease") { 2 } else { 4 };
+                let deck_count = if matches!(
+                    row.name.as_str(),
+                    "VinylAdjustBrake" | "VinylAdjustStart" | "VinylAdjustTouchRelease"
+                ) {
+                    2
+                } else {
+                    4
+                };
                 for deck in 1..=4 {
                     let Some(code) = row.input[deck] else {
-                        assert!(deck > deck_count, "{model} {} missing deck {deck}", row.name);
+                        assert!(
+                            deck > deck_count,
+                            "{model} {} missing deck {deck}",
+                            row.name
+                        );
                         continue;
                     };
-                    assert!(deck <= deck_count && seen.insert(code), "{model} {code:04X}");
+                    assert!(
+                        deck <= deck_count && seen.insert(code),
+                        "{model} {code:04X}"
+                    );
                     let [status, data] = code.to_be_bytes();
                     assert_eq!(usize::from(status & 15) + 1, deck);
                     let note = status & 0xf0 == 0x90;
                     let message = [status, data, if note { 127 } else { 1 }];
-                    let event = map.handle(&message, 0.0).unwrap_or_else(|| panic!("{model} {code:04X}"));
+                    let event = map
+                        .handle(&message, 0.0)
+                        .unwrap_or_else(|| panic!("{model} {code:04X}"));
                     assert_eq!(usize::from(event.deck), deck);
                     assert_eq!(event.tag, registry().tag(&row.name), "{model} {code:04X}");
                     if note {
                         assert_eq!(event.val, Val::On(true, 127));
                         let release = map.handle(&[status - 0x10, data, 64], 1.0).unwrap();
-                        assert_eq!((release.tag, release.deck, release.val), (event.tag, event.deck, Val::On(false, 0)));
+                        assert_eq!(
+                            (release.tag, release.deck, release.val),
+                            (event.tag, event.deck, Val::On(false, 0))
+                        );
                     }
                 }
             }
@@ -2033,8 +2610,8 @@ mod tests {
 
     #[test]
     fn cdj_and_xdj_profiles_replay_model_specific_input_without_channel_aliases() {
-        use crate::midi::{Act, mapped_input_acts, registry};
-        use crate::midi_csv::{Opts, trial_profile};
+        use crate::midi::{mapped_input_acts, registry, Act};
+        use crate::midi_csv::{trial_profile, Opts};
         for (name, touch, cue_a, cue_count, loop4) in [
             ("CDJ-2000", 0x20, 0x18, 3, 0x2a),
             ("CDJ-2000nexus", 0x20, 0x18, 3, 0x2a),
@@ -2046,7 +2623,10 @@ mod tests {
             ("XDJ-1000MK2", 0x20, 0x18, 8, 0x2a),
         ] {
             let profile = trial_profile(name).unwrap();
-            assert_eq!(trial_profile(&format!("MIDIIN (Pioneer {name})")), Some(profile));
+            assert_eq!(
+                trial_profile(&format!("MIDIIN (Pioneer {name})")),
+                Some(profile)
+            );
             let csv = CsvFile::parse(profile.csv()).unwrap();
             assert!(csv.rows().all(|row| mapped_input_acts(name, row)), "{name}");
             let mut map = MidiMap::load(name, Some(profile.csv()), None).unwrap();
@@ -2058,24 +2638,49 @@ mod tests {
                 let cc = 0xb0 + n;
                 let deck = n + 1;
                 let check = |m: &mut MidiMap, msg: [u8; 3], func: &str, value: Val| {
-                    let e = m.handle(&msg, 12.0).unwrap_or_else(|| panic!("{name}: {msg:02x?}"));
-                    assert_eq!((e.tag, e.deck, e.val), (registry().tag(func), deck, value), "{name}: {msg:02x?}");
+                    let e = m
+                        .handle(&msg, 12.0)
+                        .unwrap_or_else(|| panic!("{name}: {msg:02x?}"));
+                    assert_eq!(
+                        (e.tag, e.deck, e.val),
+                        (registry().tag(func), deck, value),
+                        "{name}: {msg:02x?}"
+                    );
                 };
                 check(&mut map, [note, 0, 127], "PlayPause", Val::On(true, 127));
-                check(&mut map, [0x80 + n, touch, 64], "JogTouch", Val::On(false, 0));
+                check(
+                    &mut map,
+                    [0x80 + n, touch, 64],
+                    "JogTouch",
+                    Val::On(false, 0),
+                );
                 check(&mut map, [note, touch, 127], "JogTouch", Val::On(true, 127));
-                for (code, first, func) in [(0x10, 0.06, "JogScratch"), (0x30, 0.5, "JogPitchBend")] {
-                    for (b, speed) in [(0, -4.0), (63, -first), (64, 0.0), (65, first), (127, 4.0)] {
-                        check(&mut map, [cc, code, b], func, Val::JogSpeed { speed, t_ms: 12.0 });
+                for (code, first, func) in [(0x10, 0.06, "JogScratch"), (0x30, 0.5, "JogPitchBend")]
+                {
+                    for (b, speed) in [(0, -4.0), (63, -first), (64, 0.0), (65, first), (127, 4.0)]
+                    {
+                        check(
+                            &mut map,
+                            [cc, code, b],
+                            func,
+                            Val::JogSpeed { speed, t_ms: 12.0 },
+                        );
                     }
                     assert!(map.handle(&[cc, code, 0xff], 12.0).is_none());
                 }
-                assert_eq!(map.handle(&[cc, 0x1d, 64], 12.0).unwrap().val.position14(), Some(8192));
+                assert_eq!(
+                    map.handle(&[cc, 0x1d, 64], 12.0).unwrap().val.position14(),
+                    Some(8192)
+                );
                 check(&mut map, [cc, 0x4f, 127], "Browse", Val::Rel(-1));
                 check(&mut map, [cc, 0x4f, 30], "Browse", Val::Rel(30));
                 for i in 0..cue_count {
                     // The NXS2 and MK2 put the second bank before the first on the wire.
-                    let code = if matches!(name, "CDJ-2000NXS2" | "XDJ-1000MK2") && i >= 4 { 0x14 + i - 4 } else { cue_a + i };
+                    let code = if matches!(name, "CDJ-2000NXS2" | "XDJ-1000MK2") && i >= 4 {
+                        0x14 + i - 4
+                    } else {
+                        cue_a + i
+                    };
                     let key = format!("PAD{}_HotCue", i + 1);
                     check(&mut map, [note, code, 127], &key, Val::On(true, 127));
                     check(&mut map, [note, code, 0], &key, Val::On(false, 0));
@@ -2083,42 +2688,109 @@ mod tests {
                 let loop_button = map.handle(&[note, loop4, 127], 12.0);
                 match name {
                     "XDJ-700" | "XDJ-1000" | "XDJ-1000MK2" => {
-                        assert_eq!(registry().get(loop_button.unwrap().tag).unwrap().act, Act::BeatLoop(4.0));
+                        assert_eq!(
+                            registry().get(loop_button.unwrap().tag).unwrap().act,
+                            Act::BeatLoop(4.0)
+                        );
                         let mk2 = name == "XDJ-1000MK2";
-                        check(&mut map, [note, if mk2 { 0x3a } else { 0x2d }, 127], "Slip", Val::On(true, 127));
+                        check(
+                            &mut map,
+                            [note, if mk2 { 0x3a } else { 0x2d }, 127],
+                            "Slip",
+                            Val::On(true, 127),
+                        );
                         // Hot Cue Call (note 1D) must never become tempo reset.
                         for key in [0x0f, 0x1d, 0x22, if mk2 { 0x2d } else { 0x1b }] {
-                            assert!(map.handle(&[note, key, 127], 12.0).is_none(), "{name} {key:02x}");
+                            assert!(
+                                map.handle(&[note, key, 127], 12.0).is_none(),
+                                "{name} {key:02x}"
+                            );
                         }
                         let knob = map.handle(&[cc, 0x1e, 64], 12.0);
-                        assert_eq!(knob.map(|e| e.tag), (name != "XDJ-700" && n < 2).then(|| registry().tag("VinylAdjustTouchRelease")));
+                        assert_eq!(
+                            knob.map(|e| e.tag),
+                            (name != "XDJ-700" && n < 2)
+                                .then(|| registry().tag("VinylAdjustTouchRelease"))
+                        );
                     }
                     "CDJ-3000" | "CDJ-3000X" => {
-                        assert_eq!(registry().get(loop_button.unwrap().tag).unwrap().act, Act::BeatLoop(4.0));
+                        assert_eq!(
+                            registry().get(loop_button.unwrap().tag).unwrap().act,
+                            Act::BeatLoop(4.0)
+                        );
                         let jump = map.handle(&[note, 0x37, 127], 12.0).unwrap();
-                        assert_eq!(registry().get(jump.tag).unwrap().act, Act::BeatJumpFixed(-16.0));
-                        check(&mut map, [note, 0x18, 127], "SlipReverse", Val::On(true, 127));
-                        check(&mut map, [note, 0x3a, 127], "BeatJumpFixedForward1", Val::On(true, 127));
-                        check(&mut map, [note, 0x09, 127], "TempoReset", Val::On(true, 127));
+                        assert_eq!(
+                            registry().get(jump.tag).unwrap().act,
+                            Act::BeatJumpFixed(-16.0)
+                        );
+                        check(
+                            &mut map,
+                            [note, 0x18, 127],
+                            "SlipReverse",
+                            Val::On(true, 127),
+                        );
+                        check(
+                            &mut map,
+                            [note, 0x3a, 127],
+                            "BeatJumpFixedForward1",
+                            Val::On(true, 127),
+                        );
+                        check(
+                            &mut map,
+                            [note, 0x09, 127],
+                            "TempoReset",
+                            Val::On(true, 127),
+                        );
                     }
                     "CDJ-2000NXS2" => {
-                        assert_eq!(registry().get(loop_button.unwrap().tag).unwrap().act, Act::BeatLoop(4.0));
-                        check(&mut map, [note, 0x2c, 127], "BeatLoop16", Val::On(true, 127));
+                        assert_eq!(
+                            registry().get(loop_button.unwrap().tag).unwrap().act,
+                            Act::BeatLoop(4.0)
+                        );
+                        check(
+                            &mut map,
+                            [note, 0x2c, 127],
+                            "BeatLoop16",
+                            Val::On(true, 127),
+                        );
                         check(&mut map, [note, 0x3a, 127], "Slip", Val::On(true, 127));
-                        check(&mut map, [note, 0x3b, 127], "SlipReverse", Val::On(true, 127));
-                        check(&mut map, [note, 0x0f, 127], "TempoReset", Val::On(true, 127));
+                        check(
+                            &mut map,
+                            [note, 0x3b, 127],
+                            "SlipReverse",
+                            Val::On(true, 127),
+                        );
+                        check(
+                            &mut map,
+                            [note, 0x0f, 127],
+                            "TempoReset",
+                            Val::On(true, 127),
+                        );
                         assert!(map.handle(&[note, 0x1d, 127], 12.0).is_none());
                     }
                     "CDJ-2000" => {
-                        assert_eq!(registry().get(loop_button.unwrap().tag).unwrap().act, Act::CdjFourBeatOrCut);
-                        check(&mut map, [note, 0x0b, 127], "Parameter1Right_HotCue", Val::On(true, 127));
+                        assert_eq!(
+                            registry().get(loop_button.unwrap().tag).unwrap().act,
+                            Act::CdjFourBeatOrCut
+                        );
+                        check(
+                            &mut map,
+                            [note, 0x0b, 127],
+                            "Parameter1Right_HotCue",
+                            Val::On(true, 127),
+                        );
                         assert!(map.handle(&[note, 0x1c, 127], 12.0).is_none());
                     }
                     _ => {
                         // NXS 0x2a opens the deck's beat-selection screen, unlike 2000.
                         assert!(loop_button.is_none());
                         check(&mut map, [note, 0x2c, 127], "Slip", Val::On(true, 127));
-                        check(&mut map, [note, 0x1d, 127], "TempoReset", Val::On(true, 127));
+                        check(
+                            &mut map,
+                            [note, 0x1d, 127],
+                            "TempoReset",
+                            Val::On(true, 127),
+                        );
                         assert!(map.handle(&[note, 0x1c, 127], 12.0).is_none());
                     }
                 }
@@ -2135,14 +2807,26 @@ mod tests {
             ("Pioneer DJ XDJ-1000", "XDJ-1000"),
             ("MIDIIN (Pioneer XDJ-1000 MK2)", "XDJ-1000MK2"),
         ] {
-            assert_eq!(trial_profile(port).map(|p| p.model()), Some(model), "{port}");
+            assert_eq!(
+                trial_profile(port).map(|p| p.model()),
+                Some(model),
+                "{port}"
+            );
         }
         for unsupported in [
-            "CDJ-1000", "Pioneer CDJ-1000MK2", "MIDIIN (CDJ-1000MK3)",
-            "CDJ-2000NXS20", "CDJ-3000XX", "MIDIOUT (CDJ-2000)",
-            "MIDIIN2 (CDJ-2000NXS2)", "CDJ-3000X:CDJ-3000X MIDI 2 51:1",
-            "XDJ-1000MK20", "XDJ-1000MK3", "MIDIOUT (XDJ-700)",
-            "MIDIIN2 (XDJ-1000)", "XDJ-1000MK2:XDJ-1000MK2 MIDI 2 51:1",
+            "CDJ-1000",
+            "Pioneer CDJ-1000MK2",
+            "MIDIIN (CDJ-1000MK3)",
+            "CDJ-2000NXS20",
+            "CDJ-3000XX",
+            "MIDIOUT (CDJ-2000)",
+            "MIDIIN2 (CDJ-2000NXS2)",
+            "CDJ-3000X:CDJ-3000X MIDI 2 51:1",
+            "XDJ-1000MK20",
+            "XDJ-1000MK3",
+            "MIDIOUT (XDJ-700)",
+            "MIDIIN2 (XDJ-1000)",
+            "XDJ-1000MK2:XDJ-1000MK2 MIDI 2 51:1",
         ] {
             assert!(trial_profile(unsupported).is_none(), "{unsupported}");
         }
@@ -2153,15 +2837,19 @@ mod tests {
 
     #[test]
     fn xdj_jump_addresses_follow_each_players_chart() {
-        use crate::midi::{Act, registry};
+        use crate::midi::{registry, Act};
         use crate::midi_csv::trial_profile;
         // Notes 38..45. Zero denotes a gap, except for Slip on MK2.
         for (model, beats) in [
             ("XDJ-700", [0; 14]),
             ("XDJ-1000", [1, 2, 4, -1, -2, -4, 0, 0, 0, 0, 0, 0, 0, 0]),
-            ("XDJ-1000MK2", [1, -1, 0, 0, 2, -2, 4, -4, 8, -8, 16, -16, 32, -32]),
+            (
+                "XDJ-1000MK2",
+                [1, -1, 0, 0, 2, -2, 4, -4, 8, -8, 16, -16, 32, -32],
+            ),
         ] {
-            let mut map = MidiMap::load(model, Some(trial_profile(model).unwrap().csv()), None).unwrap();
+            let mut map =
+                MidiMap::load(model, Some(trial_profile(model).unwrap().csv()), None).unwrap();
             map.tag_inputs(|key| registry().tag(key));
             for channel in 0..4 {
                 for (note, beats) in (0x38..=0x45).zip(beats) {
@@ -2173,7 +2861,10 @@ mod tests {
                     } else {
                         let e = event.unwrap();
                         assert_eq!(e.deck, channel + 1);
-                        assert_eq!(registry().get(e.tag).unwrap().act, Act::BeatJumpFixed(beats as f64));
+                        assert_eq!(
+                            registry().get(e.tag).unwrap().act,
+                            Act::BeatJumpFixed(beats as f64)
+                        );
                     }
                 }
             }
@@ -2183,37 +2874,96 @@ mod tests {
     #[test]
     fn opus_quad_replays_four_decks_and_the_mixer_and_ignores_display_packets() {
         let csv = include_bytes!("midi/profiles/OPUS-QUAD.csv");
-        for port in ["OPUS-QUAD", "MIDIIN (OPUS-QUAD)", "OPUS-QUAD:OPUS-QUAD MIDI 1 24:0"] {
+        for port in [
+            "OPUS-QUAD",
+            "MIDIIN (OPUS-QUAD)",
+            "OPUS-QUAD:OPUS-QUAD MIDI 1 24:0",
+        ] {
             let mut m = MidiMap::load(port, None, Some(csv)).unwrap();
             let names: Vec<_> = m.live_inputs().map(|i| i.e.name.clone()).collect();
             assert_eq!(names.len(), 291);
             m.tag_inputs(|name| names.iter().position(|n| n == name).unwrap() as u32 + 1);
             let mut check = |msg: [u8; 3], name: &str, deck: u8, expected: Val| {
                 let ev = m.handle(&msg, 1.0).unwrap();
-                assert_eq!((&*names[ev.tag as usize - 1], ev.deck, ev.val), (name, deck, expected));
+                assert_eq!(
+                    (&*names[ev.tag as usize - 1], ev.deck, ev.val),
+                    (name, deck, expected)
+                );
             };
             for deck in 1..=4 {
                 let n = deck - 1;
                 check([0x90 + n, 0, 127], "PlayPause", deck, Val::On(true, 127));
                 check([0x90 + n, 1, 0], "Cue", deck, Val::On(false, 0));
                 check([0x90 + n, 0x12, 127], "Vinyl", deck, Val::On(true, 127));
-                check([0xb0 + n, 0x22, 65], "JogScratch", deck, Val::Jog { delta: 1, t_ms: 1.0 });
-                check([0xb0 + n, 0x21, 63], "JogPitchBend", deck, Val::Jog { delta: -1, t_ms: 1.0 });
-                for (slot, (set, del)) in [(8, 10), (11, 12), (13, 14), (15, 20), (21, 22), (23, 24), (25, 26), (27, 28)].into_iter().enumerate() {
-                    check([0x90 + n, set, 127], &format!("PAD{}_HotCue", slot + 1), deck, Val::On(true, 127));
-                    check([0x90 + n, del, 127], &format!("PAD{}_HotCue+Shift", slot + 1), deck, Val::On(true, 127));
+                check(
+                    [0xb0 + n, 0x22, 65],
+                    "JogScratch",
+                    deck,
+                    Val::Jog {
+                        delta: 1,
+                        t_ms: 1.0,
+                    },
+                );
+                check(
+                    [0xb0 + n, 0x21, 63],
+                    "JogPitchBend",
+                    deck,
+                    Val::Jog {
+                        delta: -1,
+                        t_ms: 1.0,
+                    },
+                );
+                for (slot, (set, del)) in [
+                    (8, 10),
+                    (11, 12),
+                    (13, 14),
+                    (15, 20),
+                    (21, 22),
+                    (23, 24),
+                    (25, 26),
+                    (27, 28),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    check(
+                        [0x90 + n, set, 127],
+                        &format!("PAD{}_HotCue", slot + 1),
+                        deck,
+                        Val::On(true, 127),
+                    );
+                    check(
+                        [0x90 + n, del, 127],
+                        &format!("PAD{}_HotCue+Shift", slot + 1),
+                        deck,
+                        Val::On(true, 127),
+                    );
                 }
             }
             check([0xB0, 0x4f, 30], "Browse", 0, Val::Rel(30));
             check([0xB0, 0x4f, 98], "Browse", 0, Val::Rel(-30));
             for (deck, cc) in [3, 8, 15, 92].into_iter().enumerate() {
                 let ev = m.handle(&[0xB4, cc, 127], 2.0).unwrap();
-                assert_eq!((&*names[ev.tag as usize - 1], ev.deck, ev.val.unit()), ("EQMid", deck as u8 + 1, Some(1.0)));
+                assert_eq!(
+                    (&*names[ev.tag as usize - 1], ev.deck, ev.val.unit()),
+                    ("EQMid", deck as u8 + 1, Some(1.0))
+                );
             }
             for n in 0..4 {
                 assert!(m.handle(&[0xb0 + n, 0, 64], 3.0).is_none());
                 let ev = m.handle(&[0xb0 + n, 0x20, 1], 4.0).unwrap();
-                assert_eq!((ev.deck, ev.val), (n + 1, Val::Abs { v: 8193, lo: 0, mid: 8192, hi: 16383 }));
+                assert_eq!(
+                    (ev.deck, ev.val),
+                    (
+                        n + 1,
+                        Val::Abs {
+                            v: 8193,
+                            lo: 0,
+                            mid: 8192,
+                            hi: 16383
+                        }
+                    )
+                );
                 for note in [0, 1, 0x12] {
                     let status = 0x90 + n;
                     let entries = m.outputs_at(u16::from_be_bytes([status, note]));
@@ -2224,7 +2974,10 @@ mod tests {
             }
             assert_eq!(m.outputs.len(), 144);
             assert!(m.handle(&[0xBB, 0x04, 72], 5.0).is_none());
-            assert!(m.handle(&[0x95, 0x00, 127], 6.0).is_none(), "RX3 pad packets must not route");
+            assert!(
+                m.handle(&[0x95, 0x00, 127], 6.0).is_none(),
+                "RX3 pad packets must not route"
+            );
         }
     }
 
@@ -2234,7 +2987,10 @@ mod tests {
         use crate::midi_csv::TrialProfile::MixtrackProFx;
 
         let profile = MixtrackProFx.csv();
-        for port in ["MIDIIN (Numark Mixtrack Pro FX)", "MixTrack Pro FX:MixTrack Pro FX MIDI 1 24:0"] {
+        for port in [
+            "MIDIIN (Numark Mixtrack Pro FX)",
+            "MixTrack Pro FX:MixTrack Pro FX MIDI 1 24:0",
+        ] {
             let mut map = MidiMap::load(port, None, Some(profile)).unwrap();
             assert_eq!(map.rejected, 0);
             assert_eq!(map.live_inputs().count(), 56);
@@ -2244,28 +3000,104 @@ mod tests {
                 assert!(mapped_input_acts(port, row), "input {}", row.name);
                 assert!(mapped_output_acts(port, row), "output {}", row.name);
             }
-            let names: Vec<_> = map.live_inputs().map(|input| input.e.name.clone()).collect();
+            let names: Vec<_> = map
+                .live_inputs()
+                .map(|input| input.e.name.clone())
+                .collect();
             map.tag_inputs(|name| names.iter().position(|n| n == name).unwrap() as u32 + 1);
             let check = |map: &mut MidiMap, msg: [u8; 3], name: &str, deck: u8, expected: Val| {
                 let event = map.handle(&msg, 1.0).unwrap();
-                assert_eq!((&*names[event.tag as usize - 1], event.deck, event.val), (name, deck, expected));
+                assert_eq!(
+                    (&*names[event.tag as usize - 1], event.deck, event.val),
+                    (name, deck, expected)
+                );
             };
             for n in 0..2 {
                 let status = 0x90 + n;
                 let cc = 0xb0 + n;
                 let deck = n + 1;
-                check(&mut map, [status, 0, 127], "PlayPause", deck, Val::On(true, 127));
-                check(&mut map, [status - 0x10, 1, 80], "Cue", deck, Val::On(false, 0));
-                check(&mut map, [status, 6, 127], "JogTouch", deck, Val::On(true, 127));
-                check(&mut map, [cc, 6, 1], "JogScratch", deck, Val::Jog { delta: 1, t_ms: 1.0 });
-                check(&mut map, [cc, 6, 127], "JogScratch", deck, Val::Jog { delta: -1, t_ms: 1.0 });
-                check(&mut map, [0x9f, 2 + n, 127], "Load", deck, Val::On(true, 127));
-                check(&mut map, [0x94 + n, 0x37, 127], "LoopOut", deck, Val::On(true, 127));
+                check(
+                    &mut map,
+                    [status, 0, 127],
+                    "PlayPause",
+                    deck,
+                    Val::On(true, 127),
+                );
+                check(
+                    &mut map,
+                    [status - 0x10, 1, 80],
+                    "Cue",
+                    deck,
+                    Val::On(false, 0),
+                );
+                check(
+                    &mut map,
+                    [status, 6, 127],
+                    "JogTouch",
+                    deck,
+                    Val::On(true, 127),
+                );
+                check(
+                    &mut map,
+                    [cc, 6, 1],
+                    "JogScratch",
+                    deck,
+                    Val::Jog {
+                        delta: 1,
+                        t_ms: 1.0,
+                    },
+                );
+                check(
+                    &mut map,
+                    [cc, 6, 127],
+                    "JogScratch",
+                    deck,
+                    Val::Jog {
+                        delta: -1,
+                        t_ms: 1.0,
+                    },
+                );
+                check(
+                    &mut map,
+                    [0x9f, 2 + n, 127],
+                    "Load",
+                    deck,
+                    Val::On(true, 127),
+                );
+                check(
+                    &mut map,
+                    [0x94 + n, 0x37, 127],
+                    "LoopOut",
+                    deck,
+                    Val::On(true, 127),
+                );
                 assert!(map.handle(&[cc, 0x29, 64], 1.0).is_none());
                 assert!(map.handle(&[cc, 0x09, 63], 1.0).is_none());
-                check(&mut map, [cc, 0x29, 127], "TempoSlider", deck, Val::Abs { v: 8192, lo: 0, mid: 8192, hi: 16383 });
+                check(
+                    &mut map,
+                    [cc, 0x29, 127],
+                    "TempoSlider",
+                    deck,
+                    Val::Abs {
+                        v: 8192,
+                        lo: 0,
+                        mid: 8192,
+                        hi: 16383,
+                    },
+                );
                 assert!(map.handle(&[cc, 0x09, 127], 1.0).is_none());
-                check(&mut map, [cc, 0x29, 127], "TempoSlider", deck, Val::Abs { v: 0, lo: 0, mid: 8192, hi: 16383 });
+                check(
+                    &mut map,
+                    [cc, 0x29, 127],
+                    "TempoSlider",
+                    deck,
+                    Val::Abs {
+                        v: 0,
+                        lo: 0,
+                        mid: 8192,
+                        hi: 16383,
+                    },
+                );
                 let lamp = map.outputs_at(u16::from_be_bytes([status, 0]));
                 assert_eq!(lamp.len(), 1);
                 assert_eq!(map.led_message(&lamp[0], 0), [status, 0, 1]);
@@ -2286,15 +3118,23 @@ mod tests {
         for n in 0..4_u8 {
             let pad = 0x97 + n * 2;
             for (status, note, name) in [
-                (pad, 0x07, "PAD8_HotCue"), (pad + 1, 0x07, "PAD8_HotCue+Shift"),
-                (pad, 0x13, "ActivePartDrums"), (pad, 0x17, "FXPartSelectDrumsOn"),
-                (pad, 0x20, "PAD1_BeatJump"), (pad + 1, 0x26, "Parameter1Left_BeatJump"),
-                (pad, 0x34, "PAD5_Sampler"), (pad + 1, 0x34, "PAD5_Sampler+Shift"),
-                (pad, 0x47, "PAD8_Keyboard"), (pad + 1, 0x47, "Parameter1Right_Keyboard"),
-                (pad, 0x57, "PAD8_PadFx1"), (pad + 1, 0x57, "PAD16_PadFx1"),
-                (pad, 0x60, "PAD5_BeatLoop"), (pad, 0x70, "PAD1_KeyShift"),
+                (pad, 0x07, "PAD8_HotCue"),
+                (pad + 1, 0x07, "PAD8_HotCue+Shift"),
+                (pad, 0x13, "ActivePartDrums"),
+                (pad, 0x17, "FXPartSelectDrumsOn"),
+                (pad, 0x20, "PAD1_BeatJump"),
+                (pad + 1, 0x26, "Parameter1Left_BeatJump"),
+                (pad, 0x34, "PAD5_Sampler"),
+                (pad + 1, 0x34, "PAD5_Sampler+Shift"),
+                (pad, 0x47, "PAD8_Keyboard"),
+                (pad + 1, 0x47, "Parameter1Right_Keyboard"),
+                (pad, 0x57, "PAD8_PadFx1"),
+                (pad + 1, 0x57, "PAD16_PadFx1"),
+                (pad, 0x60, "PAD5_BeatLoop"),
+                (pad, 0x70, "PAD1_KeyShift"),
                 (pad + 1, 0x76, "Parameter1Left_KeyShift"),
-                (0x90 + n, 0x2C, "DrumSwapBankA"), (0x90 + n, 0x30, "DrumTrans1_8"),
+                (0x90 + n, 0x2C, "DrumSwapBankA"),
+                (0x90 + n, 0x30, "DrumTrans1_8"),
             ] {
                 let code = u16::from_be_bytes([status, note]);
                 assert_eq!(m.input_at(code).unwrap().name, name);
@@ -2307,9 +3147,16 @@ mod tests {
                 assert_eq!(m.led_message(&out[0], 127), [status, note, 127]);
                 assert_eq!(m.led_message(&out[0], 0), [status, note, 0]);
             }
-            for (cc, name) in [(0x00, "TempoSlider"), (0x13, "ChannelFader"), (0x12, "DrumSwapGain")] {
+            for (cc, name) in [
+                (0x00, "TempoSlider"),
+                (0x13, "ChannelFader"),
+                (0x12, "DrumSwapGain"),
+            ] {
                 let status = 0xB0 + n;
-                assert_eq!(m.input_at(u16::from_be_bytes([status, cc])).unwrap().name, name);
+                assert_eq!(
+                    m.input_at(u16::from_be_bytes([status, cc])).unwrap().name,
+                    name
+                );
                 assert!(m.handle(&[status, cc, 64], 3.0).is_none());
                 let event = m.handle(&[status, cc + 0x20, 1], 3.0).unwrap();
                 assert_eq!((event.deck, event.val.position14()), (n + 1, Some(8193)));
@@ -2326,9 +3173,23 @@ mod tests {
         let cue = m.handle(&[0x90, 0x0c, 0], 1.0).unwrap();
         assert_eq!((cue.deck, cue.val), (1, Val::On(false, 0)));
         let ring = m.handle(&[0xb0, 0x21, 65], 2.0).unwrap();
-        assert_eq!(ring.val, Val::Jog { delta: 1, t_ms: 2.0 });
+        assert_eq!(
+            ring.val,
+            Val::Jog {
+                delta: 1,
+                t_ms: 2.0
+            }
+        );
         assert!(m.handle(&[0xb0, 0x13, 65], 3.0).is_none());
-        assert_eq!(m.handle(&[0xb0, 0x33, 3], 4.0).unwrap().val, Val::Abs { v: 8323, lo: 0, mid: 8192, hi: 16383 });
+        assert_eq!(
+            m.handle(&[0xb0, 0x33, 3], 4.0).unwrap().val,
+            Val::Abs {
+                v: 8323,
+                lo: 0,
+                mid: 8192,
+                hi: 16383
+            }
+        );
         let output = m.outputs_at(0x910b);
         assert_eq!(m.led_message(&output[0], 127), [0x91, 0x0b, 127]);
     }
@@ -2337,22 +3198,34 @@ mod tests {
     fn explicit_pad_family_preserves_pressure_and_led_encoding_after_export() {
         let csv = b"@file,1,Test Device\nPAD1_HotCue,,DdjRzPad,9700,,,,,9700,,,,,Fast;,\n";
         let mut m = MidiMap::load("Test Device", None, Some(csv)).unwrap();
-        assert_eq!(m.handle(&[0x97, 0, 60], 0.0).unwrap().val, Val::Velocity(60));
+        assert_eq!(
+            m.handle(&[0x97, 0, 60], 0.0).unwrap().val,
+            Val::Velocity(60)
+        );
         let saved = m.save_text();
         assert!(saved.contains(",DdjRzPad,"));
         let restored = MidiMap::load("Test Device", None, Some(saved.as_bytes())).unwrap();
-        assert_eq!(restored.led_message(&restored.outputs[0], 127), [0x97, 0, 121]);
+        assert_eq!(
+            restored.led_message(&restored.outputs[0], 127),
+            [0x97, 0, 121]
+        );
     }
 
     #[test]
     fn high_resolution_indicators_use_paired_controllers_with_seven_bit_data() {
-        let row = Row::parse("JogPlayPauseIndicator,,JogIndicatorHiRes,,,,,,,BB00,,,,RO;Min=32;Max=16000;,").unwrap();
+        let row = Row::parse(
+            "JogPlayPauseIndicator,,JogIndicatorHiRes,,,,,,,BB00,,,,RO;Min=32;Max=16000;,",
+        )
+        .unwrap();
         let mut m = MidiMap::new("Test Device");
         m.add_row(&row, false, false);
         let mut out = m.outputs[0].clone();
         let pos = jog_ring14(180, &out.opts);
         assert_eq!(pos, 8032);
-        assert_eq!(named_messages(&out, pos), Some(([0xbb, 0x00, 62], Some([0xbb, 0x10, 96]))));
+        assert_eq!(
+            named_messages(&out, pos),
+            Some(([0xbb, 0x00, 62], Some([0xbb, 0x10, 96])))
+        );
         out.code = 0xbb70;
         assert!(named_messages(&out, pos).is_none());
         out.code = 0x9700;
@@ -2446,20 +3319,34 @@ mod tests {
         assert_eq!(scan.value(1, 299.0, 2.5), None);
         assert_eq!(scan.value(-63, 300.0, 2.5), Some(-24.0));
         assert_eq!(scan.value(0, 550.0, 2.5), None);
-        assert_eq!(scan.value(1, 5.0, 2.5), Some(12.0), "device clock restarted");
+        assert_eq!(
+            scan.value(1, 5.0, 2.5),
+            Some(12.0),
+            "device clock restarted"
+        );
     }
 
     #[test]
     fn button_and_pad_rows() {
-        let mut m = map(&["PlayPause,PlayPause,Button,900B,0,1,,,900B,0,1,,,Fast;Priority=50,", "Sync,Sync,Button,9058,0,1,,,,,,,,,", "PAD1_HotCue,PAD1,Pad,9000,7,9,,,9000,7,9,,,Fast,"]);
+        let mut m = map(&[
+            "PlayPause,PlayPause,Button,900B,0,1,,,900B,0,1,,,Fast;Priority=50,",
+            "Sync,Sync,Button,9058,0,1,,,,,,,,,",
+            "PAD1_HotCue,PAD1,Pad,9000,7,9,,,9000,7,9,,,Fast,",
+        ]);
         let e = m.handle(&[0x90, 0x0B, 0x7F], 0.0).unwrap();
         assert_eq!((e.deck, e.val, e.fast), (1, Val::On(true, 127), true));
-        assert_eq!(m.handle(&[0x91, 0x0B, 0x00], 0.0).unwrap().val, Val::On(false, 0));
+        assert_eq!(
+            m.handle(&[0x91, 0x0B, 0x00], 0.0).unwrap().val,
+            Val::On(false, 0)
+        );
         assert_eq!(m.handle(&[0x91, 0x0B, 0x00], 0.0).unwrap().deck, 2);
         // Without Fast the row is not handled on the worker.
         assert!(!m.handle(&[0x90, 0x58, 0x7F], 0.0).unwrap().fast);
         // A real Note Off releases (recordbox's own addition).
-        assert_eq!(m.handle(&[0x80, 0x0B, 0x40], 0.0).unwrap().val, Val::On(false, 0));
+        assert_eq!(
+            m.handle(&[0x80, 0x0B, 0x40], 0.0).unwrap().val,
+            Val::On(false, 0)
+        );
         // Pads sit on channels 8 and 10 for decks 1 and 2.
         let p = m.handle(&[0x97, 0x00, 0x7F], 0.0).unwrap();
         assert_eq!((p.deck, p.val), (1, Val::On(true, 127)));
@@ -2479,10 +3366,23 @@ mod tests {
     fn pressure_pads_of_the_rz_and_rx_families() {
         let mut m = MidiMap::new("DDJ-FLX10");
         assert_eq!(m.family, PadFamily::Rx);
-        m.add_row(&Row::parse("PAD1_HotCue,PAD1,Pad,9000,7,,,,9000,7,,,,Fast,").unwrap(), false, false);
-        assert_eq!(m.handle(&[0x97, 0x00, 127], 0.0).unwrap().val, Val::On(true, 127));
-        assert_eq!(m.handle(&[0x97, 0x00, 60], 0.0).unwrap().val, Val::Velocity(60));
-        assert_eq!(m.handle(&[0x97, 0x00, 0], 0.0).unwrap().val, Val::On(false, 0));
+        m.add_row(
+            &Row::parse("PAD1_HotCue,PAD1,Pad,9000,7,,,,9000,7,,,,Fast,").unwrap(),
+            false,
+            false,
+        );
+        assert_eq!(
+            m.handle(&[0x97, 0x00, 127], 0.0).unwrap().val,
+            Val::On(true, 127)
+        );
+        assert_eq!(
+            m.handle(&[0x97, 0x00, 60], 0.0).unwrap().val,
+            Val::Velocity(60)
+        );
+        assert_eq!(
+            m.handle(&[0x97, 0x00, 0], 0.0).unwrap().val,
+            Val::On(false, 0)
+        );
         assert_eq!(pad_family("DDJ-RZX"), PadFamily::Rz);
         assert_eq!(pad_family("PIONEER DDJ-SX2"), PadFamily::Sx2);
         assert_eq!(pad_family("DDJ-SZ"), PadFamily::Sz);
@@ -2493,73 +3393,204 @@ mod tests {
     #[test]
     fn led_values_per_family_and_for_button_rows() {
         // RZ: 127 becomes 121 and 57 becomes 64.
-        assert_eq!([pad_led(PadFamily::Rz, 127), pad_led(PadFamily::Rz, 57), pad_led(PadFamily::Rz, 30)], [121, 64, 30]);
+        assert_eq!(
+            [
+                pad_led(PadFamily::Rz, 127),
+                pad_led(PadFamily::Rz, 57),
+                pad_led(PadFamily::Rz, 30)
+            ],
+            [121, 64, 30]
+        );
         // RX: the codes 31..41.
         let rx: Vec<u8> = (30..=42).map(|v| pad_led(PadFamily::Rx, v)).collect();
         assert_eq!(rx, vec![30, 32, 34, 35, 36, 36, 37, 38, 39, 40, 42, 42, 42]);
         // SZ: values above 64 are off. SX2: the same, with the RX remap. SX: on or off.
-        assert_eq!([pad_led(PadFamily::Sz, 64), pad_led(PadFamily::Sz, 65)], [64, 0]);
-        assert_eq!([pad_led(PadFamily::Sx2, 31), pad_led(PadFamily::Sx2, 127)], [32, 0]);
-        assert_eq!([pad_led(PadFamily::Sx, 127), pad_led(PadFamily::Sx, 5), pad_led(PadFamily::Sx, 63), pad_led(PadFamily::Sx, 0), pad_led(PadFamily::Sx, 100)], [127, 127, 0, 0, 0]);
+        assert_eq!(
+            [pad_led(PadFamily::Sz, 64), pad_led(PadFamily::Sz, 65)],
+            [64, 0]
+        );
+        assert_eq!(
+            [pad_led(PadFamily::Sx2, 31), pad_led(PadFamily::Sx2, 127)],
+            [32, 0]
+        );
+        assert_eq!(
+            [
+                pad_led(PadFamily::Sx, 127),
+                pad_led(PadFamily::Sx, 5),
+                pad_led(PadFamily::Sx, 63),
+                pad_led(PadFamily::Sx, 0),
+                pad_led(PadFamily::Sx, 100)
+            ],
+            [127, 127, 0, 0, 0]
+        );
         // A Button row: 127 / 0, or its Max / Min ("Button(for Pad)").
         let plain = Opts::default();
-        assert_eq!([button_led(127, &plain), button_led(0, &plain), button_led(1, &plain), button_led(63, &plain)], [127, 0, 127, 0]);
-        let pad = Opts { min: 3, max: 45, ..Default::default() };
+        assert_eq!(
+            [
+                button_led(127, &plain),
+                button_led(0, &plain),
+                button_led(1, &plain),
+                button_led(63, &plain)
+            ],
+            [127, 0, 127, 0]
+        );
+        let pad = Opts {
+            min: 3,
+            max: 45,
+            ..Default::default()
+        };
         assert_eq!([button_led(127, &pad), button_led(0, &pad)], [45, 3]);
         let m = map(&["PlayPause,PlayPause,Button,900B,0,1,,,900B,0,1,,,,"]);
         let out = m.outputs.iter().find(|o| o.deck == 2).unwrap();
         assert_eq!(m.led_message(out, 127), [0x91, 0x0B, 127]);
         assert_eq!(m.led_message(out, 0), [0x91, 0x0B, 0]);
         // The jog ring: offset + steps x angle / 360.
-        let ring = Opts { min: 1, max: 72, ..Default::default() };
-        assert_eq!([jog_ring(0, &ring), jog_ring(180, &ring), jog_ring(359, &ring), jog_ring(360, &ring), jog_ring(-1, &ring)], [1, 37, 72, 0, 0]);
+        let ring = Opts {
+            min: 1,
+            max: 72,
+            ..Default::default()
+        };
+        assert_eq!(
+            [
+                jog_ring(0, &ring),
+                jog_ring(180, &ring),
+                jog_ring(359, &ring),
+                jog_ring(360, &ring),
+                jog_ring(-1, &ring)
+            ],
+            [1, 37, 72, 0, 0]
+        );
     }
 
     #[test]
     fn seven_bit_and_value_scaling() {
         // A KnobSlider without Min / Max spans 0..16383 with 64 at the centre, 8192.
-        let mut m = map(&["Gain,Trim,KnobSlider,B004,0,1,,,,,,,,,", "X,X,KnobSlider,B005,,,,,,,,,,Max=127,", "NeedleSearch,Needle,Value,B003,0,1,,,,,,,,Max=16383,", "V,V,Value,B006,,,,,,,,,,,", "W,W,Value,B007,,,,,,,,,,Min=1;Max=72,", "R,R,RawValue,B008,,,,,,,,,,,"]);
+        let mut m = map(&[
+            "Gain,Trim,KnobSlider,B004,0,1,,,,,,,,,",
+            "X,X,KnobSlider,B005,,,,,,,,,,Max=127,",
+            "NeedleSearch,Needle,Value,B003,0,1,,,,,,,,Max=16383,",
+            "V,V,Value,B006,,,,,,,,,,,",
+            "W,W,Value,B007,,,,,,,,,,Min=1;Max=72,",
+            "R,R,RawValue,B008,,,,,,,,,,,",
+        ]);
         let v = |m: &mut MidiMap, cc: u8, b: u8| match m.handle(&[0xB0, cc, b], 0.0).unwrap().val {
             Val::Abs { v, .. } => v,
             Val::Raw(b) => b as i32,
             x => panic!("{x:?}"),
         };
-        assert_eq!([v(&mut m, 4, 0), v(&mut m, 4, 1), v(&mut m, 4, 63), v(&mut m, 4, 64), v(&mut m, 4, 65), v(&mut m, 4, 127)], [0, 128, 8064, 8192, 8322, 16383]);
+        assert_eq!(
+            [
+                v(&mut m, 4, 0),
+                v(&mut m, 4, 1),
+                v(&mut m, 4, 63),
+                v(&mut m, 4, 64),
+                v(&mut m, 4, 65),
+                v(&mut m, 4, 127)
+            ],
+            [0, 128, 8064, 8192, 8322, 16383]
+        );
         assert_eq!(m.handle(&[0xB0, 4, 64], 0.0).unwrap().val.unit(), Some(0.5));
-        assert_eq!(m.handle(&[0xB0, 4, 127], 0.0).unwrap().val.unit(), Some(1.0));
+        assert_eq!(
+            m.handle(&[0xB0, 4, 127], 0.0).unwrap().val.unit(),
+            Some(1.0)
+        );
         assert_eq!(m.handle(&[0xB0, 4, 0], 0.0).unwrap().val.unit(), Some(0.0));
         // With Max=127 the byte passes.
         for b in [0u8, 1, 63, 64, 65, 100, 127] {
             assert_eq!(v(&mut m, 5, b), b as i32);
-            assert_eq!(v(&mut m, 6, b), b as i32, "a Value row is 0..127 by default");
+            assert_eq!(
+                v(&mut m, 6, b),
+                b as i32,
+                "a Value row is 0..127 by default"
+            );
         }
         // The needle strip: Max=16383.
-        assert_eq!([v(&mut m, 3, 0), v(&mut m, 3, 64), v(&mut m, 3, 127)], [0, 8192, 16383]);
+        assert_eq!(
+            [v(&mut m, 3, 0), v(&mut m, 3, 64), v(&mut m, 3, 127)],
+            [0, 8192, 16383]
+        );
         // Min=1, Max=72: half span 36.
-        assert_eq!([v(&mut m, 7, 0), v(&mut m, 7, 32), v(&mut m, 7, 64), v(&mut m, 7, 127)], [1, 19, 37, 72]);
+        assert_eq!(
+            [
+                v(&mut m, 7, 0),
+                v(&mut m, 7, 32),
+                v(&mut m, 7, 64),
+                v(&mut m, 7, 127)
+            ],
+            [1, 19, 37, 72]
+        );
         assert_eq!(v(&mut m, 8, 99), 99);
     }
 
     #[test]
     fn fourteen_bit_pairs() {
-        let mut m = map(&["TempoSlider,Tempo,KnobSliderHiRes,B000,0,1,,,,,,,,Fast,", "CrossFader,CrossFader,KnobSliderHiRes,B61F,,,,,,,,,,Fast,"]);
+        let mut m = map(&[
+            "TempoSlider,Tempo,KnobSliderHiRes,B000,0,1,,,,,,,,Fast,",
+            "CrossFader,CrossFader,KnobSliderHiRes,B61F,,,,,,,,,,Fast,",
+        ]);
         // The MSB alone gives nothing; the LSB completes the value.
         assert!(m.handle(&[0xB0, 0x00, 0x40], 0.0).is_none());
         let e = m.handle(&[0xB0, 0x20, 0x00], 0.0).unwrap();
-        assert_eq!((e.deck, e.val), (1, Val::Abs { v: 8192, lo: 0, mid: 8192, hi: 16383 }));
+        assert_eq!(
+            (e.deck, e.val),
+            (
+                1,
+                Val::Abs {
+                    v: 8192,
+                    lo: 0,
+                    mid: 8192,
+                    hi: 16383
+                }
+            )
+        );
         assert!(m.handle(&[0xB1, 0x00, 0x7F], 0.0).is_none());
-        assert_eq!(m.handle(&[0xB1, 0x20, 0x7F], 0.0).unwrap().val.unit(), Some(1.0));
+        assert_eq!(
+            m.handle(&[0xB1, 0x20, 0x7F], 0.0).unwrap().val.unit(),
+            Some(1.0)
+        );
         // On either deck, repeated fine updates replace the low seven bits.
-        for (status, fine, expected) in [(0xB1, 0, 16256), (0xB0, 63, 8255), (0xB0, 1, 8193), (0xB1, 4, 16260)] {
-            assert_eq!(m.handle(&[status, 0x20, fine], 0.0).unwrap().val, Val::Abs { v: expected, lo: 0, mid: 8192, hi: 16383 });
+        for (status, fine, expected) in [
+            (0xB1, 0, 16256),
+            (0xB0, 63, 8255),
+            (0xB0, 1, 8193),
+            (0xB1, 4, 16260),
+        ] {
+            assert_eq!(
+                m.handle(&[status, 0x20, fine], 0.0).unwrap().val,
+                Val::Abs {
+                    v: expected,
+                    lo: 0,
+                    mid: 8192,
+                    hi: 16383
+                }
+            );
         }
         // A separate control cannot inherit coarse bytes from another row.
         assert!(m.handle(&[0xB6, 0x3F, 7], 0.0).is_none());
         m.handle(&[0xB6, 0x1F, 0x01], 0.0);
-        assert_eq!(m.handle(&[0xB6, 0x3F, 0x01], 0.0).unwrap().val, Val::Abs { v: 129, lo: 0, mid: 8192, hi: 16383 });
-        assert_eq!(m.handle(&[0xB6, 0x3F, 0x02], 0.0).unwrap().val, Val::Abs { v: 130, lo: 0, mid: 8192, hi: 16383 });
+        assert_eq!(
+            m.handle(&[0xB6, 0x3F, 0x01], 0.0).unwrap().val,
+            Val::Abs {
+                v: 129,
+                lo: 0,
+                mid: 8192,
+                hi: 16383
+            }
+        );
+        assert_eq!(
+            m.handle(&[0xB6, 0x3F, 0x02], 0.0).unwrap().val,
+            Val::Abs {
+                v: 130,
+                lo: 0,
+                mid: 8192,
+                hi: 16383
+            }
+        );
         // The row is refused when either of its two codes is taken.
-        let m = map(&["A,A,Button,B020,,,,,,,,,,,", "T,T,KnobSliderHiRes,B000,,,,,,,,,,,"]);
+        let m = map(&[
+            "A,A,Button,B020,,,,,,,,,,,",
+            "T,T,KnobSliderHiRes,B000,,,,,,,,,,,",
+        ]);
         assert_eq!(m.rejected, 1);
         assert!(m.input_at(0xB000).is_none());
     }
@@ -2567,22 +3598,57 @@ mod tests {
     #[test]
     fn relative_encoders() {
         // First stage: both encodings.
-        assert_eq!([rotary_steps(1), rotary_steps(30), rotary_steps(127), rotary_steps(98), rotary_steps(65), rotary_steps(94), rotary_steps(63), rotary_steps(34)], [1, 30, -1, -30, 1, 30, -1, -30]);
-        assert_eq!([rotary_steps(0), rotary_steps(31), rotary_steps(64), rotary_steps(97)], [0, 31, 64, 97]);
+        assert_eq!(
+            [
+                rotary_steps(1),
+                rotary_steps(30),
+                rotary_steps(127),
+                rotary_steps(98),
+                rotary_steps(65),
+                rotary_steps(94),
+                rotary_steps(63),
+                rotary_steps(34)
+            ],
+            [1, 30, -1, -30, 1, 30, -1, -30]
+        );
+        assert_eq!(
+            [
+                rotary_steps(0),
+                rotary_steps(31),
+                rotary_steps(64),
+                rotary_steps(97)
+            ],
+            [0, 31, 64, 97]
+        );
         // Acceleration, base 2.22: 1 -> 1, 2 -> 2, 3 -> 4, 4 -> 10, 5 -> 24, 6 -> 30 (the cap).
         let acc: Vec<i32> = (1..=6).map(|n| rotary_accel(n, -1)).collect();
         assert_eq!(acc, vec![1, 2, 4, 10, 24, 30]);
         let back: Vec<i32> = (1..=6).map(|n| rotary_accel(-n, -1)).collect();
         assert_eq!(back, vec![-1, -2, -4, -10, -24, -29]);
         // Value=130: base 1.3. Value=0: no acceleration.
-        assert_eq!([rotary_accel(3, 130), rotary_accel(10, 130), rotary_accel(-3, 130)], [1, 10, -1]);
+        assert_eq!(
+            [
+                rotary_accel(3, 130),
+                rotary_accel(10, 130),
+                rotary_accel(-3, 130)
+            ],
+            [1, 10, -1]
+        );
         assert_eq!([rotary_accel(5, 0), rotary_accel(-5, 0)], [5, -5]);
-        let mut m = map(&["Browse,Browse,Rotary,B640,,,,,,,,,,,", "K,K,RotaryAsKnob,B641,,,,,,,,,,Value=2048,", "L,L,RotaryAsKnob,B642,,,,,,,,,,,"]);
+        let mut m = map(&[
+            "Browse,Browse,Rotary,B640,,,,,,,,,,,",
+            "K,K,RotaryAsKnob,B641,,,,,,,,,,Value=2048,",
+            "L,L,RotaryAsKnob,B642,,,,,,,,,,,",
+        ]);
         assert_eq!(m.handle(&[0xB6, 0x40, 1], 0.0).unwrap().val, Val::Rel(1));
-        assert_eq!(m.handle(&[0xB6, 0x40, 0x7F], 0.0).unwrap().val, Val::Rel(-1));
+        assert_eq!(
+            m.handle(&[0xB6, 0x40, 0x7F], 0.0).unwrap().val,
+            Val::Rel(-1)
+        );
         assert_eq!(m.handle(&[0xB6, 0x40, 3], 0.0).unwrap().val, Val::Rel(4));
         // RotaryAsKnob: Value is the range and the knob starts in the middle.
-        let abs = |m: &mut MidiMap, cc: u8, b: u8| match m.handle(&[0xB6, cc, b], 0.0).unwrap().val {
+        let abs = |m: &mut MidiMap, cc: u8, b: u8| match m.handle(&[0xB6, cc, b], 0.0).unwrap().val
+        {
             Val::Abs { v, .. } => v,
             x => panic!("{x:?}"),
         };
@@ -2603,15 +3669,32 @@ mod tests {
 
     #[test]
     fn hires_input_ignores_orphan_lsb_until_this_rows_msb_arrives() {
-        let entries = ["TempoSlider,Tempo,Slider,B009,,,,,,,,,,,",
-                       "ChannelFader,Fader,KnobSliderHiRes,B10A,,,,,,,,,,,"];
+        let entries = [
+            "TempoSlider,Tempo,Slider,B009,,,,,,,,,,,",
+            "ChannelFader,Fader,KnobSliderHiRes,B10A,,,,,,,,,,,",
+        ];
         let mut m = map(&entries);
         let packet = |status, cc, value| [status, cc, value];
         assert!(m.handle(&packet(0xB0, 0x29, 127), 0.0).is_none());
         assert!(m.handle(&packet(0xB0, 0x09, 64), 1.0).is_none());
-        assert!(m.handle(&packet(0xB1, 0x2a, 127), 2.0).is_none(), "another row cannot borrow the MSB");
-        assert_eq!(m.handle(&packet(0xB0, 0x29, 3), 3.0).unwrap().val.position14(), Some(8195));
-        assert_eq!(m.handle(&packet(0xB0, 0x29, 9), 4.0).unwrap().val.position14(), Some(8201));
+        assert!(
+            m.handle(&packet(0xB1, 0x2a, 127), 2.0).is_none(),
+            "another row cannot borrow the MSB"
+        );
+        assert_eq!(
+            m.handle(&packet(0xB0, 0x29, 3), 3.0)
+                .unwrap()
+                .val
+                .position14(),
+            Some(8195)
+        );
+        assert_eq!(
+            m.handle(&packet(0xB0, 0x29, 9), 4.0)
+                .unwrap()
+                .val
+                .position14(),
+            Some(8201)
+        );
         let mut new_map = map(&entries);
         assert!(new_map.handle(&packet(0xB0, 0x29, 9), 5.0).is_none());
     }
@@ -2636,51 +3719,133 @@ mod tests {
             "ChannelFader,Fader,KnobSliderHiRes,B10A,,,,,,,,,,,",
             "CrossFader,Crossfader,KnobSlider,B015,,,,,,,,,,,",
         ]);
-        m.tag_inputs(|name| match name { "TempoSlider" => 1, "ChannelFader" => 2, _ => 3 });
+        m.tag_inputs(|name| match name {
+            "TempoSlider" => 1,
+            "ChannelFader" => 2,
+            _ => 3,
+        });
         assert!(m.handle(&[0xB0, 0x09, 120], 0.0).is_none());
         assert!(m.handle(&[0xB1, 0x0A, 1], 0.0).is_none());
-        assert_eq!(m.handle(&[0xB1, 0x2A, 127], 1.0).unwrap().val.position14(), Some(255));
+        assert_eq!(
+            m.handle(&[0xB1, 0x2A, 127], 1.0).unwrap().val.position14(),
+            Some(255)
+        );
         m.reset_transient_input();
         assert!(m.handle(&[0xB0, 0x29, 63], 2.0).is_none());
         assert!(m.handle(&[0xB1, 0x2A, 63], 2.0).is_none());
-        assert_eq!(m.handle(&[0xB0, 0x15, 64], 2.0).unwrap().tag, 3,
-            "a seven-bit control still reports without a partner byte");
+        assert_eq!(
+            m.handle(&[0xB0, 0x15, 64], 2.0).unwrap().tag,
+            3,
+            "a seven-bit control still reports without a partner byte"
+        );
         assert!(m.handle(&[0xB0, 0x09, 64], 3.0).is_none());
         let event = m.handle(&[0xB0, 0x29, 9], 4.0).unwrap();
         assert_eq!(event.tag, 1);
         assert_eq!(event.val.position14(), Some(8201));
-        assert!(m.handle(&[0xB1, 0x2A, 9], 4.0).is_none(), "rows own their coarse state");
+        assert!(
+            m.handle(&[0xB1, 0x2A, 9], 4.0).is_none(),
+            "rows own their coarse state"
+        );
     }
 
     #[test]
     fn needle_steps_keep_native_boundary_values_and_custom_map_endpoints() {
-        let native = |v| Val::Abs { v, lo: 0, mid: 8192, hi: 16383 }.needle_step();
-        assert_eq!([native(0), native(982), native(983), native(16383)], [Some(0), Some(23), Some(24), Some(400)]);
+        let native = |v| {
+            Val::Abs {
+                v,
+                lo: 0,
+                mid: 8192,
+                hi: 16383,
+            }
+            .needle_step()
+        };
+        assert_eq!(
+            [native(0), native(982), native(983), native(16383)],
+            [Some(0), Some(23), Some(24), Some(400)]
+        );
         assert_eq!(Val::Raw(127).needle_step(), Some(400));
-        assert_eq!(Val::Abs { v: 64, lo: 0, mid: 64, hi: 127 }.needle_step(), Some(200));
+        assert_eq!(
+            Val::Abs {
+                v: 64,
+                lo: 0,
+                mid: 64,
+                hi: 127
+            }
+            .needle_step(),
+            Some(200)
+        );
     }
 
     #[test]
     fn jog_rows() {
-        let mut m = map(&["JogScratch,JogScratch,JogRotate,B022,0,1,,,,,,,,RO,", "JogSearch,JogSearch,Difference,B029,0,1,,,,,,,,RO,", "JogTouch,JogTouch,JogTouch,9036,0,1,,,,,,,,RO,"]);
+        let mut m = map(&[
+            "JogScratch,JogScratch,JogRotate,B022,0,1,,,,,,,,RO,",
+            "JogSearch,JogSearch,Difference,B029,0,1,,,,,,,,RO,",
+            "JogTouch,JogTouch,JogTouch,9036,0,1,,,,,,,,RO,",
+        ]);
         let e = m.handle(&[0xB0, 0x22, 0x41], 12.5).unwrap();
-        assert_eq!((e.val, e.fast), (Val::Jog { delta: 1, t_ms: 12.5 }, true));
-        assert_eq!(m.handle(&[0xB1, 0x22, 0x3E], 0.0).unwrap().val, Val::Jog { delta: -2, t_ms: 0.0 });
-        assert_eq!(m.handle(&[0xB0, 0x29, 0x45], 3.0).unwrap().val, Val::Jog { delta: 5, t_ms: 3.0 });
+        assert_eq!(
+            (e.val, e.fast),
+            (
+                Val::Jog {
+                    delta: 1,
+                    t_ms: 12.5
+                },
+                true
+            )
+        );
+        assert_eq!(
+            m.handle(&[0xB1, 0x22, 0x3E], 0.0).unwrap().val,
+            Val::Jog {
+                delta: -2,
+                t_ms: 0.0
+            }
+        );
+        assert_eq!(
+            m.handle(&[0xB0, 0x29, 0x45], 3.0).unwrap().val,
+            Val::Jog {
+                delta: 5,
+                t_ms: 3.0
+            }
+        );
         // Touch: exactly 127 is on.
-        assert_eq!(m.handle(&[0x90, 0x36, 0x7F], 0.0).unwrap().val, Val::On(true, 127));
-        assert_eq!(m.handle(&[0x90, 0x36, 0x40], 0.0).unwrap().val, Val::On(false, 0x40));
+        assert_eq!(
+            m.handle(&[0x90, 0x36, 0x7F], 0.0).unwrap().val,
+            Val::On(true, 127)
+        );
+        assert_eq!(
+            m.handle(&[0x90, 0x36, 0x40], 0.0).unwrap().val,
+            Val::On(false, 0x40)
+        );
         // The DDJ-REV7's absolute platter: the shortest way round, with its own timestamp.
-        let mut m = map(&["JogScratch,Jog,JogRotateAbsPos,B022,0,,,,,,,,,RO,", "JogTimestamp,JogTimestamp,JogTimestamp,E0,0,,,,,,,,,RO,"]);
+        let mut m = map(&[
+            "JogScratch,Jog,JogRotateAbsPos,B022,0,,,,,,,,,RO,",
+            "JogTimestamp,JogTimestamp,JogTimestamp,E0,0,,,,,,,,,RO,",
+        ]);
         assert!(m.handle(&[0xB0, 0x22, 120], 0.0).is_none());
         assert!(m.handle(&[0xE0, 0x10, 0x01], 0.0).is_none());
-        assert_eq!(m.handle(&[0xB0, 0x22, 2], 0.0).unwrap().val, Val::Jog { delta: 10, t_ms: 144.0 * 0.0004 });
-        assert_eq!(m.handle(&[0xB0, 0x22, 126], 0.0).unwrap().val, Val::Jog { delta: -4, t_ms: 144.0 * 0.0004 });
+        assert_eq!(
+            m.handle(&[0xB0, 0x22, 2], 0.0).unwrap().val,
+            Val::Jog {
+                delta: 10,
+                t_ms: 144.0 * 0.0004
+            }
+        );
+        assert_eq!(
+            m.handle(&[0xB0, 0x22, 126], 0.0).unwrap().val,
+            Val::Jog {
+                delta: -4,
+                t_ms: 144.0 * 0.0004
+            }
+        );
     }
 
     #[test]
     fn absolute_jog_clock_wraps_and_the_bend_window_keeps_only_recent_motion() {
-        let mut m = map(&["JogPitchBend,,JogRotateAbsPos,B022,0,,,,,,,,,RO,", "JogTimestamp,,JogTimestamp,E0,0,,,,,,,,,RO,"]);
+        let mut m = map(&[
+            "JogPitchBend,,JogRotateAbsPos,B022,0,,,,,,,,,RO,",
+            "JogTimestamp,,JogTimestamp,E0,0,,,,,,,,,RO,",
+        ]);
         let mut jog = Jog::new(2048.0);
         for step in 0..300_u32 {
             // Eight ms between samples spans at least one full 14-bit timer cycle.
@@ -2688,36 +3853,67 @@ mod tests {
             let host_ms = f64::from(step) * 8.0;
             m.handle(&[0xe0, (ticks & 127) as u8, (ticks >> 7) as u8], host_ms);
             let position = m.handle(&[0xb0, 0x22, (step % 128) as u8], host_ms);
-            if step == 0 { continue; }
-            let Val::Jog { delta, t_ms } = position.unwrap().val else { panic!("expected a jog") };
+            if step == 0 {
+                continue;
+            }
+            let Val::Jog { delta, t_ms } = position.unwrap().val else {
+                panic!("expected a jog")
+            };
             assert!((t_ms - (host_ms + 0.4)).abs() < 1e-8);
             jog.rotate(delta, t_ms, false);
-            assert!(jog.window.len() <= 8, "expired timestamps survived a clock rollover");
+            assert!(
+                jog.window.len() <= 8,
+                "expired timestamps survived a clock rollover"
+            );
         }
     }
 
     #[test]
     fn user_parameter_overrides_survive_export_without_copying_factory_settings() {
-        let make = |name, value, comment| Row::new(
-            name, "", Kind::Parameter, [None; 5], [None; 5], Opts { value, ..Opts::default() }, comment,
-        ).line();
-        let factory = format!("@file,1,Test Device\r\n{}\r\n{}\r\n",
+        let make = |name, value, comment| {
+            Row::new(
+                name,
+                "",
+                Kind::Parameter,
+                [None; 5],
+                [None; 5],
+                Opts {
+                    value,
+                    ..Opts::default()
+                },
+                comment,
+            )
+            .line()
+        };
+        let factory = format!(
+            "@file,1,Test Device\r\n{}\r\n{}\r\n",
             make("MidiOutInterval", 2, "factory"),
             make("FactoryOnly", 30, "not a user override"),
         );
-        let user = format!("@file,1,Test Device\r\n{}\r\n{}\r\n{}\r\n",
+        let user = format!(
+            "@file,1,Test Device\r\n{}\r\n{}\r\n{}\r\n",
             make("MidiOutInterval", 4, "older setting"),
             make("MidiOutInterval", 9, "USB timing"),
             make("JogIndicatorInterval", 25, "calibrated refresh"),
         );
-        let map = MidiMap::load("Test Device", Some(factory.as_bytes()), Some(user.as_bytes())).unwrap();
+        let map = MidiMap::load(
+            "Test Device",
+            Some(factory.as_bytes()),
+            Some(user.as_bytes()),
+        )
+        .unwrap();
         assert_eq!(map.out_interval_ms(), 9);
         let exported = map.save_text();
         crate::midi_csv::validate_export("Test Device", exported.as_bytes()).unwrap();
         assert!(!exported.contains("FactoryOnly") && !exported.contains("older setting"));
         assert_eq!(exported.matches("MidiOutInterval").count(), 1);
         assert!(exported.contains("USB timing"));
-        let restored = MidiMap::load("Test Device", Some(factory.as_bytes()), Some(exported.as_bytes())).unwrap();
+        let restored = MidiMap::load(
+            "Test Device",
+            Some(factory.as_bytes()),
+            Some(exported.as_bytes()),
+        )
+        .unwrap();
         assert_eq!(restored.params, map.params);
         assert_eq!(restored.save_text(), exported);
     }
@@ -2747,20 +3943,36 @@ mod tests {
         // Dual rows know the other deck's code.
         let m = map(&["Load,Load,Button,9046,0,1,2,3,,,,,,Dual,"]);
         let peer = |c: u16| m.live_inputs().find(|i| i.e.code == c).unwrap().peer;
-        assert_eq!([peer(0x9046), peer(0x9146), peer(0x9246), peer(0x9346)], [Some(0x9246), Some(0x9346), Some(0x9046), Some(0x9146)]);
+        assert_eq!(
+            [peer(0x9046), peer(0x9146), peer(0x9246), peer(0x9346)],
+            [Some(0x9246), Some(0x9346), Some(0x9046), Some(0x9146)]
+        );
     }
 
     fn row(name: &str, deck: u8, kind: Kind) -> LearnEntry {
-        LearnEntry { name: name.into(), deck, kind, min: -1, max: -1, comment: String::new() }
+        LearnEntry {
+            name: name.into(),
+            deck,
+            kind,
+            min: -1,
+            max: -1,
+            comment: String::new(),
+        }
     }
 
     #[test]
     fn responsive_nudges_reverse_immediately_stay_bounded_and_release() {
         let mut j = Jog::new(128.0);
-        assert!(matches!(j.rotate_with_nudge(1, 0.0, false, true), JogOut::Bend(x) if x > 0.0 && x < 0.01));
-        assert!(matches!(j.rotate_with_nudge(-1, 1.0, false, true), JogOut::Bend(x) if x < 0.0 && x > -0.01));
+        assert!(
+            matches!(j.rotate_with_nudge(1, 0.0, false, true), JogOut::Bend(x) if x > 0.0 && x < 0.01)
+        );
+        assert!(
+            matches!(j.rotate_with_nudge(-1, 1.0, false, true), JogOut::Bend(x) if x < 0.0 && x > -0.01)
+        );
         for _ in 0..256 {
-            assert!(matches!(j.rotate_with_nudge(-63, 2.0, false, true), JogOut::Bend(x) if (-0.08..0.0).contains(&x)));
+            assert!(
+                matches!(j.rotate_with_nudge(-63, 2.0, false, true), JogOut::Bend(x) if (-0.08..0.0).contains(&x))
+            );
         }
         assert!(j.window.len() <= 64);
         assert_eq!(j.rotate_with_nudge(0, 61.0, false, true), JogOut::Nothing);
@@ -2781,28 +3993,54 @@ mod tests {
                 }
             }
         }
-        assert!(stock.input_at(0xb02f).is_none(), "channel fallback is not a stored map row");
-        assert!(stock.handle(&[0xb0, 0x0b, 127], 0.0).is_none(), "buttons do not gain aliases");
-        assert!(stock.handle(&[0x90, 0x2f, 127], 0.0).is_none(), "no fake platter touch");
+        assert!(
+            stock.input_at(0xb02f).is_none(),
+            "channel fallback is not a stored map row"
+        );
+        assert!(
+            stock.handle(&[0xb0, 0x0b, 127], 0.0).is_none(),
+            "buttons do not gain aliases"
+        );
+        assert!(
+            stock.handle(&[0x90, 0x2f, 127], 0.0).is_none(),
+            "no fake platter touch"
+        );
         assert!(stock.handle(&[0xb0, 0x2f, 128], 0.0).is_none());
         let mut unrelated = MidiMap::load("Generic Jog Test", Some(base), None).unwrap();
         assert!(unrelated.handle(&[0xb0, 0x2f, 1], 0.0).is_none());
 
         let centre = row("LearnJogCentered", 1, Kind::JogRotate);
         let mut own = MidiMap::new(port);
-        own.change_input(&centre, None, Some(0xb02f), &|_| true).unwrap();
-        own.change_input(&row(NO_FUNCTION, 2, Kind::Button), None, Some(0xb030), &|_| true).unwrap();
+        own.change_input(&centre, None, Some(0xb02f), &|_| true)
+            .unwrap();
+        own.change_input(
+            &row(NO_FUNCTION, 2, Kind::Button),
+            None,
+            Some(0xb030),
+            &|_| true,
+        )
+        .unwrap();
         let saved = own.save_text();
         let mut map = MidiMap::load(port, Some(base), Some(saved.as_bytes())).unwrap();
-        assert_eq!(map.save_text(), saved, "do not rewrite existing user calibration");
+        assert_eq!(
+            map.save_text(),
+            saved,
+            "do not rewrite existing user calibration"
+        );
         for (value, expected_sign) in [(1, 1.0), (0x7f, -1.0)] {
             let mut jog = Jog::new(jog_counts(port));
             for step in 0..4 {
-                let ev = map.handle(&[0xb0, 0x2f, value], f64::from(step * 10)).unwrap();
-                let Val::Jog { delta, t_ms } = ev.val else { panic!("not a jog") };
+                let ev = map
+                    .handle(&[0xb0, 0x2f, value], f64::from(step * 10))
+                    .unwrap();
+                let Val::Jog { delta, t_ms } = ev.val else {
+                    panic!("not a jog")
+                };
                 assert_eq!(f64::from(delta), expected_sign);
                 if step == 3 {
-                    assert!(matches!(jog.rotate(delta, t_ms, false), JogOut::Bend(v) if v.signum() == expected_sign));
+                    assert!(
+                        matches!(jog.rotate(delta, t_ms, false), JogOut::Bend(v) if v.signum() == expected_sign)
+                    );
                 } else {
                     let _ = jog.rotate(delta, t_ms, false);
                 }
@@ -2810,18 +4048,39 @@ mod tests {
             assert_eq!(jog.idle(95.0), JogOut::Bend(0.0));
         }
         let suppressed = map.handle(&[0xb0, 0x30, 1], 0.0).unwrap();
-        assert_eq!(suppressed.val, Val::On(true, 1), "an exact NoFunction is not replaced by the stock jog");
+        assert_eq!(
+            suppressed.val,
+            Val::On(true, 1),
+            "an exact NoFunction is not replaced by the stock jog"
+        );
     }
 
     #[test]
     fn rmx_learn_accepts_negative_motion_and_ignores_neutral_on_nondefault_channels() {
         let port = "MIDIIN (Hercules DJ Console Rmx MIDI)";
-        for command in ["LearnJogCentered", "LearnJogSigned", "LearnJogSeekCentered", "LearnJogSeekSigned"] {
-            assert_eq!(learn_jog_code_for_port(port, command, [0xb0, 0x2f, 0]), None);
-            assert_eq!(learn_jog_code_for_port(port, command, [0xb0, 0x2f, 0x40]), Some(0xb02f));
-            assert_eq!(learn_jog_code_for_port(port, command, [0xbf, 0x30, 0x7f]), Some(0xbf30));
+        for command in [
+            "LearnJogCentered",
+            "LearnJogSigned",
+            "LearnJogSeekCentered",
+            "LearnJogSeekSigned",
+        ] {
+            assert_eq!(
+                learn_jog_code_for_port(port, command, [0xb0, 0x2f, 0]),
+                None
+            );
+            assert_eq!(
+                learn_jog_code_for_port(port, command, [0xb0, 0x2f, 0x40]),
+                Some(0xb02f)
+            );
+            assert_eq!(
+                learn_jog_code_for_port(port, command, [0xbf, 0x30, 0x7f]),
+                Some(0xbf30)
+            );
         }
-        assert_eq!(learn_jog_code_for_port("DJ Console Rmx2", "LearnJogCentered", [0xb0, 0x2f, 0x40]), None);
+        assert_eq!(
+            learn_jog_code_for_port("DJ Console Rmx2", "LearnJogCentered", [0xb0, 0x2f, 0x40]),
+            None
+        );
     }
 
     #[test]
@@ -2831,16 +4090,45 @@ mod tests {
         let mut map = MidiMap::load(port, Some(profile.csv()), None).unwrap();
         assert_eq!(jog_counts(port), 720.0);
         for deck in 1..=2 {
-            assert_eq!(map.handle(&[0x90 + deck, 8, 127], 0.0).unwrap().val, Val::On(true, 127));
+            assert_eq!(
+                map.handle(&[0x90 + deck, 8, 127], 0.0).unwrap().val,
+                Val::On(true, 127)
+            );
             for (cc, name) in [(9, "JogPitchBend"), (10, "JogScratch")] {
-                assert_eq!(map.input_at(u16::from_be_bytes([0xb0 + deck, cc])).unwrap().name, name);
+                assert_eq!(
+                    map.input_at(u16::from_be_bytes([0xb0 + deck, cc]))
+                        .unwrap()
+                        .name,
+                    name
+                );
                 let ev = map.handle(&[0xb0 + deck, cc, 127], 1.0).unwrap();
-                assert_eq!((ev.deck, ev.val), (deck, Val::Jog { delta: -1, t_ms: 1.0 }));
+                assert_eq!(
+                    (ev.deck, ev.val),
+                    (
+                        deck,
+                        Val::Jog {
+                            delta: -1,
+                            t_ms: 1.0
+                        }
+                    )
+                );
                 let ev = map.handle(&[0xb0 + deck, cc, 1], 2.0).unwrap();
-                assert_eq!((ev.deck, ev.val), (deck, Val::Jog { delta: 1, t_ms: 2.0 }));
+                assert_eq!(
+                    (ev.deck, ev.val),
+                    (
+                        deck,
+                        Val::Jog {
+                            delta: 1,
+                            t_ms: 2.0
+                        }
+                    )
+                );
                 assert!(map.handle(&[0xb3 + deck, cc, 1], 2.0).is_none());
             }
-            assert_eq!(map.handle(&[0x80 + deck, 8, 64], 3.0).unwrap().val, Val::On(false, 0));
+            assert_eq!(
+                map.handle(&[0x80 + deck, 8, 64], 3.0).unwrap().val,
+                Val::On(false, 0)
+            );
         }
     }
 
@@ -2861,7 +4149,14 @@ mod tests {
             ("LearnJogSeekCentered", Kind::JogRotate, [0xb0, 7, 65], 3),
             ("LearnJogSeekSigned", Kind::JogRotate, [0xb0, 8, 127], 4),
         ] {
-            let row = LearnEntry { name: name.into(), deck, kind, min: -1, max: -1, comment: String::new() };
+            let row = LearnEntry {
+                name: name.into(),
+                deck,
+                kind,
+                min: -1,
+                max: -1,
+                comment: String::new(),
+            };
             let code = learn_jog_code(name, message).expect("valid jog input");
             map.change_input(&row, None, Some(code), &|_| true).unwrap();
         }
@@ -2869,17 +4164,31 @@ mod tests {
         assert!(text.contains("JogSigned;") && text.contains("JogTouchAny;"));
         let mut map = MidiMap::load("Generic Jog Test", None, Some(text.as_bytes())).unwrap();
         for (msg, deck, delta) in [
-            ([0xb0, 6, 65], 1, 1), ([0xb0, 6, 63], 1, -1),
-            ([0xb1, 6, 1], 2, 1), ([0xb1, 6, 127], 2, -1),
-            ([0xb1, 6, 64], 2, -64), ([0xb1, 6, 0], 2, 0),
-            ([0xb0, 7, 65], 3, 1), ([0xb0, 7, 63], 3, -1),
-            ([0xb0, 8, 1], 4, 1), ([0xb0, 8, 127], 4, -1),
+            ([0xb0, 6, 65], 1, 1),
+            ([0xb0, 6, 63], 1, -1),
+            ([0xb1, 6, 1], 2, 1),
+            ([0xb1, 6, 127], 2, -1),
+            ([0xb1, 6, 64], 2, -64),
+            ([0xb1, 6, 0], 2, 0),
+            ([0xb0, 7, 65], 3, 1),
+            ([0xb0, 7, 63], 3, -1),
+            ([0xb0, 8, 1], 4, 1),
+            ([0xb0, 8, 127], 4, -1),
         ] {
             let ev = map.handle(&msg, 10.0).unwrap();
-            assert_eq!((ev.deck, ev.val, ev.fast), (deck, Val::Jog { delta, t_ms: 10.0 }, true));
+            assert_eq!(
+                (ev.deck, ev.val, ev.fast),
+                (deck, Val::Jog { delta, t_ms: 10.0 }, true)
+            );
         }
-        assert_eq!(map.handle(&[0x91, 6, 29], 0.0).unwrap().val, Val::On(true, 29));
-        assert_eq!(map.handle(&[0x81, 6, 64], 0.0).unwrap().val, Val::On(false, 0));
+        assert_eq!(
+            map.handle(&[0x91, 6, 29], 0.0).unwrap().val,
+            Val::On(true, 29)
+        );
+        assert_eq!(
+            map.handle(&[0x81, 6, 64], 0.0).unwrap().val,
+            Val::On(false, 0)
+        );
         assert!(map.handle(&[0xb1, 6, 255], 0.0).is_none());
     }
 
@@ -2898,8 +4207,17 @@ mod tests {
             for n in 0..decks {
                 for (value, delta) in [(positive, 1), (negative, -1)] {
                     let ev = map.handle(&[0xb0 + n, jog, value], 12.0).expect(port);
-                    assert_eq!((ev.deck, ev.val), (n + 1, Val::Jog { delta, t_ms: 12.0 }), "{port}");
-                    assert_eq!(map.input_at(u16::from_be_bytes([0xb0 + n, jog])).unwrap().name, "JogScratch");
+                    assert_eq!(
+                        (ev.deck, ev.val),
+                        (n + 1, Val::Jog { delta, t_ms: 12.0 }),
+                        "{port}"
+                    );
+                    assert_eq!(
+                        map.input_at(u16::from_be_bytes([0xb0 + n, jog]))
+                            .unwrap()
+                            .name,
+                        "JogScratch"
+                    );
                 }
                 let down = map.handle(&[0x90 + n, touch, 127], 11.0).expect(port);
                 assert_eq!((down.deck, down.val), (n + 1, Val::On(true, 127)), "{port}");
@@ -2921,7 +4239,10 @@ mod tests {
         for ch in 0..4 {
             for (wire, delta) in [(0, 0), (64, 64), (99, 99), (100, -28), (127, -1)] {
                 let event = map.handle(&[0xb0 + ch, 6, wire], 42.).unwrap();
-                assert_eq!((event.deck, event.val), (ch + 1, Val::Jog { delta, t_ms: 42. }));
+                assert_eq!(
+                    (event.deck, event.val),
+                    (ch + 1, Val::Jog { delta, t_ms: 42. })
+                );
             }
             assert!(map.handle(&[0xb0 + ch, 6, 128], 42.).is_none());
             for (value, expected) in [(127, true), (64, false), (0, false)] {
@@ -2930,7 +4251,12 @@ mod tests {
             }
             let event = map.handle(&[0x90 + ch, 7, 127], 42.).unwrap();
             assert_eq!(event.deck, ch + 1);
-            assert_eq!(map.input_at(u16::from_be_bytes([0x90 + ch, 7])).unwrap().name, "Vinyl");
+            assert_eq!(
+                map.input_at(u16::from_be_bytes([0x90 + ch, 7]))
+                    .unwrap()
+                    .name,
+                "Vinyl"
+            );
             for (note, name) in [(0, "PlayPause"), (1, "Cue")] {
                 let rows = map.outputs_at(u16::from_be_bytes([0x90 + ch, note]));
                 assert_eq!(rows.len(), 1);
@@ -2985,8 +4311,15 @@ mod tests {
 
     #[test]
     fn learn_commit_rules() {
-        let learnable = |n: &str| ["PlayPause", "Cue", "Sync", "TempoSlider", "TempoUp"].contains(&n);
-        let mut m = map(&["PlayPause,PlayPause,Button,900B,0,1,,,900B,0,1,,,Fast,", "Shift,Shift,Button,903F,0,1,,,,,,,,RO,", "JogTouch,JogTouch,JogTouch,9036,0,1,,,,,,,,RO,", "MasterLevel,VU,Indicator,,,,,,B202,,,,,RO,", "LoadedIndicator,Loaded,Button,9060,,,,,,,,,,,"]);
+        let learnable =
+            |n: &str| ["PlayPause", "Cue", "Sync", "TempoSlider", "TempoUp"].contains(&n);
+        let mut m = map(&[
+            "PlayPause,PlayPause,Button,900B,0,1,,,900B,0,1,,,Fast,",
+            "Shift,Shift,Button,903F,0,1,,,,,,,,RO,",
+            "JogTouch,JogTouch,JogTouch,9036,0,1,,,,,,,,RO,",
+            "MasterLevel,VU,Indicator,,,,,,B202,,,,,RO,",
+            "LoadedIndicator,Loaded,Button,9060,,,,,,,,,,,",
+        ]);
         let cue = row("Cue", 1, Kind::Button);
         // A code of another learnable function: refused, the entry is reported.
         match m.change_input(&cue, None, Some(0x900B), &learnable) {
@@ -2994,39 +4327,106 @@ mod tests {
             x => panic!("{x:?}"),
         }
         // A read-only code and a code of a function Learn does not offer: refused too.
-        assert!(matches!(m.change_input(&cue, None, Some(0x9036), &learnable), Err(Reject::Taken(e)) if e.opts.ro));
-        assert!(matches!(m.change_input(&cue, None, Some(0x9060), &learnable), Err(Reject::Taken(e)) if e.name == "LoadedIndicator"));
+        assert!(
+            matches!(m.change_input(&cue, None, Some(0x9036), &learnable), Err(Reject::Taken(e)) if e.opts.ro)
+        );
+        assert!(
+            matches!(m.change_input(&cue, None, Some(0x9060), &learnable), Err(Reject::Taken(e)) if e.name == "LoadedIndicator")
+        );
         // Shift codes are put back without a word.
-        assert_eq!(m.change_input(&cue, None, Some(0x903F), &learnable), Err(Reject::Revert));
+        assert_eq!(
+            m.change_input(&cue, None, Some(0x903F), &learnable),
+            Err(Reject::Revert)
+        );
         // A code whose output side is read-only cannot be taken either.
-        assert!(matches!(m.change_input(&cue, None, Some(0xB202), &learnable), Err(Reject::Taken(e)) if e.name == "MasterLevel"));
+        assert!(
+            matches!(m.change_input(&cue, None, Some(0xB202), &learnable), Err(Reject::Taken(e)) if e.name == "MasterLevel")
+        );
         // A free code: learned with rekordbox's options for the function, marked as the user's.
         assert_eq!(m.change_input(&cue, None, Some(0x9010), &learnable), Ok(()));
         let e = m.input_at(0x9010).unwrap().clone();
-        assert_eq!((e.name.as_str(), e.deck, e.user, e.opts.fast, e.opts.blink, e.opts.priority), ("Cue", 1, true, true, 500, 50));
+        assert_eq!(
+            (
+                e.name.as_str(),
+                e.deck,
+                e.user,
+                e.opts.fast,
+                e.opts.blink,
+                e.opts.priority
+            ),
+            ("Cue", 1, true, true, 500, 50)
+        );
         // Moving it: the old code stays as NoFunction, and a NoFunction code may be taken.
-        assert_eq!(m.change_input(&cue, Some(0x9010), Some(0x9011), &learnable), Ok(()));
+        assert_eq!(
+            m.change_input(&cue, Some(0x9010), Some(0x9011), &learnable),
+            Ok(())
+        );
         assert_eq!(m.input_at(0x9010).unwrap().name, NO_FUNCTION);
         assert!(m.input_at(0x9010).unwrap().user);
-        assert_eq!(m.change_input(&row("Sync", 1, Kind::Button), None, Some(0x9010), &learnable), Ok(()));
+        assert_eq!(
+            m.change_input(
+                &row("Sync", 1, Kind::Button),
+                None,
+                Some(0x9010),
+                &learnable
+            ),
+            Ok(())
+        );
         assert_eq!(m.input_at(0x9010).unwrap().name, "Sync");
         // Re-learning a factory row moves it and switches its factory code off.
         let pp = row("PlayPause", 1, Kind::Button);
-        assert_eq!(m.change_input(&pp, Some(0x900B), Some(0x9020), &learnable), Ok(()));
+        assert_eq!(
+            m.change_input(&pp, Some(0x900B), Some(0x9020), &learnable),
+            Ok(())
+        );
         assert_eq!(m.input_at(0x900B).unwrap().name, NO_FUNCTION);
         assert_eq!(m.input_at(0x9020).unwrap().name, "PlayPause");
         // An Indicator row takes no MIDI IN.
-        assert_eq!(m.change_input(&row("TempoUp", 1, Kind::Indicator), None, Some(0x9030), &learnable), Err(Reject::Revert));
+        assert_eq!(
+            m.change_input(
+                &row("TempoUp", 1, Kind::Indicator),
+                None,
+                Some(0x9030),
+                &learnable
+            ),
+            Err(Reject::Revert)
+        );
         // MIDI OUT: only for rows that can light; the same duplicate rules on the outputs.
-        assert_eq!(m.change_output(&row("TempoSlider", 1, Kind::KnobSlider), None, Some(0x9031), &learnable), Err(Reject::Revert));
-        assert!(matches!(m.change_output(&cue, None, Some(0x900B), &learnable), Err(Reject::Taken(e)) if e.name == "PlayPause"));
-        assert!(matches!(m.change_output(&cue, None, Some(0xB202), &learnable), Err(Reject::Taken(e)) if e.name == "MasterLevel"));
-        assert_eq!(m.change_output(&cue, None, Some(0x9011), &learnable), Ok(()));
+        assert_eq!(
+            m.change_output(
+                &row("TempoSlider", 1, Kind::KnobSlider),
+                None,
+                Some(0x9031),
+                &learnable
+            ),
+            Err(Reject::Revert)
+        );
+        assert!(
+            matches!(m.change_output(&cue, None, Some(0x900B), &learnable), Err(Reject::Taken(e)) if e.name == "PlayPause")
+        );
+        assert!(
+            matches!(m.change_output(&cue, None, Some(0xB202), &learnable), Err(Reject::Taken(e)) if e.name == "MasterLevel")
+        );
+        assert_eq!(
+            m.change_output(&cue, None, Some(0x9011), &learnable),
+            Ok(())
+        );
         assert_eq!(m.outputs_at(0x9011)[0].name, "Cue");
-        assert_eq!(m.change_output(&row("TempoUp", 1, Kind::Indicator), None, Some(0x9033), &learnable), Ok(()));
+        assert_eq!(
+            m.change_output(
+                &row("TempoUp", 1, Kind::Indicator),
+                None,
+                Some(0x9033),
+                &learnable
+            ),
+            Ok(())
+        );
         // A 14-bit row needs both of its codes free.
         let tempo = row("TempoSlider", 1, Kind::KnobSliderHiRes);
-        assert_eq!(m.change_input(&tempo, None, Some(0xB000), &learnable), Ok(()));
+        assert_eq!(
+            m.change_input(&tempo, None, Some(0xB000), &learnable),
+            Ok(())
+        );
         assert_eq!(m.input_at(0xB020).unwrap().name, "TempoSlider");
         assert!(m.input_at(0xB000).unwrap().opts.fast);
         // Deck, type and comment are rewritten in place; switching 14-bit to 7-bit frees the LSB.
@@ -3034,7 +4434,10 @@ mod tests {
         t7.comment = "pitch".into();
         m.rewrite(&t7, Some(0xB000), None);
         let e = m.input_at(0xB000).unwrap();
-        assert_eq!((e.deck, e.kind, e.comment.as_str(), e.user), (2, Kind::KnobSlider, "pitch", true));
+        assert_eq!(
+            (e.deck, e.kind, e.comment.as_str(), e.user),
+            (2, Kind::KnobSlider, "pitch", true)
+        );
         assert!(m.input_at(0xB020).is_none());
         // DELETE leaves NoFunction behind.
         m.delete(Some(0x9011), Some(0x9011));
@@ -3043,8 +4446,16 @@ mod tests {
         // What is saved: only what the user changed, in rekordbox's layout.
         let text = m.save_text();
         assert!(text.starts_with("@file,1,Test Device\r\n"));
-        assert!(text.contains("PlayPause,PlayPause,Button,,9020,,,,,,,,,Fast;Blink=1000;Priority=50;,\r\n"), "{text}");
-        assert!(text.contains("TempoSlider,TempoSlider,KnobSlider,,,B000,,,,,,,,Fast;,pitch\r\n"), "{text}");
+        assert!(
+            text.contains(
+                "PlayPause,PlayPause,Button,,9020,,,,,,,,,Fast;Blink=1000;Priority=50;,\r\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("TempoSlider,TempoSlider,KnobSlider,,,B000,,,,,,,,Fast;,pitch\r\n"),
+            "{text}"
+        );
         assert!(!text.contains("Shift"), "{text}");
         // And it loads back on top of the factory rows to the same mapping.
         let again = MidiMap::load("Test Device", None, Some(text.as_bytes())).unwrap();
@@ -3058,16 +4469,42 @@ mod tests {
         assert_eq!((o.fast, o.blink, o.priority), (true, 1000, 50));
         assert_eq!(learn_opts("NeedleSearch").max, 16383);
         assert_eq!(learn_opts("Sync").blink, 600);
-        assert_eq!(learn_opts("JumpToTrackStart"), Opts { priority: 50, ..Default::default() });
-        for n in ["TempoSlider", "CrossFader", "EQLow", "PAD3_HotCue", "PAD16_Sampler+Shift", "LoopIn", "ReTrigger"] {
+        assert_eq!(
+            learn_opts("JumpToTrackStart"),
+            Opts {
+                priority: 50,
+                ..Default::default()
+            }
+        );
+        for n in [
+            "TempoSlider",
+            "CrossFader",
+            "EQLow",
+            "PAD3_HotCue",
+            "PAD16_Sampler+Shift",
+            "LoopIn",
+            "ReTrigger",
+        ] {
             assert!(learn_opts(n).fast, "{n}");
         }
         for n in ["Browse", "Master", "Load", "PADX_HotCue", "PAD17_HotCue"] {
             assert_eq!(learn_opts(n), Opts::default(), "{n}");
         }
         // The XDJ-RX's rotaries.
-        assert_eq!(row("Browse", 0, Kind::Rotary).entry(0xB640, "PIONEER XDJ-RX").opts.value, 130);
-        assert_eq!(row("Browse", 0, Kind::Rotary).entry(0xB640, "Other").opts.value, -1);
+        assert_eq!(
+            row("Browse", 0, Kind::Rotary)
+                .entry(0xB640, "PIONEER XDJ-RX")
+                .opts
+                .value,
+            130
+        );
+        assert_eq!(
+            row("Browse", 0, Kind::Rotary)
+                .entry(0xB640, "Other")
+                .opts
+                .value,
+            -1
+        );
     }
 
     #[test]
@@ -3082,7 +4519,16 @@ mod tests {
         q.push([0x90, 1, 0], 0);
         assert_eq!(q.len(), 5);
         let order: Vec<[u8; 3]> = std::iter::from_fn(|| q.pop()).collect();
-        assert_eq!(order, vec![[0x90, 4, 127], [0x90, 2, 127], [0x90, 5, 127], [0x90, 3, 127], [0x90, 1, 0]]);
+        assert_eq!(
+            order,
+            vec![
+                [0x90, 4, 127],
+                [0x90, 2, 127],
+                [0x90, 5, 127],
+                [0x90, 3, 127],
+                [0x90, 1, 0]
+            ]
+        );
     }
 
     #[test]
@@ -3095,7 +4541,11 @@ mod tests {
         let mut off_at = vec![];
         for t in 0..40 {
             for (_, on) in b.tick() {
-                if on { on_at.push(t) } else { off_at.push(t) }
+                if on {
+                    on_at.push(t)
+                } else {
+                    off_at.push(t)
+                }
             }
         }
         assert_eq!((on_at, off_at), (vec![0, 20], vec![10, 30]));
@@ -3119,12 +4569,40 @@ mod tests {
     #[test]
     fn physical_tempo_positions_keep_the_center_and_each_native_step() {
         for v in 0..=16383 {
-            assert_eq!(Val::Abs { v, lo: 0, mid: 8192, hi: 16383 }.position14(), Some(v));
+            assert_eq!(
+                Val::Abs {
+                    v,
+                    lo: 0,
+                    mid: 8192,
+                    hi: 16383
+                }
+                .position14(),
+                Some(v)
+            );
         }
-        let coarse = |v| Val::Abs { v, lo: 10, mid: 72, hi: 120 }.position14();
-        assert_eq!([coarse(0), coarse(41), coarse(72), coarse(96), coarse(127)],
-            [Some(0), Some(4096), Some(8192), Some(12288), Some(16383)]);
-        assert_eq!(Val::Abs { v: 9, lo: 9, mid: 9, hi: 9 }.position14(), None);
+        let coarse = |v| {
+            Val::Abs {
+                v,
+                lo: 10,
+                mid: 72,
+                hi: 120,
+            }
+            .position14()
+        };
+        assert_eq!(
+            [coarse(0), coarse(41), coarse(72), coarse(96), coarse(127)],
+            [Some(0), Some(4096), Some(8192), Some(12288), Some(16383)]
+        );
+        assert_eq!(
+            Val::Abs {
+                v: 9,
+                lo: 9,
+                mid: 9,
+                hi: 9
+            }
+            .position14(),
+            None
+        );
         assert_eq!(Val::Raw(64).position14(), None);
     }
 
@@ -3135,9 +4613,15 @@ mod tests {
         assert_eq!(t.state, 0); // a controller that has never moved
         assert_eq!(t.position(4096, -5.0, true, false, 10.0), Some(-5.0));
         t.rearm(-4.0, true, true, 16.0);
-        assert_eq!((t.slider, t.state, t.leds(), t.take_notice()), (Some(-8.0), 2, (false, false), false));
+        assert_eq!(
+            (t.slider, t.state, t.leds(), t.take_notice()),
+            (Some(-8.0), 2, (false, false), false)
+        );
         t.rearm(-4.0, true, false, 16.0);
-        assert_eq!((t.state, t.leds(), t.take_notice()), (1, (false, true), true));
+        assert_eq!(
+            (t.state, t.leds(), t.take_notice()),
+            (1, (false, true), true)
+        );
         assert!(!t.take_notice());
         assert_eq!(t.position(5120, -4.0, true, false, 16.0), None);
         assert!(t.position(6656, -4.0, true, false, 16.0).is_some()); // crossed target
@@ -3199,13 +4683,27 @@ mod tests {
         let mut j = Jog::new(jog_counts("DDJ-FLX4"));
         assert_eq!(j.cpr, 720.0);
         assert!((j.k() - 2.5).abs() < 1e-12);
-        assert_eq!([jog_counts("DDJ-FLX2"), jog_counts("PIONEER DDJ-SX2"), jog_counts("DDJ-REV7"), jog_counts("XDJ-RX3"), jog_counts("Pioneer DJ XDJ-RX2"), jog_counts("PIONEER DDJ-WeGO2"), jog_counts("Launchpad")], [420.0, 2048.0, 10080.0, 6480.0, 13920.0, 450.0, 2048.0]);
+        assert_eq!(
+            [
+                jog_counts("DDJ-FLX2"),
+                jog_counts("PIONEER DDJ-SX2"),
+                jog_counts("DDJ-REV7"),
+                jog_counts("XDJ-RX3"),
+                jog_counts("Pioneer DJ XDJ-RX2"),
+                jog_counts("PIONEER DDJ-WeGO2"),
+                jog_counts("Launchpad")
+            ],
+            [420.0, 2048.0, 10080.0, 6480.0, 13920.0, 450.0, 2048.0]
+        );
         // The bend law: nothing up to half speed, 3 % at platter speed, capped at +42 %.
         assert_eq!(j.bend_for(0.5), 0.0);
         assert!((j.bend_for(1.0) - 0.03).abs() < 1e-12);
         assert!((j.bend_for(-1.0) + 0.03).abs() < 1e-12);
         assert_eq!(j.bend_for(20.0), 0.42);
-        assert!((j.bend_for(-20.0) + 0.6).abs() < 1e-12, "the cap is upwards only");
+        assert!(
+            (j.bend_for(-20.0) + 0.6).abs() < 1e-12,
+            "the cap is upwards only"
+        );
         // Outer ring at platter speed: 4 counts every 10 ms -> 24 counts in the 60 ms window.
         let mut out = JogOut::Nothing;
         for i in 0..12 {

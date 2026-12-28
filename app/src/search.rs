@@ -107,7 +107,11 @@ fn range(field: NumField, s: &str) -> Option<(f64, f64)> {
         return Some((a.min(b), a.max(b)));
     }
     let v = num(s)?;
-    Some(if field == NumField::Bpm { (v - 0.5, v + 0.5) } else { (v, v) })
+    Some(if field == NumField::Bpm {
+        (v - 0.5, v + 0.5)
+    } else {
+        (v, v)
+    })
 }
 
 /// Split on whitespace, keeping `"quoted phrases"` (also after a `field:` or `-`) together.
@@ -254,7 +258,15 @@ pub fn matches(q: &Query, t: &Track, hay: &str, tags: impl Fn() -> String) -> bo
 mod tests {
     use super::*;
 
-    fn track(title: &str, artist: &str, genre: &str, bpm: f64, key: &str, rating: u8, year: i32) -> Track {
+    fn track(
+        title: &str,
+        artist: &str,
+        genre: &str,
+        bpm: f64,
+        key: &str,
+        rating: u8,
+        year: i32,
+    ) -> Track {
         Track {
             title: title.into(),
             artist: artist.into(),
@@ -269,7 +281,9 @@ mod tests {
 
     fn hit(q: &str, t: &Track) -> bool {
         let query = parse(q);
-        matches(&query, t, &haystack(t, 0, true, "Warmup"), || "Warmup".into())
+        matches(&query, t, &haystack(t, 0, true, "Warmup"), || {
+            "Warmup".into()
+        })
     }
 
     #[test]
@@ -279,13 +293,25 @@ mod tests {
         assert_eq!(q.terms[0].cond, Cond::Num(NumField::Bpm, 120.0, 128.0));
         assert_eq!(q.terms[1].cond, Cond::Key(parse_key("8A"), true));
         assert!(q.terms[2].negated);
-        assert_eq!(q.terms[2].cond, Cond::Text(TextField::Genre, "house".into()));
+        assert_eq!(
+            q.terms[2].cond,
+            Cond::Text(TextField::Genre, "house".into())
+        );
         assert_eq!(q.terms[3].cond, Cond::Word("deep cut".into()));
-        assert_eq!(q.terms[4].cond, Cond::Num(NumField::Rating, 4.0, f64::INFINITY));
+        assert_eq!(
+            q.terms[4].cond,
+            Cond::Num(NumField::Rating, 4.0, f64::INFINITY)
+        );
         // Not a field: stays a plain word.
         assert_eq!(q.terms[5].cond, Cond::Word("12:00".into()));
         assert!(parse("   ").is_empty());
-        assert_eq!(parse("-").terms, vec![Term { cond: Cond::Word("-".into()), negated: false }]);
+        assert_eq!(
+            parse("-").terms,
+            vec![Term {
+                cond: Cond::Word("-".into()),
+                negated: false
+            }]
+        );
     }
 
     #[test]
@@ -302,7 +328,10 @@ mod tests {
         assert!(!hit("-drive", &t));
         assert!(hit("\"night drive\"", &t) && !hit("\"drive night\"", &t));
         let unknown = track("Intro", "", "", 0.0, "", 0, 0);
-        assert!(!hit("bpm:<200", &unknown), "an unanalysed BPM is not in any range");
+        assert!(
+            !hit("bpm:<200", &unknown),
+            "an unanalysed BPM is not in any range"
+        );
         assert!(hit("rating:0", &unknown));
     }
 
@@ -311,7 +340,17 @@ mod tests {
     #[ignore]
     fn bench_100k_tracks() {
         let tracks: Vec<Track> = (0..100_000)
-            .map(|i| track(&format!("Track {i} Extended Mix"), &format!("Artist {}", i % 997), "Tech House", 118.0 + (i % 20) as f64, "8A", (i % 6) as u8, 2000 + i % 25))
+            .map(|i| {
+                track(
+                    &format!("Track {i} Extended Mix"),
+                    &format!("Artist {}", i % 997),
+                    "Tech House",
+                    118.0 + (i % 20) as f64,
+                    "8A",
+                    (i % 6) as u8,
+                    2000 + i % 25,
+                )
+            })
             .collect();
         let t0 = std::time::Instant::now();
         let hay: Vec<String> = tracks.iter().map(|t| haystack(t, 0, true, "")).collect();
@@ -319,8 +358,15 @@ mod tests {
         for q in ["artist 99", "bpm:124-126 key:~8A", "extended -house"] {
             let query = parse(q);
             let t1 = std::time::Instant::now();
-            let n = tracks.iter().zip(&hay).filter(|(t, h)| matches(&query, t, h, String::new)).count();
-            eprintln!("{q:?}: {n} hits in {:?} (cache built once in {build:?})", t1.elapsed());
+            let n = tracks
+                .iter()
+                .zip(&hay)
+                .filter(|(t, h)| matches(&query, t, h, String::new))
+                .count();
+            eprintln!(
+                "{q:?}: {n} hits in {:?} (cache built once in {build:?})",
+                t1.elapsed()
+            );
         }
     }
 }

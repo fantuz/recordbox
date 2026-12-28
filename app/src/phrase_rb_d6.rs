@@ -41,7 +41,22 @@ fn fold(x: f64) -> f64 {
 
 /// `IrregularJudge` → (count, candidates, the position list the last low-peak call left).
 #[allow(clippy::too_many_arguments)]
-pub fn irregular_judge(p0: i32, p1: i32, p2: &[i32], flags: &[f64], bar: i32, p5: i32, p6: i32, p7: i32, p8: i32, p9: i32, p10: i32, p11: i32, ll: &[u8], p13: i32) -> Option<(i32, Vec<i32>, Vec<i32>)> {
+pub fn irregular_judge(
+    p0: i32,
+    p1: i32,
+    p2: &[i32],
+    flags: &[f64],
+    bar: i32,
+    p5: i32,
+    p6: i32,
+    p7: i32,
+    p8: i32,
+    p9: i32,
+    p10: i32,
+    p11: i32,
+    ll: &[u8],
+    p13: i32,
+) -> Option<(i32, Vec<i32>, Vec<i32>)> {
     if flags.is_empty() || ll.is_empty() {
         return None;
     }
@@ -95,7 +110,9 @@ pub fn irregular_judge(p0: i32, p1: i32, p2: &[i32], flags: &[f64], bar: i32, p5
     let d = |i: i32| at(flags, i as i64);
     let fl = |i: i32| atu(&v26, i as i64);
     let p9a = 1 - bar;
-    let test = |o: i32| p9a + p5 + o >= 1 && (d(p5 + o - 1) > 0.0 || d(p5 + o - 2) > 0.0 || fl(p5 + o - bar) != 0);
+    let test = |o: i32| {
+        p9a + p5 + o >= 1 && (d(p5 + o - 1) > 0.0 || d(p5 + o - 2) > 0.0 || fl(p5 + o - bar) != 0)
+    };
     let mut early82 = false;
     if !(p5 == 0 || v29 != p5) {
         let mut p8a = 0;
@@ -174,7 +191,16 @@ pub fn irregular_judge(p0: i32, p1: i32, p2: &[i32], flags: &[f64], bar: i32, p5
 }
 
 /// `RatioCalc_Verse`: how much the bands change at `p0` (larger = stronger boundary).
-fn ratio_calc_verse(p0: i32, lp: &mut [f64], ll: &mut [f64], ml: &mut [f64], lv: &mut [f64], al: &mut [f64], fl: &[f64], k: f64) -> f64 {
+fn ratio_calc_verse(
+    p0: i32,
+    lp: &mut [f64],
+    ll: &mut [f64],
+    ml: &mut [f64],
+    lv: &mut [f64],
+    al: &mut [f64],
+    fl: &[f64],
+    k: f64,
+) -> f64 {
     let p = p0 as i64;
     z3(lp, p - 1);
     z3(lp, p - 2);
@@ -193,12 +219,20 @@ fn ratio_calc_verse(p0: i32, lp: &mut [f64], ll: &mut [f64], ml: &mut [f64], lv:
     let v29;
     if v25 != 0.0 || at(fl, p - 2) == 0.0 {
         let r = at(lp, p - 1) / at(lp, p - 2);
-        v29 = if v25 == 0.80000000000000004 || v25 == 0.40000000000000002 { r * 0.69999999999999996 } else { r };
+        v29 = if v25 == 0.80000000000000004 || v25 == 0.40000000000000002 {
+            r * 0.69999999999999996
+        } else {
+            r
+        };
         v27 = at(fl, p - 2);
     } else {
         v27 = at(fl, p - 2);
         let r = at(lp, p - 2) / at(lp, p - 3);
-        v29 = if v27 == 0.80000000000000004 || v27 == 0.40000000000000002 { r * 0.69999999999999996 } else { r };
+        v29 = if v27 == 0.80000000000000004 || v27 == 0.40000000000000002 {
+            r * 0.69999999999999996
+        } else {
+            r
+        };
     }
     let v29 = fold(v29);
     let s = (at(fl, p - 4) + at(fl, p - 5)) + (at(fl, p - 3) + v27);
@@ -215,7 +249,20 @@ const STEPS8: [i32; 8] = [32, 64, 16, 96, 48, 80, 128, 112];
 /// `VerseHookJudge_All` → boundary beats (absolute) walking each candidate segment in 16..128
 /// beat steps.
 #[allow(clippy::too_many_arguments)]
-pub fn verse_hook_judge_all(p0: i32, pos: &[i32], bar: i32, flags: &[f64], llu: &[u8], mlu: &[u8], hhu: &[u8], lowpeak: &[f64], ll: &[f64], ml: &[f64], lvl: &[f64], al: &[f64]) -> Option<Vec<i32>> {
+pub fn verse_hook_judge_all(
+    p0: i32,
+    pos: &[i32],
+    bar: i32,
+    flags: &[f64],
+    llu: &[u8],
+    mlu: &[u8],
+    hhu: &[u8],
+    lowpeak: &[f64],
+    ll: &[f64],
+    ml: &[f64],
+    lvl: &[f64],
+    al: &[f64],
+) -> Option<Vec<i32>> {
     let mut p1a = lowpeak.to_vec();
     let mut p2a = ll.to_vec();
     let mut p3a = ml.to_vec();
@@ -225,7 +272,12 @@ pub fn verse_hook_judge_all(p0: i32, pos: &[i32], bar: i32, flags: &[f64], llu: 
         return None;
     }
     let mut p6a: Vec<f64> = flags[(bar - 1) as usize..].to_vec();
-    let v24 = llu.len().min(mlu.len()).min(hhu.len()).min((flags.len() as f64).mul_add(0.25, 0.5) as i32 as usize).min((lvl.len() as f64).mul_add(0.25, 0.5) as i32 as usize);
+    let v24 = llu
+        .len()
+        .min(mlu.len())
+        .min(hhu.len())
+        .min((flags.len() as f64).mul_add(0.25, 0.5) as i32 as usize)
+        .min((lvl.len() as f64).mul_add(0.25, 0.5) as i32 as usize);
     let x4 = |v: &[u8]| -> Vec<u8> { (0..4 * v24).map(|i| v[i / 4]).collect() };
     let v28 = x4(llu);
     let v103 = x4(mlu);
@@ -264,7 +316,11 @@ pub fn verse_hook_judge_all(p0: i32, pos: &[i32], bar: i32, flags: &[f64], llu: 
         let mut v58 = v49;
         let v61: usize;
         loop {
-            let cand = if (1..=8).contains(&v57) { v51 + STEPS8[(v57 - 1) as usize] } else { 16 * v57 + v51 };
+            let cand = if (1..=8).contains(&v57) {
+                v51 + STEPS8[(v57 - 1) as usize]
+            } else {
+                16 * v57 + v51
+            };
             v49 = cand;
             if v49 >= v52 {
                 // LABEL_94
@@ -280,16 +336,39 @@ pub fn verse_hook_judge_all(p0: i32, pos: &[i32], bar: i32, flags: &[f64], llu: 
                 break;
             }
             let i = (v49 - 1) as i64;
-            let hit = |j: i64| at(&p6a, j) == 1.0 || at(&p6a, j - 1) == 1.0 || atu(&v28, j) == 1 || atu(&v103, j) == 1 || atu(&v102, j) == 1;
+            let hit = |j: i64| {
+                at(&p6a, j) == 1.0
+                    || at(&p6a, j - 1) == 1.0
+                    || atu(&v28, j) == 1
+                    || atu(&v103, j) == 1
+                    || atu(&v102, j) == 1
+            };
             let nv61;
             if !hit(i) {
                 nv61 = v55;
             } else {
                 if v57 <= 2 {
-                    let (j, a, b, k2) = if v57 == 2 { (v51 + 47, v51 + 48, v51 + 64, 1.02) } else { (v51 + 15, v51 + 16, v51 + 32, if v48 >= (bar - 1 + v51 + 32) as f64 { 1.25 } else { 1.23 }) };
+                    let (j, a, b, k2) = if v57 == 2 {
+                        (v51 + 47, v51 + 48, v51 + 64, 1.02)
+                    } else {
+                        (
+                            v51 + 15,
+                            v51 + 16,
+                            v51 + 32,
+                            if v48 >= (bar - 1 + v51 + 32) as f64 {
+                                1.25
+                            } else {
+                                1.23
+                            },
+                        )
+                    };
                     if hit(j as i64) {
-                        let v59 = ratio_calc_verse(a, &mut p1a, &mut p2a, &mut p3a, &mut p4a, &mut p5a, &p6a, 1.0);
-                        let v60 = ratio_calc_verse(b, &mut p1a, &mut p2a, &mut p3a, &mut p4a, &mut p5a, &p6a, k2);
+                        let v59 = ratio_calc_verse(
+                            a, &mut p1a, &mut p2a, &mut p3a, &mut p4a, &mut p5a, &p6a, 1.0,
+                        );
+                        let v60 = ratio_calc_verse(
+                            b, &mut p1a, &mut p2a, &mut p3a, &mut p4a, &mut p5a, &p6a, k2,
+                        );
                         v49 = if v59 <= v60 { b } else { a };
                     } else {
                         v49 = b;
@@ -363,11 +442,21 @@ pub fn candidate_adjust(cands: &[i32], all: &[f64], low: &[f64]) -> Vec<i32> {
         }
     }
     let v124 = (4 * n) as i32;
-    let g = |v: &[f64], i: i32| if i < 0 { 0.0 } else { v.get(i as usize).copied().unwrap_or(0.0) };
+    let g = |v: &[f64], i: i32| {
+        if i < 0 {
+            0.0
+        } else {
+            v.get(i as usize).copied().unwrap_or(0.0)
+        }
+    };
     if v14.len() > 1 {
         for k in (1..v14.len()).rev() {
             let x = v14[k];
-            if x >= 1 && x <= v124 && g(&v43, x - 1) <= 0.32000000000000001 && g(&v43, x - 2) <= 0.32000000000000001 {
+            if x >= 1
+                && x <= v124
+                && g(&v43, x - 1) <= 0.32000000000000001
+                && g(&v43, x - 2) <= 0.32000000000000001
+            {
                 v14[k] = 0;
             }
         }
@@ -383,7 +472,11 @@ pub fn candidate_adjust(cands: &[i32], all: &[f64], low: &[f64]) -> Vec<i32> {
             }
         }
     }
-    let out: Vec<i32> = v14.iter().copied().filter(|x| *x >= 1 && *x <= v124).collect();
+    let out: Vec<i32> = v14
+        .iter()
+        .copied()
+        .filter(|x| *x >= 1 && *x <= v124)
+        .collect();
     if out.is_empty() {
         vec![0]
     } else {
@@ -432,20 +525,42 @@ pub fn rhythm_pattern_reject(cands: &[i32], r: &[u8]) -> (Vec<i32>, f64, Vec<f64
             v20 += 1;
         }
     }
-    let v59 = if p5.is_empty() { 0.0 } else { crate::phrase_rb_dsp::sum8(&p5) / p5.len() as f64 };
+    let v59 = if p5.is_empty() {
+        0.0
+    } else {
+        crate::phrase_rb_dsp::sum8(&p5) / p5.len() as f64
+    };
     if v20 == 0 {
         return (v89, v59, p5, p6);
     }
-    let gi = |v: &[i32], i: i64| if i < 0 { 0 } else { v.get(i as usize).copied().unwrap_or(0) };
+    let gi = |v: &[i32], i: i64| {
+        if i < 0 {
+            0
+        } else {
+            v.get(i as usize).copied().unwrap_or(0)
+        }
+    };
     for v69 in 0..v20 {
-        let idx: Vec<i64> = (0..v89.len()).filter(|k| v89[*k] == v88[v69]).map(|k| k as i64 + 1).collect();
+        let idx: Vec<i64> = (0..v89.len())
+            .filter(|k| v89[*k] == v88[v69])
+            .map(|k| k as i64 + 1)
+            .collect();
         if idx.is_empty() {
             continue;
         }
         if !idx.iter().all(|i| gi(&v89, i - 1) - gi(&v89, i - 2) == 32) {
             continue;
         }
-        let del = if v69 == 0 { p6[0] == 0 && v59 < p5[0] } else { (if p6[v69] == 0 { 1.02 } else { 1.0600000000000001 }) * v59 < p5[v69] };
+        let del = if v69 == 0 {
+            p6[0] == 0 && v59 < p5[0]
+        } else {
+            (if p6[v69] == 0 {
+                1.02
+            } else {
+                1.0600000000000001
+            }) * v59
+                < p5[v69]
+        };
         if del {
             for i in &idx {
                 let k = (i - 1) as usize;

@@ -32,7 +32,17 @@ pub struct Sf {
 impl Sf {
     pub fn new(rate: f32) -> Sf {
         let n = ((rate as f64 * 0.0033333) as f32 as i32).max(1);
-        Sf { on: false, cur: 0.0, target: 0.0, step: 0.0, left: 0, ms: 3.3333, n, inv: 1.0 / n as f32, rate }
+        Sf {
+            on: false,
+            cur: 0.0,
+            target: 0.0,
+            step: 0.0,
+            left: 0,
+            ms: 3.3333,
+            n,
+            inv: 1.0 / n as f32,
+            rate,
+        }
     }
 
     pub fn reset(&mut self, v: f32) {
@@ -124,8 +134,16 @@ pub enum Wave {
 }
 
 impl Wave {
-    pub const SQUARE: Wave = Wave::Square { p: 44100, pt: 22050, duty: 0.5 };
-    pub const TRI: Wave = Wave::Tri { p: 44100, h: 22050, step: 0.0 };
+    pub const SQUARE: Wave = Wave::Square {
+        p: 44100,
+        pt: 22050,
+        duty: 0.5,
+    };
+    pub const TRI: Wave = Wave::Tri {
+        p: 44100,
+        h: 22050,
+        step: 0.0,
+    };
 
     pub fn period(&self) -> i32 {
         match *self {
@@ -190,7 +208,10 @@ impl Wave {
 
     fn set_duty(&mut self, d: f32) {
         if let Wave::Square { p, pt, duty } = self {
-            if (d > 0.0 || d.abs() < EPS) && (d < 1.0 || (d - 1.0).abs() < EPS) && (d - *duty).abs() >= EPS {
+            if (d > 0.0 || d.abs() < EPS)
+                && (d < 1.0 || (d - 1.0).abs() < EPS)
+                && (d - *duty).abs() >= EPS
+            {
                 *duty = d;
                 *pt = (*p as f32 * d) as i32;
             }
@@ -222,7 +243,21 @@ impl Lfo {
     /// `LFO::LFO` at 44.1 kHz, then (as `BeatFxTrans`'s constructor) the rate, the range 0 .. 1,
     /// the 3.3333 ms smoothing and the wave.
     pub fn new(rate: f32, wave: Wave) -> Lfo {
-        let mut l = Lfo { rate: 44100.0, period_ms: 1000.0, pos: 0, head: 0.0, amin: 0.0, amax: 1.0, rev: false, amp: Sf::new(44100.0), off: Sf::new(44100.0), ws: Sf::new(44100.0), sleft: -1, lead: (44100.0f64 * 0.0033333) as f32 as i32, wave };
+        let mut l = Lfo {
+            rate: 44100.0,
+            period_ms: 1000.0,
+            pos: 0,
+            head: 0.0,
+            amin: 0.0,
+            amax: 1.0,
+            rev: false,
+            amp: Sf::new(44100.0),
+            off: Sf::new(44100.0),
+            ws: Sf::new(44100.0),
+            sleft: -1,
+            lead: (44100.0f64 * 0.0033333) as f32 as i32,
+            wave,
+        };
         l.amp.reset(0.5);
         l.off.reset(0.5);
         l.ws.reset(0.0);
@@ -325,7 +360,11 @@ impl Lfo {
         if ms > 0.0 {
             let old = self.wave.period().max(1);
             let frac = self.pos as f32 / old as f32;
-            let v12 = (if frac <= self.head { self.head } else { -self.head }) + frac;
+            let v12 = (if frac <= self.head {
+                self.head
+            } else {
+                -self.head
+            }) + frac;
             let v13 = ms / (1.0 - v12);
             let v14 = ((self.rate as f64 * 0.001) as f32) * v13;
             let v15 = v14 as i32;
@@ -375,7 +414,11 @@ impl Lfo {
 
     /// `setDutyRatio` 0x102998618.
     pub fn set_duty(&mut self, d: f32, smooth: bool) {
-        if (d > 0.0 || d.abs() < EPS) && (d < 1.0 || (d - 1.0).abs() < EPS) && matches!(self.wave, Wave::Square { .. }) && (d - self.wave.duty()).abs() >= EPS {
+        if (d > 0.0 || d.abs() < EPS)
+            && (d < 1.0 || (d - 1.0).abs() < EPS)
+            && matches!(self.wave, Wave::Square { .. })
+            && (d - self.wave.duty()).abs() >= EPS
+        {
             if smooth {
                 let v = self.cur_val();
                 self.wave.set_duty(d);
@@ -536,14 +579,29 @@ pub struct TransPar {
 
 impl TransPar {
     pub const fn new() -> TransPar {
-        TransPar { dry: 0.0, wet: 1.0, duty: [0.5; 2], min5: false, amp: [1.0; 2], head: [0.0; 2], free: [false; 2], free_ms: [10.0; 2] }
+        TransPar {
+            dry: 0.0,
+            wet: 1.0,
+            duty: [0.5; 2],
+            min5: false,
+            amp: [1.0; 2],
+            head: [0.0; 2],
+            free: [false; 2],
+            free_ms: [10.0; 2],
+        }
     }
 
     /// `MultiBeatFxTrans::updateParameter` 0x102a51790.
     pub fn multi(l: f32) -> TransPar {
         let (dry, wet) = crate::fx::half_mix(l);
         let d = if l >= 0.5 { l * -0.875 + 0.9375 } else { 0.5 };
-        TransPar { dry, wet, duty: [d; 2], min5: true, ..TransPar::new() }
+        TransPar {
+            dry,
+            wet,
+            duty: [d; 2],
+            min5: true,
+            ..TransPar::new()
+        }
     }
 
     /// `SingleBeatFxTrans::updateParameter` 0x102a51ac0: DUTY (1 .. 0.5 .. 0.0625) and SWING:
@@ -553,8 +611,21 @@ impl TransPar {
         let (dry, wet) = crate::fx::half_mix(l);
         let d = crate::fx::trans_single_duty(duty);
         let t = crate::fx::through_value(swing) * 0.37;
-        let head = if swing < 0.48627 { [0.0, 1.0 - t] } else if swing > 0.51373 { [1.0 - t, 0.0] } else { [0.0, 0.0] };
-        TransPar { dry, wet, duty: [d; 2], min5: true, head, ..TransPar::new() }
+        let head = if swing < 0.48627 {
+            [0.0, 1.0 - t]
+        } else if swing > 0.51373 {
+            [1.0 - t, 0.0]
+        } else {
+            [0.0, 0.0]
+        };
+        TransPar {
+            dry,
+            wet,
+            duty: [d; 2],
+            min5: true,
+            head,
+            ..TransPar::new()
+        }
     }
 }
 
@@ -570,7 +641,13 @@ pub struct TransFx {
 
 impl TransFx {
     pub fn new(rate: f32, wave: Wave) -> TransFx {
-        TransFx { lfo: [Lfo::new(rate, wave); 2], set_period: [None; 2], jump: [false; 2], last_period: 10.0, par: TransPar::new() }
+        TransFx {
+            lfo: [Lfo::new(rate, wave); 2],
+            set_period: [None; 2],
+            jump: [false; 2],
+            last_period: 10.0,
+            par: TransPar::new(),
+        }
     }
 
     pub fn set_rate(&mut self, rate: f32) {
@@ -687,7 +764,15 @@ impl PanPar {
     /// `MultiBeatFxPan::updateParameter` 0x102a4eddc.
     pub fn multi(l: f32) -> PanPar {
         let (dry, wet) = crate::fx::half_mix(l);
-        PanPar { dry, wet, amp: [1.4125; 2], flag: true, offs: [0.0; 2], free: [false; 2], free_ms: [0.0; 2] }
+        PanPar {
+            dry,
+            wet,
+            amp: [1.4125; 2],
+            flag: true,
+            offs: [0.0; 2],
+            free: [false; 2],
+            free_ms: [0.0; 2],
+        }
     }
 
     /// `SingleBeatFxPan::updateParameter` 0x102a4f0a8 (knob 1 in its rate mode, as the single
@@ -722,10 +807,27 @@ impl PanPar {
         }
         let two = last_period + last_period;
         let free = [(a - 1.0).abs() >= EPS, (b - 1.0).abs() >= EPS];
-        let free_ms = [if free[0] { a * two } else { 0.0 }, if free[1] { b * two } else { 0.0 }];
+        let free_ms = [
+            if free[0] { a * two } else { 0.0 },
+            if free[1] { b * two } else { 0.0 },
+        ];
         let t = crate::fx::through_value(k2);
-        let offs = if k2 < 0.48627 { [t * -0.185, t * 0.185] } else if k2 > 0.51373 { [t * 0.185, t * -0.185] } else { [0.0, 0.0] };
-        PanPar { dry, wet, amp: [1.4125; 2], flag: true, offs, free, free_ms }
+        let offs = if k2 < 0.48627 {
+            [t * -0.185, t * 0.185]
+        } else if k2 > 0.51373 {
+            [t * 0.185, t * -0.185]
+        } else {
+            [0.0, 0.0]
+        };
+        PanPar {
+            dry,
+            wet,
+            amp: [1.4125; 2],
+            flag: true,
+            offs,
+            free,
+            free_ms,
+        }
     }
 }
 
@@ -745,8 +847,22 @@ pub struct PanFx {
 impl PanFx {
     pub fn new(rate: f32) -> PanFx {
         let mut trans = TransFx::new(rate, Wave::TRI);
-        trans.par = TransPar { dry: 0.0, wet: 1.0, duty: [0.5; 2], min5: false, ..TransPar::new() };
-        PanFx { trans, base: 0.5, restart: true, flip: false, set_bt: false, bt_ms: 100.0, par: PanPar::multi(0.0) }
+        trans.par = TransPar {
+            dry: 0.0,
+            wet: 1.0,
+            duty: [0.5; 2],
+            min5: false,
+            ..TransPar::new()
+        };
+        PanFx {
+            trans,
+            base: 0.5,
+            restart: true,
+            flip: false,
+            set_bt: false,
+            bt_ms: 100.0,
+            par: PanPar::multi(0.0),
+        }
     }
 
     /// `processEffectConcrete` 0x102a4e768: each side's gain for the next frames.
@@ -882,7 +998,23 @@ fn round_even(x: f64) -> i64 {
 
 impl Quant {
     pub const fn new() -> Quant {
-        Quant { rate: 48000.0, cycle: 1.0, new_cycle: 1.0, prev: 0.0, on: false, want: false, next: 1.0, origin: 1.0, defer: false, pend: false, slip: false, adj: false, applied: None, rev: false, clock: 0.0 }
+        Quant {
+            rate: 48000.0,
+            cycle: 1.0,
+            new_cycle: 1.0,
+            prev: 0.0,
+            on: false,
+            want: false,
+            next: 1.0,
+            origin: 1.0,
+            defer: false,
+            pend: false,
+            slip: false,
+            adj: false,
+            applied: None,
+            rev: false,
+            clock: 0.0,
+        }
     }
 
     fn frames(&self, beats: f64, bpm: f64) -> i64 {
@@ -935,7 +1067,11 @@ impl Quant {
             fx.play_head();
         } else {
             let ms = self.ms_of(self.new_cycle, bpm);
-            let off = if self.slip { (((-1000 * self.frames(now - now.trunc(), bpm)) as i32) as f64 / self.rate) as f32 } else { 0.0 };
+            let off = if self.slip {
+                (((-1000 * self.frames(now - now.trunc(), bpm)) as i32) as f64 / self.rate) as f32
+            } else {
+                0.0
+            };
             fx.set_beat_time(if self.rev { -ms } else { ms }, off);
         }
         self.defer = false;
@@ -1021,7 +1157,8 @@ impl Quant {
         }
         if self.on {
             let off = (v3 as f64 * 1000.0 / self.rate) as f32;
-            let mut ms = ((self.frames(self.next - self.origin, bpm) as i32) as f64 * 1000.0 / self.rate) as f32;
+            let mut ms = ((self.frames(self.next - self.origin, bpm) as i32) as f64 * 1000.0
+                / self.rate) as f32;
             if self.rev {
                 ms = -ms;
             }
@@ -1043,7 +1180,17 @@ impl Quant {
     /// `updateParameter` + `processQuantizeEffect` 0x102a8ce50 for one block of `frames`:
     /// `run(fx, start, len)` processes each stretch between restarts. `beat` is the deck's
     /// place on its beat grid at the block's start (None: no grid, a beat clock of its own).
-    pub fn process<E: BeatSync>(&mut self, fx: &mut E, beat: Option<f64>, bpm: f32, rate: u32, frames: usize, cycle_beats: f32, on: bool, mut run: impl FnMut(&mut E, usize, usize)) {
+    pub fn process<E: BeatSync>(
+        &mut self,
+        fx: &mut E,
+        beat: Option<f64>,
+        bpm: f32,
+        rate: u32,
+        frames: usize,
+        cycle_beats: f32,
+        on: bool,
+        mut run: impl FnMut(&mut E, usize, usize),
+    ) {
         self.rate = rate as f64;
         let bpm = (bpm as f64).max(1.0);
         let grid = beat.is_some();
@@ -1114,7 +1261,11 @@ mod tests {
         assert_eq!(v[0], 1.0);
         assert_eq!(v[4800 - 160], 1.0);
         assert!((v[4800 - 159] - 1.0).abs() < 1e-6, "{}", v[4800 - 159]);
-        assert!((v[4800 - 80] - 0.5 - 0.5 / 159.0).abs() < 1e-3, "{}", v[4800 - 80]);
+        assert!(
+            (v[4800 - 80] - 0.5 - 0.5 / 159.0).abs() < 1e-3,
+            "{}",
+            v[4800 - 80]
+        );
         assert_eq!(v[4800], 0.0);
         assert_eq!(v[9600 - 160], 0.0);
         assert!(v[9599] > 0.99);
@@ -1135,7 +1286,12 @@ mod tests {
         // Right: open 0 .. 12000. Left: 0.63 x 24000 = 15120 into its turn: shut until 24000 -
         // 15120 = 8880, then open.
         assert!(gr[1000] > 0.99 && gr[13000] < 0.01);
-        assert!(gl[4000] < 0.01 && gl[9200] > 0.99, "{} {}", gl[4000], gl[9200]);
+        assert!(
+            gl[4000] < 0.01 && gl[9200] > 0.99,
+            "{} {}",
+            gl[4000],
+            gl[9200]
+        );
     }
 
     #[test]
@@ -1149,7 +1305,10 @@ mod tests {
         p.turn_on(0.0);
         let (mut gl, mut gr) = (vec![0.0f32; 48000], vec![0.0f32; 48000]);
         for k in 0..2 {
-            let (a, b) = (&mut gl[k * 24000..(k + 1) * 24000], &mut gr[k * 24000..(k + 1) * 24000]);
+            let (a, b) = (
+                &mut gl[k * 24000..(k + 1) * 24000],
+                &mut gr[k * 24000..(k + 1) * 24000],
+            );
             if k == 1 {
                 p.set_beat_time(500.0, 0.0);
             }
@@ -1159,20 +1318,44 @@ mod tests {
         }
         let near = |a: f32, b: f32| (a - b).abs() < 2e-3;
         // (The first restart moves from where the LFOs were over 3.3333 ms.)
-        assert!(near(gl[200], 1.4125 * (1.0 - 200.0 / 24000.0)) && near(gr[200], 1.4125 * 200.0 / 24000.0), "{} {}", gl[200], gr[200]);
-        assert!(near(gl[12000], 0.70625) && near(gr[12000], 0.70625), "{} {}", gl[12000], gr[12000]);
+        assert!(
+            near(gl[200], 1.4125 * (1.0 - 200.0 / 24000.0))
+                && near(gr[200], 1.4125 * 200.0 / 24000.0),
+            "{} {}",
+            gl[200],
+            gr[200]
+        );
+        assert!(
+            near(gl[12000], 0.70625) && near(gr[12000], 0.70625),
+            "{} {}",
+            gl[12000],
+            gr[12000]
+        );
         assert!(near(gl[23999], 0.0) && near(gr[23999], 1.4125));
-        assert!(near(gl[36000], 0.70625) && near(gl[47999], 1.4125), "{} {}", gl[36000], gl[47999]);
+        assert!(
+            near(gl[36000], 0.70625) && near(gl[47999], 1.4125),
+            "{} {}",
+            gl[36000],
+            gl[47999]
+        );
     }
 
     #[test]
     fn quantizer_starts_on_the_beat_and_restarts_each_turn() {
         struct Log(Vec<(usize, &'static str, f32)>, usize);
         impl BeatSync for Log {
-            fn play_head(&mut self) { self.0.push((self.1, "head", 0.0)); }
-            fn set_beat_time(&mut self, ms: f32, o: f32) { self.0.push((self.1, "beat", ms + o * 0.0)); }
-            fn time_until_next(&mut self, ms: f32) { self.0.push((self.1, "until", ms)); }
-            fn turn_on(&mut self, o: f32) { self.0.push((self.1, "on", o)); }
+            fn play_head(&mut self) {
+                self.0.push((self.1, "head", 0.0));
+            }
+            fn set_beat_time(&mut self, ms: f32, o: f32) {
+                self.0.push((self.1, "beat", ms + o * 0.0));
+            }
+            fn time_until_next(&mut self, ms: f32) {
+                self.0.push((self.1, "until", ms));
+            }
+            fn turn_on(&mut self, o: f32) {
+                self.0.push((self.1, "on", o));
+            }
             fn turn_off(&mut self) {}
         }
         let mut q = Quant::new();
@@ -1182,18 +1365,42 @@ mod tests {
         let mut beat = 3.1;
         for b in 0..60 {
             log.1 = b * 512;
-            q.process(&mut log, Some(beat), 120.0, 48000, 512, 0.5, true, |_, _, _| {});
+            q.process(
+                &mut log,
+                Some(beat),
+                120.0,
+                48000,
+                512,
+                0.5,
+                true,
+                |_, _, _| {},
+            );
             beat += 512.0 / 24000.0;
         }
         assert_eq!(log.0[0], (0, "beat", 250.0));
         assert_eq!(log.0[1], (0, "on", -50.0));
         // The next restart at beat 3.5: 0.4 beat = 9600 frames in.
-        let r: Vec<_> = log.0.iter().filter(|e| e.1 == "beat").skip(1).map(|e| e.0).collect();
+        let r: Vec<_> = log
+            .0
+            .iter()
+            .filter(|e| e.1 == "beat")
+            .skip(1)
+            .map(|e| e.0)
+            .collect();
         assert_eq!(r[0], 9600 / 512 * 512);
         // Switched on at beat 3.3 (second quarter): it waits for the half beat.
         let mut q = Quant::new();
         let mut log = Log(Vec::new(), 0);
-        q.process(&mut log, Some(3.3), 120.0, 48000, 512, 0.5, true, |_, _, _| {});
+        q.process(
+            &mut log,
+            Some(3.3),
+            120.0,
+            48000,
+            512,
+            0.5,
+            true,
+            |_, _, _| {},
+        );
         assert!(!q.running() && !log.0.iter().any(|e| e.1 == "on"));
     }
 }

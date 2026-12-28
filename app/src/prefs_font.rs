@@ -26,28 +26,59 @@ static ARIAL: AtomicBool = AtomicBool::new(false);
 pub fn install(fonts: &mut egui::FontDefinitions) {
     let mut ok = true;
     for (fam, face, path, fallback) in [
-        ("pref", "arial", "/System/Library/Fonts/Supplemental/Arial.ttf", "inter"),
-        ("pref-bold", "arial-bold", "/System/Library/Fonts/Supplemental/Arial Bold.ttf", "inter-bold"),
+        (
+            "pref",
+            "arial",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "inter",
+        ),
+        (
+            "pref-bold",
+            "arial-bold",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+            "inter-bold",
+        ),
     ] {
         let mut list = vec![];
         if fonts.font_data.contains_key(face) {
             list.push(face.to_owned());
         } else if let Ok(b) = std::fs::read(path) {
-            fonts.font_data.insert(face.to_owned(), std::sync::Arc::new(egui::FontData::from_owned(b)));
+            fonts.font_data.insert(
+                face.to_owned(),
+                std::sync::Arc::new(egui::FontData::from_owned(b)),
+            );
             list.push(face.to_owned());
         } else {
             ok = false;
         }
-        list.extend(fonts.families.get(&egui::FontFamily::Name(fallback.into())).cloned().unwrap_or_default());
-        list.extend(fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default());
-        fonts.families.insert(egui::FontFamily::Name(fam.into()), list);
+        list.extend(
+            fonts
+                .families
+                .get(&egui::FontFamily::Name(fallback.into()))
+                .cloned()
+                .unwrap_or_default(),
+        );
+        list.extend(
+            fonts
+                .families
+                .get(&egui::FontFamily::Proportional)
+                .cloned()
+                .unwrap_or_default(),
+        );
+        fonts
+            .families
+            .insert(egui::FontFamily::Name(fam.into()), list);
     }
     ARIAL.store(ok, Ordering::Relaxed);
 }
 
 /// Em size per point of JUCE font height.
 fn em_per_h() -> f32 {
-    if ARIAL.load(Ordering::Relaxed) { 2048.0 / 2288.0 } else { 2048.0 / 2480.0 }
+    if ARIAL.load(Ordering::Relaxed) {
+        2048.0 / 2288.0
+    } else {
+        2048.0 / 2480.0
+    }
 }
 
 /// The regular face at JUCE font height `h`.
@@ -72,7 +103,13 @@ pub enum Just {
 
 /// Text laid out at JUCE height `h`; lines are `h` apart, and the top of the galley is the
 /// font's ascender line, as in a JUCE text box.
-pub fn galley(ui: &egui::Ui, s: &str, h: f32, bold: bool, color: Color32) -> std::sync::Arc<egui::Galley> {
+pub fn galley(
+    ui: &egui::Ui,
+    s: &str,
+    h: f32,
+    bold: bool,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::default();
     let mut f = egui::TextFormat::simple(if bold { pref_bold(h) } else { pref(h) }, color);
     f.line_height = Some(h);
@@ -100,7 +137,15 @@ pub fn height(g: &egui::Galley, h: f32) -> f32 {
 
 /// Draws text as `juce::Graphics::drawText(s, r, just)` does at font height `h`; returns the
 /// rectangle the text takes.
-pub fn draw(ui: &egui::Ui, r: Rect, s: &str, h: f32, bold: bool, color: Color32, just: Just) -> Rect {
+pub fn draw(
+    ui: &egui::Ui,
+    r: Rect,
+    s: &str,
+    h: f32,
+    bold: bool,
+    color: Color32,
+    just: Just,
+) -> Rect {
     let g = galley(ui, s, h, bold, color);
     let (w, th) = (g.size().x, height(&g, h));
     let x = match just {
@@ -121,8 +166,27 @@ pub fn draw(ui: &egui::Ui, r: Rect, s: &str, h: f32, bold: bool, color: Color32,
 
 /// A `juce::Label` at `r`: the text sits inside its 1 pt (top, bottom) and 5 pt (left, right)
 /// border.
-pub fn label(ui: &egui::Ui, r: Rect, s: &str, h: f32, bold: bool, color: Color32, just: Just) -> Rect {
-    draw(ui, Rect::from_min_max(pos2(r.min.x + 5.0, r.min.y + 1.0), pos2(r.max.x - 5.0, r.max.y - 1.0)), s, h, bold, color, just)
+pub fn label(
+    ui: &egui::Ui,
+    r: Rect,
+    s: &str,
+    h: f32,
+    bold: bool,
+    color: Color32,
+    just: Just,
+) -> Rect {
+    draw(
+        ui,
+        Rect::from_min_max(
+            pos2(r.min.x + 5.0, r.min.y + 1.0),
+            pos2(r.max.x - 5.0, r.max.y - 1.0),
+        ),
+        s,
+        h,
+        bold,
+        color,
+        just,
+    )
 }
 
 // ------------------------------------------------------------------ skin files
@@ -132,7 +196,9 @@ pub fn label(ui: &egui::Ui, r: Rect, s: &str, h: f32, bold: bool, color: Color32
 pub fn skin_dir() -> Option<std::path::PathBuf> {
     static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let d = std::path::PathBuf::from("/Applications/rekordbox 7/rekordbox.app/Contents/Resources/skins");
+        let d = std::path::PathBuf::from(
+            "/Applications/rekordbox 7/rekordbox.app/Contents/Resources/skins",
+        );
         d.is_dir().then_some(d)
     })
     .clone()
@@ -160,14 +226,26 @@ fn load_skin(ctx: &egui::Context, name: &str) -> TexSlot {
         let text = String::from_utf8_lossy(&bytes);
         let num = |key: &str| -> Option<f32> {
             let i = text.find(key)? + key.len();
-            text[i..].split('"').next()?.trim_end_matches("px").parse().ok()
+            text[i..]
+                .split('"')
+                .next()?
+                .trim_end_matches("px")
+                .parse()
+                .ok()
         };
         let (w, h) = (num("width=\"")?, num("height=\"")?);
         if !(1.0..=512.0).contains(&w) || !(1.0..=512.0).contains(&h) {
             return None;
         }
-        let img = egui_extras::image::load_svg_bytes_with_size(&bytes, Some(egui::SizeHint::Size((w * 3.0) as u32, (h * 3.0) as u32))).ok()?;
-        Some((ctx.load_texture(format!("skin:{name}"), img, egui::TextureOptions::LINEAR), egui::vec2(w, h)))
+        let img = egui_extras::image::load_svg_bytes_with_size(
+            &bytes,
+            Some(egui::SizeHint::Size((w * 3.0) as u32, (h * 3.0) as u32)),
+        )
+        .ok()?;
+        Some((
+            ctx.load_texture(format!("skin:{name}"), img, egui::TextureOptions::LINEAR),
+            egui::vec2(w, h),
+        ))
     } else {
         let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
         let (w, h) = (img.width() as usize, img.height() as usize);
@@ -175,13 +253,21 @@ fn load_skin(ctx: &egui::Context, name: &str) -> TexSlot {
             return None;
         }
         let ci = egui::ColorImage::from_rgba_unmultiplied([w, h], img.as_raw());
-        Some((ctx.load_texture(format!("skin:{name}"), ci, egui::TextureOptions::LINEAR), egui::vec2(w as f32, h as f32)))
+        Some((
+            ctx.load_texture(format!("skin:{name}"), ci, egui::TextureOptions::LINEAR),
+            egui::vec2(w as f32, h as f32),
+        ))
     }
 }
 
 /// Paints a skin image into `r`.
 pub fn paint_skin(p: &egui::Painter, tex: &egui::TextureHandle, r: Rect, tint: Color32) {
-    p.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
+    p.image(
+        tex.id(),
+        r,
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        tint,
+    );
 }
 
 #[cfg(test)]

@@ -111,17 +111,19 @@ pub fn start_download(ctx: &eframe::egui::Context, shown: Vec<Pending>) {
     #[cfg(all(windows, feature = "winml"))]
     {
         let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new().name("stems-winml-download".into()).spawn(move || {
-            let message = match super::directml::download_providers(&names) {
-                Ok(outcome) => {
-                    settle(&mut lock(&PENDING), &outcome);
-                    report(&outcome)
-                }
-                Err(error) => format!("Download failed: {error:#}"),
-            };
-            finish(message);
-            ctx.request_repaint();
-        });
+        let spawned = std::thread::Builder::new()
+            .name("stems-winml-download".into())
+            .spawn(move || {
+                let message = match super::directml::download_providers(&names) {
+                    Ok(outcome) => {
+                        settle(&mut lock(&PENDING), &outcome);
+                        report(&outcome)
+                    }
+                    Err(error) => format!("Download failed: {error:#}"),
+                };
+                finish(message);
+                ctx.request_repaint();
+            });
         if let Err(error) = spawned {
             finish(format!("Download failed: {error}"));
         }
@@ -137,7 +139,10 @@ pub fn start_download(ctx: &eframe::egui::Context, shown: Vec<Pending>) {
 /// stay listed for Download now (#88).
 #[allow(dead_code)] // Only the Windows ML build downloads.
 fn settle(pending: &mut Vec<Pending>, outcome: &Outcome) {
-    pending.retain(|p| !outcome.installed.contains(p) && !outcome.failed.iter().any(|f| &f.provider == p && !f.retry));
+    pending.retain(|p| {
+        !outcome.installed.contains(p)
+            && !outcome.failed.iter().any(|f| &f.provider == p && !f.retry)
+    });
 }
 
 /// The status line after a download: every provider's outcome, with the reason for each failure.
@@ -146,11 +151,22 @@ fn report(outcome: &Outcome) -> String {
     let mut parts = Vec::new();
     if !outcome.installed.is_empty() {
         let labels: Vec<String> = outcome.installed.iter().map(Pending::label).collect();
-        parts.push(format!("Downloaded {}. Restart recordbox to use it for STEMS.", labels.join(", ")));
+        parts.push(format!(
+            "Downloaded {}. Restart recordbox to use it for STEMS.",
+            labels.join(", ")
+        ));
     }
     if !outcome.failed.is_empty() {
-        let reasons: Vec<String> = outcome.failed.iter().map(|f| format!("{} ({})", f.provider.label(), f.reason)).collect();
-        let lead = if outcome.installed.is_empty() { "Download failed" } else { "Not installed" };
+        let reasons: Vec<String> = outcome
+            .failed
+            .iter()
+            .map(|f| format!("{} ({})", f.provider.label(), f.reason))
+            .collect();
+        let lead = if outcome.installed.is_empty() {
+            "Download failed"
+        } else {
+            "Not installed"
+        };
         parts.push(format!("{lead}: {}.", reasons.join("; ")));
         if outcome.failed.iter().any(|f| f.retry) {
             parts.push("Download now tries again.".into());
@@ -190,8 +206,16 @@ mod tests {
         set_consent(DECLINE);
         assert_eq!(consent(), DECLINE);
         set_consent(ASK);
-        let p = |name: &str, version: &str, family: &str| Pending { name: name.into(), version: version.into(), package_family: family.into() };
-        let migraphx = p("MIGraphXExecutionProvider", "1.2", "AMD.MIGraphX_8wekyb3d8bbwe");
+        let p = |name: &str, version: &str, family: &str| Pending {
+            name: name.into(),
+            version: version.into(),
+            package_family: family.into(),
+        };
+        let migraphx = p(
+            "MIGraphXExecutionProvider",
+            "1.2",
+            "AMD.MIGraphX_8wekyb3d8bbwe",
+        );
         record_pending(migraphx.clone());
         record_pending(migraphx.clone());
         assert_eq!(pending(), [migraphx.clone()]);
@@ -199,34 +223,69 @@ mod tests {
         // A provider recorded after the prompt was drawn is not approved by that click, one that
         // stopped being pending is not downloaded, and a different package with the same name
         // and version is a different provider.
-        let now = vec![migraphx.clone(), p("OpenVINOExecutionProvider", "2.0", "Intel.OpenVINO_x")];
+        let now = vec![
+            migraphx.clone(),
+            p("OpenVINOExecutionProvider", "2.0", "Intel.OpenVINO_x"),
+        ];
         let impostor = p("MIGraphXExecutionProvider", "1.2", "Someone.Else_y");
-        assert_eq!(approved(vec![migraphx.clone(), p("Gone", "1", "z"), impostor.clone()], &now), [migraphx]);
+        assert_eq!(
+            approved(
+                vec![migraphx.clone(), p("Gone", "1", "z"), impostor.clone()],
+                &now
+            ),
+            [migraphx]
+        );
         assert!(approved(vec![impostor], &now).is_empty());
         lock(&PENDING).clear();
     }
 
     #[test]
     fn partial_installs_report_every_provider_and_keep_retryable_failures() {
-        let p = |name: &str| Pending { name: name.into(), version: "1".into(), package_family: format!("{name}_x") };
+        let p = |name: &str| Pending {
+            name: name.into(),
+            version: "1".into(),
+            package_family: format!("{name}_x"),
+        };
         let (installed, flaky, withdrawn) = (p("MIGraphX"), p("OpenVINO"), p("TensorRT"));
         let mut pending = vec![installed.clone(), flaky.clone(), withdrawn.clone()];
         let outcome = Outcome {
             installed: vec![installed],
             failed: vec![
-                Failure { provider: flaky.clone(), reason: "network timeout".into(), retry: true },
-                Failure { provider: withdrawn, reason: "no longer certified".into(), retry: false },
+                Failure {
+                    provider: flaky.clone(),
+                    reason: "network timeout".into(),
+                    retry: true,
+                },
+                Failure {
+                    provider: withdrawn,
+                    reason: "no longer certified".into(),
+                    retry: false,
+                },
             ],
         };
         // The retryable failure stays listed for Download now; the others leave the list.
         settle(&mut pending, &outcome);
         assert_eq!(pending, [flaky]);
         let message = report(&outcome);
-        assert!(message.starts_with("Downloaded MIGraphX 1. Restart recordbox"), "{message}");
-        assert!(message.contains("Not installed: OpenVINO 1 (network timeout); TensorRT 1 (no longer certified)."), "{message}");
+        assert!(
+            message.starts_with("Downloaded MIGraphX 1. Restart recordbox"),
+            "{message}"
+        );
+        assert!(
+            message.contains(
+                "Not installed: OpenVINO 1 (network timeout); TensorRT 1 (no longer certified)."
+            ),
+            "{message}"
+        );
         assert!(message.ends_with("Download now tries again."), "{message}");
-        let failed_only = Outcome { installed: Vec::new(), failed: vec![outcome.failed[1].clone()] };
-        assert_eq!(report(&failed_only), "Download failed: TensorRT 1 (no longer certified).");
+        let failed_only = Outcome {
+            installed: Vec::new(),
+            failed: vec![outcome.failed[1].clone()],
+        };
+        assert_eq!(
+            report(&failed_only),
+            "Download failed: TensorRT 1 (no longer certified)."
+        );
         assert_eq!(report(&Outcome::default()), "Nothing was downloaded.");
     }
 }
@@ -253,23 +312,27 @@ pub fn window(app: &mut crate::app::App, ctx: &eframe::egui::Context) {
         return;
     }
     let mut answer = None;
-    crate::ui_kit::dialog(ctx, "Download a STEMS accelerator?").resizable(true).scroll([true, true]).collapsible(false).show(ctx, |ui| {
-        crate::ui_kit::apply_style(ui);
-        ui.set_width(440.0);
-        ui.label(describe(&listed));
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if ui.button("Download from Microsoft").clicked() {
-                answer = Some(1);
-            }
-            if ui.button("Not now").clicked() {
-                answer = Some(ASK);
-            }
-            if ui.button("Don't ask again").clicked() {
-                answer = Some(DECLINE);
-            }
+    crate::ui_kit::dialog(ctx, "Download a STEMS accelerator?")
+        .resizable(true)
+        .scroll([true, true])
+        .collapsible(false)
+        .show(ctx, |ui| {
+            crate::ui_kit::apply_style(ui);
+            ui.set_width(440.0);
+            ui.label(describe(&listed));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Download from Microsoft").clicked() {
+                    answer = Some(1);
+                }
+                if ui.button("Not now").clicked() {
+                    answer = Some(ASK);
+                }
+                if ui.button("Don't ask again").clicked() {
+                    answer = Some(DECLINE);
+                }
+            });
         });
-    });
     match answer {
         Some(1) => download_listed(app, listed),
         Some(ASK) => DISMISSED.store(true, Relaxed),
@@ -303,7 +366,10 @@ pub fn preferences(app: &mut crate::app::App, ui: &mut eframe::egui::Ui) {
     }
     ui.horizontal(|ui| {
         let can = !listed.is_empty() && !downloading();
-        if ui.add_enabled(can, eframe::egui::Button::new("Download now")).clicked() {
+        if ui
+            .add_enabled(can, eframe::egui::Button::new("Download now"))
+            .clicked()
+        {
             download_listed(app, listed.clone());
         }
         if app.prefs.winml_provider_downloads == DECLINE {

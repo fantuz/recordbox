@@ -5,8 +5,11 @@
 use crate::audio::Decoded;
 use parking_lot::Mutex;
 use std::sync::{
+    atomic::{
+        AtomicBool, AtomicU64,
+        Ordering::{Acquire, Relaxed, Release},
+    },
     Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}},
 };
 
 #[derive(Default)]
@@ -36,12 +39,25 @@ pub struct OutputPairs {
 impl OutputPairs {
     fn first(self, channels: usize) -> anyhow::Result<usize> {
         let master = usize::from(self.master);
-        if channels == 1 && master == 0 && self.headphones.is_none() { return Ok(0); }
+        if channels == 1 && master == 0 && self.headphones.is_none() {
+            return Ok(0);
+        }
         let valid = |first: usize| first % 2 == 0 && first + 1 < channels;
-        anyhow::ensure!(valid(master), "Selected master output is unavailable on this device");
-        let Some(phones) = self.headphones.map(usize::from) else { return Ok(master) };
-        anyhow::ensure!(valid(phones), "Selected headphones output is unavailable on this device");
-        anyhow::ensure!(phones.abs_diff(master) >= 2, "Headphones and master outputs overlap");
+        anyhow::ensure!(
+            valid(master),
+            "Selected master output is unavailable on this device"
+        );
+        let Some(phones) = self.headphones.map(usize::from) else {
+            return Ok(master);
+        };
+        anyhow::ensure!(
+            valid(phones),
+            "Selected headphones output is unavailable on this device"
+        );
+        anyhow::ensure!(
+            phones.abs_diff(master) >= 2,
+            "Headphones and master outputs overlap"
+        );
         Ok(phones)
     }
 }
@@ -58,7 +74,19 @@ pub struct Preview {
 
 impl Default for Preview {
     fn default() -> Self {
-        Preview { state: Arc::new(Mutex::new(PvState { volume: 1.0, gain: 1.0, ..Default::default() })), stream: None, requested: Arc::new(AtomicU64::new(0)), signals: None, device: None, pairs: OutputPairs::default(), error: None }
+        Preview {
+            state: Arc::new(Mutex::new(PvState {
+                volume: 1.0,
+                gain: 1.0,
+                ..Default::default()
+            })),
+            stream: None,
+            requested: Arc::new(AtomicU64::new(0)),
+            signals: None,
+            device: None,
+            pairs: OutputPairs::default(),
+            error: None,
+        }
     }
 }
 
@@ -108,7 +136,14 @@ struct StreamSignals {
 
 static PREVIEW_PANICS: AtomicU64 = AtomicU64::new(0);
 
-fn render_output(state: &Mutex<PvState>, signals: &StreamSignals, out: &mut [f32], channels: usize, rate: u32, first: usize) {
+fn render_output(
+    state: &Mutex<PvState>,
+    signals: &StreamSignals,
+    out: &mut [f32],
+    channels: usize,
+    rate: u32,
+    first: usize,
+) {
     if signals.failed.load(Acquire) {
         out.fill(0.0);
     } else if let Some(mut st) = state.try_lock() {
@@ -121,7 +156,10 @@ fn render_output(state: &Mutex<PvState>, signals: &StreamSignals, out: &mut [f32
 
 fn report_output_error(signals: &StreamSignals, kind: cpal::ErrorKind) {
     // Underruns, a followed default change, and denied priority leave the preview running.
-    if !matches!(kind, cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied) {
+    if !matches!(
+        kind,
+        cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied
+    ) {
         signals.failed.store(true, Release);
     }
 }
@@ -152,22 +190,39 @@ impl Preview {
         }
     }
 
-    fn open(state: Arc<Mutex<PvState>>, signals: Arc<StreamSignals>, device: Option<&str>, pairs: OutputPairs) -> anyhow::Result<cpal::Stream> {
+    fn open(
+        state: Arc<Mutex<PvState>>,
+        signals: Arc<StreamSignals>,
+        device: Option<&str>,
+        pairs: OutputPairs,
+    ) -> anyhow::Result<cpal::Stream> {
         use cpal::traits::{HostTrait, StreamTrait};
         let dev = match device {
-            Some(name) => crate::audio::Player::find_device(name, std::time::Duration::from_secs(3))
-                .ok_or_else(|| anyhow::anyhow!("Selected preview output device is unavailable: {name}"))?,
-            None => cpal::default_host().default_output_device().ok_or_else(|| anyhow::anyhow!("No audio output device"))?,
+            Some(name) => {
+                crate::audio::Player::find_device(name, std::time::Duration::from_secs(3))
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Selected preview output device is unavailable: {name}")
+                    })?
+            }
+            None => cpal::default_host()
+                .default_output_device()
+                .ok_or_else(|| anyhow::anyhow!("No audio output device"))?,
         };
         let (cfg, config, _) = crate::prefs_ext::stream_config(&dev)?;
         let rate = config.sample_rate;
         let channels = usize::from(config.channels);
         let first = pairs.first(channels)?;
         let errors = signals.clone();
-        let stream = crate::audio::build_output_stream(&dev, &config, cfg.sample_format(), cfg.buffer_size(),
+        let stream = crate::audio::build_output_stream(
+            &dev,
+            &config,
+            cfg.sample_format(),
+            cfg.buffer_size(),
             move |out| render_output(&state, &signals, out, channels, rate, first),
-            crate::audio::OutputFaults::preview(&PREVIEW_PANICS), |_, _, _| {},
-            move |error: cpal::Error| report_output_error(&errors, error.kind()))?;
+            crate::audio::OutputFaults::preview(&PREVIEW_PANICS),
+            |_, _, _| {},
+            move |error: cpal::Error| report_output_error(&errors, error.kind()),
+        )?;
         stream.play().map_err(crate::audio::output_failure)?;
         Ok(stream)
     }
@@ -201,22 +256,39 @@ impl Preview {
 
     /// Play `track` from `frac` (0–1) of its length. The file is decoded on its own thread the
     /// first time; a click in the track already previewing only moves the position ("Skip").
-    pub fn play(&mut self, track: i64, path: &str, frac: f64, gain: f32, device: Option<&str>, pairs: OutputPairs, ctx: &eframe::egui::Context) {
+    pub fn play(
+        &mut self,
+        track: i64,
+        path: &str,
+        frac: f64,
+        gain: f32,
+        device: Option<&str>,
+        pairs: OutputPairs,
+        ctx: &eframe::egui::Context,
+    ) {
         self.ensure_stream(device, pairs);
         if self.stream.is_none() {
             self.stop();
             return;
         }
-        let Some(gen) = self.begin_request(track, frac, gain) else { return };
+        let Some(gen) = self.begin_request(track, frac, gain) else {
+            return;
+        };
         let state = self.state.clone();
         let path = path.to_string();
         let ctx = ctx.clone();
         let requested = self.requested.clone();
         std::thread::spawn(move || {
             let cancelled = || requested.load(Relaxed) != gen;
-            if cancelled() { return; }
-            let r = crate::audio::decode_until(&path, cancelled).map(Arc::new).map_err(|e| e.to_string());
-            if cancelled() { return; }
+            if cancelled() {
+                return;
+            }
+            let r = crate::audio::decode_until(&path, cancelled)
+                .map(Arc::new)
+                .map_err(|e| e.to_string());
+            if cancelled() {
+                return;
+            }
             let mut st = state.lock();
             if st.generation != gen {
                 return;
@@ -253,28 +325,42 @@ impl Preview {
         if let Some(signals) = self.signals.take() {
             let misses = signals.contention.load(Relaxed);
             if misses != 0 {
-                crate::applog::try_info(format!("Preview state busy: {misses} callback buffer(s) silenced."));
+                crate::applog::try_info(format!(
+                    "Preview state busy: {misses} callback buffer(s) silenced."
+                ));
             }
         }
     }
 
     fn retire_failed_output(&mut self) -> bool {
-        if !self.signals.as_ref().is_some_and(|s| s.failed.load(Acquire)) {
+        if !self
+            .signals
+            .as_ref()
+            .is_some_and(|s| s.failed.load(Acquire))
+        {
             return false;
         }
         self.stop();
-        self.error = Some("Preview audio output stopped. Select an available audio output and try again.".into());
+        self.error = Some(
+            "Preview audio output stopped. Select an available audio output and try again.".into(),
+        );
         true
     }
 
     /// Retire a finished/failed preview even if its track row is no longer visible.
     pub fn poll(&mut self) -> bool {
-        if self.retire_failed_output() { return false; }
+        if self.retire_failed_output() {
+            return false;
+        }
         let st = self.state.lock();
-        if st.track.is_some() && (st.playing || st.pending.is_some()) { return true; }
+        if st.track.is_some() && (st.playing || st.pending.is_some()) {
+            return true;
+        }
         let cleanup = st.track.is_some() || self.stream.is_some();
         drop(st);
-        if cleanup { self.stop(); }
+        if cleanup {
+            self.stop();
+        }
         false
     }
 
@@ -301,24 +387,55 @@ mod tests {
 
     #[test]
     fn preview_uses_only_the_selected_headphone_pair_and_rejects_invalid_routes() {
-        let audio = Arc::new(Decoded { sr: 44100, samples: [0.25, -0.5].repeat(8),
-            raw_frames: 8, damaged: 0, truncated: false });
+        let audio = Arc::new(Decoded {
+            sr: 44100,
+            samples: [0.25, -0.5].repeat(8),
+            raw_frames: 8,
+            damaged: 0,
+            truncated: false,
+        });
         for (master, headphones, channels, expected) in [
             (0, Some(2), 4, vec![0.0, 0.0, 0.25, -0.5]),
             (4, Some(0), 6, vec![0.25, -0.5, 0.0, 0.0, 0.0, 0.0]),
             (2, None, 4, vec![0.0, 0.0, 0.25, -0.5]),
             (0, None, 1, vec![-0.125]),
         ] {
-            let mut st = PvState { audio: Some(audio.clone()), playing: true, volume: 1.0, gain: 1.0, ..Default::default() };
+            let mut st = PvState {
+                audio: Some(audio.clone()),
+                playing: true,
+                volume: 1.0,
+                gain: 1.0,
+                ..Default::default()
+            };
             let first = OutputPairs { master, headphones }.first(channels).unwrap();
             let mut output = vec![1.0; channels * 3];
             render(&mut st, &mut output, channels, 44100, first);
-            for frame in output.chunks_exact(channels) { assert_eq!(frame, expected); }
+            for frame in output.chunks_exact(channels) {
+                assert_eq!(frame, expected);
+            }
         }
-        for (master, phones, channels) in [(0, 0, 4), (0, 1, 4), (0, 2, 2), (0, 2, 1), (4, 0, 2), (2, u16::MAX, 6)] {
-            assert!(OutputPairs { master, headphones: Some(phones) }.first(channels).is_err());
+        for (master, phones, channels) in [
+            (0, 0, 4),
+            (0, 1, 4),
+            (0, 2, 2),
+            (0, 2, 1),
+            (4, 0, 2),
+            (2, u16::MAX, 6),
+        ] {
+            assert!(OutputPairs {
+                master,
+                headphones: Some(phones)
+            }
+            .first(channels)
+            .is_err());
         }
-        let mut st = PvState { audio: Some(audio), playing: true, volume: 1.0, gain: 1.0, ..Default::default() };
+        let mut st = PvState {
+            audio: Some(audio),
+            playing: true,
+            volume: 1.0,
+            gain: 1.0,
+            ..Default::default()
+        };
         let mut stereo = [1.0; 8];
         render(&mut st, &mut stereo, 2, 44100, 2);
         assert_eq!(stereo, [0.0; 8]);
@@ -338,8 +455,13 @@ mod tests {
         {
             let mut st = preview.state.lock();
             st.pending = None;
-            st.audio = Some(Arc::new(Decoded { sr: 44100, samples: vec![0.1; 8],
-                raw_frames: 4, damaged: 0, truncated: false }));
+            st.audio = Some(Arc::new(Decoded {
+                sr: 44100,
+                samples: vec![0.1; 8],
+                raw_frames: 4,
+                damaged: 0,
+                truncated: false,
+            }));
             st.playing = true;
             render(&mut st, &mut [0.0; 32], 2, 44100, 0);
         }
@@ -371,9 +493,15 @@ mod tests {
         let preview = Preview::default();
         let signals = StreamSignals::default();
         let frames = 32;
-        let make = |sample| Arc::new(Decoded {
-            sr: 48_000, samples: vec![sample; 2 * frames], raw_frames: frames, damaged: 0, truncated: false,
-        });
+        let make = |sample| {
+            Arc::new(Decoded {
+                sr: 48_000,
+                samples: vec![sample; 2 * frames],
+                raw_frames: frames,
+                damaged: 0,
+                truncated: false,
+            })
+        };
         assert_eq!(preview.begin_request(1, 0., 1.), Some(1));
         let old_audio = make(0.25);
         let old = Arc::downgrade(&old_audio);
@@ -383,26 +511,36 @@ mod tests {
             st.playing = true;
         }
         let mut out = [0.9; 32];
-        let ((), traffic) = forbid_alloc(|| render_output(&preview.state, &signals, &mut out, 4, 48_000, 2));
+        let ((), traffic) =
+            forbid_alloc(|| render_output(&preview.state, &signals, &mut out, 4, 48_000, 2));
         assert_eq!(traffic, 0);
         assert_eq!(&out[..4], &[0., 0., 0.25, 0.25]);
 
         let locked = preview.state.lock();
         let pos = locked.pos;
-        let ((), traffic) = forbid_alloc(|| render_output(&preview.state, &signals, &mut out, 4, 48_000, 2));
-        assert_eq!((out, traffic, signals.contention.load(Relaxed), locked.pos), ([0.; 32], 0, 1, pos));
+        let ((), traffic) =
+            forbid_alloc(|| render_output(&preview.state, &signals, &mut out, 4, 48_000, 2));
+        assert_eq!(
+            (out, traffic, signals.contention.load(Relaxed), locked.pos),
+            ([0.; 32], 0, 1, pos)
+        );
         drop(locked);
 
         assert_eq!(preview.begin_request(2, 0., 1.), Some(2));
         assert!(old.upgrade().is_none());
-        let ((), traffic) = forbid_alloc(|| render_output(&preview.state, &signals, &mut out, 4, 48_000, 2));
-        assert_eq!((out, traffic, signals.contention.load(Relaxed)), ([0.; 32], 0, 1));
+        let ((), traffic) =
+            forbid_alloc(|| render_output(&preview.state, &signals, &mut out, 4, 48_000, 2));
+        assert_eq!(
+            (out, traffic, signals.contention.load(Relaxed)),
+            ([0.; 32], 0, 1)
+        );
         {
             let mut st = preview.state.lock();
             st.audio = Some(make(0.75));
             st.playing = true;
         }
-        let ((), traffic) = forbid_alloc(|| render_output(&preview.state, &signals, &mut out, 4, 48_000, 2));
+        let ((), traffic) =
+            forbid_alloc(|| render_output(&preview.state, &signals, &mut out, 4, 48_000, 2));
         assert_eq!(traffic, 0);
         assert_eq!(&out[..4], &[0., 0., 0.75, 0.75]);
     }
@@ -419,14 +557,21 @@ mod tests {
         let mut out = [9.0; 8];
         let ((), traffic) = forbid_alloc(|| {
             report_output_error(&retired, cpal::ErrorKind::DeviceNotAvailable);
-            for kind in [cpal::ErrorKind::Xrun, cpal::ErrorKind::DeviceChanged, cpal::ErrorKind::RealtimeDenied] {
+            for kind in [
+                cpal::ErrorKind::Xrun,
+                cpal::ErrorKind::DeviceChanged,
+                cpal::ErrorKind::RealtimeDenied,
+            ] {
                 report_output_error(&running, kind);
             }
             assert!(!running.failed.load(Relaxed));
             report_output_error(&running, cpal::ErrorKind::DeviceNotAvailable);
             render_output(&preview.state, &running, &mut out, 2, 48_000, 0);
         });
-        assert_eq!((out, traffic, running.contention.load(Relaxed), locked.track), ([0.; 8], 0, 0, Some(7)));
+        assert_eq!(
+            (out, traffic, running.contention.load(Relaxed), locked.track),
+            ([0.; 8], 0, 0, Some(7))
+        );
         drop(locked);
         assert!(!preview.poll());
         assert!(preview.status().is_none());
@@ -437,9 +582,24 @@ mod tests {
     fn renders_resampled_and_stops_at_the_end() {
         // 1000 frames of a ramp at 22050 Hz played on a 44100 Hz stereo device: 2 output
         // frames per source frame, then silence and playing = false.
-        let samples: Vec<f32> = (0..1000).flat_map(|i| [i as f32 / 1000.0, -(i as f32) / 1000.0]).collect();
-        let a = Arc::new(Decoded { sr: 22050, samples, raw_frames: 1000, damaged: 0, truncated: false });
-        let mut st = PvState { audio: Some(a), playing: true, volume: 0.5, gain: 2.0, pos: 100.0, ..Default::default() };
+        let samples: Vec<f32> = (0..1000)
+            .flat_map(|i| [i as f32 / 1000.0, -(i as f32) / 1000.0])
+            .collect();
+        let a = Arc::new(Decoded {
+            sr: 22050,
+            samples,
+            raw_frames: 1000,
+            damaged: 0,
+            truncated: false,
+        });
+        let mut st = PvState {
+            audio: Some(a),
+            playing: true,
+            volume: 0.5,
+            gain: 2.0,
+            pos: 100.0,
+            ..Default::default()
+        };
         let mut out = vec![9.0f32; 400];
         render(&mut st, &mut out, 2, 44100, 0);
         assert!((st.pos - 200.0).abs() < 1e-6);

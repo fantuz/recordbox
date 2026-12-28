@@ -128,7 +128,15 @@ impl PortRetries {
         let wait = self.0.get(&port).map_or(Duration::from_secs(1), |entry| {
             (entry.wait * 2).min(Duration::from_secs(8))
         });
-        self.0.insert(port, Retry { wait, retry_at: now + wait }).is_none()
+        self.0
+            .insert(
+                port,
+                Retry {
+                    wait,
+                    retry_at: now + wait,
+                },
+            )
+            .is_none()
     }
 
     pub(super) fn clear(&mut self, port: &Endpoint) {
@@ -194,8 +202,14 @@ mod tests {
 
     #[test]
     fn a_busy_input_backs_off_until_the_driver_releases_it() {
-        let port = Endpoint { name: "MIDIIN (DDJ)".into(), id: "interface".into() };
-        let other = Endpoint { name: "MIDIIN2 (DDJ)".into(), id: port.id.clone() };
+        let port = Endpoint {
+            name: "MIDIIN (DDJ)".into(),
+            id: "interface".into(),
+        };
+        let other = Endpoint {
+            name: "MIDIIN2 (DDJ)".into(),
+            id: port.id.clone(),
+        };
         let mut retries = PortRetries::default();
         let mut now = Instant::now();
         assert!(retries.ready(&port, now));
@@ -212,7 +226,10 @@ mod tests {
 
     #[test]
     fn a_replugged_input_does_not_inherit_a_retry_delay() {
-        let port = Endpoint { name: "MIDIIN (DDJ)".into(), id: "interface".into() };
+        let port = Endpoint {
+            name: "MIDIIN (DDJ)".into(),
+            id: "interface".into(),
+        };
         let mut retries = PortRetries::default();
         let now = Instant::now();
         retries.failed(port.clone(), now);
@@ -225,7 +242,10 @@ mod tests {
 
     #[test]
     fn feedback_open_failures_and_manual_retries_leave_inputs_independent() {
-        let port = Endpoint { name: "DDJ".into(), id: "interface".into() };
+        let port = Endpoint {
+            name: "DDJ".into(),
+            id: "interface".into(),
+        };
         let mut scan = ScanState::default();
         let now = Instant::now();
         assert!(scan.output_retries.failed(port.clone(), now));
@@ -234,8 +254,12 @@ mod tests {
         scan.output_retries.allow_now(now);
         assert!(scan.output_retries.ready(&port, now));
         assert!(!scan.output_retries.failed(port.clone(), now));
-        assert!(!scan.output_retries.ready(&port, now + Duration::from_secs(1)));
-        assert!(scan.output_retries.ready(&port, now + Duration::from_secs(2)));
+        assert!(!scan
+            .output_retries
+            .ready(&port, now + Duration::from_secs(1)));
+        assert!(scan
+            .output_retries
+            .ready(&port, now + Duration::from_secs(2)));
         scan.output_retries.clear(&port);
         assert!(scan.output_retries.ready(&port, now));
     }

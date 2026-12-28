@@ -9,13 +9,13 @@ use std::sync::{
 };
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod flx6_tests;
+mod family_tests;
 #[cfg(test)]
 mod flx10_tests;
 #[cfg(test)]
-mod family_tests;
+mod flx6_tests;
+#[cfg(test)]
+mod tests;
 
 const DEFAULTS: [&str; 8] = [
     "HotCue", "PadFx1", "BeatJump", "Sampler", "Keyboard", "PadFx2", "BeatLoop", "KeyShift",
@@ -32,11 +32,16 @@ impl Default for Layout {
 
 impl Layout {
     fn from_prefs(prefs: &PadsPrefs) -> Self {
-        let assigned = prefs.editor_modes.get(usize::from(prefs.editor_assign.min(1)));
+        let assigned = prefs
+            .editor_modes
+            .get(usize::from(prefs.editor_assign.min(1)));
         Self(std::array::from_fn(|i| {
             match assigned.and_then(|a| a.get(i)).map(String::as_str) {
                 None | Some("") => Some(DEFAULTS[i]),
-                Some(name) => DEFAULTS.iter().copied().find(|known| name.eq_ignore_ascii_case(known)),
+                Some(name) => DEFAULTS
+                    .iter()
+                    .copied()
+                    .find(|known| name.eq_ignore_ascii_case(known)),
             }
         }))
     }
@@ -44,7 +49,9 @@ impl Layout {
     // The outer None identifies ordinary, non-numbered rows. A zero tag on a
     // numbered row keeps an unassigned/undocumented control inactive.
     pub(super) fn tag(self, reg: &Registry, name: &str) -> Option<u32> {
-        let (name, shift) = name.strip_suffix("+Shift").map_or((name, false), |n| (n, true));
+        let (name, shift) = name
+            .strip_suffix("+Shift")
+            .map_or((name, false), |n| (n, true));
         let (command, suffix) = name.rsplit_once("PadMode")?;
         let [number @ b'1'..=b'8'] = *suffix.as_bytes() else {
             return None;
@@ -61,7 +68,11 @@ impl Layout {
             .and_then(|n| n.parse::<u8>().ok())
         {
             if !(1..=16).contains(&pad)
-                || shift && !matches!(mode, "HotCue" | "Sampler" | "PadFx1" | "PadFx2" | "BeatJump")
+                || shift
+                    && !matches!(
+                        mode,
+                        "HotCue" | "Sampler" | "PadFx1" | "PadFx2" | "BeatJump"
+                    )
             {
                 return Some(0);
             }
@@ -96,7 +107,11 @@ pub(super) fn layout_for(port: &str) -> Option<Layout> {
     crate::midi_csv::factory_matches(port, "DDJ-FLX10").then(Layout::default)
 }
 
-pub(super) fn remap_offs(dev: &Device, map: &crate::midi_map::MidiMap, old: Option<Layout>) -> Vec<([u8; 3], i32)> {
+pub(super) fn remap_offs(
+    dev: &Device,
+    map: &crate::midi_map::MidiMap,
+    old: Option<Layout>,
+) -> Vec<([u8; 3], i32)> {
     let (Some(old), Some(layout)) = (old, &dev.flx_layout) else {
         return vec![];
     };
@@ -130,7 +145,11 @@ pub(super) fn sync_layouts(prefs: &PadsPrefs, hub: &Hub) {
     let next = Layout::from_prefs(prefs);
     let changed: Vec<_> = devices
         .iter()
-        .filter(|d| d.flx_layout.as_ref().is_some_and(|layout| *layout.lock() != next))
+        .filter(|d| {
+            d.flx_layout
+                .as_ref()
+                .is_some_and(|layout| *layout.lock() != next)
+        })
         .cloned()
         .collect();
     drop(devices);
@@ -260,7 +279,10 @@ impl Action {
         match self {
             Self::ScratchPad(pad) if !down => {
                 let pending = &mut app.midi.flx.scratch[ni];
-                if pending.as_ref().is_some_and(|p| p.pad == pad && p.slot.gate) {
+                if pending
+                    .as_ref()
+                    .is_some_and(|p| p.pad == pad && p.slot.gate)
+                {
                     let launch = pending.take().unwrap();
                     if launch.started && Arc::ptr_eq(&launch.load, &app.deck_of(n).cancel_work) {
                         app.with_deck(n, |a| a.cue_up());
@@ -302,7 +324,8 @@ impl Action {
             }
             Self::Page(mode, right) => {
                 app.with_deck(n, |a| a.deck.x.pad_page = u8::from(right));
-                app.pads.deck[ni].scroll[usize::from(mode.value())] = Some(if right { 1.0 } else { 0.0 });
+                app.pads.deck[ni].scroll[usize::from(mode.value())] =
+                    Some(if right { 1.0 } else { 0.0 });
             }
             Self::PadSelect => {
                 if let Some(dev) = hub.device(device) {
@@ -319,7 +342,14 @@ impl Action {
                 a.unload_track();
             }),
             Self::ScratchPad(pad) => {
-                let Some(mut slot) = app.prefs.sampler.slots.get(slot_index(app, n, pad)).cloned().flatten() else {
+                let Some(mut slot) = app
+                    .prefs
+                    .sampler
+                    .slots
+                    .get(slot_index(app, n, pad))
+                    .cloned()
+                    .flatten()
+                else {
                     return;
                 };
                 if slot.track <= 0 {

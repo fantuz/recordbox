@@ -180,7 +180,7 @@ fn save_pair(dir: &Path, name: &str, t: &Take, rate: u32) {
 // The input is always decoded by that revision. Keep its original sample rate
 // and let the actual deck reader handle each device clock.
 #[test]
-#[ignore = "requires the pinned music fixtures and its own recorder process"]
+#[ignore = "requires comparison fixtures and its own recorder process"]
 fn recorded_music_levels() {
     let _fp = crate::rt_fp::DenormalsFlushed::enter();
     let root = std::path::PathBuf::from(std::env::var_os("RECORDBOX_TEST_MUSIC").unwrap());
@@ -188,8 +188,13 @@ fn recorded_music_levels() {
         std::path::PathBuf::from(std::env::var_os("RECORDBOX_FX_RENDER_REPORT_DIR").unwrap());
     recorder::arm_level_test();
     let mut rows = Vec::new();
+    let extension = if root.join("strings.wav").is_file() {
+        "wav"
+    } else {
+        "ogg"
+    };
     for (track, start) in [("strings", 6usize), ("vibe", 16)] {
-        let path = root.join(format!("{track}.ogg"));
+        let path = root.join(format!("{track}.{extension}"));
         let mut decoded = decode_file(path.to_str().unwrap()).unwrap();
         assert_eq!(
             (decoded.sr, decoded.damaged, decoded.truncated),

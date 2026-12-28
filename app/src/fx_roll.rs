@@ -42,7 +42,11 @@ impl Hist<'_> {
             0
         };
         while dst.len() >= 2 {
-            let offset = if i >= oldest { i - oldest } else { self.len - (oldest - i) };
+            let offset = if i >= oldest {
+                i - oldest
+            } else {
+                self.len - (oldest - i)
+            };
             let available = offset < self.valid;
             let boundary = if available { self.valid } else { self.len };
             let frames = (boundary - offset).min(self.len - i).min(dst.len() / 2);
@@ -81,11 +85,20 @@ impl Hist<'_> {
 #[cfg(test)]
 #[test]
 fn partial_history_uses_circular_age_and_never_reads_an_expired_frame() {
-    let h = Hist { buf: &[0.1, 0.1, 0.8, 0.8, 0.9, 0.9, 0.2, 0.2], len: 4,
-        end: 1, block: 1, written: 1, valid: 2 };
+    let h = Hist {
+        buf: &[0.1, 0.1, 0.8, 0.8, 0.9, 0.9, 0.2, 0.2],
+        len: 4,
+        end: 1,
+        block: 1,
+        written: 1,
+        valid: 2,
+    };
     let mut out = [0.0; 12];
     h.copy_into(-1, &mut out);
-    assert_eq!(out, [0.2, 0.2, 0.1, 0.1, 0.0, 0.0, 0.0, 0.0, 0.2, 0.2, 0.1, 0.1]);
+    assert_eq!(
+        out,
+        [0.2, 0.2, 0.1, 0.1, 0.0, 0.0, 0.0, 0.0, 0.2, 0.2, 0.1, 0.1]
+    );
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -217,12 +230,29 @@ impl Reader {
     fn new(rate: f32) -> Reader {
         let mut gate = Sf::new(rate);
         gate.reset(0.0);
-        Reader { gate, pos: 0, next: 0, start: 0, len: 0, fwd: true, pend: false, p_start: 0, p_len: 0, p_fwd: true, counted: false, count: -1 }
+        Reader {
+            gate,
+            pos: 0,
+            next: 0,
+            start: 0,
+            len: 0,
+            fwd: true,
+            pend: false,
+            p_start: 0,
+            p_len: 0,
+            p_fwd: true,
+            counted: false,
+            count: -1,
+        }
     }
 
     fn state(&self) -> Gs {
         if self.gate.on {
-            if self.gate.target.abs() < 1.1920929e-7 { Gs::Closing } else { Gs::Opening }
+            if self.gate.target.abs() < 1.1920929e-7 {
+                Gs::Closing
+            } else {
+                Gs::Opening
+            }
         } else if self.gate.cur.abs() < 1.1920929e-7 {
             Gs::Closed
         } else {
@@ -265,7 +295,11 @@ impl Reader {
         let a = off.abs();
         let same = self.start == start && self.len == len && self.fwd == fwd;
         self.pend = !same;
-        (self.p_start, self.p_len, self.p_fwd) = if same { (self.start, self.len, self.fwd) } else { (start, len, fwd) };
+        (self.p_start, self.p_len, self.p_fwd) = if same {
+            (self.start, self.len, self.fwd)
+        } else {
+            (start, len, fwd)
+        };
         let base = if self.pend { self.p_start } else { self.start };
         if off < 0 {
             self.close();
@@ -299,7 +333,11 @@ impl Reader {
                 c = self.count;
             }
             if st != Gs::Closing && st != Gs::Closed {
-                let lim = if self.fwd { end - (self.gate.n + self.pos) } else { self.pos - self.gate.n };
+                let lim = if self.fwd {
+                    end - (self.gate.n + self.pos)
+                } else {
+                    self.pos - self.gate.n
+                };
                 if c >= lim {
                     c = lim;
                 }
@@ -318,7 +356,11 @@ impl Reader {
                 l[o + i] = left * g;
                 r[o + i] = right * g;
                 k = if self.fwd {
-                    if k == end { 0 } else { k + 1 }
+                    if k == end {
+                        0
+                    } else {
+                        k + 1
+                    }
                 } else if k == 0 {
                     end
                 } else {
@@ -348,7 +390,11 @@ impl Reader {
                 check_end = false;
             }
             if check_end && self.state() != Gs::Closed {
-                let at_end = if self.fwd { self.pos == end - self.gate.n } else { self.pos == self.gate.n };
+                let at_end = if self.fwd {
+                    self.pos == end - self.gate.n
+                } else {
+                    self.pos == self.gate.n
+                };
                 if at_end {
                     self.close();
                     self.counted = false;
@@ -408,7 +454,23 @@ impl RollFx {
     pub fn with_capacity(kind: RollKind, rate: f32, max_frames: usize) -> RollFx {
         let len = RollFx::buffer_frames(rate).min(max_frames) as i32;
         let beat_frames = frames_of(10.0, rate).clamp(1, len.max(1));
-        RollFx { kind, rate, len, beat_frames, w: Writer::default(), rd: Reader::new(rate), play: false, play_off: 0, slip_left: 0, valid: false, start_pending: None, swing_ms: 0.0, swing_ok: true, h_end: 0, h_block: 0 }
+        RollFx {
+            kind,
+            rate,
+            len,
+            beat_frames,
+            w: Writer::default(),
+            rd: Reader::new(rate),
+            play: false,
+            play_off: 0,
+            slip_left: 0,
+            valid: false,
+            start_pending: None,
+            swing_ms: 0.0,
+            swing_ok: true,
+            h_end: 0,
+            h_block: 0,
+        }
     }
 
     /// The rate the core counts its frames at.
@@ -428,7 +490,11 @@ impl RollFx {
 
     /// Where the reader is in the roll's turn (0 .. 1), and how far a frame moves it.
     pub fn phase(&self) -> f32 {
-        let d = if self.rd.fwd { self.rd.pos - self.rd.start } else { self.rd.start - self.rd.pos };
+        let d = if self.rd.fwd {
+            self.rd.pos - self.rd.start
+        } else {
+            self.rd.start - self.rd.pos
+        };
         (d.rem_euclid(self.len.max(1)) as f32 / self.beat_frames as f32).fract()
     }
 
@@ -456,25 +522,55 @@ impl RollFx {
             RollKind::Rev => {
                 let mut src = self.h_end - self.h_block - 1 + off as i64;
                 let mut dst = n - 1;
-                let mut f = Info { on: false, ..Info::default() };
+                let mut f = Info {
+                    on: false,
+                    ..Info::default()
+                };
                 if v21 < 0 {
                     src += v21 as i64;
                     dst += v21;
-                    f = Info { on: true, src: src + 1, dst: w(dst + 1) };
+                    f = Info {
+                        on: true,
+                        src: src + 1,
+                        dst: w(dst + 1),
+                    };
                 }
-                self.w.start(Info { on: true, src, dst: w(dst) }, f, off.max(0));
+                self.w.start(
+                    Info {
+                        on: true,
+                        src,
+                        dst: w(dst),
+                    },
+                    f,
+                    off.max(0),
+                );
                 self.rd.reset(w(n - 1 + v21), self.beat_frames, false);
             }
             _ => {
                 let mut src = self.h_end - self.h_block + off as i64;
                 let mut dst = 0;
-                let mut b = Info { on: false, ..Info::default() };
+                let mut b = Info {
+                    on: false,
+                    ..Info::default()
+                };
                 if v21 < 0 {
                     src += v21 as i64;
                     dst = v21;
-                    b = Info { on: true, src: src - 1, dst: w(dst - 1) };
+                    b = Info {
+                        on: true,
+                        src: src - 1,
+                        dst: w(dst - 1),
+                    };
                 }
-                self.w.start(b, Info { on: true, src, dst: w(dst) }, off.max(0));
+                self.w.start(
+                    b,
+                    Info {
+                        on: true,
+                        src,
+                        dst: w(dst),
+                    },
+                    off.max(0),
+                );
                 self.rd.reset(w(v21), self.beat_frames, true);
             }
         }
@@ -517,7 +613,12 @@ impl RollFx {
     #[cfg(test)]
     fn process_eager(&mut self, samples: &mut [f32], h: &Hist, l: &mut [f32], r: &mut [f32]) {
         let mut backing = crate::fx::lazy_stereo::History::eager_reference();
-        self.process(&mut StereoLine::eager_reference(samples, &mut backing), h, l, r);
+        self.process(
+            &mut StereoLine::eager_reference(samples, &mut backing),
+            h,
+            l,
+            r,
+        );
     }
 
     /// `SlipRollCore::processEffectInternal` 0x102a2c6cc.
@@ -530,13 +631,22 @@ impl RollFx {
             // at the end of a fade. Otherwise `close` changes nothing and this loop spins.)
             let st = self.rd.state();
             if st == Gs::Closing || st == Gs::Closed {
-                let fl = if st == Gs::Closing { self.rd.gate.left } else { 0 };
+                let fl = if st == Gs::Closing {
+                    self.rd.gate.left
+                } else {
+                    0
+                };
                 if n < fl {
                     break;
                 }
                 if fl >= 1 {
                     self.w.write(fl, h, rb, len);
-                    self.rd.read(rb, len, &mut l[o..o + fl as usize], &mut r[o..o + fl as usize]);
+                    self.rd.read(
+                        rb,
+                        len,
+                        &mut l[o..o + fl as usize],
+                        &mut r[o..o + fl as usize],
+                    );
                     o += fl as usize;
                     n -= fl;
                 }
@@ -550,7 +660,19 @@ impl RollFx {
                 }
                 if (rf - self.rd.len).abs() > (self.rate * 0.0001) as i32 {
                     let src = self.h_end + v27.min(0) as i64 - self.h_block;
-                    self.w.start(Info { on: v26 != 0, src: src - 1, dst: (v26 - 1).rem_euclid(len) }, Info { on: true, src, dst: v26 }, 0);
+                    self.w.start(
+                        Info {
+                            on: v26 != 0,
+                            src: src - 1,
+                            dst: (v26 - 1).rem_euclid(len),
+                        },
+                        Info {
+                            on: true,
+                            src,
+                            dst: v26,
+                        },
+                        0,
+                    );
                     self.valid = false;
                 }
                 self.rd.jump(v26, if v27 < 0 { -v27 } else { 0 }, rf, true);
@@ -567,7 +689,12 @@ impl RollFx {
                 }
                 if self.slip_left >= 1 {
                     self.w.write(v32, h, rb, len);
-                    self.rd.read(rb, len, &mut l[o..o + v32 as usize], &mut r[o..o + v32 as usize]);
+                    self.rd.read(
+                        rb,
+                        len,
+                        &mut l[o..o + v32 as usize],
+                        &mut r[o..o + v32 as usize],
+                    );
                     o += v32 as usize;
                     n -= v32;
                 }
@@ -683,7 +810,10 @@ mod tests {
                                 [(a * g).to_bits(), (b * g).to_bits()]
                             );
                         }
-                        assert_eq!(reader.pos, (start + direction * l.len() as i32).rem_euclid(len));
+                        assert_eq!(
+                            reader.pos,
+                            (start + direction * l.len() as i32).rem_euclid(len)
+                        );
                     }
                 }
             }
@@ -699,7 +829,12 @@ mod tests {
             let mut samples = vec![f32::NAN; capacity * 2];
             let mut zeroed = vec![0.0; capacity * 2];
             let mut tags = History::try_new(capacity).unwrap();
-            for (kind, swing) in [(RollKind::Roll, -3.3), (RollKind::Rev, -2.7), (RollKind::Slip, 0.0), (RollKind::Roll, 4.1)] {
+            for (kind, swing) in [
+                (RollKind::Roll, -3.3),
+                (RollKind::Rev, -2.7),
+                (RollKind::Slip, 0.0),
+                (RollKind::Roll, 4.1),
+            ] {
                 tags.reset();
                 zeroed.fill(0.0);
                 let mut actual = RollFx::with_capacity(kind, rate, capacity);
@@ -713,22 +848,44 @@ mod tests {
                 let mut heard = false;
                 for n in 0..68 {
                     let size = [1, 67, 128, 511, 33][n % 5];
-                    let mut la = vec![0.0; size]; let mut ra = la.clone();
-                    let mut le = la.clone(); let mut re = la.clone();
+                    let mut la = vec![0.0; size];
+                    let mut ra = la.clone();
+                    let mut le = la.clone();
+                    let mut re = la.clone();
                     let end = at + size as i64;
                     for core in [&mut actual, &mut expected] {
                         core.set_block(end, size as i64);
-                        if n % 9 == 4 { core.play_head(); }
-                        if n == 17 { core.set_beat_time(20.0, 0.8); }
-                        if n == 40 { core.set_beat_time(10.0, -0.4); }
+                        if n % 9 == 4 {
+                            core.play_head();
+                        }
+                        if n == 17 {
+                            core.set_beat_time(20.0, 0.8);
+                        }
+                        if n == 40 {
+                            core.set_beat_time(10.0, -0.4);
+                        }
                     }
-                    let h = Hist { buf: &hist_buf, len: 8_192, end, block: size as i64, written: end, valid: 8_192 };
+                    let h = Hist {
+                        buf: &hist_buf,
+                        len: 8_192,
+                        end,
+                        block: size as i64,
+                        written: end,
+                        valid: 8_192,
+                    };
                     let mut view = tags.view(&mut samples);
-                    let ((), allocs) = crate::rt_guard::forbid_alloc(|| actual.process(&mut view, &h, &mut la, &mut ra));
+                    let ((), allocs) = crate::rt_guard::forbid_alloc(|| {
+                        actual.process(&mut view, &h, &mut la, &mut ra)
+                    });
                     assert_eq!(allocs, 0);
                     expected.process_eager(&mut zeroed, &h, &mut le, &mut re);
-                    assert!(la.iter().chain(&ra).zip(le.iter().chain(&re)).all(|(a, b)| a.to_bits() == b.to_bits()),
-                        "stale or changed output for {swing} swing, {rate} Hz, block {n}");
+                    assert!(
+                        la.iter()
+                            .chain(&ra)
+                            .zip(le.iter().chain(&re))
+                            .all(|(a, b)| a.to_bits() == b.to_bits()),
+                        "stale or changed output for {swing} swing, {rate} Hz, block {n}"
+                    );
                     heard |= la.iter().any(|&sample| sample != 0.0);
                     at = end;
                 }
@@ -739,7 +896,11 @@ mod tests {
 
     #[test]
     fn roll_length_uses_the_full_capacity_at_the_four_second_limit() {
-        for (rate, capacity, frames) in [(48_000.0, 192_000, 192_000), (96_000.0, 192_000, 192_000), (192_000.0, 256, 256)] {
+        for (rate, capacity, frames) in [
+            (48_000.0, 192_000, 192_000),
+            (96_000.0, 192_000, 192_000),
+            (192_000.0, 256, 256),
+        ] {
             let mut roll = RollFx::with_capacity(RollKind::Roll, rate, capacity);
             roll.set_beat_time(4000.0, 0.0);
             assert_eq!(roll.beat_frames, frames);
@@ -764,8 +925,20 @@ mod tests {
                 f.set_beat_time(100.0, 0.0);
             }
             f.set_block(at + 480, 480);
-            let h = Hist { buf: &hb, len: 48000, end: at + 480, block: 480, written: at + 480, valid: 48000 };
-            f.process_eager(&mut rb, &h, &mut l[k * 480..(k + 1) * 480], &mut r[k * 480..(k + 1) * 480]);
+            let h = Hist {
+                buf: &hb,
+                len: 48000,
+                end: at + 480,
+                block: 480,
+                written: at + 480,
+                valid: 48000,
+            };
+            f.process_eager(
+                &mut rb,
+                &h,
+                &mut l[k * 480..(k + 1) * 480],
+                &mut r[k * 480..(k + 1) * 480],
+            );
             at += 480;
         }
         assert_eq!(l[0], 10000.0);
@@ -773,9 +946,17 @@ mod tests {
         // The restart at 4800: frames 4800 .. 4958 fade out on the sound going on, then from the
         // roll's start again (fading in).
         assert_eq!(l[4800], 14800.0);
-        assert!((l[4900] - 14900.0 * (1.0 - 100.0 / 159.0)).abs() < 2.0, "{}", l[4900]);
+        assert!(
+            (l[4900] - 14900.0 * (1.0 - 100.0 / 159.0)).abs() < 2.0,
+            "{}",
+            l[4900]
+        );
         assert_eq!(l[4959], 0.0);
-        assert!((l[4959 + 100] - 10100.0 * 100.0 / 159.0).abs() < 2.0, "{}", l[5059]);
+        assert!(
+            (l[4959 + 100] - 10100.0 * 100.0 / 159.0).abs() < 2.0,
+            "{}",
+            l[5059]
+        );
         assert_eq!(l[4959 + 200], 10200.0);
         assert_eq!(r[100], -10100.0);
     }
@@ -797,11 +978,23 @@ mod tests {
             let mut l = vec![0.0f32; 512];
             let mut r = vec![0.0f32; 512];
             fx.set_block(48000 * 5 + 512, 512);
-            let hh = Hist { buf: &h, len, end: 48000 * 5 + 512, block: 512, written: 48000 * 5 + 512, valid: len };
+            let hh = Hist {
+                buf: &h,
+                len,
+                end: 48000 * 5 + 512,
+                block: 512,
+                written: 48000 * 5 + 512,
+                valid: len,
+            };
             fx.process_eager(&mut rb, &hh, &mut l, &mut r);
             if sw < 0.0 {
                 // The first frame played is the sound at the start minus 100 ms.
-                assert!((l[0] - h[first * 2]).abs() < 1e-6 && fx.valid, "{} {}", l[0], h[first * 2]);
+                assert!(
+                    (l[0] - h[first * 2]).abs() < 1e-6 && fx.valid,
+                    "{} {}",
+                    l[0],
+                    h[first * 2]
+                );
             } else {
                 assert!(!fx.valid, "not in before the swing place is written");
                 let _ = first;
@@ -829,14 +1022,31 @@ mod tests {
                 f.set_beat_time(50.0, 0.0);
             }
             f.set_block(at + 480, 480);
-            let h = Hist { buf: &hb, len: 48000, end: at + 480, block: 480, written: at + 480, valid: 48000 };
-            f.process_eager(&mut rb, &h, &mut l[k * 480..(k + 1) * 480], &mut r[k * 480..(k + 1) * 480]);
+            let h = Hist {
+                buf: &hb,
+                len: 48000,
+                end: at + 480,
+                block: 480,
+                written: at + 480,
+                valid: 48000,
+            };
+            f.process_eager(
+                &mut rb,
+                &h,
+                &mut l[k * 480..(k + 1) * 480],
+                &mut r[k * 480..(k + 1) * 480],
+            );
             at += 480;
         }
         assert_eq!(l[4000], 14000.0);
         assert_eq!(l[4959 + 300], 10300.0);
         // Re-recorded from the block where the new length came (frame 9,600 = history 19,600).
-        assert_eq!(l[9600 + 159 + 300], 19600.0 + 300.0, "{}", l[9600 + 159 + 300]);
+        assert_eq!(
+            l[9600 + 159 + 300],
+            19600.0 + 300.0,
+            "{}",
+            l[9600 + 159 + 300]
+        );
     }
 
     #[test]
@@ -850,7 +1060,14 @@ mod tests {
         let (mut l, mut r) = (vec![0.0f32; 960], vec![0.0f32; 960]);
         let at = 20000i64;
         f.set_block(at + 960, 960);
-        let h = Hist { buf: &hb, len: 48000, end: at + 960, block: 960, written: at + 960, valid: 48000 };
+        let h = Hist {
+            buf: &hb,
+            len: 48000,
+            end: at + 960,
+            block: 960,
+            written: at + 960,
+            valid: 48000,
+        };
         f.process_eager(&mut rb, &h, &mut l, &mut r);
         assert_eq!(l[0], 19999.0);
         assert_eq!(l[500], 19499.0);

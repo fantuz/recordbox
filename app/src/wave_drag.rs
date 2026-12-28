@@ -50,7 +50,11 @@ fn can_scratch(app: &App) -> bool {
 /// it at once makes the speed swing back and forth.) A pointer at rest with the audio within
 /// 3 ms of it holds the record still.
 fn scratch_speed(t: f64, before: f64, audio: f64, dt: f64) -> f64 {
-    let dt = if dt.is_finite() { dt.clamp(1.0 / 500.0, 1.0 / 20.0) } else { 1.0 / 60.0 };
+    let dt = if dt.is_finite() {
+        dt.clamp(1.0 / 500.0, 1.0 / 20.0)
+    } else {
+        1.0 / 60.0
+    };
     let behind = before - audio;
     if t == before && behind.abs() < 0.003 {
         return 0.0;
@@ -59,19 +63,40 @@ fn scratch_speed(t: f64, before: f64, audio: f64, dt: f64) -> f64 {
 }
 
 /// Move the waveform drag owned by this lane. Both orientations use the same transport rules.
-pub(crate) fn update(app: &mut App, response: &egui::Response, axis: fn(egui::Pos2) -> f32, pixels_per_second: f64) {
-    let Some(drag) = app.deck.wave_drag.as_mut().filter(|drag| drag.widget == response.id) else { return };
-    let (focused, primary_down, pointer_present, dt) = response.ctx.input(|i| (
-        i.focused, i.pointer.primary_down(), i.pointer.latest_pos().is_some(), f64::from(i.unstable_dt),
-    ));
+pub(crate) fn update(
+    app: &mut App,
+    response: &egui::Response,
+    axis: fn(egui::Pos2) -> f32,
+    pixels_per_second: f64,
+) {
+    let Some(drag) = app
+        .deck
+        .wave_drag
+        .as_mut()
+        .filter(|drag| drag.widget == response.id)
+    else {
+        return;
+    };
+    let (focused, primary_down, pointer_present, dt) = response.ctx.input(|i| {
+        (
+            i.focused,
+            i.pointer.primary_down(),
+            i.pointer.latest_pos().is_some(),
+            f64::from(i.unstable_dt),
+        )
+    });
     let released = response.drag_stopped() || !primary_down;
     if !focused || (!released && (!response.dragged() || !pointer_present)) {
         finish(app, false);
         return;
     }
     let before = drag.position;
-    if let Some(pointer) = response.interact_pointer_pos().filter(|_| pixels_per_second.is_finite() && pixels_per_second > 0.0) {
-        let target = drag.origin_position - f64::from(axis(pointer) - drag.origin_pointer) / pixels_per_second;
+    if let Some(pointer) = response
+        .interact_pointer_pos()
+        .filter(|_| pixels_per_second.is_finite() && pixels_per_second > 0.0)
+    {
+        let target = drag.origin_position
+            - f64::from(axis(pointer) - drag.origin_pointer) / pixels_per_second;
         drag.position = target.clamp(0.0, app.deck.duration.max(0.0));
     }
     drag.drawn = true;
@@ -103,7 +128,9 @@ pub(crate) fn update(app: &mut App, response: &egui::Response, axis: fn(egui::Po
 }
 
 fn finish(app: &mut App, released: bool) {
-    let Some(drag) = app.deck.wave_drag.take() else { return };
+    let Some(drag) = app.deck.wave_drag.take() else {
+        return;
+    };
     let return_to_cue = drag.scratching && app.deck.cue_preview && app.prefs.rb.jog_sampler_mode;
     if drag.scratching {
         app.jog_touch(false);
@@ -123,7 +150,12 @@ fn finish(app: &mut App, released: bool) {
 /// The waveform can disappear before egui delivers a release, for example on a layout change.
 pub(crate) fn release_hidden_decks(app: &mut App) {
     for n in 0..4 {
-        if app.deck_of_mut(n).wave_drag.as_mut().is_some_and(|drag| !std::mem::take(&mut drag.drawn)) {
+        if app
+            .deck_of_mut(n)
+            .wave_drag
+            .as_mut()
+            .is_some_and(|drag| !std::mem::take(&mut drag.drawn))
+        {
             app.with_deck(n, |app| finish(app, false));
         }
     }
@@ -160,12 +192,29 @@ mod tests {
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&result.stdout);
-            assert!(result.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&result.stderr));
+            assert!(
+                result.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
             return;
         }
-        let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
+        let mut app = App::open_library(
+            &Default::default(),
+            None,
+            crate::DeckOptions {
+                disable_play: true,
+                disable_load: true,
+            },
+        );
         app.prefs.app_mode = 1;
-        let audio = std::sync::Arc::new(crate::audio::Decoded { sr: 1_000, samples: vec![0.0; 2_000], raw_frames: 1_000, damaged: 0, truncated: false });
+        let audio = std::sync::Arc::new(crate::audio::Decoded {
+            sr: 1_000,
+            samples: vec![0.0; 2_000],
+            raw_frames: 1_000,
+            damaged: 0,
+            truncated: false,
+        });
         let widget = egui::Id::new("test waveform");
         app.with_deck(1, |app| {
             app.deck.duration = audio.duration();

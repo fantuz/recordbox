@@ -35,8 +35,8 @@
 //! sections at rekordbox's cutoffs), the reverse echoes, the ROLL / TRANS / PAN bodies, and the
 //! CrushCore inside the FX+ CRUSH buttons.
 
-use std::sync::atomic::AtomicU32;
 use parking_lot::{MappedMutexGuard, Mutex, MutexGuard};
+use std::sync::atomic::AtomicU32;
 
 /// Every Beat FX: rekordbox's 35 multi-mode effects and PITCH ECHO (single mode only, where
 /// multi mode has UP ECHO and DOWN ECHO).
@@ -110,8 +110,24 @@ pub struct Info {
     pub def: usize,
 }
 
-const fn info(kind: Kind, name: &'static str, single_id: i8, multi_id: i8, labels: [&'static str; 4], table: Table, def: usize) -> Info {
-    Info { kind, name, single_id, multi_id, labels, table, def }
+const fn info(
+    kind: Kind,
+    name: &'static str,
+    single_id: i8,
+    multi_id: i8,
+    labels: [&'static str; 4],
+    table: Table,
+    def: usize,
+) -> Info {
+    Info {
+        kind,
+        name,
+        single_id,
+        multi_id,
+        labels,
+        table,
+        def,
+    }
 }
 
 const CUTS: [&str; 2] = ["LOW CUT", "HI CUT"];
@@ -120,42 +136,330 @@ const TP: [&str; 2] = ["TONE", "PHASE"];
 
 /// Everything in rekordbox's list order (PITCH ECHO sits where single mode has it).
 pub const INFO: [Info; 36] = [
-    info(Kind::Delay, "DELAY", 0, 0, ["SWING", "LR RATIO", CUTS[0], CUTS[1]], Table::B, 5),
-    info(Kind::Echo, "ECHO", 1, 1, ["FEEDBACK", "FILTER", RF[0], RF[1]], Table::B, 5),
-    info(Kind::Spiral, "SPIRAL", 3, 3, ["FEEDBACK", "PITCH", CUTS[0], CUTS[1]], Table::B, 5),
-    info(Kind::Reverb, "REVERB", 4, 4, ["ROOM SIZE", "DECAY", CUTS[0], CUTS[1]], Table::P1, 3),
-    info(Kind::RevDelay, "REV DELAY", 2, 2, ["SWING", "LR RATIO", CUTS[0], CUTS[1]], Table::B, 5),
-    info(Kind::MtDelay, "MT DELAY", 13, 13, ["SWING", "TAP NUM", CUTS[0], CUTS[1]], Table::B, 5),
-    info(Kind::PitchEcho, "PITCH ECHO", 14, -1, ["FEEDBACK", "PITCH", RF[0], RF[1]], Table::B, 5),
-    info(Kind::UpEcho, "UP ECHO", -1, 14, ["", "", "", ""], Table::B, 5),
-    info(Kind::DownEcho, "DOWN ECHO", -1, 15, ["", "", "", ""], Table::B, 5),
-    info(Kind::Trans, "TRANS", 5, 5, ["DUTY", "SWING", CUTS[0], CUTS[1]], Table::C, 4),
-    info(Kind::Pan, "PAN", 15, 16, ["LFO AMP", "LFO", CUTS[0], CUTS[1]], Table::C, 4),
-    info(Kind::Filter, "FILTER", 6, 6, ["RESONANCE", "LFO AMP", TP[0], TP[1]], Table::D, 6),
-    info(Kind::Flanger, "FLANGER", 7, 7, ["FEEDBACK", "LFO AMP", TP[0], TP[1]], Table::D, 6),
-    info(Kind::Phaser, "PHASER", 8, 8, ["FEEDBACK", "STAGE", TP[0], TP[1]], Table::D, 6),
-    info(Kind::SlipRoll, "SLIP ROLL", 9, 9, ["DUTY", "SWING", CUTS[0], CUTS[1]], Table::C, 4),
-    info(Kind::Roll, "ROLL", 10, 10, ["DUTY", "SWING", CUTS[0], CUTS[1]], Table::C, 4),
-    info(Kind::RevRoll, "REV ROLL", 11, 12, ["DUTY", "SWING", CUTS[0], CUTS[1]], Table::C, 4),
-    info(Kind::Robot, "ROBOT", 12, 11, ["PITCH", "MOD", CUTS[0], CUTS[1]], Table::P2, 3),
-    info(Kind::Pitch, "PITCH", 16, 17, ["PITCH", "", CUTS[0], CUTS[1]], Table::P2, 0),
-    info(Kind::EnigmaJet, "ENIGMA JET", 26, 27, ["FEEDBACK", "MOD", RF[0], RF[1]], Table::S, 17),
-    info(Kind::MobiusSaw, "MOBIUS SAW", 27, 28, ["ECHO LEVEL", "MOD", RF[0], RF[1]], Table::S, 17),
-    info(Kind::MobiusTri, "MOBIUS TRI", 28, 29, ["ECHO LEVEL", "MOD", RF[0], RF[1]], Table::S, 17),
-    info(Kind::LowCutEcho, "LOW CUT ECHO", 29, 30, ["FEEDBACK", "SWING", RF[0], RF[1]], Table::B, 5),
-    info(Kind::PingPong, "PING PONG", 30, 31, ["FEEDBACK", "FILTER", RF[0], RF[1]], Table::B, 5),
-    info(Kind::Helix, "HELIX", 31, 32, ["TIME", "SPEED", CUTS[0], CUTS[1]], Table::C, 4),
-    info(Kind::VinylBrake, "VINYL BRAKE", 32, 33, ["REPEAT", "ECHO", "ON", "BPF"], Table::C, 6),
-    info(Kind::Stretch, "STRETCH", 33, 34, ["LOW / HI CUT", "", "REPITCH", "BPF"], Table::C, 5),
-    info(Kind::BpfEcho, "BPF ECHO", 24, 25, ["ECHO MIX", "MOD", RF[0], RF[1]], Table::None, 0),
-    info(Kind::Noise, "NOISE", 17, 18, ["VOL", "MOD", "CRUSH", "FREEZE"], Table::None, 0),
-    info(Kind::SpiralUp, "SPIRAL UP", 22, 23, ["ECHO MIX", "PITCH", CUTS[0], CUTS[1]], Table::None, 0),
-    info(Kind::ReverbUp, "REVERB UP", 18, 19, ["TIME", "HPF", CUTS[0], CUTS[1]], Table::None, 0),
-    info(Kind::HpfEcho, "HPF ECHO", 20, 21, ["ECHO MIX", "MOD", RF[0], RF[1]], Table::None, 0),
-    info(Kind::LpfEcho, "LPF ECHO", 21, 22, ["ECHO MIX", "MOD", RF[0], RF[1]], Table::None, 0),
-    info(Kind::CrushEcho, "CRUSH ECHO", 25, 26, ["ECHO MIX", "MOD", RF[0], RF[1]], Table::None, 0),
-    info(Kind::SpiralDown, "SPIRAL DOWN", 23, 24, ["ECHO MIX", "PITCH", CUTS[0], CUTS[1]], Table::None, 0),
-    info(Kind::ReverbDown, "REVERB DOWN", 19, 20, ["TIME", "LPF", CUTS[0], CUTS[1]], Table::None, 0),
+    info(
+        Kind::Delay,
+        "DELAY",
+        0,
+        0,
+        ["SWING", "LR RATIO", CUTS[0], CUTS[1]],
+        Table::B,
+        5,
+    ),
+    info(
+        Kind::Echo,
+        "ECHO",
+        1,
+        1,
+        ["FEEDBACK", "FILTER", RF[0], RF[1]],
+        Table::B,
+        5,
+    ),
+    info(
+        Kind::Spiral,
+        "SPIRAL",
+        3,
+        3,
+        ["FEEDBACK", "PITCH", CUTS[0], CUTS[1]],
+        Table::B,
+        5,
+    ),
+    info(
+        Kind::Reverb,
+        "REVERB",
+        4,
+        4,
+        ["ROOM SIZE", "DECAY", CUTS[0], CUTS[1]],
+        Table::P1,
+        3,
+    ),
+    info(
+        Kind::RevDelay,
+        "REV DELAY",
+        2,
+        2,
+        ["SWING", "LR RATIO", CUTS[0], CUTS[1]],
+        Table::B,
+        5,
+    ),
+    info(
+        Kind::MtDelay,
+        "MT DELAY",
+        13,
+        13,
+        ["SWING", "TAP NUM", CUTS[0], CUTS[1]],
+        Table::B,
+        5,
+    ),
+    info(
+        Kind::PitchEcho,
+        "PITCH ECHO",
+        14,
+        -1,
+        ["FEEDBACK", "PITCH", RF[0], RF[1]],
+        Table::B,
+        5,
+    ),
+    info(
+        Kind::UpEcho,
+        "UP ECHO",
+        -1,
+        14,
+        ["", "", "", ""],
+        Table::B,
+        5,
+    ),
+    info(
+        Kind::DownEcho,
+        "DOWN ECHO",
+        -1,
+        15,
+        ["", "", "", ""],
+        Table::B,
+        5,
+    ),
+    info(
+        Kind::Trans,
+        "TRANS",
+        5,
+        5,
+        ["DUTY", "SWING", CUTS[0], CUTS[1]],
+        Table::C,
+        4,
+    ),
+    info(
+        Kind::Pan,
+        "PAN",
+        15,
+        16,
+        ["LFO AMP", "LFO", CUTS[0], CUTS[1]],
+        Table::C,
+        4,
+    ),
+    info(
+        Kind::Filter,
+        "FILTER",
+        6,
+        6,
+        ["RESONANCE", "LFO AMP", TP[0], TP[1]],
+        Table::D,
+        6,
+    ),
+    info(
+        Kind::Flanger,
+        "FLANGER",
+        7,
+        7,
+        ["FEEDBACK", "LFO AMP", TP[0], TP[1]],
+        Table::D,
+        6,
+    ),
+    info(
+        Kind::Phaser,
+        "PHASER",
+        8,
+        8,
+        ["FEEDBACK", "STAGE", TP[0], TP[1]],
+        Table::D,
+        6,
+    ),
+    info(
+        Kind::SlipRoll,
+        "SLIP ROLL",
+        9,
+        9,
+        ["DUTY", "SWING", CUTS[0], CUTS[1]],
+        Table::C,
+        4,
+    ),
+    info(
+        Kind::Roll,
+        "ROLL",
+        10,
+        10,
+        ["DUTY", "SWING", CUTS[0], CUTS[1]],
+        Table::C,
+        4,
+    ),
+    info(
+        Kind::RevRoll,
+        "REV ROLL",
+        11,
+        12,
+        ["DUTY", "SWING", CUTS[0], CUTS[1]],
+        Table::C,
+        4,
+    ),
+    info(
+        Kind::Robot,
+        "ROBOT",
+        12,
+        11,
+        ["PITCH", "MOD", CUTS[0], CUTS[1]],
+        Table::P2,
+        3,
+    ),
+    info(
+        Kind::Pitch,
+        "PITCH",
+        16,
+        17,
+        ["PITCH", "", CUTS[0], CUTS[1]],
+        Table::P2,
+        0,
+    ),
+    info(
+        Kind::EnigmaJet,
+        "ENIGMA JET",
+        26,
+        27,
+        ["FEEDBACK", "MOD", RF[0], RF[1]],
+        Table::S,
+        17,
+    ),
+    info(
+        Kind::MobiusSaw,
+        "MOBIUS SAW",
+        27,
+        28,
+        ["ECHO LEVEL", "MOD", RF[0], RF[1]],
+        Table::S,
+        17,
+    ),
+    info(
+        Kind::MobiusTri,
+        "MOBIUS TRI",
+        28,
+        29,
+        ["ECHO LEVEL", "MOD", RF[0], RF[1]],
+        Table::S,
+        17,
+    ),
+    info(
+        Kind::LowCutEcho,
+        "LOW CUT ECHO",
+        29,
+        30,
+        ["FEEDBACK", "SWING", RF[0], RF[1]],
+        Table::B,
+        5,
+    ),
+    info(
+        Kind::PingPong,
+        "PING PONG",
+        30,
+        31,
+        ["FEEDBACK", "FILTER", RF[0], RF[1]],
+        Table::B,
+        5,
+    ),
+    info(
+        Kind::Helix,
+        "HELIX",
+        31,
+        32,
+        ["TIME", "SPEED", CUTS[0], CUTS[1]],
+        Table::C,
+        4,
+    ),
+    info(
+        Kind::VinylBrake,
+        "VINYL BRAKE",
+        32,
+        33,
+        ["REPEAT", "ECHO", "ON", "BPF"],
+        Table::C,
+        6,
+    ),
+    info(
+        Kind::Stretch,
+        "STRETCH",
+        33,
+        34,
+        ["LOW / HI CUT", "", "REPITCH", "BPF"],
+        Table::C,
+        5,
+    ),
+    info(
+        Kind::BpfEcho,
+        "BPF ECHO",
+        24,
+        25,
+        ["ECHO MIX", "MOD", RF[0], RF[1]],
+        Table::None,
+        0,
+    ),
+    info(
+        Kind::Noise,
+        "NOISE",
+        17,
+        18,
+        ["VOL", "MOD", "CRUSH", "FREEZE"],
+        Table::None,
+        0,
+    ),
+    info(
+        Kind::SpiralUp,
+        "SPIRAL UP",
+        22,
+        23,
+        ["ECHO MIX", "PITCH", CUTS[0], CUTS[1]],
+        Table::None,
+        0,
+    ),
+    info(
+        Kind::ReverbUp,
+        "REVERB UP",
+        18,
+        19,
+        ["TIME", "HPF", CUTS[0], CUTS[1]],
+        Table::None,
+        0,
+    ),
+    info(
+        Kind::HpfEcho,
+        "HPF ECHO",
+        20,
+        21,
+        ["ECHO MIX", "MOD", RF[0], RF[1]],
+        Table::None,
+        0,
+    ),
+    info(
+        Kind::LpfEcho,
+        "LPF ECHO",
+        21,
+        22,
+        ["ECHO MIX", "MOD", RF[0], RF[1]],
+        Table::None,
+        0,
+    ),
+    info(
+        Kind::CrushEcho,
+        "CRUSH ECHO",
+        25,
+        26,
+        ["ECHO MIX", "MOD", RF[0], RF[1]],
+        Table::None,
+        0,
+    ),
+    info(
+        Kind::SpiralDown,
+        "SPIRAL DOWN",
+        23,
+        24,
+        ["ECHO MIX", "PITCH", CUTS[0], CUTS[1]],
+        Table::None,
+        0,
+    ),
+    info(
+        Kind::ReverbDown,
+        "REVERB DOWN",
+        19,
+        20,
+        ["TIME", "LPF", CUTS[0], CUTS[1]],
+        Table::None,
+        0,
+    ),
 ];
 
 pub fn info_of(k: Kind) -> &'static Info {
@@ -168,12 +472,20 @@ pub fn name(k: Kind) -> &'static str {
 
 /// The pop-up list of a mode, in rekordbox's order (35 in multi mode, 34 in single mode).
 pub fn list(single: bool) -> impl Iterator<Item = &'static Info> {
-    INFO.iter().filter(move |i| if single { i.single_id >= 0 } else { i.multi_id >= 0 })
+    INFO.iter().filter(move |i| {
+        if single {
+            i.single_id >= 0
+        } else {
+            i.multi_id >= 0
+        }
+    })
 }
 
 /// An effect from rekordbox's engine id (what `FxUnitSettings` stores).
 pub fn from_id(id: i64, single: bool) -> Option<Kind> {
-    list(single).find(|i| (if single { i.single_id } else { i.multi_id }) as i64 == id).map(|i| i.kind)
+    list(single)
+        .find(|i| (if single { i.single_id } else { i.multi_id }) as i64 == id)
+        .map(|i| i.kind)
 }
 
 /// The values the `<` `>` buttons step through for an effect, and where they start:
@@ -181,8 +493,13 @@ pub fn from_id(id: i64, single: bool) -> Option<Kind> {
 pub fn beat_table(k: Kind) -> (&'static [f32], usize, bool) {
     const B: [f32; 10] = [0.0625, 0.125, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0, 8.0, 16.0];
     const C: [f32; 9] = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
-    const D: [f32; 11] = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
-    const S: [f32; 22] = [-64.0, -32.0, -16.0, -8.0, -4.0, -2.0, -1.0, -0.5, -0.25, -0.125, -0.0625, 0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
+    const D: [f32; 11] = [
+        0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0,
+    ];
+    const S: [f32; 22] = [
+        -64.0, -32.0, -16.0, -8.0, -4.0, -2.0, -1.0, -0.5, -0.25, -0.125, -0.0625, 0.0625, 0.125,
+        0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0,
+    ];
     const P1: [f32; 7] = [1.0, 10.0, 25.0, 50.0, 75.0, 90.0, 100.0];
     const P2: [f32; 7] = [-50.0, -37.0, -25.0, 0.0, 26.0, 50.0, 100.0];
     let i = info_of(k);
@@ -216,7 +533,11 @@ pub fn beat_text(v: f32, percent: bool) -> String {
     } else {
         format!("1/{:.0}", 1.0 / a)
     };
-    if v < 0.0 { format!("-{s}") } else { s }
+    if v < 0.0 {
+        format!("-{s}")
+    } else {
+        s
+    }
 }
 
 /// The text of an effect's value: the signed table prints `+` too.
@@ -252,7 +573,15 @@ pub struct SlotParams {
 
 impl SlotParams {
     pub fn new(kind: Kind) -> SlotParams {
-        SlotParams { kind, on: false, level: 0.5, value: default_value(kind), time_ms: None, knob: [0.5; 2], btn: [false; 2] }
+        SlotParams {
+            kind,
+            on: false,
+            level: 0.5,
+            value: default_value(kind),
+            time_ms: None,
+            knob: [0.5; 2],
+            btn: [false; 2],
+        }
     }
 }
 
@@ -332,10 +661,23 @@ pub struct LiveSound {
 impl UnitParams {
     pub fn new() -> UnitParams {
         // rekordbox's default slots: DELAY, ECHO, SPIRAL; single mode starts on DELAY.
-        UnitParams { assign: [false; CHANNELS], slots: [SlotParams::new(Kind::Delay), SlotParams::new(Kind::Echo), SlotParams::new(Kind::Spiral)], single: false, live_depth: None, one: SlotParams::new(Kind::Delay), release: None, bpm: [120.0; CHANNELS], quantize: [true; CHANNELS], live_sound: LiveSound::default() }
+        UnitParams {
+            assign: [false; CHANNELS],
+            slots: [
+                SlotParams::new(Kind::Delay),
+                SlotParams::new(Kind::Echo),
+                SlotParams::new(Kind::Spiral),
+            ],
+            single: false,
+            live_depth: None,
+            one: SlotParams::new(Kind::Delay),
+            release: None,
+            bpm: [120.0; CHANNELS],
+            quantize: [true; CHANNELS],
+            live_sound: LiveSound::default(),
+        }
     }
 }
-
 
 // ---------------------------------------------------------------------------------------
 // Laws read from rekordbox 7.2.19's effect classes (arm64, Hex-Rays). `l` is LEVEL/DEPTH.
@@ -345,40 +687,68 @@ impl UnitParams {
 /// to the centre value, the right half from there to 1.
 pub fn fb_law(k: f32, centre: f32) -> f32 {
     let k = k.clamp(0.0, 1.0);
-    if k < 0.5 { 2.0 * centre * k } else { centre + (1.0 - centre) * 2.0 * (k - 0.5) }
+    if k < 0.5 {
+        2.0 * centre * k
+    } else {
+        centre + (1.0 - centre) * 2.0 * (k - 0.5)
+    }
 }
 
 /// The echo family's LEVEL/DEPTH law (`MultiBeatFxEcho::calcMixRatio`; DELAY, ECHO, REVERB,
 /// LOW CUT ECHO and PING PONG use it too): (dry, wet).
 pub fn echo_mix(level: f32) -> (f32, f32) {
-    if level < 0.75 { (1.0, 1.3333 * level) } else { (4.0 - 4.0 * level, 1.0) }
+    if level < 0.75 {
+        (1.0, 1.3333 * level)
+    } else {
+        (4.0 - 4.0 * level, 1.0)
+    }
 }
 
 /// MT DELAY's LEVEL/DEPTH law (`GroupMultiTapDelay::calculateMixRatio` 0x102a081c4, re-read
 /// from its disassembly: the dry side above the centre is one fused `L x -0.6 + 1.3`): (dry, wet).
 pub fn mt_mix(level: f32) -> (f32, f32) {
-    if level < 0.5 { (1.0, level * 1.4) } else { (level.mul_add(-0.6, 1.3), 0.7) }
+    if level < 0.5 {
+        (1.0, level * 1.4)
+    } else {
+        (level.mul_add(-0.6, 1.3), 0.7)
+    }
 }
 
 /// TRANS and PAN (`MultiBeatFxTrans` / `MultiBeatFxPan::updateParameter`): the effect takes
 /// over in the lower half of the knob and is alone from the centre.
 pub fn half_mix(l: f32) -> (f32, f32) {
-    if l < 0.5 { (1.0 - 2.0 * l, 2.0 * l) } else { (0.0, 1.0) }
+    if l < 0.5 {
+        (1.0 - 2.0 * l, 2.0 * l)
+    } else {
+        (0.0, 1.0)
+    }
 }
 
 /// FLANGER and PHASER (`MultiBeatFxFlanger::updateParameter`): both at 0.75 from a quarter up.
 pub fn quarter_mix(l: f32) -> (f32, f32) {
-    if l >= 0.25 { (0.75, 0.75) } else { (1.0 - l, 3.0 * l) }
+    if l >= 0.25 {
+        (0.75, 0.75)
+    } else {
+        (1.0 - l, 3.0 * l)
+    }
 }
 
 /// FLANGER's and PHASER's feedback in multi mode: none up to a quarter, then up to 0.8.
 pub fn mod_fb(l: f32) -> f32 {
-    if l < 0.25 { 0.0 } else { 1.0667 * l - 0.26667 }
+    if l < 0.25 {
+        0.0
+    } else {
+        1.0667 * l - 0.26667
+    }
 }
 
 /// TRANS's open share of each turn in multi mode: half up to the centre, 1/16 fully up.
 pub fn trans_duty(l: f32) -> f32 {
-    if l >= 0.5 { 0.9375 - 0.875 * l } else { 0.5 }
+    if l >= 0.5 {
+        0.9375 - 0.875 * l
+    } else {
+        0.5
+    }
 }
 
 /// Beat FX FILTER (`MultiBeatFxFilter::updateParameter`): the filter is alone above 0.15625,
@@ -395,7 +765,13 @@ pub fn filter_mix(l: f32) -> (f32, f32) {
 
 /// Beat FX FILTER's resonance gain in multi mode (0 .. 0.96).
 pub fn filter_reso(l: f32) -> f32 {
-    let v = if l < 0.1523 { 1.0 } else if l >= 0.3984 { 1.0 - l } else { 1.0 - 0.000048631 * l };
+    let v = if l < 0.1523 {
+        1.0
+    } else if l >= 0.3984 {
+        1.0 - l
+    } else {
+        1.0 - 0.000048631 * l
+    };
     (0.96 - 0.96 * v * v).min(0.96)
 }
 
@@ -413,14 +789,24 @@ pub fn roll_mix(l: f32) -> (f32, f32) {
 /// UP ECHO / DOWN ECHO (`MultiBeatFxUpEcho::updateParameter`): (wet, pitch percent of each
 /// repeat). Feedback is 0.85; the dry sound stays whole.
 pub fn up_echo(l: f32) -> (f32, f32) {
-    if l < 0.5 { (1.4 * l, 0.0) } else { (0.7, 33.333 * l - 16.667) }
+    if l < 0.5 {
+        (1.4 * l, 0.0)
+    } else {
+        (0.7, 33.333 * l - 16.667)
+    }
 }
 
 /// rekordbox's pitch shifter percent law (`rbxfrm::PitchShifter::setPitchPercentage`):
 /// -100 % is an octave down, +100 % an octave up, +200 % two.
 pub fn pitch_ratio(pct: f32) -> f32 {
     let p = pct.clamp(-200.0, 200.0);
-    1.0 + if p < 0.0 { 0.005 * p } else if p < 100.0 { 0.01 * p } else { 0.02 * p - 1.0 }
+    1.0 + if p < 0.0 {
+        0.005 * p
+    } else if p < 100.0 {
+        0.01 * p
+    } else {
+        0.02 * p - 1.0
+    }
 }
 
 /// SPIRAL (`BeatFxSpiral::updateParameter`): (wet, feedback, output gain). While it is on the
@@ -449,17 +835,50 @@ pub fn spiral_law(l: f32, on: bool) -> (f32, f32, f32) {
 /// switched off the feedback is 0.993 so the tail dies away.
 pub fn rmx_spiral_law(l: f32, down: bool, on: bool, beat_ms: f32) -> (f32, f32, f32, f32, f32) {
     let v = (l.clamp(0.0, 1.0) * 255.0).round() as i32;
-    let u = if v < 4 { 0.0 } else { (v - 3) as f32 * 0.0039683 };
+    let u = if v < 4 {
+        0.0
+    } else {
+        (v - 3) as f32 * 0.0039683
+    };
     let inp = if u < 0.25 { u * 4.0 } else { 1.0 };
     let (ms, dry) = if !down {
-        (if u >= 0.015686 { 100.0 - 95.0 * u } else { 100.0 }, 1.0)
+        (
+            if u >= 0.015686 {
+                100.0 - 95.0 * u
+            } else {
+                100.0
+            },
+            1.0,
+        )
     } else {
-        (if u >= 0.015686 { 10.0 + u * (beat_ms - 10.0) } else { 10.0 }, if u >= 0.5 { 2.0 - 2.0 * u } else { 1.0 })
+        (
+            if u >= 0.015686 {
+                10.0 + u * (beat_ms - 10.0)
+            } else {
+                10.0
+            },
+            if u >= 0.5 { 2.0 - 2.0 * u } else { 1.0 },
+        )
     };
     let ms = ms.max(5.0).min(beat_ms.max(5.0));
     let n = (u * 255.0) as i32;
-    let ramp = if n >= 4 { if (n - 3) as f32 * 0.0039683 < 0.1 { (n - 3) as f32 * 0.039683 } else { 1.0 } } else { 0.0 };
-    let fb = 0.8 + if !on { 0.193 } else if down { 0.4 } else { 0.7 } * ramp;
+    let ramp = if n >= 4 {
+        if (n - 3) as f32 * 0.0039683 < 0.1 {
+            (n - 3) as f32 * 0.039683
+        } else {
+            1.0
+        }
+    } else {
+        0.0
+    };
+    let fb = 0.8
+        + if !on {
+            0.193
+        } else if down {
+            0.4
+        } else {
+            0.7
+        } * ramp;
     let og = (fb * ((ms * 0.0005).min(1.0) * 0.181 - 0.501) + 1.0).min(0.3) * 1.8363;
     (inp, ms, dry, fb, og)
 }
@@ -471,7 +890,11 @@ pub fn fxrev_time(t: i32, v: i32) -> f32 {
     }
     let x = (t - 3) as f32 * 0.0039683;
     let a = x * x * (t - 3) as f32 * 0.19444;
-    if v <= 63 && a + 1.0 > 8.0 { (a * 0.015625 - 0.10938) * v as f32 + 8.0 } else { a + 1.0 }
+    if v <= 63 && a + 1.0 > 8.0 {
+        (a * 0.015625 - 0.10938) * v as f32 + 8.0
+    } else {
+        a + 1.0
+    }
 }
 
 /// REVERB UP (`FxPlusReverbUp::updateReverbUpParameter`) for the main knob `v` and TIME `t`
@@ -480,12 +903,24 @@ pub fn fxrev_time(t: i32, v: i32) -> f32 {
 pub fn reverb_up_law(v: i32, t: i32) -> (f32, f32, f32, f32, f32, f32) {
     let (fc, q, g) = if v > 3 {
         let n = (v - 4) as f32;
-        let q = if v >= 26 { n * n * 0.000031746 + 0.0101 } else { 0.0101 };
-        (10f32.powf((n * 0.0039841).sqrt() * 3.7) + 200.0, q, n * 0.0031873 * (n * 0.0039841) + 1.0)
+        let q = if v >= 26 {
+            n * n * 0.000031746 + 0.0101
+        } else {
+            0.0101
+        };
+        (
+            10f32.powf((n * 0.0039841).sqrt() * 3.7) + 200.0,
+            q,
+            n * 0.0031873 * (n * 0.0039841) + 1.0,
+        )
     } else {
         (200.0, 0.0101, 1.0)
     };
-    let w = if v < 3 { -1.0 } else { (255 - v) as f32 * -0.0039683 };
+    let w = if v < 3 {
+        -1.0
+    } else {
+        (255 - v) as f32 * -0.0039683
+    };
     let size = w * w * w * w * 3.0 + 0.3;
     let gin = if v >= 64 { 0.13 } else { v as f32 * 0.0020312 };
     (fc, q, g, size, fxrev_time(t, v), gin)
@@ -494,17 +929,38 @@ pub fn reverb_up_law(v: i32, t: i32) -> (f32, f32, f32, f32, f32, f32) {
 /// REVERB DOWN (`FxPlusReverbDown::updateReverbDownParameter`): (room size, decay s, input
 /// gain, dry gain). The room grows from 0.38 to 2.08; above the centre the dry sound fades.
 pub fn reverb_down_law(v: i32, t: i32) -> (f32, f32, f32, f32) {
-    let a = if v < 3 { 1.0331 } else { (v - 3) as f32 * 0.0090593 + 1.0331 };
+    let a = if v < 3 {
+        1.0331
+    } else {
+        (v - 3) as f32 * 0.0090593 + 1.0331
+    };
     let size = a * a * 0.171 + 0.2;
     let p = v as f32 * 0.39216;
     let x = v as f32 * 0.039216;
-    let extra = if p > 90.0 { ((x - 9.0) * (x - 9.0)).powi(2) * 0.2 } else if p < 17.0 { (x - 1.7) * (x - 1.7) * 0.018 } else { 0.0 };
+    let extra = if p > 90.0 {
+        ((x - 9.0) * (x - 9.0)).powi(2) * 0.2
+    } else if p < 17.0 {
+        (x - 1.7) * (x - 1.7) * 0.018
+    } else {
+        0.0
+    };
     let base = -0.000066116 * (p - 55.0) * (p - 55.0) + 0.2 + extra;
-    let short = if t > 3 { v < 64 && { let y = (t - 3) as f32 * 0.0039683; y * y * (t - 3) as f32 * 0.19444 + 1.0 > 8.0 } } else { v < 64 };
+    let short = if t > 3 {
+        v < 64 && {
+            let y = (t - 3) as f32 * 0.0039683;
+            y * y * (t - 3) as f32 * 0.19444 + 1.0 > 8.0
+        }
+    } else {
+        v < 64
+    };
     let ramp = if short { v as f32 * 0.015625 } else { 1.0 };
     let k = t as f32 * 0.0039216;
     let gin = base * (((1.0 - k) - k * (1.0 - k)) + 0.5) * ramp;
-    let dry = if v as f32 * 0.0039216 > 0.5 { 2.0 - v as f32 * 0.0078431 } else { 1.0 };
+    let dry = if v as f32 * 0.0039216 > 0.5 {
+        2.0 - v as f32 * 0.0078431
+    } else {
+        1.0
+    };
     (size, fxrev_time(t, v), gin, dry)
 }
 
@@ -512,7 +968,11 @@ pub fn reverb_down_law(v: i32, t: i32) -> (f32, f32, f32, f32) {
 /// or REVERB DOWN's low-pass (17.3 kHz .. 261 Hz) on the reverb, -3 dB resonance.
 pub fn fxrev_filter(down: bool, f: i32) -> f32 {
     if down {
-        if f < 4 { 17330.0 } else { 10f32.powf(4.2388 - 0.0072596 * (f - 4) as f32) }
+        if f < 4 {
+            17330.0
+        } else {
+            10f32.powf(4.2388 - 0.0072596 * (f - 4) as f32)
+        }
     } else if f < 4 {
         54.0
     } else {
@@ -543,7 +1003,11 @@ pub fn mt_taps(level: f32, multi: bool, tap_num: f32) -> [f32; 8] {
 /// MT DELAY's SWING (single mode): (left, right) stretch of the tap pattern, 1 + 2 x the
 /// side's share (rekordbox sets one side's parameter from the knob's distance from the centre).
 pub fn mt_swing(k: f32) -> (f32, f32) {
-    if k >= 0.5 { (1.0 + 2.0 * (2.0 * k - 1.0), 1.0) } else { (1.0, 1.0 + 2.0 * (1.0 - 2.0 * k)) }
+    if k >= 0.5 {
+        (1.0 + 2.0 * (2.0 * k - 1.0), 1.0)
+    } else {
+        (1.0, 1.0 + 2.0 * (1.0 - 2.0 * k))
+    }
 }
 
 /// FX+ NOISE (`FxPlusNoiseEcho::updateAndSetParameter`): the noise's level for the main knob in
@@ -566,7 +1030,11 @@ pub fn noise_gain(v: i32) -> f32 {
 /// wobble added): 220 Hz up to 9 kHz.
 pub fn noise_fc(v: i32) -> f32 {
     let v = v.clamp(0, 255);
-    if v >= 4 { 2f32.powf(((v - 4) as f32 * 0.0039841).powf(0.66) * 5.3544) * 220.0 } else { 220.0 }
+    if v >= 4 {
+        2f32.powf(((v - 4) as f32 * 0.0039841).powf(0.66) * 5.3544) * 220.0
+    } else {
+        220.0
+    }
 }
 
 /// PITCH ECHO's FEEDBACK knob (`SingleBeatFxPitchEcho::updateAndSetParameter`): 0 .. 0.85 on
@@ -574,7 +1042,13 @@ pub fn noise_fc(v: i32) -> f32 {
 /// off).
 pub fn pitch_echo_fb(k: f32, turning_off: bool) -> f32 {
     let half = half_value(k);
-    if k < 0.48627 { (half * 0.85).clamp(0.0, 1.0) } else if k <= 0.51373 { 0.85 } else { (half * if turning_off { 0.15 } else { 0.143 } + 0.85).clamp(0.0, 1.0) }
+    if k < 0.48627 {
+        (half * 0.85).clamp(0.0, 1.0)
+    } else if k <= 0.51373 {
+        0.85
+    } else {
+        (half * if turning_off { 0.15 } else { 0.143 } + 0.85).clamp(0.0, 1.0)
+    }
 }
 
 /// rekordbox's centre-detent knob readings (`CenterRecommendParameter`, `CenterThroughParameter`):
@@ -600,7 +1074,9 @@ pub fn half_value(k: f32) -> f32 {
 /// Single-mode ROLL family's SWING knob (`SingleBeatFxRollBase::updateAndSetParameter`): the
 /// zone -4 .. 4 (ninths of the travel).
 pub fn roll_swing_zone(k: f32) -> f32 {
-    let edges = [0.11111, 0.22222, 0.33333, 0.44444, 0.55556, 0.66667, 0.77778, 0.88889];
+    let edges = [
+        0.11111, 0.22222, 0.33333, 0.44444, 0.55556, 0.66667, 0.77778, 0.88889,
+    ];
     -4.0 + edges.iter().filter(|&&e| k >= e).count() as f32
 }
 
@@ -612,7 +1088,12 @@ pub fn roll_swing_zone(k: f32) -> f32 {
 pub fn roll_gates(k: f32) -> (f32, f32, f32, f32) {
     let v = through_value(k);
     if k < 0.48627 {
-        (1.0 - v, 0.0, v, if (v - 1.0).abs() >= 1.1921e-7 { v } else { 0.0 })
+        (
+            1.0 - v,
+            0.0,
+            v,
+            if (v - 1.0).abs() >= 1.1921e-7 { v } else { 0.0 },
+        )
     } else if k <= 0.51373 {
         (1.0, 0.0, 0.0, 0.0)
     } else {
@@ -652,18 +1133,40 @@ pub fn recommend_value(k: f32) -> f32 {
 /// convertSingleParamString` and its helpers), for knob `k` (0 = knob 1) at position `v`.
 pub fn single_knob_text(kind: Kind, k: usize, v: f32) -> String {
     use Kind::*;
-    let c = |v: f32| if v >= 0.0 { 2.0 * v.min(1.0) - 1.0 } else { -1.0 };
+    let c = |v: f32| {
+        if v >= 0.0 {
+            2.0 * v.min(1.0) - 1.0
+        } else {
+            -1.0
+        }
+    };
     let r = |x: f32| x.round() as i32;
     let plain = |v: f32| format!("{v:.1}");
     let pct = |v: f32| format!("{}%", r(v * 100.0));
     // L:/R: (LR RATIO, SWING), H:/L: (STRETCH's EQ), signed percent (PITCH).
     let lr = |v: f32, a: &str, b: &str| {
-        let x = if v >= 0.0 { v.min(1.0) * 200.0 - 100.0 } else { -100.0 };
-        if x > 1.0 { format!("{b}{}%", r(x)) } else if x < -1.0 { format!("{a}{}%", r(-x)) } else { "0".into() }
+        let x = if v >= 0.0 {
+            v.min(1.0) * 200.0 - 100.0
+        } else {
+            -100.0
+        };
+        if x > 1.0 {
+            format!("{b}{}%", r(x))
+        } else if x < -1.0 {
+            format!("{a}{}%", r(-x))
+        } else {
+            "0".into()
+        }
     };
     let pitch = |v: f32| {
         let x = c(v);
-        if x * 100.0 > 1.0 { format!("+{}%", r(x * 100.0)) } else if x * 100.0 < -1.0 { format!("{}%", r(x * 50.0)) } else { "0".into() }
+        if x * 100.0 > 1.0 {
+            format!("+{}%", r(x * 100.0))
+        } else if x * 100.0 < -1.0 {
+            format!("{}%", r(x * 50.0))
+        } else {
+            "0".into()
+        }
     };
     let side = |v: f32, slope: f32, off: f32, top: f32, a: &str, b: &str| {
         let x = c(v);
@@ -677,7 +1180,13 @@ pub fn single_knob_text(kind: Kind, k: usize, v: f32) -> String {
     };
     let centre_mod = |v: f32| {
         let x = c(v);
-        if x > 0.013725 { format!("{}%", r(x * 100.0)) } else if x < -0.013725 { format!("{}%", r(-x * 100.0)) } else { "0".into() }
+        if x > 0.013725 {
+            format!("{}%", r(x * 100.0))
+        } else if x < -0.013725 {
+            format!("{}%", r(-x * 100.0))
+        } else {
+            "0".into()
+        }
     };
     match (kind, k) {
         (Delay | RevDelay, _) | (MtDelay, 0) | (LowCutEcho, 1) => lr(v, "L:", "R:"),
@@ -692,7 +1201,13 @@ pub fn single_knob_text(kind: Kind, k: usize, v: f32) -> String {
         (EnigmaJet | MobiusSaw | MobiusTri, 1) | (Helix, 1) => centre_mod(v),
         (Helix, _) => {
             let x = c(v);
-            if x > 0.013725 { format!("+{}%", (x * 405.57 - 5.5666) as i32) } else if x < -0.013725 { format!("{}%", (x * 405.57 + 5.5666) as i32) } else { "0".into() }
+            if x > 0.013725 {
+                format!("+{}%", (x * 405.57 - 5.5666) as i32)
+            } else if x < -0.013725 {
+                format!("{}%", (x * 405.57 + 5.5666) as i32)
+            } else {
+                "0".into()
+            }
         }
         (VinylBrake, 0) => vinyl_repeat_text(v),
         (VinylBrake, _) => vinyl_echo_text(v),
@@ -713,7 +1228,20 @@ pub fn vinyl_repeat_beats(k: f32) -> f32 {
     } else if v > 0.9995 {
         4.0
     } else {
-        [(0.11, 0.125), (0.22, 0.16667), (0.33, 0.33333), (0.44, 0.25), (0.56, 0.5), (0.67, 0.75), (0.78, 1.0), (0.89, 1.5)].iter().find(|(t, _)| v < *t).map(|x| x.1).unwrap_or(2.0)
+        [
+            (0.11, 0.125),
+            (0.22, 0.16667),
+            (0.33, 0.33333),
+            (0.44, 0.25),
+            (0.56, 0.5),
+            (0.67, 0.75),
+            (0.78, 1.0),
+            (0.89, 1.5),
+        ]
+        .iter()
+        .find(|(t, _)| v < *t)
+        .map(|x| x.1)
+        .unwrap_or(2.0)
     }
 }
 
@@ -723,12 +1251,35 @@ pub fn vinyl_echo_beats(k: f32) -> Option<f32> {
     if (0.425..0.575).contains(&v) {
         return None;
     }
-    Some([(0.025, 0.125), (0.125, 0.16667), (0.225, 0.33333), (0.325, 0.25), (0.425, 0.5), (0.7, 0.75), (0.825, 1.0), (0.95, 1.5)].iter().find(|(t, _)| v < *t).map(|x| x.1).unwrap_or(2.0))
+    Some(
+        [
+            (0.025, 0.125),
+            (0.125, 0.16667),
+            (0.225, 0.33333),
+            (0.325, 0.25),
+            (0.425, 0.5),
+            (0.7, 0.75),
+            (0.825, 1.0),
+            (0.95, 1.5),
+        ]
+        .iter()
+        .find(|(t, _)| v < *t)
+        .map(|x| x.1)
+        .unwrap_or(2.0),
+    )
 }
 
 fn frac_text(b: f32) -> String {
     let near = |x: f32| (b - x).abs() < 1e-3;
-    if near(0.16667) { "1/6".into() } else if near(0.33333) { "1/3".into() } else if near(1.5) { "1.5".into() } else { beat_text(b, false) }
+    if near(0.16667) {
+        "1/6".into()
+    } else if near(0.33333) {
+        "1/3".into()
+    } else if near(1.5) {
+        "1.5".into()
+    } else {
+        beat_text(b, false)
+    }
 }
 
 pub fn vinyl_repeat_text(k: f32) -> String {
@@ -736,7 +1287,9 @@ pub fn vinyl_repeat_text(k: f32) -> String {
 }
 
 pub fn vinyl_echo_text(k: f32) -> String {
-    vinyl_echo_beats(k).map(frac_text).unwrap_or_else(|| "NONE".into())
+    vinyl_echo_beats(k)
+        .map(frac_text)
+        .unwrap_or_else(|| "NONE".into())
 }
 
 /// Beat FX VINYL BRAKE's brake length in beats for LEVEL/DEPTH (`BeatFxVinylBrake::
@@ -760,21 +1313,39 @@ pub fn vinyl_brake_beats(l: f32) -> f32 {
 /// (1.0 while turning off).
 pub fn echo_fb(k: f32, turning_off: bool) -> f32 {
     let half = half_value(k);
-    if k < 0.48627 { (half * 0.7).clamp(0.0, 1.0) } else if k <= 0.51373 { 0.7 } else { (half * if turning_off { 0.3 } else { 0.293 } + 0.7).clamp(0.0, 1.0) }
+    if k < 0.48627 {
+        (half * 0.7).clamp(0.0, 1.0)
+    } else if k <= 0.51373 {
+        0.7
+    } else {
+        (half * if turning_off { 0.3 } else { 0.293 } + 0.7).clamp(0.0, 1.0)
+    }
 }
 
 /// TRANS's DUTY knob in single mode (`SingleBeatFxTrans::updateParameter`): the open share,
 /// 1 at the left end, 1/2 in the centre, 1/16 at the right end.
 pub fn trans_single_duty(k: f32) -> f32 {
     let h = half_value(k);
-    if k < 0.48627 { 1.0 - 0.5 * h } else if k <= 0.51373 { 0.5 } else { 0.5 - 0.4375 * h }
+    if k < 0.48627 {
+        1.0 - 0.5 * h
+    } else if k <= 0.51373 {
+        0.5
+    } else {
+        0.5 - 0.4375 * h
+    }
 }
 
 /// Beat FX FILTER's RESONANCE in single mode (`SingleBeatFxFilter::updateParameter`): 0 .. 0.72
 /// on the left, 0.72 in the centre, up to 0.96 on the right.
 pub fn filter_single_reso(k: f32) -> f32 {
     let h = half_value(k);
-    if k < 0.48627 { 0.72 * h } else if k <= 0.51373 { 0.72 } else { 0.72 + 0.24 * h }
+    if k < 0.48627 {
+        0.72 * h
+    } else if k <= 0.51373 {
+        0.72
+    } else {
+        0.72 + 0.24 * h
+    }
 }
 
 /// FLANGER's and PHASER's FEEDBACK knob in single mode (`SingleBeatFxFlanger` / `Phaser::
@@ -783,7 +1354,17 @@ pub fn filter_single_reso(k: f32) -> f32 {
 pub fn flanger_fb(k: f32, neg: bool) -> f32 {
     let h = half_value(k);
     if neg {
-        let v = if k < 0.48627 { if h < 0.1 { h * 7.7 } else { 0.76967 + 0.0033333 * h } } else if k <= 0.51373 { 0.8 } else { 0.8 + 0.15 * h };
+        let v = if k < 0.48627 {
+            if h < 0.1 {
+                h * 7.7
+            } else {
+                0.76967 + 0.0033333 * h
+            }
+        } else if k <= 0.51373 {
+            0.8
+        } else {
+            0.8 + 0.15 * h
+        };
         -v
     } else if k < 0.48627 {
         0.26667 * h
@@ -798,10 +1379,20 @@ pub fn flanger_fb(k: f32, neg: bool) -> f32 {
 pub fn flanger_gain(k: f32, neg: bool) -> f32 {
     if neg {
         let r = recommend_value(k);
-        if r < 0.1 { 1.0 - 1.0875 * r } else if r < 0.5 { 0.89125 } else { 1.2202 - 0.65782 * r }
+        if r < 0.1 {
+            1.0 - 1.0875 * r
+        } else if r < 0.5 {
+            0.89125
+        } else {
+            1.2202 - 0.65782 * r
+        }
     } else {
         let f = flanger_fb(k, false).abs();
-        if f > 0.8 { 3.6603 - 3.3254 * f } else { 1.0 }
+        if f > 0.8 {
+            3.6603 - 3.3254 * f
+        } else {
+            1.0
+        }
     }
 }
 
@@ -810,7 +1401,13 @@ pub fn flanger_gain(k: f32, neg: bool) -> f32 {
 pub fn phaser_gain(k: f32, neg: bool) -> f32 {
     if neg {
         let r = recommend_value(k);
-        if r < 0.1 { 1.0 - 1.0875 * r } else if r < 0.5 { 0.89125 } else { 1.1515 - 0.52059 * r }
+        if r < 0.1 {
+            1.0 - 1.0875 * r
+        } else if r < 0.5 {
+            0.89125
+        } else {
+            1.1515 - 0.52059 * r
+        }
     } else {
         flanger_gain(k, false)
     }
@@ -820,7 +1417,13 @@ pub fn phaser_gain(k: f32, neg: bool) -> f32 {
 /// across the left half, 50 in the centre, 50 .. 100 across the right.
 pub fn reverb_room(k: f32) -> i32 {
     let h = half_value(k);
-    let v = if k < 0.48627 { (h * 49.0 + 1.0) as i32 } else if k <= 0.51373 { 50 } else { (h * 50.0 + 50.0) as i32 };
+    let v = if k < 0.48627 {
+        (h * 49.0 + 1.0) as i32
+    } else if k <= 0.51373 {
+        50
+    } else {
+        (h * 50.0 + 50.0) as i32
+    };
     v.clamp(1, 100)
 }
 
@@ -828,7 +1431,13 @@ pub fn reverb_room(k: f32) -> i32 {
 /// at the left end down to it at the centre, a quarter of it at the right end (10 .. 4000 ms).
 pub fn helix_time(k: f32, ms: f32) -> f32 {
     let h = half_value(k);
-    let t = if k < 0.48627 { (4.0 - 3.0 * h) * ms } else if k <= 0.51373 { ms } else { ms / (3.0 * h + 1.0) };
+    let t = if k < 0.48627 {
+        (4.0 - 3.0 * h) * ms
+    } else if k <= 0.51373 {
+        ms
+    } else {
+        ms / (3.0 * h + 1.0)
+    };
     t.clamp(10.0, 4000.0)
 }
 
@@ -847,7 +1456,11 @@ pub fn helix_law(l: f32) -> (f32, f32) {
 /// modulation). The knob is read in 8-bit steps.
 pub fn robot_law(l: f32) -> (f32, f32, f32) {
     let v = (l.clamp(0.0, 1.0) * 255.0) as i32;
-    if v > 24 { (0.75, 0.75, (v - 25) as f32 * 0.0034783) } else { (1.0 - 0.01 * v as f32, 0.03 * v as f32, 0.0) }
+    if v > 24 {
+        (0.75, 0.75, (v - 25) as f32 * 0.0034783)
+    } else {
+        (1.0 - 0.01 * v as f32, 0.03 * v as f32, 0.0)
+    }
 }
 
 /// STRETCH's playing speed from LEVEL/DEPTH (`StretchCore::processEffectInternal`).
@@ -866,14 +1479,22 @@ pub fn stretch_bands(k1: f32, bpf: bool) -> (f32, f32, f32, f32) {
 }
 
 pub fn stretch_speed(level: f32) -> f32 {
-    if level >= 0.5 { 0.75 - 0.5 * level } else { 1.0 - level }
+    if level >= 0.5 {
+        0.75 - 0.5 * level
+    } else {
+        1.0 - level
+    }
 }
 
 /// fx9: STRETCH's pitch shift (`StretchCore::updatePitchSpeed` 0x102a4780c, every block):
 /// REPITCH 0 (the pitch falls with the speed), else 1 / speed - 1 within -2 .. 3
 /// (`PitchShifter::setPitchParameterDirect` 0x1028ceb34).
 pub fn stretch_shift(speed: f32, repitch: bool) -> f32 {
-    if repitch { 0.0 } else { (1.0 / speed - 1.0).clamp(-2.0, 3.0) }
+    if repitch {
+        0.0
+    } else {
+        (1.0 / speed - 1.0).clamp(-2.0, 3.0)
+    }
 }
 
 /// PHASER's all-pass stages (left, right) for single mode's second knob
@@ -890,7 +1511,11 @@ pub fn phaser_stages(k: f32) -> (usize, usize) {
         n += 1;
     }
     let n = n.min(60);
-    if k < 0.5 { (n, 6) } else { (6, n) }
+    if k < 0.5 {
+        (n, 6)
+    } else {
+        (6, n)
+    }
 }
 
 /// REVERB (`MultiBeatFxReverb::CoreParameterCalculator`), for the percent value `p` (1..100):
@@ -901,7 +1526,12 @@ pub fn reverb_size(p: f32) -> f32 {
 
 /// The reverb's input gain.
 pub fn reverb_in_gain(p: f32) -> f32 {
-    0.2 - 6.6116e-5 * (p - 55.0).powi(2) + if p >= 91.0 { ((p - 90.0) * 0.1).powi(4) * 0.016529 } else { 0.0 }
+    0.2 - 6.6116e-5 * (p - 55.0).powi(2)
+        + if p >= 91.0 {
+            ((p - 90.0) * 0.1).powi(4) * 0.016529
+        } else {
+            0.0
+        }
 }
 
 /// The reverb's decay time (ms to -60 dB). rekordbox keeps ten 100-step tables of comb gains;
@@ -909,7 +1539,11 @@ pub fn reverb_in_gain(p: f32) -> f32 {
 /// 4 % (0.77 s at 1 %, 9.1 s at 50 %, 250 s at 100 %).
 pub fn reverb_rt60_ms(p: f32) -> f32 {
     let p = p.clamp(1.0, 100.0);
-    (((((2.27830833e-9 * p - 5.30411715e-7) * p + 3.42242528e-5) * p + 6.5895372e-5) * p + 1.18306299e-2) * p + 6.6592768).exp()
+    (((((2.27830833e-9 * p - 5.30411715e-7) * p + 3.42242528e-5) * p + 6.5895372e-5) * p
+        + 1.18306299e-2)
+        * p
+        + 6.6592768)
+        .exp()
 }
 
 /// Single-mode REVERB's DECAY (`SingleBeatFxReverb::getDynamicParameter` 0x102a11c74): the
@@ -923,19 +1557,31 @@ pub fn reverb_decay_secs(d: f32) -> f32 {
 
 /// Its input gain: 0.2, falling to 0.1 as DECAY turns right of the centre.
 pub fn reverb_decay_in_gain(k: f32) -> f32 {
-    if k > 0.51373 { 0.2 - 0.1 * half_value(k) } else { 0.2 }
+    if k > 0.51373 {
+        0.2 - 0.1 * half_value(k)
+    } else {
+        0.2
+    }
 }
 
 /// The reverb's comb delays at size 1 (ms; left and right of each of the five), and the two
 /// all-passes' (left, right).
-pub const REVERB_COMB_MS: [f32; 10] = [22.0938, 38.6667, 39.9167, 23.2292, 23.8542, 40.8646, 41.5, 24.802, 21.5, 23.885];
+pub const REVERB_COMB_MS: [f32; 10] = [
+    22.0938, 38.6667, 39.9167, 23.2292, 23.8542, 40.8646, 41.5, 24.802, 21.5, 23.885,
+];
 pub const REVERB_AP_MS: [f32; 4] = [6.97917, 8.23958, 22.7396, 21.4792];
 
 /// VINYL BRAKE's speed step (`VinylBrakeCore`): the speed falls in a straight line that would
 /// reach zero after the decay time, and below 1/8 at a fixed 0.20559 per second.
 #[inline]
 pub fn brake_step(speed: f32, decay_secs: f32, rate: f32) -> f32 {
-    (speed - if speed >= 0.125 { 1.0 / (decay_secs * rate) } else { 0.20559 / rate }).max(0.0)
+    (speed
+        - if speed >= 0.125 {
+            1.0 / (decay_secs * rate)
+        } else {
+            0.20559 / rate
+        })
+    .max(0.0)
 }
 
 /// A curve through evenly spaced points, interpolated in the logarithm (fits of rekordbox's
@@ -949,9 +1595,18 @@ pub fn knots(k: &[f32], x: f32) -> f32 {
 /// Beat FX FILTER's cutoffs over the LFO's travel (`LFOFilterCore`'s 129-step tables, every
 /// eighth step): the low-pass and the lower edge of its resonance band, and the high-pass
 /// (whose resonance band ends at four times its cutoff).
-const LFO_LPF_MAIN: [f32; 17] = [23718.6, 16080.8, 12517.8, 9916.9, 7908.7, 6316.7, 5034.8, 3992.9, 3142.3, 2448.0, 1884.6, 1433.3, 1080.0, 814.7, 629.9, 521.0, 485.0];
-const LFO_LPF_RESO: [f32; 17] = [16845.1, 6351.0, 3601.2, 2201.0, 1399.3, 914.6, 612.7, 421.3, 298.3, 218.1, 165.0, 129.2, 104.8, 88.2, 77.3, 71.2, 69.1];
-const LFO_HPF_MAIN: [f32; 17] = [51.8, 112.7, 157.3, 210.3, 285.4, 390.9, 533.6, 722.2, 969.9, 1296.3, 1728.4, 2300.9, 3055.7, 4040.5, 5306.9, 6907.4, 8892.1];
+const LFO_LPF_MAIN: [f32; 17] = [
+    23718.6, 16080.8, 12517.8, 9916.9, 7908.7, 6316.7, 5034.8, 3992.9, 3142.3, 2448.0, 1884.6,
+    1433.3, 1080.0, 814.7, 629.9, 521.0, 485.0,
+];
+const LFO_LPF_RESO: [f32; 17] = [
+    16845.1, 6351.0, 3601.2, 2201.0, 1399.3, 914.6, 612.7, 421.3, 298.3, 218.1, 165.0, 129.2,
+    104.8, 88.2, 77.3, 71.2, 69.1,
+];
+const LFO_HPF_MAIN: [f32; 17] = [
+    51.8, 112.7, 157.3, 210.3, 285.4, 390.9, 533.6, 722.2, 969.9, 1296.3, 1728.4, 2300.9, 3055.7,
+    4040.5, 5306.9, 6907.4, 8892.1,
+];
 
 /// The FX+ pack's filter cutoffs for the main knob in 8-bit steps `v` (`FxPlus*Echo::
 /// updateFilterCoef`): LPF ECHO 20 kHz down to 96 Hz, HPF ECHO 60 Hz up to 8.5 kHz, BPF ECHO
@@ -983,7 +1638,15 @@ pub fn fxplus_mix(kind: Kind, v: f32) -> (f32, f32) {
                 (0.0, (255.0 - v) * 0.015625 + 0.5)
             }
         }
-        Kind::HpfEcho => (g3, (1.0 - g3) * if v >= 231.0 { (255.0 - v) * 0.012 + 0.7 } else { 1.0 }),
+        Kind::HpfEcho => (
+            g3,
+            (1.0 - g3)
+                * if v >= 231.0 {
+                    (255.0 - v) * 0.012 + 0.7
+                } else {
+                    1.0
+                },
+        ),
         Kind::BpfEcho => (1.0, 1.0 - g3),
         _ => (g3, 1.0 - g3),
     }
@@ -1014,8 +1677,19 @@ fn extra_bytes(rate: usize, linear: usize, slots: usize) -> usize {
 }
 
 fn extra_core_bytes(bits: u8, single: bool, rate: usize) -> usize {
-    let linear = [(1, 24), (2, 8), (4, 8), (8, 8), (16, if single { 128 } else { 8 }), (32, 8), (64, 12)]
-        .into_iter().filter(|(mask, _)| bits & mask != 0).map(|(_, frames)| frames).sum();
+    let linear = [
+        (1, 24),
+        (2, 8),
+        (4, 8),
+        (8, 8),
+        (16, if single { 128 } else { 8 }),
+        (32, 8),
+        (64, 12),
+    ]
+    .into_iter()
+    .filter(|(mask, _)| bits & mask != 0)
+    .map(|(_, frames)| frames)
+    .sum();
     extra_bytes(rate, linear, 0)
 }
 
@@ -1071,7 +1745,11 @@ fn svf(s: &mut [f32; 2], x: f32, g: f32, k: f32) -> (f32, f32, f32) {
 #[inline]
 fn sat(x: f32) -> f32 {
     let a = x.abs();
-    if a <= 1.5 { x } else { x.signum() * (1.5 + (a - 1.5) / (1.0 + (a - 1.5))) }
+    if a <= 1.5 {
+        x
+    } else {
+        x.signum() * (1.5 + (a - 1.5) / (1.0 + (a - 1.5)))
+    }
 }
 
 /// Beat FX FILTER's coefficient tables at `rate` (`LFOFilterCore::CoefficientTable`
@@ -1100,13 +1778,24 @@ pub fn lfo_filter_tables(hp: bool, rate: u32) -> [[f32; 129]; 2] {
         crate::fx_core::iir_1st(w as f64, r, !lp)[0].clamp(0.0, 1.0)
     };
     let (mk, rk) = if hp { (2, 3) } else { (0, 1) };
-    [std::array::from_fn(|i| b0(fc(mk, i), !hp)), std::array::from_fn(|i| b0(fc(rk, i), hp))]
+    [
+        std::array::from_fn(|i| b0(fc(mk, i), !hp)),
+        std::array::from_fn(|i| b0(fc(rk, i), hp)),
+    ]
 }
 
 /// FLANGER's smoothers at rest: feedback 0, gains 1, the sweep of one frame .. 2.6667 ms.
 const FL_INIT: [crate::fx_core::SmoothF; 7] = {
     use crate::fx_core::SmoothF as S;
-    [S::new_const(0.0, 3.3333), S::new_const(1.0, 3.3333), S::new_const(1.0, 3.3333), S::new_const(1.344, 50.0), S::new_const(1.344, 50.0), S::new_const(1.323, 50.0), S::new_const(1.323, 50.0)]
+    [
+        S::new_const(0.0, 3.3333),
+        S::new_const(1.0, 3.3333),
+        S::new_const(1.0, 3.3333),
+        S::new_const(1.344, 50.0),
+        S::new_const(1.344, 50.0),
+        S::new_const(1.323, 50.0),
+        S::new_const(1.323, 50.0),
+    ]
 };
 
 /// fx7b: `RingBuffer::readByLagrangeInterpolation`'s four-point Lagrange (frames -1, 0, 1, 2 at
@@ -1116,12 +1805,17 @@ pub(crate) fn lagrange4(qm1: f32, q0: f32, q1: f32, q2: f32, t: f32) -> f32 {
     let (t2, t3) = (t * t, t * t * t);
     let a = t3 - t;
     let b = t + t;
-    (qm1 * t2 + q0 * ((a - (t2 + t2)) + 2.0) - q1 * (t3 - (b + t2))) * 0.5 + -(qm1 * (t3 + b) - q2 * a) * 0.16667
+    (qm1 * t2 + q0 * ((a - (t2 + t2)) + 2.0) - q1 * (t3 - (b + t2))) * 0.5
+        + -(qm1 * (t3 + b) - q2 * a) * 0.16667
 }
 
 #[inline]
 fn valid_fx_bpm(bpm: f32) -> f32 {
-    if bpm.is_finite() { bpm.clamp(20.0, 1000.0) } else { 120.0 }
+    if bpm.is_finite() {
+        bpm.clamp(20.0, 1000.0)
+    } else {
+        120.0
+    }
 }
 
 #[inline]
@@ -1141,7 +1835,11 @@ fn guard(x: f32) -> f32 {
 /// Keep invalid samples out of feedback history without altering finite values.
 #[inline]
 pub(crate) fn finite_feedback(x: f32) -> f32 {
-    if x.is_finite() { x } else { 0.0 }
+    if x.is_finite() {
+        x
+    } else {
+        0.0
+    }
 }
 
 #[inline]
@@ -1153,7 +1851,11 @@ fn svf_g(fc: f32, rate: f32) -> f32 {
 #[inline]
 fn one_pole(fc: f32, rate: f32, hp: bool) -> [f32; 3] {
     let k = (PI * (fc / rate).min(0.319)).tan();
-    if hp { [1.0 / (1.0 + k), -1.0 / (1.0 + k), (k - 1.0) / (k + 1.0)] } else { [k / (1.0 + k), k / (1.0 + k), (k - 1.0) / (k + 1.0)] }
+    if hp {
+        [1.0 / (1.0 + k), -1.0 / (1.0 + k), (k - 1.0) / (k + 1.0)]
+    } else {
+        [k / (1.0 + k), k / (1.0 + k), (k - 1.0) / (k + 1.0)]
+    }
 }
 
 /// What the echo core does this block.
@@ -1183,7 +1885,11 @@ struct EchoCfg {
 /// effect delta is one quarter of the original, with the original range still available at 1.
 #[inline]
 pub(crate) fn live_strength(value: f32) -> f32 {
-    let value = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
+    let value = if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     value * value
 }
 
@@ -1192,8 +1898,11 @@ pub(crate) fn live_strength(value: f32) -> f32 {
 /// their existing laws; an explicitly held echo freeze may still take over.
 fn live_additive_dry(kind: Kind, freeze_requested: bool, original: f32) -> f32 {
     use Kind::*;
-    if !freeze_requested && matches!(kind, Delay | RevDelay | MtDelay | Echo | PitchEcho |
-        LowCutEcho | PingPong | Reverb)
+    if !freeze_requested
+        && matches!(
+            kind,
+            Delay | RevDelay | MtDelay | Echo | PitchEcho | LowCutEcho | PingPong | Reverb
+        )
     {
         1.0
     } else {
@@ -1445,7 +2154,22 @@ struct EchoSync {
 
 impl EchoSync {
     fn new(turn_on_both: bool) -> EchoSync {
-        EchoSync { n: 0, at: [0; 128], len: [0; 128], play: [false; 128], both: [false; 128], beat_ms: [0.0; 128], until_ms: [0.0; 128], on: [false; 128], pend: false, pend_both: false, pend_ms: 0.0, pend_until: 0.0, pend_on: false, turn_on_both }
+        EchoSync {
+            n: 0,
+            at: [0; 128],
+            len: [0; 128],
+            play: [false; 128],
+            both: [false; 128],
+            beat_ms: [0.0; 128],
+            until_ms: [0.0; 128],
+            on: [false; 128],
+            pend: false,
+            pend_both: false,
+            pend_ms: 0.0,
+            pend_until: 0.0,
+            pend_on: false,
+            turn_on_both,
+        }
     }
 
     fn seg(&mut self, at: usize, len: usize) {
@@ -1518,13 +2242,41 @@ impl NewCores {
 
     fn try_make_at(bits: u8, single: bool, rate: usize) -> Option<NewCores> {
         Some(NewCores {
-            rv: if bits & 1 != 0 { Some(crate::fx_rev::RevFx::try_new_at(rate)?) } else { None },
-            ec: if bits & 2 != 0 { Some(crate::fx_echo::EchoCore::try_new_at(rate)?) } else { None },
-            pe: if bits & 4 != 0 { Some(crate::fx_echo::PitchEchoCore::try_new_at(rate)?) } else { None },
-            mt: if bits & 8 != 0 { Some(crate::fx_echo::MtCore::try_new_at(rate)?) } else { None },
-            fxp: if bits & 16 != 0 { Some(crate::fx_echo_plus::FxPlusEcho::try_new_at(single, rate)?) } else { None },
-            nz: if bits & 32 != 0 { Some(crate::fx_noise::NoiseFx::try_new(rate as f32)?) } else { None },
-            vbh: if bits & 64 != 0 { Some(new_vb_history(rate)?) } else { None },
+            rv: if bits & 1 != 0 {
+                Some(crate::fx_rev::RevFx::try_new_at(rate)?)
+            } else {
+                None
+            },
+            ec: if bits & 2 != 0 {
+                Some(crate::fx_echo::EchoCore::try_new_at(rate)?)
+            } else {
+                None
+            },
+            pe: if bits & 4 != 0 {
+                Some(crate::fx_echo::PitchEchoCore::try_new_at(rate)?)
+            } else {
+                None
+            },
+            mt: if bits & 8 != 0 {
+                Some(crate::fx_echo::MtCore::try_new_at(rate)?)
+            } else {
+                None
+            },
+            fxp: if bits & 16 != 0 {
+                Some(crate::fx_echo_plus::FxPlusEcho::try_new_at(single, rate)?)
+            } else {
+                None
+            },
+            nz: if bits & 32 != 0 {
+                Some(crate::fx_noise::NoiseFx::try_new(rate as f32)?)
+            } else {
+                None
+            },
+            vbh: if bits & 64 != 0 {
+                Some(new_vb_history(rate)?)
+            } else {
+                None
+            },
         })
     }
 }
@@ -1556,15 +2308,29 @@ impl Slot {
             vbh: None,
             vbh_n: 0,
             stf: crate::fx_spin::SlowPlay::new(48000.0),
-            stg: { let mut g = crate::fx_lfo::Sf::new(48000.0); g.set_time(3.3); g.reset(1.0); g },
+            stg: {
+                let mut g = crate::fx_lfo::Sf::new(48000.0);
+                g.set_time(3.3);
+                g.reset(1.0);
+                g
+            },
             st_cnt: -1.0,
             st_pre: [[0.0; 2]; crate::fx_core::PitchShifter::BLOCK],
             st_i: 0,
             st_len: 0,
-            delay: try_fx_buffer((4 * rate + 2) * 2)?, raw_history: lazy_stereo::History::try_new(4 * rate + 2)?, ps: crate::fx_core::PitchShifter::new(48000.0), ej: crate::fx_core::EnigmaJet::new(), mob: crate::fx_core::Mobius::new(), aux: try_fx_buffer((rate + 4) * 2)?, ..Slot::empty() })
+            delay: try_fx_buffer((4 * rate + 2) * 2)?,
+            raw_history: lazy_stereo::History::try_new(4 * rate + 2)?,
+            ps: crate::fx_core::PitchShifter::new(48000.0),
+            ej: crate::fx_core::EnigmaJet::new(),
+            mob: crate::fx_core::Mobius::new(),
+            aux: try_fx_buffer((rate + 4) * 2)?,
+            ..Slot::empty()
+        })
     }
 
-    fn capacity_rate(&self) -> usize { ((self.delay.len() / 2).saturating_sub(2) / 4).max(BASE_RATE) }
+    fn capacity_rate(&self) -> usize {
+        ((self.delay.len() / 2).saturating_sub(2) / 4).max(BASE_RATE)
+    }
 
     /// A slot without its lines, for a place that is never switched on.
     pub(crate) fn empty() -> Slot {
@@ -1591,14 +2357,86 @@ impl Slot {
             vbh: None,
             vbh_n: 0,
             stf: crate::fx_spin::SlowPlay::new(48000.0),
-            stg: { let mut g = crate::fx_lfo::Sf::new(48000.0); g.set_time(3.3); g.reset(1.0); g },
+            stg: {
+                let mut g = crate::fx_lfo::Sf::new(48000.0);
+                g.set_time(3.3);
+                g.reset(1.0);
+                g
+            },
             st_cnt: -1.0,
             st_pre: [[0.0; 2]; crate::fx_core::PitchShifter::BLOCK],
             st_i: 0,
             st_len: 0,
-            kind: Kind::Delay, delay: Vec::new(), w: 0, time: 0.0, spiral: crate::fx_core::SpiralMotion::new(48000.0, 0), gate: 0.0, lfo: 0.0, f1: [[0.0; 2]; 2], f2: [[0.0; 2]; 2], f3: [[0.0; 2]; 2], lp: [0.0; 2], ap: [[0.0; 60]; 2], fb: [0.0; 2], lf: [[0.0; 13]; 2], lfb: [[0.0; 129]; 2], lfb_made: (0, false), roll: crate::fx_roll::RollFx::new(crate::fx_roll::RollKind::Roll, 48000.0), was_on: false, odd: false, ps: crate::fx_core::PitchShifter::empty(), ps_rate: 48000, ej: crate::fx_core::EnigmaJet::empty(), mob: crate::fx_core::Mobius::empty(), pk: 0.0, aux: Vec::new(), aux_w: 0, taps: [0.0; 8], rob: [1.0, 0.177778, 0.0, 0.0], ga: [0.75, 0.75], vb_state: 0, vb: [0.0; 6], rv: None, fresh: false, bg: [crate::fx_rev::new_gate(48000.0); 3], filled: false, fill_n: 0, flo: [crate::fx_lfo::Lfo::new(48000.0, crate::fx_lfo::Wave::TRI); 2], fgate: crate::fx_rev::new_gate(48000.0), fplay: false, fclose: false, fpend: false, fpend_ms: 10.0, seed: 0x2468_ACE1, hold: [0.0; 2], hold_n: 0.0, lag: 0.0, t: 0.0, speed: 1.0, osc: [0.0; 6], env: 0.0, lfo2: 0.0, dg: [crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0); 2], dpend: 0.0, dfill: 0.0, gv: [1.0; 2], ifl: [crate::cfx::InstFilter::new(crate::cfx::InstKind::Hpf), crate::cfx::InstFilter::new(crate::cfx::InstKind::Lpf)], fl: FL_INIT, tq: crate::fx_lfo::Quant::new(), trans: crate::fx_lfo::TransFx::new(48000.0, crate::fx_lfo::Wave::SQUARE), pan: crate::fx_lfo::PanFx::new(48000.0), bf: crate::fx_sweep::BeatFilter::new(48000.0), bp: crate::fx_sweep::BeatPhaser::new(48000.0), qms: 0.0,
+            kind: Kind::Delay,
+            delay: Vec::new(),
+            w: 0,
+            time: 0.0,
+            spiral: crate::fx_core::SpiralMotion::new(48000.0, 0),
+            gate: 0.0,
+            lfo: 0.0,
+            f1: [[0.0; 2]; 2],
+            f2: [[0.0; 2]; 2],
+            f3: [[0.0; 2]; 2],
+            lp: [0.0; 2],
+            ap: [[0.0; 60]; 2],
+            fb: [0.0; 2],
+            lf: [[0.0; 13]; 2],
+            lfb: [[0.0; 129]; 2],
+            lfb_made: (0, false),
+            roll: crate::fx_roll::RollFx::new(crate::fx_roll::RollKind::Roll, 48000.0),
+            was_on: false,
+            odd: false,
+            ps: crate::fx_core::PitchShifter::empty(),
+            ps_rate: 48000,
+            ej: crate::fx_core::EnigmaJet::empty(),
+            mob: crate::fx_core::Mobius::empty(),
+            pk: 0.0,
+            aux: Vec::new(),
+            aux_w: 0,
+            taps: [0.0; 8],
+            rob: [1.0, 0.177778, 0.0, 0.0],
+            ga: [0.75, 0.75],
+            vb_state: 0,
+            vb: [0.0; 6],
+            rv: None,
+            fresh: false,
+            bg: [crate::fx_rev::new_gate(48000.0); 3],
+            filled: false,
+            fill_n: 0,
+            flo: [crate::fx_lfo::Lfo::new(48000.0, crate::fx_lfo::Wave::TRI); 2],
+            fgate: crate::fx_rev::new_gate(48000.0),
+            fplay: false,
+            fclose: false,
+            fpend: false,
+            fpend_ms: 10.0,
+            seed: 0x2468_ACE1,
+            hold: [0.0; 2],
+            hold_n: 0.0,
+            lag: 0.0,
+            t: 0.0,
+            speed: 1.0,
+            osc: [0.0; 6],
+            env: 0.0,
+            lfo2: 0.0,
+            dg: [crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0); 2],
+            dpend: 0.0,
+            dfill: 0.0,
+            gv: [1.0; 2],
+            ifl: [
+                crate::cfx::InstFilter::new(crate::cfx::InstKind::Hpf),
+                crate::cfx::InstFilter::new(crate::cfx::InstKind::Lpf),
+            ],
+            fl: FL_INIT,
+            tq: crate::fx_lfo::Quant::new(),
+            trans: crate::fx_lfo::TransFx::new(48000.0, crate::fx_lfo::Wave::SQUARE),
+            pan: crate::fx_lfo::PanFx::new(48000.0),
+            bf: crate::fx_sweep::BeatFilter::new(48000.0),
+            bp: crate::fx_sweep::BeatPhaser::new(48000.0),
+            qms: 0.0,
             // fx7a
-            ec: None, ec_live: true, sound: LiveSound::default(),
+            ec: None,
+            ec_live: true,
+            sound: LiveSound::default(),
             b3: crate::fx_echo::Bands3::new(),
             pe: None,
             mt: None,
@@ -1676,7 +2514,11 @@ impl Slot {
             Kind::SlipRoll => crate::fx_roll::RollKind::Slip,
             _ => crate::fx_roll::RollKind::Roll,
         };
-        self.roll = crate::fx_roll::RollFx::with_capacity(roll_kind, self.ps_rate as f32, self.delay.len() / 2);
+        self.roll = crate::fx_roll::RollFx::with_capacity(
+            roll_kind,
+            self.ps_rate as f32,
+            self.delay.len() / 2,
+        );
         self.odd = false;
         self.fresh = false;
         self.filled = false;
@@ -1731,7 +2573,9 @@ impl Slot {
             }
             let p = self.flo[0].period_ms;
             if !(10.0..=32000.0).contains(&p) {
-                self.flo.iter_mut().for_each(|l| l.set_period_time(old, true));
+                self.flo
+                    .iter_mut()
+                    .for_each(|l| l.set_period_time(old, true));
             } else {
                 self.fpend_ms = p;
             }
@@ -1761,7 +2605,9 @@ impl Slot {
 
     /// The producer and installer must agree on the optional cores for every slot.
     pub(crate) fn rev_needs(&self, k: Kind, single: bool) -> u8 {
-        if self.delay.is_empty() { return 0; }
+        if self.delay.is_empty() {
+            return 0;
+        }
         Self::required_cores(k, single) & !self.resident_cores(single)
     }
 
@@ -1785,7 +2631,10 @@ impl Slot {
         if want_rv {
             m |= 1;
         }
-        if matches!(k, Kind::Delay | Kind::Echo | Kind::LowCutEcho | Kind::PingPong) {
+        if matches!(
+            k,
+            Kind::Delay | Kind::Echo | Kind::LowCutEcho | Kind::PingPong
+        ) {
             m |= 2;
         }
         if matches!(k, Kind::PitchEcho | Kind::UpEcho | Kind::DownEcho) {
@@ -1794,7 +2643,10 @@ impl Slot {
         if k == Kind::MtDelay {
             m |= 8;
         }
-        if matches!(k, Kind::BpfEcho | Kind::HpfEcho | Kind::LpfEcho | Kind::CrushEcho) {
+        if matches!(
+            k,
+            Kind::BpfEcho | Kind::HpfEcho | Kind::LpfEcho | Kind::CrushEcho
+        ) {
             m |= 16;
         }
         // (FX+ NOISE's echo: `ensure_fx7b`.)
@@ -1918,7 +2770,11 @@ impl Slot {
     #[inline]
     fn delay_at(&self, len: usize, i: usize, c: usize) -> f32 {
         if self.delay_valid < len {
-            let age = if i < self.w { self.w - 1 - i } else { self.w + len - 1 - i };
+            let age = if i < self.w {
+                self.w - 1 - i
+            } else {
+                self.w + len - 1 - i
+            };
             if age >= self.delay_valid {
                 return 0.0;
             }
@@ -1943,7 +2799,11 @@ impl Slot {
         let len = self.delay.len() / 8;
         let i = (frames as usize).clamp(1, len - 1);
         let w = self.w % len;
-        if i > self.parts_valid { 0.0 } else { self.delay[(part * len + (w + len - i) % len) * 2 + c] }
+        if i > self.parts_valid {
+            0.0
+        } else {
+            self.delay[(part * len + (w + len - i) % len) * 2 + c]
+        }
     }
 
     #[inline]
@@ -1972,8 +2832,16 @@ impl Slot {
         let f = frames.clamp(1.0, (len - 2) as f32);
         let i = f as usize;
         let t = f - i as f32;
-        let a = if i <= self.aux_valid { self.aux[((self.aux_w + len - i) % len) * 2 + c] } else { 0.0 };
-        let b = if i < self.aux_valid { self.aux[((self.aux_w + len - i - 1) % len) * 2 + c] } else { 0.0 };
+        let a = if i <= self.aux_valid {
+            self.aux[((self.aux_w + len - i) % len) * 2 + c]
+        } else {
+            0.0
+        };
+        let b = if i < self.aux_valid {
+            self.aux[((self.aux_w + len - i - 1) % len) * 2 + c]
+        } else {
+            0.0
+        };
         a + (b - a) * t
     }
 
@@ -2000,10 +2868,18 @@ impl Slot {
     fn request_delay(&mut self, frames: f32, live_fallback: bool) {
         if live_fallback {
             let target = self.fallback_retime.as_ref().map_or(self.time, |(t, _)| *t);
-            self.dpend = if (frames - target).abs() >= 0.5 { frames } else { 0.0 };
+            self.dpend = if (frames - target).abs() >= 0.5 {
+                frames
+            } else {
+                0.0
+            };
         } else {
             self.fallback_retime = None;
-            let target = if self.dpend > 0.0 { self.dpend } else { self.time };
+            let target = if self.dpend > 0.0 {
+                self.dpend
+            } else {
+                self.time
+            };
             if (frames - target).abs() >= 0.5 {
                 self.dpend = frames;
                 self.dg.iter_mut().for_each(|g| g.set(0.0));
@@ -2055,7 +2931,10 @@ impl Slot {
         if e.limit {
             // SPIRAL: the loop is clipped at 0.6 of the input's peak.
             let th = (0.6 * self.pk).max(1e-4);
-            self.push((il + el * e.fb).clamp(-th, th), (ir + er * e.fb).clamp(-th, th));
+            self.push(
+                (il + el * e.fb).clamp(-th, th),
+                (ir + er * e.fb).clamp(-th, th),
+            );
         } else {
             self.push(il + el * e.fb, ir + er * e.fb);
         }
@@ -2077,19 +2956,44 @@ impl Slot {
     /// TRANS / PAN: the next `gl.len()` frames of each side's gain (`BeatFxTrans` /
     /// `BeatFxPan` driven by `FxQuantizeManager`).
     #[allow(clippy::too_many_arguments)]
-    fn lfo_piece(&mut self, kind: Kind, multi: bool, level: f32, k: (f32, f32), beat: Option<f64>, bpm: f32, rate: u32, cycle: f32, on: bool, gl: &mut [f32], gr: &mut [f32]) {
+    fn lfo_piece(
+        &mut self,
+        kind: Kind,
+        multi: bool,
+        level: f32,
+        k: (f32, f32),
+        beat: Option<f64>,
+        bpm: f32,
+        rate: u32,
+        cycle: f32,
+        on: bool,
+        gl: &mut [f32],
+        gr: &mut [f32],
+    ) {
         use crate::fx_lfo::{PanPar, TransPar};
         let frames = gl.len();
         if kind == Kind::Trans {
             // (`MultiBeatFxTrans` / `SingleBeatFxTrans::updateParameter`.)
-            self.trans.par = if multi { TransPar::multi(level) } else { TransPar::single(recommend_value(level), k.0, k.1) };
+            self.trans.par = if multi {
+                TransPar::multi(level)
+            } else {
+                TransPar::single(recommend_value(level), k.0, k.1)
+            };
             let (q, fx) = (&mut self.tq, &mut self.trans);
-            q.process(fx, beat, bpm, rate, frames, cycle, on, |fx, s, l| fx.gains(&mut gl[s..s + l], &mut gr[s..s + l]));
+            q.process(fx, beat, bpm, rate, frames, cycle, on, |fx, s, l| {
+                fx.gains(&mut gl[s..s + l], &mut gr[s..s + l])
+            });
         } else {
             let last = self.pan.trans.last_period;
-            self.pan.par = if multi { PanPar::multi(level) } else { PanPar::single(recommend_value(level), k.0, k.1, last) };
+            self.pan.par = if multi {
+                PanPar::multi(level)
+            } else {
+                PanPar::single(recommend_value(level), k.0, k.1, last)
+            };
             let (q, fx) = (&mut self.tq, &mut self.pan);
-            q.process(fx, beat, bpm, rate, frames, cycle, on, |fx, s, l| fx.gains(&mut gl[s..s + l], &mut gr[s..s + l]));
+            q.process(fx, beat, bpm, rate, frames, cycle, on, |fx, s, l| {
+                fx.gains(&mut gl[s..s + l], &mut gr[s..s + l])
+            });
         }
     }
 
@@ -2097,7 +3001,19 @@ impl Slot {
     /// (rekordbox's roll core driven by `FxQuantizeManager`). `end`: the history's write place
     /// after these frames.
     #[allow(clippy::too_many_arguments)]
-    fn roll_piece(&mut self, ring: &Ring, end: i64, beat: Option<f64>, bpm: f32, rate: u32, cycle: f32, on: bool, gl: &mut [f32], gr: &mut [f32], ph: &mut [f32]) {
+    fn roll_piece(
+        &mut self,
+        ring: &Ring,
+        end: i64,
+        beat: Option<f64>,
+        bpm: f32,
+        rate: u32,
+        cycle: f32,
+        on: bool,
+        gl: &mut [f32],
+        gr: &mut [f32],
+        ph: &mut [f32],
+    ) {
         let frames = gl.len();
         let (q, fx) = (&mut self.tq, &mut self.roll);
         let mut rb = self.raw_history.view(&mut self.delay);
@@ -2105,7 +3021,14 @@ impl Slot {
         q.process(fx, beat, bpm, rate, frames, cycle, on, |fx, s, l| {
             let e = start + (s + l) as i64;
             fx.set_block(e, l as i64);
-            let h = crate::fx_roll::Hist { buf: &ring.buf, len: ring.frames(), end: e, block: l as i64, written: ring.w as i64, valid: ring.valid };
+            let h = crate::fx_roll::Hist {
+                buf: &ring.buf,
+                len: ring.frames(),
+                end: e,
+                block: l as i64,
+                written: ring.w as i64,
+                valid: ring.valid,
+            };
             let p0 = fx.phase();
             fx.process(&mut rb, &h, &mut gl[s..s + l], &mut gr[s..s + l]);
             let step = fx.phase_step();
@@ -2119,12 +3042,29 @@ impl Slot {
     /// `RING_OUT_CAP_S`. The flag is set when it ends there (or UP ECHO's repeats reach four
     /// octaves) with the tail still sounding, so the gate fades over 80 ms (#258).
     #[allow(clippy::too_many_arguments)]
-    fn tail_secs(&self, kind: Kind, fb: f32, rv_ms: [f32; 2], t_ms: f32, echo_secs: f32, beat_secs: f32, ratio: f32, use_fxp: bool, helix_keep: f32) -> (f32, bool) {
+    fn tail_secs(
+        &self,
+        kind: Kind,
+        fb: f32,
+        rv_ms: [f32; 2],
+        t_ms: f32,
+        echo_secs: f32,
+        beat_secs: f32,
+        ratio: f32,
+        use_fxp: bool,
+        helix_keep: f32,
+    ) -> (f32, bool) {
         use Kind::*;
         // Repeats a delay apart until feedback `g` has taken them 60 dB down (the first too).
         let repeats = |g: f32| -> f32 {
             let g = g.abs();
-            if !g.is_finite() || g >= 0.9999 { f32::INFINITY } else if g < 1e-3 { 1.0 } else { (-6.9078 / g.ln()).ceil() + 1.0 }
+            if !g.is_finite() || g >= 0.9999 {
+                f32::INFINITY
+            } else if g < 1e-3 {
+                1.0
+            } else {
+                (-6.9078 / g.ln()).ceil() + 1.0
+            }
         };
         let echo_t = rv_ms[0].max(rv_ms[1]) * 0.001;
         let shifted = self.pe.is_some() || ((ratio - 1.0).abs() > 1e-4 && !self.ps.is_empty());
@@ -2137,21 +3077,38 @@ impl Slot {
             PitchEcho => (repeats(fb) * (echo_t + pitch_latency) + SMOOTH_SECS, false),
             // (DELAY's one repeat, the reverse core's one pass, MT DELAY's last tap at 7/8 of the
             // time: what the line holds, then the 50 ms its send takes to close.)
-            Delay | RevDelay | MtDelay => ((repeats(if kind == Delay { fb } else { 0.0 }) + 1.0) * echo_t + 0.06, false),
+            Delay | RevDelay | MtDelay => (
+                (repeats(if kind == Delay { fb } else { 0.0 }) + 1.0) * echo_t + 0.06,
+                false,
+            ),
             Spiral => (repeats(fb) * echo_secs, false),
             Reverb | ReverbUp | ReverbDown => (self.verb_rt60, false),
             UpEcho | DownEcho => {
                 let n = repeats(0.85);
                 // (UP ECHO's repeats rise each time: its ring-out ends once they are four octaves
                 // up, before they fold past Nyquist. DOWN ECHO's only fall.)
-                let up = if ratio > 1.0001 { 16f32.ln() / ratio.ln() } else { f32::INFINITY };
-                if up < n { (up.ceil() * t_ms * 0.001, true) } else { (n * t_ms * 0.001, false) }
+                let up = if ratio > 1.0001 {
+                    16f32.ln() / ratio.ln()
+                } else {
+                    f32::INFINITY
+                };
+                if up < n {
+                    (up.ceil() * t_ms * 0.001, true)
+                } else {
+                    (n * t_ms * 0.001, false)
+                }
             }
-            BpfEcho | HpfEcho | LpfEcho | CrushEcho if use_fxp => (repeats(0.75) * beat_secs, false),
+            BpfEcho | HpfEcho | LpfEcho | CrushEcho if use_fxp => {
+                (repeats(0.75) * beat_secs, false)
+            }
             Helix => (repeats(helix_keep.min(0.7)) * echo_secs, false),
             _ => (0.0, false),
         };
-        if secs.is_nan() || secs > RING_OUT_CAP_S { (RING_OUT_CAP_S, true) } else { (secs.max(0.0), short) }
+        if secs.is_nan() || secs > RING_OUT_CAP_S {
+            (RING_OUT_CAP_S, true)
+        } else {
+            (secs.max(0.0), short)
+        }
     }
 
     /// Before the slot runs at rack time `clock` (s): if it missed more audio than its tail
@@ -2165,7 +3122,11 @@ impl Slot {
         if gap <= 0.05 {
             return;
         }
-        let left = if self.drain_frames > 0 { self.drain_frames as f64 / f64::from(self.ps_rate.max(1)) } else { f64::from(self.tail_window) };
+        let left = if self.drain_frames > 0 {
+            self.drain_frames as f64 / f64::from(self.ps_rate.max(1))
+        } else {
+            f64::from(self.tail_window)
+        };
         if gap >= left {
             self.clear();
             self.gate = 0.0;
@@ -2180,12 +3141,31 @@ impl Slot {
         }
     }
 
-    pub(crate) fn process(&mut self, p: &SlotParams, bpm: f32, buf: &mut [f32], rate: u32, ring: &Ring, beat: Option<f64>, multi: bool) {
+    pub(crate) fn process(
+        &mut self,
+        p: &SlotParams,
+        bpm: f32,
+        buf: &mut [f32],
+        rate: u32,
+        ring: &Ring,
+        beat: Option<f64>,
+        multi: bool,
+    ) {
         self.process_with_depth(p, bpm, buf, rate, ring, beat, multi, None);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn process_with_depth(&mut self, p: &SlotParams, bpm: f32, buf: &mut [f32], rate: u32, ring: &Ring, beat: Option<f64>, multi: bool, depth_limit: Option<LiveDepthLimit>) {
+    fn process_with_depth(
+        &mut self,
+        p: &SlotParams,
+        bpm: f32,
+        buf: &mut [f32],
+        rate: u32,
+        ring: &Ring,
+        beat: Option<f64>,
+        multi: bool,
+        depth_limit: Option<LiveDepthLimit>,
+    ) {
         let live = depth_limit.is_some();
         // #162: the live path crossfades delay-time changes unless the DJ asked for
         // rekordbox parity, which closes the read gate, jumps and reopens it (#180 item 3).
@@ -2200,7 +3180,10 @@ impl Slot {
         let switching = live && p.kind != self.kind && self.gate > 0.0;
         let fading_out;
         let p = if switching {
-            fading_out = SlotParams { on: false, ..self.last_p };
+            fading_out = SlotParams {
+                on: false,
+                ..self.last_p
+            };
             &fading_out
         } else {
             self.last_p = *p;
@@ -2220,12 +3203,15 @@ impl Slot {
         let part_frames = delay_frames / 4;
         let aux_frames = self.aux.len() / 2;
         let ring_frames = ring.frames();
-        if delay_frames == 0 { return; }
+        if delay_frames == 0 {
+            return;
+        }
         use Kind::*;
         let kind = self.kind;
         let r = rate as f32;
         if matches!(kind, Roll | RevRoll | SlipRoll) {
-            let capacity = crate::fx_roll::RollFx::buffer_frames(r).min((self.delay.len() / 2).saturating_sub(2));
+            let capacity = crate::fx_roll::RollFx::buffer_frames(r)
+                .min((self.delay.len() / 2).saturating_sub(2));
             if capacity == 0 {
                 return;
             }
@@ -2256,14 +3242,27 @@ impl Slot {
         // feedback cores retain them. Pad and MERGE slots need this too.
         let mut p = *p;
         p.time_ms = p.time_ms.filter(|ms| ms.is_finite());
-        if !p.value.is_finite() { p.value = default_value(kind); }
+        if !p.value.is_finite() {
+            p.value = default_value(kind);
+        }
         let bpm = valid_fx_bpm(bpm);
         let beat_secs = 60.0 / bpm;
         let (table, _, percent) = beat_table(kind);
         // The effect's time: its beat value, or (no beat control) a beat.
-        let beat_value = if table.is_empty() || percent { 1.0 } else { p.value.abs().max(0.0625) };
-        let secs = p.time_ms.map_or_else(|| (beat_value * beat_secs).clamp(0.010, 32.0), |ms| (ms * 0.001).clamp(0.001, 32.0));
-        let beats = if p.time_ms.is_some() { secs / beat_secs } else { beat_value };
+        let beat_value = if table.is_empty() || percent {
+            1.0
+        } else {
+            p.value.abs().max(0.0625)
+        };
+        let secs = p.time_ms.map_or_else(
+            || (beat_value * beat_secs).clamp(0.010, 32.0),
+            |ms| (ms * 0.001).clamp(0.001, 32.0),
+        );
+        let beats = if p.time_ms.is_some() {
+            secs / beat_secs
+        } else {
+            beat_value
+        };
         // Quantized effects still receive their duration and on/off callbacks; a
         // free-running period has no beat-grid phase to reacquire on a tempo change.
         let beat = beat.filter(|b| b.is_finite() && p.time_ms.is_none());
@@ -2273,7 +3272,13 @@ impl Slot {
         let single_pass_k = 1.0 / (0.05 * r);
         let level = finite_feedback(p.level).clamp(0.0, 1.0);
         let depth = depth_limit.map_or(1.0, |limit| live_strength(level) * limit.factor());
-        let [k1, k2] = p.knob.map(|k| if k.is_finite() { k.clamp(0.0, 1.0) } else { 0.5 });
+        let [k1, k2] = p.knob.map(|k| {
+            if k.is_finite() {
+                k.clamp(0.0, 1.0)
+            } else {
+                0.5
+            }
+        });
         let (b1, b2) = (p.btn[0], p.btn[1]);
         let frames = buf.len() / 2;
         let starting = p.on && !self.was_on;
@@ -2311,14 +3316,31 @@ impl Slot {
         // (fx8a: `crate::fx_echo::DelayPan`).
         let use_dpan = !multi && matches!(kind, Delay | RevDelay);
         // SPIRAL UP / DOWN's laws (main knob, beat).
-        let rmx = rmx_spiral_law(level, kind == SpiralDown, p.on, (beat_secs * 1000.0).clamp(10.0, 3990.0));
+        let rmx = rmx_spiral_law(
+            level,
+            kind == SpiralDown,
+            p.on,
+            (beat_secs * 1000.0).clamp(10.0, 3990.0),
+        );
         // The beat quantizer's calls for this buffer (`FxQuantizeManager::processQuantizeEffect`)
         // for the effects that take them here: the echoes, FLANGER, FILTER, PHASER.
-        let echo_fam = matches!(kind, Delay | RevDelay | Echo | LowCutEcho | PingPong | UpEcho | DownEcho | PitchEcho);
+        let echo_fam = matches!(
+            kind,
+            Delay | RevDelay | Echo | LowCutEcho | PingPong | UpEcho | DownEcho | PitchEcho
+        );
         let mut sync = EchoSync::new(kind == RevDelay);
         if echo_fam || matches!(kind, Flanger | Filter | Phaser) {
             let mut q = self.tq;
-            q.process(&mut sync, beat, bpm, rate, frames, if down { -beats } else { beats }, p.on, |s, at, len| s.seg(at, len));
+            q.process(
+                &mut sync,
+                beat,
+                bpm,
+                rate,
+                frames,
+                if down { -beats } else { beats },
+                p.on,
+                |s, at, len| s.seg(at, len),
+            );
             self.tq = q;
         }
         // The echoes run at the time the quantizer gives them (`setEffectBeatTimeWithPlayHead`:
@@ -2328,7 +3350,11 @@ impl Slot {
         if echo_fam && sync.n > 0 && sync.at[0] == 0 && sync.beat_ms[0] > 0.0 {
             self.qms = sync.beat_ms[0];
         }
-        let q_secs = if p.time_ms.is_none() && echo_fam && self.qms > 0.0 { self.qms * 0.001 } else { secs };
+        let q_secs = if p.time_ms.is_none() && echo_fam && self.qms > 0.0 {
+            self.qms * 0.001
+        } else {
+            secs
+        };
         if echo_fam {
             if let Some(i) = (0..sync.n).rev().find(|&i| sync.beat_ms[i] > 0.0) {
                 self.qms = sync.beat_ms[i];
@@ -2341,25 +3367,44 @@ impl Slot {
             Noise => (0.5 * beat_secs).clamp(0.010, 4.0),
             // SPIRAL UP / DOWN: rekordbox's delay law (in their own line).
             SpiralUp | SpiralDown => rmx.1 * 0.001,
-            Helix => if multi { secs } else { helix_time(k1, secs * 1000.0) * 0.001 },
+            Helix => {
+                if multi {
+                    secs
+                } else {
+                    helix_time(k1, secs * 1000.0) * 0.001
+                }
+            }
             Spiral => secs.clamp(0.010, 3.99),
             _ => q_secs,
         };
-        let want_time = (echo_secs.min(4.0) * r).min((delay_frames - 2) as f32).min(if matches!(kind, SpiralUp | SpiralDown) { (aux_frames - 4) as f32 } else { f32::MAX });
+        let want_time = (echo_secs.min(4.0) * r).min((delay_frames - 2) as f32).min(
+            if matches!(kind, SpiralUp | SpiralDown) {
+                (aux_frames - 4) as f32
+            } else {
+                f32::MAX
+            },
+        );
         // SPIRAL's read point moves as rekordbox's `SpiralBuffer` moves it (a new beat value
         // bends the repeats' pitch on the way); the other echoes glide in 50 ms.
         let spiral_kind = matches!(kind, Spiral | SpiralUp | SpiralDown);
         // Whole-frame repeats. Parity mode closes the gate, jumps and reopens
         // it (`DelayModule::setDelayTime` 0x10298fc28 / `read` 0x10298ff44).
         // The live fallback crossfades taps until a prepared core is available.
-        let dm_kind = matches!(kind, Delay | Echo | LowCutEcho | PingPong | UpEcho | DownEcho | PitchEcho);
-        let live_fallback = retime_live && self.ec_live && if matches!(kind, PitchEcho | UpEcho | DownEcho) {
-            self.pe.is_none()
-        } else {
-            self.ec.is_none()
-        };
+        let dm_kind = matches!(
+            kind,
+            Delay | Echo | LowCutEcho | PingPong | UpEcho | DownEcho | PitchEcho
+        );
+        let live_fallback = retime_live
+            && self.ec_live
+            && if matches!(kind, PitchEcho | UpEcho | DownEcho) {
+                self.pe.is_none()
+            } else {
+                self.ec.is_none()
+            };
         if dm_kind {
-            let wi = ((echo_secs * 1000.0).clamp(1.0, 4000.0) * 0.001 * r).trunc().clamp(1.0, (delay_frames - 2) as f32);
+            let wi = ((echo_secs * 1000.0).clamp(1.0, 4000.0) * 0.001 * r)
+                .trunc()
+                .clamp(1.0, (delay_frames - 2) as f32);
             self.dg.iter_mut().for_each(|g| g.set_rate(r));
             if self.time <= 0.0 {
                 self.time = wi;
@@ -2367,7 +3412,14 @@ impl Slot {
             self.request_delay(wi, live_fallback);
         }
         if spiral_kind {
-            self.spiral.setup(r, match kind { SpiralUp => 1, SpiralDown => 2, _ => 0 });
+            self.spiral.setup(
+                r,
+                match kind {
+                    SpiralUp => 1,
+                    SpiralDown => 2,
+                    _ => 0,
+                },
+            );
             self.spiral.beat = (beat_secs * r) as i32;
             self.spiral.set_target(want_time, self.time <= 0.0);
         }
@@ -2377,15 +3429,36 @@ impl Slot {
         let glide = 1.0 / (0.05 * r);
         // The echo core's settings.
         let swing = |k: f32| 1.0 + (k - 0.5) * 0.6667;
-        let mut e = EchoCfg { ml: 1.0, mr: 1.0, fb: 0.0, rev: false, freeze: false, ratio: 1.0, filt: 0, g: 0.0, taps: 0, limit: false, dm: dm_kind };
+        let mut e = EchoCfg {
+            ml: 1.0,
+            mr: 1.0,
+            fb: 0.0,
+            rev: false,
+            freeze: false,
+            ratio: 1.0,
+            filt: 0,
+            g: 0.0,
+            taps: 0,
+            limit: false,
+            dm: dm_kind,
+        };
         // DELAY / REV DELAY's LR RATIO zone (single mode; the thresholds are rekordbox's ninths).
-        let lr_zone = [0.11111f32, 0.22222, 0.33333, 0.44444, 0.55556, 0.66667, 0.77778, 0.88889].iter().filter(|&&t| k2 >= t).count();
+        let lr_zone = [
+            0.11111f32, 0.22222, 0.33333, 0.44444, 0.55556, 0.66667, 0.77778, 0.88889,
+        ]
+        .iter()
+        .filter(|&&t| k2 >= t)
+        .count();
         // FILTER knob of the echoes (`SingleBeatFxEcho::updateAndSetParameter`): the right
         // half turns an `InstFxHPF` (2k - 1), the left half an `InstFxLPF` (1 - 2k), both on the
         // repeats, as 8-bit values (truncated).
         let mut echo_filt: Option<(i32, i32)> = None;
         let echo_filter = |f: &mut Option<(i32, i32)>, k: f32| {
-            *f = Some(if k >= 0.5 { (((k + k - 1.0) * 255.0) as i32, 0) } else { (0, ((1.0 - (k + k)) * 255.0) as i32) });
+            *f = Some(if k >= 0.5 {
+                (((k + k - 1.0) * 255.0) as i32, 0)
+            } else {
+                (0, ((1.0 - (k + k)) * 255.0) as i32)
+            });
         };
         // (dry, wet) of the effects that mix a wet sound with the dry one.
         let mut mix = echo_mix(level);
@@ -2399,7 +3472,17 @@ impl Slot {
                 // (`SingleBeatFxDelayBase::updateAndSetParameter` 0x1029ccc24: each side is the
                 // beat time times its step, at most 4 s, `BeatFxDelay::MAX_DELAY_TIME`.)
                 if !multi {
-                    const STEP: [(f32, f32); 9] = [(1.0, 3.0), (1.0, 2.0), (1.0, 1.5), (1.0, 1.25), (1.0, 1.0), (1.25, 1.0), (1.5, 1.0), (2.0, 1.0), (3.0, 1.0)];
+                    const STEP: [(f32, f32); 9] = [
+                        (1.0, 3.0),
+                        (1.0, 2.0),
+                        (1.0, 1.5),
+                        (1.0, 1.25),
+                        (1.0, 1.0),
+                        (1.25, 1.0),
+                        (1.5, 1.0),
+                        (2.0, 1.0),
+                        (3.0, 1.0),
+                    ];
                     let (a, b) = STEP[lr_zone];
                     let t = (echo_secs * 1000.0).max(1e-3);
                     e.ml = (a * t).min(4000.0) / t;
@@ -2437,7 +3520,21 @@ impl Slot {
                 // the law only once the line holds the delay, or turning off; before that the dry
                 // sound alone.)
                 let full = p.on && self.filled && (!starting || resuming);
-                mix = if b2 && full { let (d, w) = roll_mix(level); (d, w * 0.7) } else if full || !p.on { (if level <= 0.75 { 1.0 } else { 4.0 - 4.0 * level }, if level < 0.5 { 1.4 * level } else { 0.7 }) } else { (1.0, 0.0) };
+                mix = if b2 && full {
+                    let (d, w) = roll_mix(level);
+                    (d, w * 0.7)
+                } else if full || !p.on {
+                    (
+                        if level <= 0.75 {
+                            1.0
+                        } else {
+                            4.0 - 4.0 * level
+                        },
+                        if level < 0.5 { 1.4 * level } else { 0.7 },
+                    )
+                } else {
+                    (1.0, 0.0)
+                };
             }
             LowCutEcho => {
                 // An echo (feedback 0.7) of the sound without its lows (under 284 Hz).
@@ -2471,14 +3568,21 @@ impl Slot {
                 mix = (1.0, wet);
                 spiral_out = out;
                 // Single mode: FEEDBACK 0 .. 0.8 .. 1.2 and PITCH (the knob's ends an octave).
-                e.fb = if multi { fb } else if k1 < 0.5 { 1.6 * k1 } else { 0.8 + 0.8 * (k1 - 0.5) };
+                e.fb = if multi {
+                    fb
+                } else if k1 < 0.5 {
+                    1.6 * k1
+                } else {
+                    0.8 + 0.8 * (k1 - 0.5)
+                };
                 if !p.on {
                     e.fb = e.fb.min(0.993);
                 }
                 e.limit = true;
                 if !multi {
                     // (An integer percent, truncated: `SingleBeatFxSpiral::updateParameter`.)
-                    e.ratio = pitch_ratio(crate::fx_spiral::pitch_percent(k2 * 200.0 - 100.0) as f32);
+                    e.ratio =
+                        pitch_ratio(crate::fx_spiral::pitch_percent(k2 * 200.0 - 100.0) as f32);
                 }
             }
             SpiralUp | SpiralDown => {
@@ -2486,13 +3590,22 @@ impl Slot {
                 // each pass up to +-200 % (multi mode: none).
                 e.fb = rmx.3;
                 mix = (rmx.2, 1.0);
-                let pct = if multi { 0.0 } else { k2 * if kind == SpiralUp { 200.0 } else { -200.0 } };
-                e.ratio = 1.0 + crate::fx_core::percent_shift(crate::fx_spiral::pitch_percent(pct) as f32);
+                let pct = if multi {
+                    0.0
+                } else {
+                    k2 * if kind == SpiralUp { 200.0 } else { -200.0 }
+                };
+                e.ratio = 1.0
+                    + crate::fx_core::percent_shift(crate::fx_spiral::pitch_percent(pct) as f32);
             }
             MtDelay => {
                 // Up to seven repeats an eighth of the beat value apart.
                 mix = mt_mix(level);
-                e.taps = if multi { 7 } else { (1.0 + k2 * 12.0).round().clamp(1.0, 7.0) as u8 };
+                e.taps = if multi {
+                    7
+                } else {
+                    (1.0 + k2 * 12.0).round().clamp(1.0, 7.0) as u8
+                };
                 if !multi {
                     e.ml = swing(k1);
                     e.mr = swing(k1);
@@ -2505,18 +3618,34 @@ impl Slot {
             Flanger | Phaser => {
                 mix = quarter_mix(if multi { level } else { recommend_value(level) });
                 if !multi {
-                    let g = if kind == Phaser { phaser_gain(k1, b1) } else { flanger_gain(k1, b1) };
+                    let g = if kind == Phaser {
+                        phaser_gain(k1, b1)
+                    } else {
+                        flanger_gain(k1, b1)
+                    };
                     mix = (mix.0 * g, mix.1 * g);
                 }
             }
             // (`MultiBeatFxRollBase::calculateMixRatio`: the curve once the roll has its sound;
             // before the quantizer starts it the effect is not in.)
-            Roll | RevRoll | SlipRoll => mix = if self.roll.valid || p.on { roll_mix(level) } else { (1.0, 0.0) },
+            Roll | RevRoll | SlipRoll => {
+                mix = if self.roll.valid || p.on {
+                    roll_mix(level)
+                } else {
+                    (1.0, 0.0)
+                }
+            }
             // (`SingleFxRobot::calculateMixRatio` 0x102a235c0: LEVEL/DEPTH brings the robot in
             // over the lower half; multi mode `RobotCore`'s 0 / 1.)
             Robot if !multi => mix = half_mix(level),
             Robot | Helix => mix = (0.0, 1.0),
-            Pitch => mix = if level <= 0.0 || p.value == 0.0 && (multi || (k1 - 0.5).abs() <= 0.02) { (1.0, 0.0) } else { (0.0, 1.0) },
+            Pitch => {
+                mix = if level <= 0.0 || p.value == 0.0 && (multi || (k1 - 0.5).abs() <= 0.02) {
+                    (1.0, 0.0)
+                } else {
+                    (0.0, 1.0)
+                }
+            }
             Noise => {
                 // The noise's echo: feedback 0.5, FREEZE 1 with its input shut.
                 e.fb = if b2 && !multi { 1.0 } else { 0.5 };
@@ -2527,7 +3656,13 @@ impl Slot {
             EnigmaJet | MobiusSaw | MobiusTri => mix = (0.0, 1.0),
             // VINYL BRAKE's echo: feedback 0.7 (`updateEcho`), 14 - 14 x speed near the end of
             // the release state.
-            VinylBrake => e.fb = if self.vb_state == 2 && self.speed > 0.95 { 14.0 - 14.0 * self.speed } else { 0.7 },
+            VinylBrake => {
+                e.fb = if self.vb_state == 2 && self.speed > 0.95 {
+                    14.0 - 14.0 * self.speed
+                } else {
+                    0.7
+                }
+            }
             _ => {}
         }
         // The `BeatFxEcho` / `BeatFxPitchEcho` / `BeatFxDelay` family. FREEZE takes hold once the
@@ -2555,7 +3690,9 @@ impl Slot {
         // their mix only, unless the DJ chose the earlier response.)
         let level_scales_feedback = match kind {
             Spiral | SpiralUp | SpiralDown => true,
-            Echo | PitchEcho | UpEcho | DownEcho | LowCutEcho | PingPong => self.sound.echo_decay_follows_level,
+            Echo | PitchEcho | UpEcho | DownEcho | LowCutEcho | PingPong => {
+                self.sound.echo_decay_follows_level
+            }
             _ => false,
         };
         if live && level_scales_feedback {
@@ -2588,7 +3725,11 @@ impl Slot {
             }
         }
         let t_ms = (echo_secs * 1000.0).clamp(1.0, 4000.0);
-        let mut revc = if rev_mode.is_some() { self.rv.take() } else { None };
+        let mut revc = if rev_mode.is_some() {
+            self.rv.take()
+        } else {
+            None
+        };
         if let (Some(f), Some(m)) = (revc.as_deref_mut(), rev_mode) {
             if !self.fresh || f.mode != m || (f.rate() - r).abs() > 0.5 {
                 f.setup(m, r);
@@ -2596,7 +3737,11 @@ impl Slot {
         }
         if gated {
             self.bg.iter_mut().for_each(|g| g.set_rate(r));
-            let t = [if freeze_on { 0.0 } else { 1.0 }, if rev_on { 0.0 } else { 1.0 }, if rev_on { 1.0 } else { 0.0 }];
+            let t = [
+                if freeze_on { 0.0 } else { 1.0 },
+                if rev_on { 0.0 } else { 1.0 },
+                if rev_on { 1.0 } else { 0.0 },
+            ];
             for (g, t) in self.bg.iter_mut().zip(t) {
                 if self.fresh {
                     g.set_target(t);
@@ -2625,10 +3770,25 @@ impl Slot {
         let mut dpg = ([0.0f32; 64], [0.0f32; 64]);
         // fx8a: the FX+ echoes on their rekordbox body (`crate::fx_echo_plus`): one call a
         // buffer; multi mode is made without the LFO and with the half-beat echo alone.
-        let use_fxp = matches!(kind, BpfEcho | HpfEcho | LpfEcho | CrushEcho) && self.fxp.as_ref().is_some_and(|f| f.single() == !multi);
+        let use_fxp = matches!(kind, BpfEcho | HpfEcho | LpfEcho | CrushEcho)
+            && self.fxp.as_ref().is_some_and(|f| f.single() == !multi);
         if use_fxp {
-            let pk = match kind { BpfEcho => crate::fx_echo_plus::PlusKind::Bpf, HpfEcho => crate::fx_echo_plus::PlusKind::Hpf, LpfEcho => crate::fx_echo_plus::PlusKind::Lpf, _ => crate::fx_echo_plus::PlusKind::Crush };
-            let par = crate::fx_echo_plus::PlusPar { live: retime_live, on: p.on, main: level, echo: if multi { 0.5 } else { k1 }, modu: if multi { 0.0 } else { k2 }, rev: b1 && !multi, freeze: b2 && !multi, beat_ms: beat_secs * 1000.0 };
+            let pk = match kind {
+                BpfEcho => crate::fx_echo_plus::PlusKind::Bpf,
+                HpfEcho => crate::fx_echo_plus::PlusKind::Hpf,
+                LpfEcho => crate::fx_echo_plus::PlusKind::Lpf,
+                _ => crate::fx_echo_plus::PlusKind::Crush,
+            };
+            let par = crate::fx_echo_plus::PlusPar {
+                live: retime_live,
+                on: p.on,
+                main: level,
+                echo: if multi { 0.5 } else { k1 },
+                modu: if multi { 0.0 } else { k2 },
+                rev: b1 && !multi,
+                freeze: b2 && !multi,
+                beat_ms: beat_secs * 1000.0,
+            };
             if let Some(c) = self.fxp.as_deref_mut() {
                 if made || c.kind() != pk || (c.rate() - r).abs() > 0.5 {
                     c.setup(pk, r);
@@ -2647,7 +3807,11 @@ impl Slot {
         // at their LR RATIO steps.
         let use_ec = matches!(kind, Delay | Echo | LowCutEcho | PingPong) && self.ec.is_some();
         let fwd_ms = |t: f32| -> [f32; 2] {
-            if kind == PingPong { [t.clamp(1.0, 4000.0), (0.75 * t).clamp(10.0, 4000.0)] } else { [(t * e.ml).clamp(1.0, 4000.0), (t * e.mr).clamp(1.0, 4000.0)] }
+            if kind == PingPong {
+                [t.clamp(1.0, 4000.0), (0.75 * t).clamp(10.0, 4000.0)]
+            } else {
+                [(t * e.ml).clamp(1.0, 4000.0), (t * e.mr).clamp(1.0, 4000.0)]
+            }
         };
         let ec_fb = [e.fb; 2];
         let mut ec_ms = fwd_ms(t_ms);
@@ -2669,7 +3833,10 @@ impl Slot {
         // stretch 1 + 2 s), the eight tap gains; one call a buffer.
         let use_mt = kind == MtDelay && self.mt.is_some();
         let mt_base = (secs * 1000.0) as i32;
-        let mt_sw = { let (a, b) = if multi { (1.0, 1.0) } else { mt_swing(k1) }; [(a - 1.0) * 0.5, (b - 1.0) * 0.5] };
+        let mt_sw = {
+            let (a, b) = if multi { (1.0, 1.0) } else { mt_swing(k1) };
+            [(a - 1.0) * 0.5, (b - 1.0) * 0.5]
+        };
         let mt_g = mt_taps(level, multi, k2);
         if use_mt {
             if let Some(m) = self.mt.as_deref_mut() {
@@ -2706,8 +3873,13 @@ impl Slot {
             if made || (self.b3.rate() - r).abs() > 0.5 {
                 self.b3.setup(r);
             }
-            let (lo, hi) = if kind == LowCutEcho { (true, false) } else { (b1, b2) };
-            self.b3.set_gains([if hi { 0.0 } else { 1.0 }, 1.0, if lo { 0.0 } else { 1.0 }]);
+            let (lo, hi) = if kind == LowCutEcho {
+                (true, false)
+            } else {
+                (b1, b2)
+            };
+            self.b3
+                .set_gains([if hi { 0.0 } else { 1.0 }, 1.0, if lo { 0.0 } else { 1.0 }]);
         }
         // fx7b: the same split in front of single SPIRAL (`SingleBeatFxSpiral`), SPIRAL UP / DOWN
         // (`RmxSpiral`, single), REVERB (`BeatFxReverb`), REVERB UP / DOWN (`FxPlusReverbUp` /
@@ -2716,13 +3888,24 @@ impl Slot {
         // VINYL BRAKE's BPF (`BeatFxVinylBrake::updateStateAndParameter` 0x102a552c4): while
         // the brake runs, bands 0 and 2 go to thru (fading over 3.3 ms) and pass live beside it.
         // (fx9: VINYL BRAKE makes its module in both modes, `BeatFxVinylBrake` 0x102a543b0.)
-        let b3_mine = !multi && matches!(kind, Spiral | SpiralUp | SpiralDown | Reverb | ReverbUp | ReverbDown | Robot | Pitch) || kind == VinylBrake;
+        let b3_mine = !multi
+            && matches!(
+                kind,
+                Spiral | SpiralUp | SpiralDown | Reverb | ReverbUp | ReverbDown | Robot | Pitch
+            )
+            || kind == VinylBrake;
         if b3_mine {
             if made || (self.b3.rate() - r).abs() > 0.5 {
                 self.b3.setup(r);
             }
-            let (lo, hi) = if kind == VinylBrake { let bp = b2 && !multi && self.vb_state != 0; (bp, bp) } else { (b1, b2) };
-            self.b3.set_gains([if hi { 0.0 } else { 1.0 }, 1.0, if lo { 0.0 } else { 1.0 }]);
+            let (lo, hi) = if kind == VinylBrake {
+                let bp = b2 && !multi && self.vb_state != 0;
+                (bp, bp)
+            } else {
+                (b1, b2)
+            };
+            self.b3
+                .set_gains([if hi { 0.0 } else { 1.0 }, 1.0, if lo { 0.0 } else { 1.0 }]);
         }
         let b3_on = b3_on || b3_mine;
         // fx9: TRANS and PAN (`BeatFxTrans` made with its `EffectFrequencyModule`, 0x102a5084c;
@@ -2746,7 +3929,11 @@ impl Slot {
                 self.b3t.setup(r);
             }
             let f = |b: bool| if b { 0.0 } else { 1.0 };
-            self.b3.set_gains(if kind == Pan { [f(b2), f(b1), f(b2)] } else { [f(b2), 1.0, f(b1)] });
+            self.b3.set_gains(if kind == Pan {
+                [f(b2), f(b1), f(b2)]
+            } else {
+                [f(b2), 1.0, f(b1)]
+            });
             if kind == Helix {
                 self.b3t.set_gains([f(b2), 1.0, f(b1)]);
             } else if b3_post {
@@ -2760,7 +3947,11 @@ impl Slot {
                 self.b3.setup(r);
                 self.b3t.setup(r);
             }
-            let (fx_lo, th_lo, fx_hi, th_hi) = if !multi && (b2 || (k1 - 0.5).abs() > 0.0137) { stretch_bands(k1, b2) } else { (1.0, 0.0, 1.0, 0.0) };
+            let (fx_lo, th_lo, fx_hi, th_hi) = if !multi && (b2 || (k1 - 0.5).abs() > 0.0137) {
+                stretch_bands(k1, b2)
+            } else {
+                (1.0, 0.0, 1.0, 0.0)
+            };
             self.b3.set_gains([fx_hi, 1.0, fx_lo]);
             self.b3t.set_gains([1.0 - th_hi, 1.0, 1.0 - th_lo]);
         }
@@ -2768,7 +3959,14 @@ impl Slot {
         // at least 10 ms), its feedback, which sides run themselves (status not on; single REV
         // DELAY: also the side with the longer time), and the restarts the beat quantizer
         // gives this buffer.
-        let rv_times = |ms: f32| { let t = ms.clamp(1.0, 4000.0); if kind == RevDelay { [t * e.ml, t * e.mr] } else { [(t * e.ml).max(10.0), (t * e.mr).max(10.0)] } };
+        let rv_times = |ms: f32| {
+            let t = ms.clamp(1.0, 4000.0);
+            if kind == RevDelay {
+                [t * e.ml, t * e.mr]
+            } else {
+                [(t * e.ml).max(10.0), (t * e.mr).max(10.0)]
+            }
+        };
         let rv_ms = rv_times(t_ms);
         if stopping && live && !e.freeze {
             self.quiet_tail = quiet_tail::Meter::default();
@@ -2777,13 +3975,35 @@ impl Slot {
             // feedback settings. Pad FX have no live-depth setting.
             // (#258: the tail rings for as long as the effect's own decay takes it 60 dB down,
             // at most RING_OUT_CAP_S; a tail still sounding there fades over 80 ms.)
-            let (seconds, capped) = self.tail_secs(kind, e.fb, rv_ms, t_ms, echo_secs, beat_secs, e.ratio, use_fxp, helix_law(level).0);
+            let (seconds, capped) = self.tail_secs(
+                kind,
+                e.fb,
+                rv_ms,
+                t_ms,
+                echo_secs,
+                beat_secs,
+                e.ratio,
+                use_fxp,
+                helix_law(level).0,
+            );
             self.drain_frames = (seconds * r) as usize;
             self.ring_out = self.drain_frames > 0;
             self.fade_k = if capped { 1.0 / (0.08 * r) } else { 0.0 };
         }
         if live {
-            self.tail_window = self.tail_secs(kind, e.fb, rv_ms, t_ms, echo_secs, beat_secs, e.ratio, use_fxp, helix_law(level).0).0;
+            self.tail_window = self
+                .tail_secs(
+                    kind,
+                    e.fb,
+                    rv_ms,
+                    t_ms,
+                    echo_secs,
+                    beat_secs,
+                    e.ratio,
+                    use_fxp,
+                    helix_law(level).0,
+                )
+                .0;
         }
         if switching {
             // (Out over 50 ms, not rung out.)
@@ -2803,31 +4023,72 @@ impl Slot {
                 c.set_ring_out(ringing_out);
             }
         }
-        let rv_fb = if kind == RevDelay { [0.0; 2] } else { [e.fb; 2] };
+        let rv_fb = if kind == RevDelay {
+            [0.0; 2]
+        } else {
+            [e.fb; 2]
+        };
         let rs = !p.on;
-        let rv_self = if kind == RevDelay && !multi { [rs || lr_zone >= 5, rs || lr_zone <= 3] } else { [rs; 2] };
+        let rv_self = if kind == RevDelay && !multi {
+            [rs || lr_zone >= 5, rs || lr_zone <= 3]
+        } else {
+            [rs; 2]
+        };
         let rv_shift = e.ratio - 1.0;
         let mut si = 0usize;
         let mut dsi = 0usize;
-        let echo_type = matches!(kind, Delay | RevDelay | Echo | PitchEcho | UpEcho | DownEcho | LowCutEcho | PingPong | Spiral | SpiralUp | SpiralDown | MtDelay | Reverb | ReverbUp | ReverbDown);
+        let echo_type = matches!(
+            kind,
+            Delay
+                | RevDelay
+                | Echo
+                | PitchEcho
+                | UpEcho
+                | DownEcho
+                | LowCutEcho
+                | PingPong
+                | Spiral
+                | SpiralUp
+                | SpiralDown
+                | MtDelay
+                | Reverb
+                | ReverbUp
+                | ReverbDown
+        );
         // Per-effect settings that do not change inside the block.
-        let dir = if down != (b1 && matches!(kind, EnigmaJet | MobiusSaw | MobiusTri)) { -1.0f32 } else { 1.0 };
+        let dir = if down != (b1 && matches!(kind, EnigmaJet | MobiusSaw | MobiusTri)) {
+            -1.0f32
+        } else {
+            1.0
+        };
         let hold_lfo = b2 && !multi && matches!(kind, EnigmaJet | MobiusSaw | MobiusTri);
         // ENIGMA JET / MOBIUS: the signed beat time (ms), turned over by REV.
         let jet_ms = (secs * 1000.0).min(32000.0) * dir;
         // ROBOT / PITCH: the percent value, or (single mode) the PITCH knob once it leaves its
         // centre. Multi-mode PITCH scales the shift with LEVEL/DEPTH (twice it at the top).
-        let pct = if !multi && (k1 - 0.5).abs() > 0.02 { (k1 - 0.5) * 200.0 } else { p.value };
+        let pct = if !multi && (k1 - 0.5).abs() > 0.02 {
+            (k1 - 0.5) * 200.0
+        } else {
+            p.value
+        };
         let robot_ratio = pitch_ratio(pct.clamp(-100.0, 100.0));
         let pitch_r = pitch_ratio(if multi { pct * 2.0 * level } else { pct });
         if matches!(kind, Pitch | Robot) {
             let shift = (if kind == Pitch { pitch_r } else { robot_ratio }) - 1.0;
-            if retime_live { self.ps.set_live_shift(shift); } else { self.ps.set_shift(shift); }
+            if retime_live {
+                self.ps.set_live_shift(shift);
+            } else {
+                self.ps.set_shift(shift);
+            }
         }
         // Single mode (`SingleFxRobot::updateParameter` 0x102a22e60): MODULATION sets the
         // core's PITCH GAIN by the multi law and its FLANGER GAIN straight; FLANGER RESONANCE
         // keeps its default 0.267 (`RobotCore::createParameter`).
-        let (rob_a, rob_b, rob_mod) = if multi { robot_law(level) } else { (robot_law(k2).0, k2, 0.267) };
+        let (rob_a, rob_b, rob_mod) = if multi {
+            robot_law(level)
+        } else {
+            (robot_law(k2).0, k2, 0.267)
+        };
         let speed = stretch_speed(level);
         // (fx9: STRETCH's turn in frames, `BeatFxStretch::updateAndSetParameter` 0x102a4558c:
         // the beat value x LEVEL/DEPTH, at most 16 s; its shifter's shift.)
@@ -2835,7 +4096,10 @@ impl Slot {
         let st_shift = stretch_shift(speed, !multi && b1);
         let stages = if multi { (6, 6) } else { phaser_stages(k2) };
         let (helix_keep, helix_in) = helix_law(level);
-        let env_k = (1.0 - (-1.0 / (0.002 * r)).exp(), 1.0 - (-1.0 / (0.12 * r)).exp());
+        let env_k = (
+            1.0 - (-1.0 / (0.002 * r)).exp(),
+            1.0 - (-1.0 / (0.12 * r)).exp(),
+        );
         // The FX+ reverbs: the main knob and TIME in 8-bit steps, REVERB UP's band-pass and
         // the FILTER knob's filter on the reverb (single mode).
         let fxp_v = (level * 255.9).floor().min(255.0);
@@ -2849,7 +4113,11 @@ impl Slot {
             if (self.rvk.rate() - r).abs() > 0.5 {
                 self.rvk = crate::fx_verb::FxRevKnobs::new(r);
             }
-            self.rvk.begin(level, if multi { 0.5 } else { k1 }, if multi { 0.0 } else { k2 });
+            self.rvk.begin(
+                level,
+                if multi { 0.5 } else { k1 },
+                if multi { 0.0 } else { k2 },
+            );
             (rv_v, fxr_t, rv_fl) = self.rvk.values();
         }
         let rv_piece = crate::fx_verb::FxRevKnobs::piece(r);
@@ -2872,7 +4140,19 @@ impl Slot {
         }
         let (up_fc, up_q, mut up_g, ..) = reverb_up_law(rv_v, fxr_t);
         let mut up_bp = crate::fx_core::iir_bpf2(up_fc as f64, up_q as f64, r as f64);
-        let fxr_fc = |down: bool, fl: i32| if multi { None } else { Some(crate::fx_core::make_pass2_db(fxrev_filter(down, fl) as f64, -3.0, true, !down, r as f64)) };
+        let fxr_fc = |down: bool, fl: i32| {
+            if multi {
+                None
+            } else {
+                Some(crate::fx_core::make_pass2_db(
+                    fxrev_filter(down, fl) as f64,
+                    -3.0,
+                    true,
+                    !down,
+                    r as f64,
+                ))
+            }
+        };
         let mut fxr_f = fxr_fc(kind == ReverbDown, rv_fl);
         // MT DELAY: the taps' gains, the time of each side.
         let mt_t = mt_taps(level, multi, k2);
@@ -2884,7 +4164,13 @@ impl Slot {
             use crate::fx_verb::VerbLaw;
             let law = match kind {
                 Reverb if multi => Some((p.value as i32, VerbLaw::Multi)),
-                Reverb => Some((reverb_room(k1), VerbLaw::Single { decay: crate::fx_verb::single_decay_percent(k2), gin: reverb_decay_in_gain(k2) })),
+                Reverb => Some((
+                    reverb_room(k1),
+                    VerbLaw::Single {
+                        decay: crate::fx_verb::single_decay_percent(k2),
+                        gin: reverb_decay_in_gain(k2),
+                    },
+                )),
                 ReverbUp => {
                     let (_, _, _, size, decay_s, gin) = reverb_up_law(rv_v, fxr_t);
                     Some((1, VerbLaw::Fixed { size, decay_s, gin }))
@@ -2901,8 +4187,10 @@ impl Slot {
                     self.verb_rt60 = crate::fx_verb::rt60_secs(law, pct);
                 }
                 // (#180: interpolated reads on the live path unless rekordbox parity.)
-                self.verb.set_interpolated(live && !self.sound.rekordbox_parity);
-                self.verb.begin(pct, law, kind != Reverb, starting, r, frames);
+                self.verb
+                    .set_interpolated(live && !self.sound.rekordbox_parity);
+                self.verb
+                    .begin(pct, law, kind != Reverb, starting, r, frames);
             }
         }
         // TRANS / PAN: each side's gain from rekordbox's LFOs, worked out a piece at a time
@@ -2914,13 +4202,28 @@ impl Slot {
         let mut rgain = [1.0f32; LFO_PIECE];
         let cycle = if down { -beats } else { beats };
         // FLANGER / PHASER feedback: multi mode from LEVEL/DEPTH, single mode from FEEDBACK.
-        let fl_fb = (if multi { mod_fb(level) } else { flanger_fb(k1, b1) }) * depth;
+        let fl_fb = (if multi {
+            mod_fb(level)
+        } else {
+            flanger_fb(k1, b1)
+        }) * depth;
         // FLANGER's sweep per side (`MultiBeatFxFlanger` / `SingleBeatFxFlanger::updateParameter`):
         // from one frame to 2.6667 ms; single mode's LFO AMP widens the left side's top to
         // 2.6667 + 25 x (distance from the centre) ms on the left half, the right side's on the
         // right half.
         let fl_lo = 1000.0 / r;
-        let fl_top = if multi { [2.6667f32; 2] } else { let t = through_value(k2) * 25.0 + 2.6667; if k2 < 0.48627 { [t, 2.6667] } else if k2 > 0.51373 { [2.6667, t] } else { [2.6667; 2] } };
+        let fl_top = if multi {
+            [2.6667f32; 2]
+        } else {
+            let t = through_value(k2) * 25.0 + 2.6667;
+            if k2 < 0.48627 {
+                [t, 2.6667]
+            } else if k2 > 0.51373 {
+                [2.6667, t]
+            } else {
+                [2.6667; 2]
+            }
+        };
         // (`BeatFxFlanger::updateAndSetParameter` 0x1029fe1e4: the heads stay at 0 in both modes,
         // the range is one frame .. the top, PHASE turns the waves over.)
         let fl_rev = !multi && b2;
@@ -2941,7 +4244,9 @@ impl Slot {
                 if self.fpend {
                     self.fpend = false;
                     let ms = self.fpend_ms;
-                    self.flo.iter_mut().for_each(|l| l.set_period_time(ms, false));
+                    self.flo
+                        .iter_mut()
+                        .for_each(|l| l.set_period_time(ms, false));
                 }
                 self.flo.iter_mut().for_each(|l| l.reset());
                 self.fplay = false;
@@ -2949,13 +4254,27 @@ impl Slot {
                 self.fgate.reset(1.0);
             }
         }
-        let ph_fb = (if multi { mod_fb(level) } else { flanger_fb(k1, b1) }) * depth;
+        let ph_fb = (if multi {
+            mod_fb(level)
+        } else {
+            flanger_fb(k1, b1)
+        }) * depth;
         // Beat FX FILTER: resonance gain, the LFO's reach and the type.
-        let reso = (if multi { filter_reso(level) } else { filter_single_reso(k1) }) * depth;
+        let reso = (if multi {
+            filter_reso(level)
+        } else {
+            filter_single_reso(k1)
+        }) * depth;
         // FILTER / PHASER (`crate::fx_sweep`): made (the constructor and `onCalledMakeSelected`)
         // when the effect is new; FILTER's parameters depend on its main LFO's period, so they
         // are worked out again for each stretch.
-        let flt_par = |bf: &crate::fx_sweep::BeatFilter| if multi { crate::fx_sweep::FilterPar::multi(reso) } else { crate::fx_sweep::FilterPar::single(reso, k2, bpm, bf.lfo[0].period_ms, b1, b2) };
+        let flt_par = |bf: &crate::fx_sweep::BeatFilter| {
+            if multi {
+                crate::fx_sweep::FilterPar::multi(reso)
+            } else {
+                crate::fx_sweep::FilterPar::single(reso, k2, bpm, bf.lfo[0].period_ms, b1, b2)
+            }
+        };
         let ph_par = crate::fx_sweep::PhaserPar::new(ph_fb, stages, !multi && b2);
         if made && kind == Filter {
             self.bf = crate::fx_sweep::BeatFilter::new(r);
@@ -2975,9 +4294,16 @@ impl Slot {
         }
         // The FX+ echoes: the main knob in 8-bit steps, ECHO MIX and MOD.
         let (fxp_echo, fxp_mod) = if multi { (0.5, 0.0) } else { (k1, k2) };
-        let fxp_depth = if fxp_mod < 0.015625 { 0.0 } else if fxp_mod >= 0.15625 { 50.0 } else { 1.3943 * fxp_mod * 255.0 - 5.5556 };
+        let fxp_depth = if fxp_mod < 0.015625 {
+            0.0
+        } else if fxp_mod >= 0.15625 {
+            50.0
+        } else {
+            1.3943 * fxp_mod * 255.0 - 5.5556
+        };
         let fxp_lfo_step = 1.0 / ((0.200 - 0.00070588 * fxp_mod * 255.0).max(0.02) * r);
-        let fxp_lvl: [f32; 4] = std::array::from_fn(|i| (4.0 * fxp_echo - i as f32).clamp(0.0, 1.0));
+        let fxp_lvl: [f32; 4] =
+            std::array::from_fn(|i| (4.0 * fxp_echo - i as f32).clamp(0.0, 1.0));
         // HELIX's SPEED (single mode) and which effects run the pitch shifter this buffer.
         let vb_echo = kind == VinylBrake && !multi && vinyl_echo_beats(k2).is_some();
         // (TRACK SPEED: how fast the held loop's speed follows, 0.5 in multi mode.)
@@ -2993,7 +4319,11 @@ impl Slot {
             _ => false,
         };
         if ps_on && matches!(kind, UpEcho | DownEcho | PitchEcho) {
-            if retime_live && kind == PitchEcho { self.ps.set_live_shift(e.ratio - 1.0); } else { self.ps.set_shift(e.ratio - 1.0); }
+            if retime_live && kind == PitchEcho {
+                self.ps.set_live_shift(e.ratio - 1.0);
+            } else {
+                self.ps.set_shift(e.ratio - 1.0);
+            }
         }
         // fx7b: SPIRAL's core for this block (`SpiralCore::processEffectConcrete`): made for the
         // effect (mode, shifter), `onCalledTurnOn` (the first after the effect was selected
@@ -3001,7 +4331,11 @@ impl Slot {
         // the block's input as the core is given it (the band split, SPIRAL UP / DOWN's input
         // gain).
         if spiral_kind {
-            let mode = match kind { SpiralUp => 1, SpiralDown => 2, _ => 0 };
+            let mode = match kind {
+                SpiralUp => 1,
+                SpiralDown => 2,
+                _ => 0,
+            };
             self.spc.setup(r, mode, !multi);
             if starting && self.spc.turn_on() {
                 if kind == Spiral {
@@ -3011,7 +4345,8 @@ impl Slot {
                 }
                 self.ps.reset();
             }
-            self.spc.set_out_gain(if kind == Spiral { spiral_out } else { rmx.4 });
+            self.spc
+                .set_out_gain(if kind == Spiral { spiral_out } else { rmx.4 });
             if kind != Spiral {
                 self.rmx_ig.set(if p.on { rmx.0 } else { 0.0 }, r, 0.66667);
                 if (self.rmx_echo.rate() - r).abs() > 0.5 {
@@ -3022,13 +4357,18 @@ impl Slot {
                 // (ECHO MIX is the first knob, `SUB PARAM1`.)
                 self.rmx_echo.set_mix(multi, k1);
             }
-            let (mut sb, mut sg, on, bb) = (self.b3, self.rmx_ig, if p.on { 1.0 } else { 0.0 }, &*buf);
-            self.spc.limit_block((0..frames).map(|n| {
-                let x = [bb[n * 2], bb[n * 2 + 1]];
-                let f = if b3_on { sb.next(x).0 } else { x };
-                let k = if kind == Spiral { on } else { sg.next() };
-                (f[0] * k, f[1] * k)
-            }), frames, beat_secs as f64 * 1000.0);
+            let (mut sb, mut sg, on, bb) =
+                (self.b3, self.rmx_ig, if p.on { 1.0 } else { 0.0 }, &*buf);
+            self.spc.limit_block(
+                (0..frames).map(|n| {
+                    let x = [bb[n * 2], bb[n * 2 + 1]];
+                    let f = if b3_on { sb.next(x).0 } else { x };
+                    let k = if kind == Spiral { on } else { sg.next() };
+                    (f[0] * k, f[1] * k)
+                }),
+                frames,
+                beat_secs as f64 * 1000.0,
+            );
             if !multi {
                 self.ps.set_shift(e.ratio - 1.0);
             }
@@ -3043,7 +4383,15 @@ impl Slot {
             if starting {
                 self.nzf.turn_on();
             }
-            self.nzf.begin(level, if multi { 0.5 } else { k1 }, if multi { 0.5 } else { k2 }, if multi { None } else { Some(b1) }, b2 && !multi, p.on, beat_secs * 1000.0);
+            self.nzf.begin(
+                level,
+                if multi { 0.5 } else { k1 },
+                if multi { 0.5 } else { k2 },
+                if multi { None } else { Some(b1) },
+                b2 && !multi,
+                p.on,
+                beat_secs * 1000.0,
+            );
             self.nzf.call(frames);
         }
         // fx7b: HELIX's core for this block (`BeatFxHelix::processEffectConcrete`: turned on with
@@ -3065,9 +4413,14 @@ impl Slot {
             }
             // Ringing out after OFF (#258): nothing new goes into the loop, which falls
             // 0.7 a pass like an echo's repeats instead of being held.
-            let keep = if ringing_out { helix_keep.min(0.7) } else { helix_keep };
+            let keep = if ringing_out {
+                helix_keep.min(0.7)
+            } else {
+                helix_keep
+            };
             self.hxc.set_anti_alias(retime_live);
-            self.hxc.begin(ms, keep, helix_in, helix_v, delay_frames / 2);
+            self.hxc
+                .begin(ms, keep, helix_in, helix_v, delay_frames / 2);
         }
         // Only count quiet once the send has fully closed. A muted or
         // retiming delay can hide a repeat, so keep its normal drain time.
@@ -3075,10 +4428,20 @@ impl Slot {
             use crate::fx_rev::{gate_state, Gs};
             let horizon = match kind {
                 Reverb | ReverbUp | ReverbDown => self.verb.quiet_horizon(),
-                Echo | LowCutEcho | PingPong if use_ec && !rev_on && !freeze_requested
-                    && (!gated || (gate_state(&self.bg[1]) == Gs::Open && gate_state(&self.bg[2]) == Gs::Closed))
-                    && !(0..sync.n).any(|i| sync.beat_ms[i] > 0.0 && fwd_ms(sync.beat_ms[i]) != ec_ms) =>
-                    self.ec.as_deref().map_or(0, |c| quiet_tail::echo_horizon(c, ec_ms)),
+                Echo | LowCutEcho | PingPong
+                    if use_ec
+                        && !rev_on
+                        && !freeze_requested
+                        && (!gated
+                            || (gate_state(&self.bg[1]) == Gs::Open
+                                && gate_state(&self.bg[2]) == Gs::Closed))
+                        && !(0..sync.n)
+                            .any(|i| sync.beat_ms[i] > 0.0 && fwd_ms(sync.beat_ms[i]) != ec_ms) =>
+                {
+                    self.ec
+                        .as_deref()
+                        .map_or(0, |c| quiet_tail::echo_horizon(c, ec_ms))
+                }
                 _ => 0,
             };
             self.quiet_tail.begin(rate, horizon)
@@ -3094,7 +4457,19 @@ impl Slot {
                 let len = (frames - n).min(LFO_PIECE);
                 let b = beat.map(|b| b + n as f64 * bpm as f64 / (60.0 * r as f64));
                 if matches!(kind, Trans | Pan) {
-                    self.lfo_piece(kind, multi, level, (k1, k2), b, bpm, rate, cycle, p.on, &mut lgain[..len], &mut rgain[..len]);
+                    self.lfo_piece(
+                        kind,
+                        multi,
+                        level,
+                        (k1, k2),
+                        b,
+                        bpm,
+                        rate,
+                        cycle,
+                        p.on,
+                        &mut lgain[..len],
+                        &mut rgain[..len],
+                    );
                 } else {
                     let end = ring.w as i64 - frames as i64 + (n + len) as i64;
                     // Single mode's SWING (`SingleBeatFxRollBase::updateAndSetParameter`
@@ -3103,25 +4478,52 @@ impl Slot {
                     if starting && n == 0 {
                         self.roll_beat_ms = 60000.0 / bpm;
                     }
-                    self.roll.swing_ms = if multi { 0.0 } else { (roll_swing_zone(k2) * self.roll_beat_ms).clamp(-2000.0, 2000.0) };
-                    self.roll_piece(ring, end, b, bpm, rate, cycle, p.on, &mut lgain[..len], &mut rgain[..len], &mut rphase[..len]);
+                    self.roll.swing_ms = if multi {
+                        0.0
+                    } else {
+                        (roll_swing_zone(k2) * self.roll_beat_ms).clamp(-2000.0, 2000.0)
+                    };
+                    self.roll_piece(
+                        ring,
+                        end,
+                        b,
+                        bpm,
+                        rate,
+                        cycle,
+                        p.on,
+                        &mut lgain[..len],
+                        &mut rgain[..len],
+                        &mut rphase[..len],
+                    );
                 }
             }
             // (TRANS / PAN come in when the quantizer starts them, on the beat or half beat.)
-            let target = if p.on && (!lfo_kind || self.tq.running()) { 1.0 } else { 0.0 };
+            let target = if p.on && (!lfo_kind || self.tq.running()) {
+                1.0
+            } else {
+                0.0
+            };
             // Stop feeding the effect, but continue to mix the delay/reverb's
             // existing output. Keep the last gain while feedback decays, then
             // use the existing sample ramp to reach bypass.
             if self.drain_frames > 0 {
                 self.drain_frames -= 1;
             } else {
-                let k = if self.fade_k > 0.0 && target < self.gate { self.fade_k } else { gate_k };
+                let k = if self.fade_k > 0.0 && target < self.gate {
+                    self.fade_k
+                } else {
+                    gate_k
+                };
                 self.gate += (target - self.gate).clamp(-k, k);
             }
             // HELIX can be crossing a loop boundary as OFF is pressed.
             // Ease the gate too, so it adds no slope jump of its own.
             let g = self.gate;
-            let g = if kind == Helix { g * g * (3.0 - 2.0 * g) } else { g };
+            let g = if kind == Helix {
+                g * g * (3.0 - 2.0 * g)
+            } else {
+                g
+            };
             if g <= 0.0 && !p.on {
                 // Off and faded out: the rest of the buffer is the dry sound, untouched.
                 break;
@@ -3147,9 +4549,14 @@ impl Slot {
                     let mut cb = me.b3;
                     ps.begin_block((0..len).map(|k| match kind {
                         // (fx9: VINYL BRAKE's shifter is given the module's fx bands too.)
-                        Robot | Pitch | VinylBrake if b3_on => { let f = cb.next([bb[(n + k) * 2], bb[(n + k) * 2 + 1]]).0; (f[0], f[1]) }
+                        Robot | Pitch | VinylBrake if b3_on => {
+                            let f = cb.next([bb[(n + k) * 2], bb[(n + k) * 2 + 1]]).0;
+                            (f[0], f[1])
+                        }
                         Robot | Pitch | VinylBrake => (bb[(n + k) * 2], bb[(n + k) * 2 + 1]),
-                        SpiralUp | SpiralDown => (me.aux_tap(t - k as f32, 0), me.aux_tap(t - k as f32, 1)),
+                        SpiralUp | SpiralDown => {
+                            (me.aux_tap(t - k as f32, 0), me.aux_tap(t - k as f32, 1))
+                        }
                         Stretch => (me.st_pre[k][0], me.st_pre[k][1]),
                         _ => (me.tap(t - k as f32, 0), me.tap(t - k as f32, 1)),
                     }));
@@ -3183,7 +4590,9 @@ impl Slot {
                 while dsi < sync.n && sync.at[dsi] as usize <= n {
                     let ms = sync.beat_ms[dsi];
                     if ms > 0.0 && sync.at[dsi] > 0 {
-                        let wi = (ms.clamp(1.0, 4000.0) * 0.001 * r).trunc().clamp(1.0, (delay_frames - 2) as f32);
+                        let wi = (ms.clamp(1.0, 4000.0) * 0.001 * r)
+                            .trunc()
+                            .clamp(1.0, (delay_frames - 2) as f32);
                         self.request_delay(wi, live_fallback);
                     }
                     dsi += 1;
@@ -3204,7 +4613,9 @@ impl Slot {
                         self.dg[1].set(1.0);
                     }
                     if self.dpend > 0.0 && self.fallback_retime.is_none() {
-                        let need = (self.dpend * e.ml.max(e.mr)).max(0.010 * r).min((delay_frames - 2) as f32);
+                        let need = (self.dpend * e.ml.max(e.mr))
+                            .max(0.010 * r)
+                            .min((delay_frames - 2) as f32);
                         if self.delay_valid >= need as usize {
                             let mut fade = crate::fx_echo::GainSm::new(0.0);
                             fade.set(1.0, r, 3.3333);
@@ -3227,7 +4638,12 @@ impl Slot {
             }
             let m = level * g;
             let (dry, wet, amount, loop_fb) = if live {
-                (self.live_gains[0].take(), self.live_gains[1].take(), self.live_gains[2].take(), self.live_gains[3].take())
+                (
+                    self.live_gains[0].take(),
+                    self.live_gains[1].take(),
+                    self.live_gains[2].take(),
+                    self.live_gains[3].take(),
+                )
             } else {
                 (mix.0, mix.1, 1.0, e.fb)
             };
@@ -3247,7 +4663,11 @@ impl Slot {
             let send = if live {
                 // (DELAY, REV DELAY and MT DELAY repeat what they hold once, so the end of their
                 // tail is the copy of this send closing: it closes over 50 ms, not 3.3 ms.)
-                let k = if single_pass && target < self.reverb_send { single_pass_k } else { gate_k };
+                let k = if single_pass && target < self.reverb_send {
+                    single_pass_k
+                } else {
+                    gate_k
+                };
                 self.reverb_send += (target - self.reverb_send).clamp(-k, k);
                 let s = self.reverb_send;
                 s * s * (3.0 - 2.0 * s)
@@ -3257,8 +4677,17 @@ impl Slot {
             let (il, ir) = (dl * send, dr * send);
             // The dry sound (whole for the echoes) and the wet sound, mixed by the effect's
             // law; the on/off gate moves both gains over 3.33 ms.
-            let (fdl, fdr) = if echo_type || b3_mine || b3_fx9 { (xl, xr) } else { (dl, dr) };
-            let mixed = |wl: f32, wr: f32| (fdl * (1.0 + (dry - 1.0) * g) + wl * wet * g, fdr * (1.0 + (dry - 1.0) * g) + wr * wet * g);
+            let (fdl, fdr) = if echo_type || b3_mine || b3_fx9 {
+                (xl, xr)
+            } else {
+                (dl, dr)
+            };
+            let mixed = |wl: f32, wr: f32| {
+                (
+                    fdl * (1.0 + (dry - 1.0) * g) + wl * wet * g,
+                    fdr * (1.0 + (dry - 1.0) * g) + wr * wet * g,
+                )
+            };
             let watch = measuring_tail && self.reverb_send == 0.0 && self.drain_frames > 0;
             let mut quiet = false;
             let (ol, or) = match kind {
@@ -3282,12 +4711,20 @@ impl Slot {
                             if sync.beat_ms[ei] > 0.0 {
                                 ec_ms = fwd_ms(sync.beat_ms[ei]);
                             }
-                            if self.ec_live && retime_live { c.set_live(ec_ms, ec_fb); } else { c.set(ec_ms, ec_fb); }
+                            if self.ec_live && retime_live {
+                                c.set_live(ec_ms, ec_fb);
+                            } else {
+                                c.set(ec_ms, ec_fb);
+                            }
                             c.call(sync.len[ei] as usize);
                             ei += 1;
                         }
                         if sync.n == 0 && n == 0 {
-                            if self.ec_live && retime_live { c.set_live(ec_ms, ec_fb); } else { c.set(ec_ms, ec_fb); }
+                            if self.ec_live && retime_live {
+                                c.set_live(ec_ms, ec_fb);
+                            } else {
+                                c.set(ec_ms, ec_fb);
+                            }
                             c.call(frames);
                         }
                         c.next(il, ir)
@@ -3296,12 +4733,20 @@ impl Slot {
                             if sync.beat_ms[ei] > 0.0 {
                                 pe_t = pe_ms(sync.beat_ms[ei]);
                             }
-                            if retime_live { c.set_live(pe_t, e.fb, pe_pct, kind == PitchEcho); } else { c.set(pe_t, e.fb, pe_pct); }
+                            if retime_live {
+                                c.set_live(pe_t, e.fb, pe_pct, kind == PitchEcho);
+                            } else {
+                                c.set(pe_t, e.fb, pe_pct);
+                            }
                             c.call(sync.len[ei] as usize);
                             ei += 1;
                         }
                         if sync.n == 0 && n == 0 {
-                            if retime_live { c.set_live(pe_t, e.fb, pe_pct, kind == PitchEcho); } else { c.set(pe_t, e.fb, pe_pct); }
+                            if retime_live {
+                                c.set_live(pe_t, e.fb, pe_pct, kind == PitchEcho);
+                            } else {
+                                c.set(pe_t, e.fb, pe_pct);
+                            }
                             c.call(frames);
                         }
                         c.next(il, ir)
@@ -3315,8 +4760,20 @@ impl Slot {
                             } else if sync.play[si] {
                                 f.play_head();
                             }
-                            let rv_ms = if sync.beat_ms[si] > 0.0 { rv_times(sync.beat_ms[si]) } else { rv_ms };
-                            f.begin_call_mode(sync.len[si] as usize, frames, rv_ms, rv_fb, rv_self, rv_shift, retime_live);
+                            let rv_ms = if sync.beat_ms[si] > 0.0 {
+                                rv_times(sync.beat_ms[si])
+                            } else {
+                                rv_ms
+                            };
+                            f.begin_call_mode(
+                                sync.len[si] as usize,
+                                frames,
+                                rv_ms,
+                                rv_fb,
+                                rv_self,
+                                rv_shift,
+                                retime_live,
+                            );
                             si += 1;
                         }
                         if kind == RevDelay {
@@ -3360,7 +4817,11 @@ impl Slot {
                     mixed(el, er)
                 }
                 MtDelay if use_mt => {
-                    let (a, b) = self.mt.as_deref_mut().map(|m| m.next(il, ir)).unwrap_or((0.0, 0.0));
+                    let (a, b) = self
+                        .mt
+                        .as_deref_mut()
+                        .map(|m| m.next(il, ir))
+                        .unwrap_or((0.0, 0.0));
                     let th = if multi { 0.0 } else { b3_thru * target };
                     mixed(a + th, b + th)
                 }
@@ -3373,8 +4834,16 @@ impl Slot {
                         self.taps[k] += (mt_t[k] - self.taps[k]).clamp(-gate_k, gate_k);
                         if self.taps[k] > 0.0 {
                             let f = (k + 1) as f32 * 0.125;
-                            el += self.tap(((f * ms * mt_l).trunc() * 0.001 * r).min((delay_frames - 2) as f32), 0) * self.taps[k];
-                            er += self.tap(((f * ms * mt_r).trunc() * 0.001 * r).min((delay_frames - 2) as f32), 1) * self.taps[k];
+                            el += self.tap(
+                                ((f * ms * mt_l).trunc() * 0.001 * r)
+                                    .min((delay_frames - 2) as f32),
+                                0,
+                            ) * self.taps[k];
+                            er += self.tap(
+                                ((f * ms * mt_r).trunc() * 0.001 * r)
+                                    .min((delay_frames - 2) as f32),
+                                1,
+                            ) * self.taps[k];
                         }
                     }
                     self.push(il, ir);
@@ -3455,7 +4924,11 @@ impl Slot {
                     // (`processEffectConcrete`: `SmoothShiftInteger::processSamples`, then
                     // `updateReverbUpParameter` / `Down`).
                     if (n + 1) % rv_piece == 0 || n + 1 == frames {
-                        self.rvk.piece_end(if (n + 1) % rv_piece == 0 { rv_piece } else { (n + 1) % rv_piece });
+                        self.rvk.piece_end(if (n + 1) % rv_piece == 0 {
+                            rv_piece
+                        } else {
+                            (n + 1) % rv_piece
+                        });
                         let (v, t, fl) = self.rvk.values();
                         let law = if kind == ReverbUp {
                             let (fc, q, g, size, decay_s, gin) = reverb_up_law(v, t);
@@ -3490,7 +4963,11 @@ impl Slot {
                     // resonance path of three more. TONE (high-pass) and PHASE (the LFOs turned
                     // over) wait for the gate to shut, like the jump to the head.
                     while si < sync.n && sync.at[si] as usize == n {
-                        self.bf.calls(sync.until_ms[si], sync.beat_ms[si], sync.play[si] || sync.on[si]);
+                        self.bf.calls(
+                            sync.until_ms[si],
+                            sync.beat_ms[si],
+                            sync.play[si] || sync.on[si],
+                        );
                         let fp = flt_par(&self.bf);
                         self.bf.update(&fp);
                         if open_start && n == 0 {
@@ -3539,7 +5016,13 @@ impl Slot {
                         let d = (ms * 0.001 * r).max(1.0);
                         let y = self.tap(d, c);
                         o[c] = y;
-                        let k = if ms <= 0.0 { 0.0 } else if ms >= 0.5 { 1.0 } else { ms * 1.2628 + 0.3686 };
+                        let k = if ms <= 0.0 {
+                            0.0
+                        } else if ms >= 0.5 {
+                            1.0
+                        } else {
+                            ms * 1.2628 + 0.3686
+                        };
                         o[c] = y * self.fl[1 + c].set_next(k) * gg;
                         self.fb[c] = x + y * fbk;
                     }
@@ -3550,7 +5033,9 @@ impl Slot {
                         if self.fpend {
                             self.fpend = false;
                             let ms = self.fpend_ms;
-                            self.flo.iter_mut().for_each(|l| l.set_period_time(ms, false));
+                            self.flo
+                                .iter_mut()
+                                .for_each(|l| l.set_period_time(ms, false));
                         }
                         self.flo.iter_mut().for_each(|l| l.jump_to_head(false));
                     }
@@ -3564,7 +5049,11 @@ impl Slot {
                     // the cube of the LFO; first-order all-pass stages; the output fed back
                     // through a one-pole, eased off at the bottom of the sweep.
                     while si < sync.n && sync.at[si] as usize == n {
-                        self.bp.calls(sync.until_ms[si], sync.beat_ms[si], sync.play[si] || sync.on[si]);
+                        self.bp.calls(
+                            sync.until_ms[si],
+                            sync.beat_ms[si],
+                            sync.play[si] || sync.on[si],
+                        );
                         self.bp.update(&ph_par);
                         if open_start && n == 0 {
                             self.bp.take_restart_open();
@@ -3582,9 +5071,19 @@ impl Slot {
                     // turn (3.33 ms edges), one on the roll and one on the live sound; see
                     // `roll_gates`.
                     let i = n % LFO_PIECE;
-                    let (rd, rh, dd, dh) = if multi { (1.0, 0.0, 0.0, 0.0) } else { roll_gates(k1) };
+                    let (rd, rh, dd, dh) = if multi {
+                        (1.0, 0.0, 0.0, 0.0)
+                    } else {
+                        roll_gates(k1)
+                    };
                     let ph = rphase[i];
-                    let sq = |d: f32, h: f32| if d >= 1.0 || (ph + h).fract() < d { 1.0f32 } else { 0.0 };
+                    let sq = |d: f32, h: f32| {
+                        if d >= 1.0 || (ph + h).fract() < d {
+                            1.0f32
+                        } else {
+                            0.0
+                        }
+                    };
                     self.fb[0] += (sq(rd, rh) - self.fb[0]).clamp(-gate_k, gate_k);
                     self.fb[1] += (sq(dd, dh) - self.fb[1]).clamp(-gate_k, gate_k);
                     // (fx9: single mode, the roll's kept bands beside the live cut bands.)
@@ -3621,12 +5120,19 @@ impl Slot {
                     self.push(self.rob[2], self.rob[3]);
                     self.rob[2] = rob_mod * vl;
                     self.rob[3] = rob_mod * vr;
-                    let gk = if d <= knee { 0.0286349 / rk * d + 0.3686 } else { 1.0 };
+                    let gk = if d <= knee {
+                        0.0286349 / rk * d + 0.3686
+                    } else {
+                        1.0
+                    };
                     self.ga[0] += (rob_a - self.ga[0]).clamp(-gate_k, gate_k);
                     self.ga[1] += (rob_b - self.ga[1]).clamp(-gate_k, gate_k);
                     // (fx7b: single mode adds the left side's thru bands to both sides,
                     // `SingleFxRobot::processEffectConcrete` 0x102a22d74.)
-                    mixed(pl * self.ga[0] + vl * gk * self.ga[1] + b3_thru, pr * self.ga[0] + vr * gk * self.ga[1] + b3_thru)
+                    mixed(
+                        pl * self.ga[0] + vl * gk * self.ga[1] + b3_thru,
+                        pr * self.ga[0] + vr * gk * self.ga[1] + b3_thru,
+                    )
                 }
                 Pitch => {
                     // (fx7b: as ROBOT, `SingleFxPitch::processEffectConcrete` 0x102a233a0.)
@@ -3636,12 +5142,31 @@ impl Slot {
                 EnigmaJet => {
                     // rekordbox's ENIGMA JET (`fx_core::EnigmaJet`); it mixes its own dry
                     // sound.
-                    let (ol, or) = self.ej.process(dl, dr, level, if multi { 0.5 } else { k1 }, if multi { 0.5 } else { k2 }, jet_ms, hold_lfo, p.on, r);
+                    let (ol, or) = self.ej.process(
+                        dl,
+                        dr,
+                        level,
+                        if multi { 0.5 } else { k1 },
+                        if multi { 0.5 } else { k2 },
+                        jet_ms,
+                        hold_lfo,
+                        p.on,
+                        r,
+                    );
                     mixed(ol, or)
                 }
                 MobiusSaw | MobiusTri => {
                     // rekordbox's Shepard tone (`fx_core::Mobius`), added to the sound.
-                    let (tl2, tr2) = self.mob.process(kind == MobiusSaw, level, if multi { 0.5 } else { k1 }, if multi { 0.5 } else { k2 }, jet_ms, hold_lfo, p.on, r);
+                    let (tl2, tr2) = self.mob.process(
+                        kind == MobiusSaw,
+                        level,
+                        if multi { 0.5 } else { k1 },
+                        if multi { 0.5 } else { k2 },
+                        jet_ms,
+                        hold_lfo,
+                        p.on,
+                        r,
+                    );
                     mixed(dl + tl2, dr + tr2)
                 }
                 Helix => {
@@ -3652,7 +5177,9 @@ impl Slot {
                     // (On the live path the input it passes or records follows the eased send,
                     // so a ring-out and a resumed turn neither cut nor restart it with a step.)
                     let x = if live { [il, ir] } else { [dl, dr] };
-                    let mut y = self.hxc.frame(&mut line, delay_frames / 2, x, n + 1 == frames);
+                    let mut y = self
+                        .hxc
+                        .frame(&mut line, delay_frames / 2, x, n + 1 == frames);
                     // (fx9: single mode, the helix's kept bands beside the live cut bands.)
                     if b3_post {
                         let k = self.b3t.next(y).0;
@@ -3682,7 +5209,9 @@ impl Slot {
                         self.t = 0.0;
                         self.vb = [lv, 0.0, 0.0, 0.0, lv, 0.0];
                         // (`VinylBrakeCore::startVinylBrake`: its sound from here.)
-                        self.vbc.set_decay((vinyl_brake_beats(lv) * beat_secs).clamp(0.010, 12.0) * 1000.0);
+                        self.vbc.set_decay(
+                            (vinyl_brake_beats(lv) * beat_secs).clamp(0.010, 12.0) * 1000.0,
+                        );
                         self.vbc.start(r);
                         self.vb_start = (ring.w + ring_frames - frames + n) % ring_frames;
                         self.vb_k = (0, 0);
@@ -3697,7 +5226,9 @@ impl Slot {
                         // and through `SlowPlaybackFilter`.
                         if self.vb_k.0 >= self.vb_k.1 {
                             let m = (frames - n).min(512);
-                            self.vbc.set_decay((vinyl_brake_beats(lv) * beat_secs).clamp(0.010, 12.0) * 1000.0);
+                            self.vbc.set_decay(
+                                (vinyl_brake_beats(lv) * beat_secs).clamp(0.010, 12.0) * 1000.0,
+                            );
                             self.vbc.speeds(&mut self.vb_sp[..m]);
                             self.vb_k = (0, m);
                         }
@@ -3749,8 +5280,16 @@ impl Slot {
                         let (l0, v0) = (self.vb[1], self.vb[2]);
                         let s1 = (v0 - 1.0) / (l0 - 0.0097656);
                         let s2 = v0 / (l0 - 1.0);
-                        let line = if lv <= l0 || s2.abs() <= s1.abs() { s1 * (lv - 0.0097656) + 1.0 } else { v0 + s2 * (lv - l0) };
-                        let near = if lv < 0.125 { lv * 8.678 - 0.084746 } else { 1.0 };
+                        let line = if lv <= l0 || s2.abs() <= s1.abs() {
+                            s1 * (lv - 0.0097656) + 1.0
+                        } else {
+                            v0 + s2 * (lv - l0)
+                        };
+                        let near = if lv < 0.125 {
+                            lv * 8.678 - 0.084746
+                        } else {
+                            1.0
+                        };
                         let sp = (line - self.vb[3] * near).clamp(0.0, 1.0);
                         if sp <= 0.0 || (self.vb[4] - lv).abs() > 1e-6 {
                             if sp <= 0.0 {
@@ -3764,14 +5303,33 @@ impl Slot {
                         self.vb[4] = lv;
                         self.speed = sp;
                         let pc = (if sp < 0.45 { sp * 0.44444 + 0.25 } else { sp }).log2() * 100.0;
-                        let (pl, pr) = self.shift(dl, dr, 1.0 + crate::fx_core::percent_shift(pc.max(-200.0)));
+                        let (pl, pr) =
+                            self.shift(dl, dr, 1.0 + crate::fx_core::percent_shift(pc.max(-200.0)));
                         // (`updateMixRatio`: the release state's gain for the speed.)
-                        let g = if sp < 0.01 { 0.0 } else if sp < 0.05 { 12.5 * sp - 0.125 } else if sp < 0.125 { 0.5 } else if sp < 1.0 { 0.42857 + 0.57143 * sp } else { 1.0 };
+                        let g = if sp < 0.01 {
+                            0.0
+                        } else if sp < 0.05 {
+                            12.5 * sp - 0.125
+                        } else if sp < 0.125 {
+                            0.5
+                        } else if sp < 1.0 {
+                            0.42857 + 0.57143 * sp
+                        } else {
+                            1.0
+                        };
                         self.vb[5] += (g - self.vb[5]) * (1.0 / (0.2 * r)).min(1.0);
                         // (`updateStateAndParameter`: under half speed an `IirLpf1stOrder` at
                         // 2500 + 46000 v^2 Hz is cross-faded in over 3.3333 ms; else 14 kHz, out.)
-                        let fc = if sp < 0.5 { sp * sp * 46000.0 + 2500.0 } else { 14000.0 };
-                        let c = crate::fx_core::iir_1st(fc.min(0.5 * r).max(5.0) as f64, r as f64, false);
+                        let fc = if sp < 0.5 {
+                            sp * sp * 46000.0 + 2500.0
+                        } else {
+                            14000.0
+                        };
+                        let c = crate::fx_core::iir_1st(
+                            fc.min(0.5 * r).max(5.0) as f64,
+                            r as f64,
+                            false,
+                        );
                         self.vxf.set_target(if sp < 0.5 { 1.0 } else { 0.0 });
                         let x = self.vxf.take();
                         let mut f = [pl, pr];
@@ -3786,13 +5344,20 @@ impl Slot {
                         wet_g = 1.0;
                     }
                     let (wl, wr) = out;
-                    let (el, er) = if vb_echo { self.echo(wl * send, wr * send, &e, r) } else { (0.0, 0.0) };
+                    let (el, er) = if vb_echo {
+                        self.echo(wl * send, wr * send, &e, r)
+                    } else {
+                        (0.0, 0.0)
+                    };
                     self.ga[0] += (wet_g - self.ga[0]).clamp(-gate_k, gate_k);
                     let w = self.ga[0] * g;
                     // (fx9: the dry side is the whole sound, `updateMixRatio` 0x102a5568c: the
                     // EffectBase dry gain 1 only before the brake starts, the wet sound the
                     // module's bands.)
-                    (xl * (1.0 - w) + (wl + el) * w, xr * (1.0 - w) + (wr + er) * w)
+                    (
+                        xl * (1.0 - w) + (wl + el) * w,
+                        xr * (1.0 - w) + (wr + er) * w,
+                    )
                 }
                 Stretch => {
                     // Every beat value x LEVEL/DEPTH playback starts again at the live sound and runs at
@@ -3809,7 +5374,11 @@ impl Slot {
                     // fx9: the read sound from `stretch_pre` (the block's, made before the
                     // shifter's block began), then the shifter: `updatePitchSpeed` 0x102a4780c,
                     // REPITCH (single mode) shift 0, else 1 / speed - 1 within -2 .. 3.
-                    let y = if self.st_i < self.st_len { self.st_pre[self.st_i] } else { [0.0; 2] };
+                    let y = if self.st_i < self.st_len {
+                        self.st_pre[self.st_i]
+                    } else {
+                        [0.0; 2]
+                    };
                     self.st_i += 1;
                     let (_, th) = self.b3t.next([xl, xr]);
                     self.ps.set_shift(st_shift);
@@ -3818,11 +5387,17 @@ impl Slot {
                     // (LOW / HI CUT and BPF, `SingleBeatFxStretch::updateParameter` 0x102a459c0:
                     // the gains of the split in front, set above.)
                     let thru = th;
-                    (dl * (1.0 - g) + (wl * edge + thru[0]) * g, dr * (1.0 - g) + (wr * edge + thru[1]) * g)
+                    (
+                        dl * (1.0 - g) + (wl * edge + thru[0]) * g,
+                        dr * (1.0 - g) + (wr * edge + thru[1]) * g,
+                    )
                 }
                 BpfEcho | HpfEcho | LpfEcho | CrushEcho if use_fxp => {
                     // (EffectBase mix of these: dry 0, wet 1; the on/off gate fades between.)
-                    let (wl, wr) = match self.fxp.as_deref_mut() { Some(c) => c.next(dl, dr), None => (dl, dr) };
+                    let (wl, wr) = match self.fxp.as_deref_mut() {
+                        Some(c) => c.next(dl, dr),
+                        None => (dl, dr),
+                    };
                     (dl * (1.0 - g) + wl * g, dr * (1.0 - g) + wr * g)
                 }
                 BpfEcho | HpfEcho | LpfEcho | CrushEcho => {
@@ -3832,7 +5407,8 @@ impl Slot {
                     // four echoes of the result (a quarter, a half, three quarters of a beat
                     // and a beat; feedback 0.75).
                     self.lfo2 = (self.lfo2 + fxp_lfo_step).fract();
-                    let v = (fxp_v - fxp_depth * (TAU * self.lfo2).sin().max(0.0)).clamp(0.0, 255.0);
+                    let v =
+                        (fxp_v - fxp_depth * (TAU * self.lfo2).sin().max(0.0)).clamp(0.0, 255.0);
                     let (pd, pw) = fxplus_mix(kind, v);
                     let fc = fxplus_fc(kind, v);
                     let gf = svf_g(fc, r);
@@ -3858,13 +5434,21 @@ impl Slot {
                         BpfEcho => (a.1 / q, b.1 / q),
                         _ => (a.2, b.2),
                     };
-                    let (ml, mr) = (dl * (1.0 + (pd - 1.0) * g) + fl * pw * g, dr * (1.0 + (pd - 1.0) * g) + fr * pw * g);
+                    let (ml, mr) = (
+                        dl * (1.0 + (pd - 1.0) * g) + fl * pw * g,
+                        dr * (1.0 + (pd - 1.0) * g) + fr * pw * g,
+                    );
                     let (mut el, mut er) = (0.0, 0.0);
                     for i in 0..4 {
-                        let d = ((i + 1) as f32 * 0.25 * beat_secs * r).clamp(0.010 * r, (part_frames - 2) as f32);
+                        let d = ((i + 1) as f32 * 0.25 * beat_secs * r)
+                            .clamp(0.010 * r, (part_frames - 2) as f32);
                         let (tl2, tr2) = (self.part_tap(i, d, 0), self.part_tap(i, d, 1));
                         let (fl2, fr2) = if b1 && !multi { (tr2, tl2) } else { (tl2, tr2) };
-                        let (inl, inr) = if b2 && !multi { (0.0, 0.0) } else { (ml * 0.7 * target, mr * 0.7 * target) };
+                        let (inl, inr) = if b2 && !multi {
+                            (0.0, 0.0)
+                        } else {
+                            (ml * 0.7 * target, mr * 0.7 * target)
+                        };
                         self.part_put(i, inl + fl2 * 0.75, inr + fr2 * 0.75);
                         el += tl2 * fxp_lvl[i];
                         er += tr2 * fxp_lvl[i];
@@ -3914,7 +5498,11 @@ impl Slot {
                 if self.fill_n >= (r * 4.0) as i32 {
                     self.filled = true;
                 } else {
-                    self.fill_n += if sync.n == 0 { frames as i32 } else { sync.len[i] as i32 };
+                    self.fill_n += if sync.n == 0 {
+                        frames as i32
+                    } else {
+                        sync.len[i] as i32
+                    };
                     self.filled = self.fill_n >= lim;
                 }
             }
@@ -3942,10 +5530,16 @@ impl Ring {
 
     pub(crate) fn try_new_at(rate: usize) -> Option<Ring> {
         let frames = 15 * rate;
-        Some(Ring { buf: try_fx_buffer(frames * 2)?, w: 0, valid: frames })
+        Some(Ring {
+            buf: try_fx_buffer(frames * 2)?,
+            w: 0,
+            valid: frames,
+        })
     }
 
-    pub(crate) fn frames(&self) -> usize { self.buf.len() / 2 }
+    pub(crate) fn frames(&self) -> usize {
+        self.buf.len() / 2
+    }
 
     /// The history at a fractional frame index (wrapping).
     #[inline]
@@ -3955,7 +5549,10 @@ impl Ring {
         let i = f as usize % len;
         let j = (i + 1) % len;
         let t = (f - f.floor()) as f32;
-        (self.buf[i * 2] + (self.buf[j * 2] - self.buf[i * 2]) * t, self.buf[i * 2 + 1] + (self.buf[j * 2 + 1] - self.buf[i * 2 + 1]) * t)
+        (
+            self.buf[i * 2] + (self.buf[j * 2] - self.buf[i * 2]) * t,
+            self.buf[i * 2 + 1] + (self.buf[j * 2 + 1] - self.buf[i * 2 + 1]) * t,
+        )
     }
 
     pub(crate) fn write(&mut self, buf: &[f32]) {
@@ -4044,7 +5641,10 @@ impl RepeatSplice {
             self.remaining -= 1;
         }
         if let Some(pair) = audio.chunks_exact(2).last() {
-            self.last = pair.iter().all(|sample| sample.is_finite()).then(|| [pair[0], pair[1]]);
+            self.last = pair
+                .iter()
+                .all(|sample| sample.is_finite())
+                .then(|| [pair[0], pair[1]]);
         }
     }
 }
@@ -4088,19 +5688,70 @@ pub(crate) struct Channel {
 }
 
 impl Channel {
-    fn new() -> Channel { Self::try_new_at(BASE_RATE).expect("FX storage") }
+    fn new() -> Channel {
+        Self::try_new_at(BASE_RATE).expect("FX storage")
+    }
 
     fn try_new_at(rate: usize) -> Option<Channel> {
-        Some(Channel { slots: [Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?], ring: Ring::try_new_at(rate)?, release: Release { echo_splice: RepeatSplice::default(), spin: crate::fx_spin::BackSpin::new(48000.0), brake: crate::fx_spin::VinylCore::new(48000.0), kind: 0, t: 0.0, pos: 0.0, speed: 1.0, start: 0, gate: 0.0, held: false, seconds: 0.0 }, last_route: None , clock: 0.0 })
+        Some(Channel {
+            slots: [
+                Slot::try_new_at(rate)?,
+                Slot::try_new_at(rate)?,
+                Slot::try_new_at(rate)?,
+                Slot::try_new_at(rate)?,
+            ],
+            ring: Ring::try_new_at(rate)?,
+            release: Release {
+                echo_splice: RepeatSplice::default(),
+                spin: crate::fx_spin::BackSpin::new(48000.0),
+                brake: crate::fx_spin::VinylCore::new(48000.0),
+                kind: 0,
+                t: 0.0,
+                pos: 0.0,
+                speed: 1.0,
+                start: 0,
+                gate: 0.0,
+                held: false,
+                seconds: 0.0,
+            },
+            last_route: None,
+            clock: 0.0,
+        })
     }
 
     /// A channel that only ever runs its first slot (PAD FX).
     fn try_one_slot(rate: usize) -> Option<Channel> {
-        Some(Channel { slots: [Slot::try_new_at(rate)?, Slot::empty(), Slot::empty(), Slot::empty()], ..Channel::try_without_slots(rate)? })
+        Some(Channel {
+            slots: [
+                Slot::try_new_at(rate)?,
+                Slot::empty(),
+                Slot::empty(),
+                Slot::empty(),
+            ],
+            ..Channel::try_without_slots(rate)?
+        })
     }
 
     fn try_without_slots(rate: usize) -> Option<Channel> {
-        Some(Channel { slots: [Slot::empty(), Slot::empty(), Slot::empty(), Slot::empty()], ring: Ring::try_new_at(rate)?, release: Release { echo_splice: RepeatSplice::default(), spin: crate::fx_spin::BackSpin::new(48000.0), brake: crate::fx_spin::VinylCore::new(48000.0), kind: 0, t: 0.0, pos: 0.0, speed: 1.0, start: 0, gate: 0.0, held: false, seconds: 0.0 }, last_route: None , clock: 0.0 })
+        Some(Channel {
+            slots: [Slot::empty(), Slot::empty(), Slot::empty(), Slot::empty()],
+            ring: Ring::try_new_at(rate)?,
+            release: Release {
+                echo_splice: RepeatSplice::default(),
+                spin: crate::fx_spin::BackSpin::new(48000.0),
+                brake: crate::fx_spin::VinylCore::new(48000.0),
+                kind: 0,
+                t: 0.0,
+                pos: 0.0,
+                speed: 1.0,
+                start: 0,
+                gate: 0.0,
+                held: false,
+                seconds: 0.0,
+            },
+            last_route: None,
+            clock: 0.0,
+        })
     }
 
     fn has_routed_tail(&self) -> bool {
@@ -4108,7 +5759,14 @@ impl Channel {
             && (self.release.gate > 0.0 || self.slots.iter().any(|slot| slot.gate > 0.0))
     }
 
-    fn process(&mut self, p: &UnitParams, ch: usize, buf: &mut [f32], rate: u32, beat: Option<f64>) {
+    fn process(
+        &mut self,
+        p: &UnitParams,
+        ch: usize,
+        buf: &mut [f32],
+        rate: u32,
+        beat: Option<f64>,
+    ) {
         let frames = buf.len() / 2;
         let ring_frames = self.ring.frames();
         let r = rate as f32;
@@ -4123,7 +5781,16 @@ impl Channel {
                 }
                 s.sound = p.live_sound;
                 s.drop_stale_tail(self.clock);
-                s.process_with_depth(&sp, p.bpm[ch], buf, rate, &self.ring, beat, i < 3, p.live_depth);
+                s.process_with_depth(
+                    &sp,
+                    p.bpm[ch],
+                    buf,
+                    rate,
+                    &self.ring,
+                    beat,
+                    i < 3,
+                    p.live_depth,
+                );
                 s.ran_until(self.clock, frames, rate);
             }
         }
@@ -4138,14 +5805,32 @@ impl Channel {
             if !self.release.held {
                 // (The history already has this buffer: the brake starts at its first frame.)
                 let start = (self.ring.w + ring_frames - frames % ring_frames) % ring_frames;
-                self.release = Release { echo_splice: RepeatSplice::default(), spin: self.release.spin, brake: self.release.brake, kind, t: 0.0, pos: 0.0, speed: 1.0, start, gate: self.release.gate, held: true, seconds };
+                self.release = Release {
+                    echo_splice: RepeatSplice::default(),
+                    spin: self.release.spin,
+                    brake: self.release.brake,
+                    kind,
+                    t: 0.0,
+                    pos: 0.0,
+                    speed: 1.0,
+                    start,
+                    gate: self.release.gate,
+                    held: true,
+                    seconds,
+                };
                 if kind == 0 {
                     // (`ReleaseFxVinylBrake`: DECAY TIME 10 ms .. 12 s, the brake from the press.)
                     self.release.brake.set_decay(seconds * 1000.0);
                     self.release.brake.start(r);
                 }
                 if kind == 2 {
-                    self.release.spin.start(r, seconds * 1000.0, (2.0 * beat_secs).clamp(0.010, 4.0) * 1000.0, frames, p.live_sound.rekordbox_parity);
+                    self.release.spin.start(
+                        r,
+                        seconds * 1000.0,
+                        (2.0 * beat_secs).clamp(0.010, 4.0) * 1000.0,
+                        frames,
+                        p.live_sound.rekordbox_parity,
+                    );
                 }
             }
             // ECHO repeats a region anchored at the press. Changing its period
@@ -4171,8 +5856,13 @@ impl Channel {
                     self.release.brake.speeds(k);
                 }
             }
-            let before_press = if self.ring.valid == ring_frames { ring_frames } else {
-                self.ring.valid.saturating_sub(frames).saturating_sub(self.release.t as usize)
+            let before_press = if self.ring.valid == ring_frames {
+                ring_frames
+            } else {
+                self.ring
+                    .valid
+                    .saturating_sub(frames)
+                    .saturating_sub(self.release.t as usize)
             };
             let gk = 1.0 / (SMOOTH_SECS * r);
             for n in 0..frames {
@@ -4196,7 +5886,11 @@ impl Channel {
                             let a = 0.7f32.powi(turn as i32);
                             [self.ring.buf[k * 2] * a, self.ring.buf[k * 2 + 1] * a]
                         };
-                        let fade = if turn > 0 && i % len == 0 { splice_frames(r, len) } else { 0 };
+                        let fade = if turn > 0 && i % len == 0 {
+                            splice_frames(r, len)
+                        } else {
+                            0
+                        };
                         let [l, r] = rel.echo_splice.frame(next, fade);
                         (l, r)
                     }
@@ -4205,7 +5899,9 @@ impl Channel {
                         // backwards at rekordbox's speed, weighted and filtered by the speed.
                         let (h0, ring) = (rel.start as i64 - 1, &self.ring);
                         rel.spin.frame(|k| {
-                            if k >= before_press { return (0.0, 0.0); }
+                            if k >= before_press {
+                                return (0.0, 0.0);
+                            }
                             let i = (h0 - k as i64).rem_euclid(ring_frames as i64) as usize;
                             (ring.buf[i * 2], ring.buf[i * 2 + 1])
                         })
@@ -4281,7 +5977,13 @@ pub struct PadSet {
 }
 
 impl PadSet {
-    pub const NONE: PadSet = PadSet { rx3: None, rx3_input: rx3_release::Input::NONE, beat: None, color: None, release: None };
+    pub const NONE: PadSet = PadSet {
+        rx3: None,
+        rx3_input: rx3_release::Input::NONE,
+        beat: None,
+        color: None,
+        release: None,
+    };
 
     pub fn any(&self) -> bool {
         self.rx3.is_some() || self.beat.is_some() || self.color.is_some() || self.release.is_some()
@@ -4312,7 +6014,19 @@ struct PadChan {
 
 impl PadChan {
     fn try_new_at(rate: usize) -> Option<Self> {
-        Some(Self { rx3: Default::default(), rx3_input: rx3_release::Input::NONE, rx3_last: None, rx3_fade: None, selection_splice: Default::default(), ch: Channel::try_one_slot(rate)?, cfx: crate::cfx::Cfx::new(), last: SlotParams::new(Kind::Delay), color: (0, 0.5), idle: u32::MAX, idle_limit: 20 * rate.min(MAX_FX_RATE) as u32 })
+        Some(Self {
+            rx3: Default::default(),
+            rx3_input: rx3_release::Input::NONE,
+            rx3_last: None,
+            rx3_fade: None,
+            selection_splice: Default::default(),
+            ch: Channel::try_one_slot(rate)?,
+            cfx: crate::cfx::Cfx::new(),
+            last: SlotParams::new(Kind::Delay),
+            color: (0, 0.5),
+            idle: u32::MAX,
+            idle_limit: 20 * rate.min(MAX_FX_RATE) as u32,
+        })
     }
 
     fn update_history_idle(&mut self, set: PadSet, rate: u32, frames: usize) {
@@ -4353,7 +6067,11 @@ impl PadChan {
                 // A rapid second press can arrive before the audio callback sees OFF.
                 let slot = &mut self.ch.slots[0];
                 slot.tq = crate::fx_lfo::Quant::new();
-                slot.roll = crate::fx_roll::RollFx::with_capacity(crate::fx_roll::RollKind::Roll, rate as f32, slot.delay.len() / 2);
+                slot.roll = crate::fx_roll::RollFx::with_capacity(
+                    crate::fx_roll::RollKind::Roll,
+                    rate as f32,
+                    slot.delay.len() / 2,
+                );
                 slot.was_on = false;
                 slot.gate = 0.0;
             }
@@ -4399,7 +6117,10 @@ pub(crate) struct CapacityReduction {
 
 impl CapacityReduction {
     fn new(requested: usize, prepared: usize) -> Option<Self> {
-        (prepared < requested).then_some(Self { requested, prepared })
+        (prepared < requested).then_some(Self {
+            requested,
+            prepared,
+        })
     }
 
     fn order_key(self) -> (usize, std::cmp::Reverse<usize>) {
@@ -4478,16 +6199,22 @@ impl PublishedTempo {
     pub(crate) fn publish(&self, units: [[f32; CHANNELS]; 2], master: f32, pads: [f32; 4]) {
         use std::sync::atomic::Ordering::Relaxed;
         for (cells, bpm) in self.units.iter().zip(units) {
-            for (cell, v) in cells.iter().zip(bpm) { cell.store(v.to_bits(), Relaxed); }
+            for (cell, v) in cells.iter().zip(bpm) {
+                cell.store(v.to_bits(), Relaxed);
+            }
         }
         self.master.store(master.to_bits(), Relaxed);
-        for (cell, v) in self.pads.iter().zip(pads) { cell.store(v.to_bits(), Relaxed); }
+        for (cell, v) in self.pads.iter().zip(pads) {
+            cell.store(v.to_bits(), Relaxed);
+        }
     }
 
     #[inline]
     fn read(cell: &AtomicU32, into: &mut f32) {
         let v = f32::from_bits(cell.load(std::sync::atomic::Ordering::Relaxed));
-        if v.is_finite() && v > 0.0 { *into = v; }
+        if v.is_finite() && v > 0.0 {
+            *into = v;
+        }
     }
 }
 
@@ -4501,15 +6228,23 @@ impl Rack {
 
     /// The callback's copy of the published tempo: a few atomic loads, no lock, no allocation.
     pub(crate) fn follow_published_tempo(&mut self) {
-        if !self.tempo_follows { return; }
+        if !self.tempo_follows {
+            return;
+        }
         for (unit, cells) in self.units.iter_mut().zip(&TEMPO.units) {
-            for (bpm, cell) in unit.params.bpm.iter_mut().zip(cells) { PublishedTempo::read(cell, bpm); }
+            for (bpm, cell) in unit.params.bpm.iter_mut().zip(cells) {
+                PublishedTempo::read(cell, bpm);
+            }
         }
         PublishedTempo::read(&TEMPO.master, &mut self.master_bpm);
-        for (bpm, cell) in self.pad_bpm.iter_mut().zip(&TEMPO.pads) { PublishedTempo::read(cell, bpm); }
+        for (bpm, cell) in self.pad_bpm.iter_mut().zip(&TEMPO.pads) {
+            PublishedTempo::read(cell, bpm);
+        }
     }
 
-    pub fn new() -> Rack { Self::new_at(BASE_RATE) }
+    pub fn new() -> Rack {
+        Self::new_at(BASE_RATE)
+    }
 
     pub(crate) fn master_release_prepared(&self) -> bool {
         self.master_rel.is_some()
@@ -4518,7 +6253,8 @@ impl Rack {
     /// Lowest prepared capacity if at least one path could not use its requested rate.
     #[cfg(test)]
     pub(crate) fn limited_capacity(&self) -> Option<usize> {
-        self.capacity_reduction().map(|reduction| reduction.prepared)
+        self.capacity_reduction()
+            .map(|reduction| reduction.prepared)
     }
 
     /// A stable UI snapshot can skip preparation only after every routed
@@ -4526,36 +6262,85 @@ impl Rack {
     /// leave a request unfulfilled even when capacity_reduction is None.
     pub(crate) fn beat_fx_prepared(&self, settings: &[UnitParams; 2]) -> bool {
         self.units.iter().zip(settings).all(|(unit, p)| {
-            unit.channels.iter().zip(p.assign).all(|(channel, assigned)| {
-                !assigned || channel.as_deref().is_some_and(|channel| {
-                    if p.single {
-                        channel.slots[3].rev_needs(p.one.kind, true) == 0
-                    } else {
-                        channel.slots[..3].iter().zip(p.slots)
-                            .all(|(slot, params)| slot.rev_needs(params.kind, false) == 0)
-                    }
+            unit.channels
+                .iter()
+                .zip(p.assign)
+                .all(|(channel, assigned)| {
+                    !assigned
+                        || channel.as_deref().is_some_and(|channel| {
+                            if p.single {
+                                channel.slots[3].rev_needs(p.one.kind, true) == 0
+                            } else {
+                                channel.slots[..3]
+                                    .iter()
+                                    .zip(p.slots)
+                                    .all(|(slot, params)| slot.rev_needs(params.kind, false) == 0)
+                            }
+                        })
                 })
-            })
         })
     }
 
     pub(crate) fn capacity_reduction(&self) -> Option<CapacityReduction> {
-        let fallback = self.rejected_rate.and_then(|requested| CapacityReduction::new(requested, self.rate_capacity));
-        self.reduced_capacity.into_iter().chain(fallback).min_by_key(|pair| pair.order_key())
+        let fallback = self
+            .rejected_rate
+            .and_then(|requested| CapacityReduction::new(requested, self.rate_capacity));
+        self.reduced_capacity
+            .into_iter()
+            .chain(fallback)
+            .min_by_key(|pair| pair.order_key())
     }
 
     fn note_capacity(&mut self, requested: usize, prepared: usize) {
-        self.reduced_capacity = self.reduced_capacity.into_iter()
-            .chain(CapacityReduction::new(requested, prepared)).min_by_key(|pair| pair.order_key());
+        self.reduced_capacity = self
+            .reduced_capacity
+            .into_iter()
+            .chain(CapacityReduction::new(requested, prepared))
+            .min_by_key(|pair| pair.order_key());
     }
 
     fn new_at(rate_capacity: usize) -> Rack {
-        Self::with_scratch(rate_capacity, std::array::from_fn(|_| vec![0.0; SCRATCH_SAMPLES]))
+        Self::with_scratch(
+            rate_capacity,
+            std::array::from_fn(|_| vec![0.0; SCRATCH_SAMPLES]),
+        )
     }
 
     fn with_scratch(rate_capacity: usize, scratch: [Vec<f32>; 4]) -> Rack {
-        let unit = || Unit { params: UnitParams::new(), channels: [None, None, None, None, None, None] };
-        Rack { rate_capacity, rejected_rate: None, reduced_capacity: None, expanded_bytes: 0, bus_bytes: [0; CHANNELS], units: [unit(), unit()], scratch, enabled: false, performance: true, master_cfx: crate::cfx::Cfx::new(), master_cfx_set: (0, 0.5, 0.5), sampler_cfx: crate::cfx::Cfx::new(), sampler_cfx_set: (0, 0.5, 0.5), beat: [None; CHANNELS], pads: [None, None, None, None], pad_set: [PadSet::NONE; 4], pad_bpm: [120.0; 4], pad_quantize: [false; 4], merge: None, master_release: None, master_bpm: 120.0, master_rel: None, tempo_follows: false, period: 0, master_cfx_period: 0, sampler_cfx_period: 0, clock_start: 0.0, clock_end: 0.0 }
+        let unit = || Unit {
+            params: UnitParams::new(),
+            channels: [None, None, None, None, None, None],
+        };
+        Rack {
+            rate_capacity,
+            rejected_rate: None,
+            reduced_capacity: None,
+            expanded_bytes: 0,
+            bus_bytes: [0; CHANNELS],
+            units: [unit(), unit()],
+            scratch,
+            enabled: false,
+            performance: true,
+            master_cfx: crate::cfx::Cfx::new(),
+            master_cfx_set: (0, 0.5, 0.5),
+            sampler_cfx: crate::cfx::Cfx::new(),
+            sampler_cfx_set: (0, 0.5, 0.5),
+            beat: [None; CHANNELS],
+            pads: [None, None, None, None],
+            pad_set: [PadSet::NONE; 4],
+            pad_bpm: [120.0; 4],
+            pad_quantize: [false; 4],
+            merge: None,
+            master_release: None,
+            master_bpm: 120.0,
+            master_rel: None,
+            tempo_follows: false,
+            period: 0,
+            master_cfx_period: 0,
+            sampler_cfx_period: 0,
+            clock_start: 0.0,
+            clock_end: 0.0,
+        }
     }
 
     #[cfg(test)]
@@ -4581,20 +6366,46 @@ impl Rack {
     }
 
     fn pads_busy(&self) -> bool {
-        self.pads.iter().zip(&self.pad_set).any(|(p, s)| p.as_ref().is_some_and(|p| s.any() || s.rx3_input.record || p.idle < p.idle_limit))
+        self.pads.iter().zip(&self.pad_set).any(|(p, s)| {
+            p.as_ref()
+                .is_some_and(|p| s.any() || s.rx3_input.record || p.idle < p.idle_limit)
+        })
     }
 
     /// Something is assigned and switched on (or held, or still fading): the effects must run.
     pub fn active(&self) -> bool {
-        self.performance && (self.units.iter().any(|u| u.channels.iter().flatten().any(|c| c.has_routed_tail())) ||
-            self.master_cfx.ringing() || self.sampler_cfx.ringing() || self.enabled && (self.units.iter().any(|u| u.params.assign.iter().any(|a| *a)) || (self.master_cfx_set.1 - 0.5).abs() > 0.011 || (self.sampler_cfx_set.1 - 0.5).abs() > 0.011) || self.pads_busy() || self.merge.as_ref().is_some_and(|m| m.busy()) || self.master_rel.as_ref().is_some_and(|c| self.master_release.is_some() || c.release.gate > 0.0))
+        self.performance
+            && (self
+                .units
+                .iter()
+                .any(|u| u.channels.iter().flatten().any(|c| c.has_routed_tail()))
+                || self.master_cfx.ringing()
+                || self.sampler_cfx.ringing()
+                || self.enabled
+                    && (self
+                        .units
+                        .iter()
+                        .any(|u| u.params.assign.iter().any(|a| *a))
+                        || (self.master_cfx_set.1 - 0.5).abs() > 0.011
+                        || (self.sampler_cfx_set.1 - 0.5).abs() > 0.011)
+                || self.pads_busy()
+                || self.merge.as_ref().is_some_and(|m| m.busy())
+                || self
+                    .master_rel
+                    .as_ref()
+                    .is_some_and(|c| self.master_release.is_some() || c.release.gate > 0.0))
     }
 
     /// The sampler's mix has to come through here (a unit is assigned to it, or its CFX is on).
     pub fn sampler_in_use(&self) -> bool {
-        self.units.iter().any(|u| u.channels[SAMPLER].as_ref().is_some_and(|c| c.has_routed_tail()))
-            || self.sampler_cfx.ringing()
-            || self.enabled && (self.units.iter().any(|u| u.params.assign[SAMPLER]) || (self.sampler_cfx_set.1 - 0.5).abs() > 0.011)
+        self.units.iter().any(|u| {
+            u.channels[SAMPLER]
+                .as_ref()
+                .is_some_and(|c| c.has_routed_tail())
+        }) || self.sampler_cfx.ringing()
+            || self.enabled
+                && (self.units.iter().any(|u| u.params.assign[SAMPLER])
+                    || (self.sampler_cfx_set.1 - 0.5).abs() > 0.011)
     }
 
     /// Run one channel's audio (stereo interleaved) through what is assigned to it.
@@ -4639,8 +6450,16 @@ impl Rack {
                     pc.ch.remember(buf);
                 } else if pc.idle < pc.idle_limit {
                     let bpm = self.pad_bpm[ch];
-                    let step = f64::from(if bpm.is_finite() { bpm.clamp(20.0, 1000.0) } else { 120.0 }) / (60.0 * f64::from(rate.max(1)));
-                    let beat = if self.pad_quantize[ch] { self.beat[ch] } else { None };
+                    let step = f64::from(if bpm.is_finite() {
+                        bpm.clamp(20.0, 1000.0)
+                    } else {
+                        120.0
+                    }) / (60.0 * f64::from(rate.max(1)));
+                    let beat = if self.pad_quantize[ch] {
+                        self.beat[ch]
+                    } else {
+                        None
+                    };
                     let mut offset = 0;
                     while offset < buf.len() / 2 {
                         let count = pc.rx3.segment(buf.len() / 2 - offset, step);
@@ -4660,7 +6479,12 @@ impl Rack {
                                 pc.last = sp;
                                 up.slots[0] = sp;
                             }
-                            None => up.slots[0] = SlotParams { on: false, ..pc.last },
+                            None => {
+                                up.slots[0] = SlotParams {
+                                    on: false,
+                                    ..pc.last
+                                }
+                            }
                         }
                         up.slots[1].on = false;
                         up.slots[2].on = false;
@@ -4670,8 +6494,13 @@ impl Rack {
                             && up.slots[0].on
                             && pc.ch.slots[0].gate > 0.0
                             && up.slots[0].kind != pc.ch.slots[0].kind;
-                        pc.ch.process(&up, ch, chunk, rate, beat.map(|b| b + offset as f64 * step));
-                        let fade = if pad_changes_kind { (SMOOTH_SECS * rate as f32).ceil() as usize } else { 0 };
+                        pc.ch
+                            .process(&up, ch, chunk, rate, beat.map(|b| b + offset as f64 * step));
+                        let fade = if pad_changes_kind {
+                            (SMOOTH_SECS * rate as f32).ceil() as usize
+                        } else {
+                            0
+                        };
                         pc.selection_splice.block(chunk, fade);
                         pc.rx3.finish(chunk, step, rate);
                         pc.blend_rx3_reset(chunk);
@@ -4681,7 +6510,9 @@ impl Rack {
             }
         }
         for u in self.units.iter_mut() {
-            let Some(c) = u.channels[ch].as_deref_mut() else { continue };
+            let Some(c) = u.channels[ch].as_deref_mut() else {
+                continue;
+            };
             c.clock = self.clock_start;
             if self.enabled && u.params.assign[ch] {
                 let p = u.params;
@@ -4711,8 +6542,10 @@ impl Rack {
                     self.master_cfx.mark_stale();
                 }
                 self.master_cfx_period = self.period;
-                self.master_cfx.set_gate_parity(self.units[0].params.live_sound.rekordbox_parity);
-                self.master_cfx.process_master(k, if self.enabled { c } else { 0.5 }, p, buf, rate);
+                self.master_cfx
+                    .set_gate_parity(self.units[0].params.live_sound.rekordbox_parity);
+                self.master_cfx
+                    .process_master(k, if self.enabled { c } else { 0.5 }, p, buf, rate);
             }
         }
         if ch == SAMPLER {
@@ -4723,8 +6556,10 @@ impl Rack {
                     self.sampler_cfx.mark_stale();
                 }
                 self.sampler_cfx_period = self.period;
-                self.sampler_cfx.set_gate_parity(self.units[0].params.live_sound.rekordbox_parity);
-                self.sampler_cfx.process_sampler(k, if engaged { c } else { 0.5 }, p, buf, rate);
+                self.sampler_cfx
+                    .set_gate_parity(self.units[0].params.live_sound.rekordbox_parity);
+                self.sampler_cfx
+                    .process_sampler(k, if engaged { c } else { 0.5 }, p, buf, rate);
             }
         }
     }
@@ -4754,24 +6589,34 @@ fn prepare_box<T>(
     slots: usize,
     make: impl Fn(usize) -> Option<T>,
 ) -> Option<()> {
-    if slot(rack(guard)).is_some() { return Some(()); }
-    let chosen = budgeted_rate(rack(guard).expanded_bytes, desired_rate, |rate| extra_bytes(rate, linear, slots));
+    if slot(rack(guard)).is_some() {
+        return Some(());
+    }
+    let chosen = budgeted_rate(rack(guard).expanded_bytes, desired_rate, |rate| {
+        extra_bytes(rate, linear, slots)
+    });
     let (made, chosen) = MutexGuard::unlocked(guard, || {
         if let Some(made) = make(chosen) {
             Some((Box::new(made), chosen))
         } else if chosen > BASE_RATE {
             Some((Box::new(make(BASE_RATE)?), BASE_RATE))
-        } else { None }
+        } else {
+            None
+        }
     })?;
     let live = rack(guard);
     let charge = extra_bytes(chosen, linear, slots);
     if slot(live).is_none() && charge <= EXTRA_FX_BYTES.saturating_sub(live.expanded_bytes) {
         *slot(live) = Some(made);
         live.expanded_bytes += charge;
-        if let Some(ch) = bus { live.bus_bytes[ch] += charge; }
+        if let Some(ch) = bus {
+            live.bus_bytes[ch] += charge;
+        }
         if chosen < desired_rate {
             live.note_capacity(desired_rate, chosen);
-            MutexGuard::unlocked(guard, || log_reduced_capacity("channel", desired_rate, chosen));
+            MutexGuard::unlocked(guard, || {
+                log_reduced_capacity("channel", desired_rate, chosen)
+            });
         }
     } else {
         MutexGuard::unlocked(guard, || drop(made));
@@ -4790,13 +6635,17 @@ fn prepare_slot(
     let slot_ref = slot(rack(guard));
     let (bits, rate) = (slot_ref.rev_needs(kind, single), slot_ref.capacity_rate());
     if bits != 0 {
-        let chosen = budgeted_rate(rack(guard).expanded_bytes, rate, |r| extra_core_bytes(bits, single, r));
+        let chosen = budgeted_rate(rack(guard).expanded_bytes, rate, |r| {
+            extra_core_bytes(bits, single, r)
+        });
         let (made, chosen) = MutexGuard::unlocked(guard, || {
             if let Some(made) = NewCores::try_make_at(bits, single, chosen) {
                 Some((made, chosen))
             } else if chosen > BASE_RATE {
                 Some((NewCores::try_make_at(bits, single, BASE_RATE)?, BASE_RATE))
-            } else { None }
+            } else {
+                None
+            }
         })?;
         let live = rack(guard);
         let charge = extra_core_bytes(bits, single, chosen);
@@ -4827,7 +6676,15 @@ pub fn lock_prepared(
     master_release: bool,
     merge: bool,
 ) -> MappedMutexGuard<'_, Rack> {
-    lock_prepared_at(shared, settings, pads, pad_sets, master_release, merge, BASE_RATE as u32)
+    lock_prepared_at(
+        shared,
+        settings,
+        pads,
+        pad_sets,
+        master_release,
+        merge,
+        BASE_RATE as u32,
+    )
 }
 
 pub fn lock_prepared_at(
@@ -4841,13 +6698,23 @@ pub fn lock_prepared_at(
 ) -> MappedMutexGuard<'_, Rack> {
     let rate = allocation_rate(output_rate);
     let mut guard = shared.lock();
-    let replace = guard.as_ref().is_none_or(|r| r.rate_capacity != rate && r.rejected_rate != Some(rate));
+    let replace = guard
+        .as_ref()
+        .is_none_or(|r| r.rate_capacity != rate && r.rejected_rate != Some(rate));
     if replace {
         // Initialize a complete rate-matched replacement before touching the current one.
         // On a failed reservation the existing rack keeps rendering its bounded timings.
         let new = MutexGuard::unlocked(&mut guard, || {
             let fresh = Mutex::new(Some(Box::new(Rack::new_at(rate))));
-            populate_rack(&mut fresh.lock(), settings, pads, pad_sets, master_release, merge, rate)?;
+            populate_rack(
+                &mut fresh.lock(),
+                settings,
+                pads,
+                pad_sets,
+                master_release,
+                merge,
+                rate,
+            )?;
             fresh.into_inner()
         });
         if let Some(new) = new {
@@ -4866,12 +6733,22 @@ pub fn lock_prepared_at(
         }
         rack(&mut guard).rejected_rate = Some(rate);
         // Use the current rack and do not repeatedly attempt the same high-rate rebuild.
-        MutexGuard::unlocked(&mut guard, || crate::applog::try_info(format!(
-            "Could not reserve FX buffers for {rate} Hz; using the existing rack"
-        )));
+        MutexGuard::unlocked(&mut guard, || {
+            crate::applog::try_info(format!(
+                "Could not reserve FX buffers for {rate} Hz; using the existing rack"
+            ))
+        });
     }
     let current = rack(&mut guard).rate_capacity;
-    let _ = populate_rack(&mut guard, settings, pads, pad_sets, master_release, merge, current);
+    let _ = populate_rack(
+        &mut guard,
+        settings,
+        pads,
+        pad_sets,
+        master_release,
+        merge,
+        current,
+    );
     MutexGuard::map(guard, rack)
 }
 
@@ -4894,7 +6771,15 @@ pub(crate) fn prepare_recovery_at(
     // Populate using an unpublished mutex. The audio thread never waits for
     // buffer reservation or zeroing, and a partial build is not installed.
     let fresh = Mutex::new(Some(Box::new(Rack::with_scratch(rate, scratch))));
-    populate_rack(&mut fresh.lock(), settings, pads, pad_sets, master_release, merge, rate)?;
+    populate_rack(
+        &mut fresh.lock(),
+        settings,
+        pads,
+        pad_sets,
+        master_release,
+        merge,
+        rate,
+    )?;
     fresh.into_inner()
 }
 
@@ -4904,15 +6789,24 @@ fn panic_recovery_prepares_its_own_complete_zeroed_scratch() {
     let mut damaged = Rack::new();
     damaged.scratch[0].clear();
     let mut rebuilt = prepare_recovery_at(
-        [UnitParams::new(); 2], [false; 4], [PadSet::NONE; 4], false, false, 96_000,
-    ).expect("fresh rack");
+        [UnitParams::new(); 2],
+        [false; 4],
+        [PadSet::NONE; 4],
+        false,
+        false,
+        96_000,
+    )
+    .expect("fresh rack");
     assert_eq!(rebuilt.rate_capacity, 96_000);
     for buffer in &mut rebuilt.scratch {
         assert_eq!(buffer.len(), SCRATCH_SAMPLES);
         assert!(buffer.iter().all(|&sample| sample == 0.0));
         buffer[0] = 1.0;
     }
-    assert!(damaged.scratch[0].is_empty(), "the old rack was not reused or repaired in place");
+    assert!(
+        damaged.scratch[0].is_empty(),
+        "the old rack was not reused or repaired in place"
+    );
 }
 
 fn rack(slot: &mut Option<Box<Rack>>) -> &mut Rack {
@@ -4931,12 +6825,30 @@ fn populate_rack(
     for (u, params) in settings.iter().enumerate() {
         for (ch, &wanted) in params.assign.iter().enumerate() {
             if wanted {
-                prepare_box(guard, Some(ch), |rack| &mut rack.units[u].channels[ch], rate, 70, 4, Channel::try_new_at)?;
+                prepare_box(
+                    guard,
+                    Some(ch),
+                    |rack| &mut rack.units[u].channels[ch],
+                    rate,
+                    70,
+                    4,
+                    Channel::try_new_at,
+                )?;
                 let active_slots = if params.single { 3..4 } else { 0..3 };
                 for i in active_slots {
-                    let kind = if params.single { params.one.kind } else { params.slots[i].kind };
+                    let kind = if params.single {
+                        params.one.kind
+                    } else {
+                        params.slots[i].kind
+                    };
                     if rack(guard).units[u].channels[ch].is_some() {
-                        prepare_slot(guard, ch, |r| &mut r.units[u].channels[ch].as_mut().unwrap().slots[i], kind, params.single)?;
+                        prepare_slot(
+                            guard,
+                            ch,
+                            |r| &mut r.units[u].channels[ch].as_mut().unwrap().slots[i],
+                            kind,
+                            params.single,
+                        )?;
                     }
                 }
             }
@@ -4944,17 +6856,47 @@ fn populate_rack(
     }
     for (ch, wanted) in pads.into_iter().enumerate() {
         if wanted {
-            prepare_box(guard, Some(ch), |rack| &mut rack.pads[ch], rate, 40, 1, PadChan::try_new_at)?;
+            prepare_box(
+                guard,
+                Some(ch),
+                |rack| &mut rack.pads[ch],
+                rate,
+                40,
+                1,
+                PadChan::try_new_at,
+            )?;
             if let Some(beat) = pad_sets[ch].beat.filter(|_| rack(guard).pads[ch].is_some()) {
-                prepare_slot(guard, ch, |r| &mut r.pads[ch].as_mut().unwrap().ch.slots[0], beat.kind, false)?;
+                prepare_slot(
+                    guard,
+                    ch,
+                    |r| &mut r.pads[ch].as_mut().unwrap().ch.slots[0],
+                    beat.kind,
+                    false,
+                )?;
             }
         }
     }
     if master_release {
-        prepare_box(guard, Some(MASTER), |rack| &mut rack.master_rel, rate, 30, 0, Channel::try_without_slots)?;
+        prepare_box(
+            guard,
+            Some(MASTER),
+            |rack| &mut rack.master_rel,
+            rate,
+            30,
+            0,
+            Channel::try_without_slots,
+        )?;
     }
     if merge {
-        prepare_box(guard, None, |rack| &mut rack.merge, rate, 2 * (3 * (10 + 24 + 8 + 8) + 30 + 8), 6, crate::mfx::Engine::try_new_at)?;
+        prepare_box(
+            guard,
+            None,
+            |rack| &mut rack.merge,
+            rate,
+            2 * (3 * (10 + 24 + 8 + 8) + 30 + 8),
+            6,
+            crate::mfx::Engine::try_new_at,
+        )?;
     }
     Some(())
 }
@@ -4968,7 +6910,10 @@ pub struct Tap {
 
 impl Tap {
     pub fn new() -> Tap {
-        Tap { last: None, gaps: Vec::new() }
+        Tap {
+            last: None,
+            gaps: Vec::new(),
+        }
     }
 
     /// A tap at `now` seconds; the tempo so far, if there is one.
@@ -4997,7 +6942,11 @@ impl Tap {
     }
 
     fn mean(&self) -> Option<f64> {
-        if self.gaps.is_empty() { None } else { Some(self.gaps.iter().sum::<f64>() / self.gaps.len() as f64) }
+        if self.gaps.is_empty() {
+            None
+        } else {
+            Some(self.gaps.iter().sum::<f64>() / self.gaps.len() as f64)
+        }
     }
 
     fn bpm(&self) -> Option<f32> {
@@ -5021,12 +6970,18 @@ mod tests {
             let mut done = 0;
             while done < frames {
                 let n = 512.min(frames - done);
-                let mut buf: Vec<f32> = (0..n).flat_map(|i| {
-                    let v = amp * (std::f32::consts::TAU * 440.0 * (done + i) as f32 / rate as f32).sin();
-                    [v, v]
-                }).collect();
+                let mut buf: Vec<f32> = (0..n)
+                    .flat_map(|i| {
+                        let v = amp
+                            * (std::f32::consts::TAU * 440.0 * (done + i) as f32 / rate as f32)
+                                .sin();
+                        [v, v]
+                    })
+                    .collect();
                 rack.begin_period(n, rate);
-                if process { rack.process(MASTER, &mut buf, rate); }
+                if process {
+                    rack.process(MASTER, &mut buf, rate);
+                }
                 peak = buf.iter().fold(peak, |a, v| a.max(v.abs()));
                 done += n;
             }
@@ -5038,11 +6993,14 @@ mod tests {
         rack.enabled = false;
         assert!(!rack.active(), "the rack goes idle once PITCH is dry");
         run(&mut rack, rate as usize, 0.0, false); // idle: the callback skips the rack
-        // The knob turns again over silence: nothing from before the idle spell may sound.
+                                                   // The knob turns again over silence: nothing from before the idle spell may sound.
         rack.enabled = true;
         rack.master_cfx_set = (4, 0.8, 0.5);
         let replay = run(&mut rack, rate as usize / 5, 0.0, true);
-        assert!(replay < 1e-4, "the shifter replayed {replay} of audio from before the idle spell");
+        assert!(
+            replay < 1e-4,
+            "the shifter replayed {replay} of audio from before the idle spell"
+        );
     }
 
     #[test]
@@ -5057,7 +7015,11 @@ mod tests {
                 let mut rack = Rack::new();
                 rack.enabled = true;
                 let set = |rack: &mut Rack, color: f32| {
-                    if ch == MASTER { rack.master_cfx_set = (kind, color, 0.5) } else { rack.sampler_cfx_set = (kind, color, 0.5) }
+                    if ch == MASTER {
+                        rack.master_cfx_set = (kind, color, 0.5)
+                    } else {
+                        rack.sampler_cfx_set = (kind, color, 0.5)
+                    }
                 };
                 set(&mut rack, 0.85);
                 // 200 ms of tone into the effect, then silence.
@@ -5066,23 +7028,47 @@ mod tests {
                     let v = 0.5 * (std::f32::consts::TAU * 330.0 * i as f32 / rate as f32).sin();
                     f.copy_from_slice(&[v, v]);
                 }
-                for b in on.chunks_mut(512) { rack.process(ch, b, rate); }
+                for b in on.chunks_mut(512) {
+                    rack.process(ch, b, rate);
+                }
                 let level_on = (on.iter().map(|v| v * v).sum::<f32>() / on.len() as f32).sqrt();
                 // The knob returns to the centre. For the master, nothing else is on, so the
                 // interface's idle sync also disables the rack, exactly as ui_fx::sync does.
                 set(&mut rack, 0.5);
-                if ch == MASTER { rack.enabled = false; }
-                let in_use = |rack: &Rack| if ch == MASTER { rack.active() } else { rack.sampler_in_use() };
-                assert!(in_use(&rack), "{name} on bus {ch}: the rack stopped while the tail was ringing");
+                if ch == MASTER {
+                    rack.enabled = false;
+                }
+                let in_use = |rack: &Rack| {
+                    if ch == MASTER {
+                        rack.active()
+                    } else {
+                        rack.sampler_in_use()
+                    }
+                };
+                assert!(
+                    in_use(&rack),
+                    "{name} on bus {ch}: the rack stopped while the tail was ringing"
+                );
                 let mut tail = vec![0.0f32; rate as usize / 5 * 2];
                 for b in tail.chunks_mut(512) {
-                    if in_use(&rack) { rack.process(ch, b, rate); }
+                    if in_use(&rack) {
+                        rack.process(ch, b, rate);
+                    }
                 }
                 let first: f32 = tail[..2400].iter().map(|v| v * v).sum::<f32>() / 2400.0;
-                println!("CFXTAIL {name} bus {ch}: tail RMS {:.1} dB re ON", 20.0 * (first.sqrt() / level_on).max(1e-9).log10());
-                assert!(first.sqrt() > 1e-3 * level_on, "{name} on bus {ch}: the tail was cut at the centre");
+                println!(
+                    "CFXTAIL {name} bus {ch}: tail RMS {:.1} dB re ON",
+                    20.0 * (first.sqrt() / level_on).max(1e-9).log10()
+                );
+                assert!(
+                    first.sqrt() > 1e-3 * level_on,
+                    "{name} on bus {ch}: the tail was cut at the centre"
+                );
                 let step = on[on.len() - 2] - tail[0];
-                assert!(step.abs() < 0.2, "{name} on bus {ch}: a step of {step} at the centre");
+                assert!(
+                    step.abs() < 0.2,
+                    "{name} on bus {ch}: a step of {step} at the centre"
+                );
                 // The tail ends on its own, and then the bus is idle again.
                 let mut silence = vec![0.0f32; 1024];
                 let mut seconds = 0.0;
@@ -5091,7 +7077,10 @@ mod tests {
                     rack.process(ch, &mut silence, rate);
                     seconds += 512.0 / rate as f32;
                 }
-                assert!(!in_use(&rack), "{name} on bus {ch}: still busy after 30 s of silence");
+                assert!(
+                    !in_use(&rack),
+                    "{name} on bus {ch}: still busy after 30 s of silence"
+                );
             }
         }
     }
@@ -5115,7 +7104,12 @@ mod tests {
             rack.units[0].params = p;
             rack.units[0].channels[0] = Some(Box::new(Channel::try_new_at(rate).unwrap()));
             rack.enabled = true;
-            let mut tone: Vec<f32> = (0..rate).flat_map(|i| { let v = (i as f32 * 0.0576).sin() * 0.25; [v, v] }).collect();
+            let mut tone: Vec<f32> = (0..rate)
+                .flat_map(|i| {
+                    let v = (i as f32 * 0.0576).sin() * 0.25;
+                    [v, v]
+                })
+                .collect();
             for c in tone.chunks_mut(1024) {
                 rack.begin_period(c.len() / 2, rate as u32);
                 rack.process(0, c, rate as u32);
@@ -5140,7 +7134,10 @@ mod tests {
                 rack.process(0, &mut silence, rate as u32);
                 peak = silence.iter().fold(peak, |a, v| a.max(v.abs()));
             }
-            assert!(peak < 1e-6, "hold {hold}: a minute-old echo came back at {peak}");
+            assert!(
+                peak < 1e-6,
+                "hold {hold}: a minute-old echo came back at {peak}"
+            );
         }
     }
 
@@ -5163,13 +7160,22 @@ mod tests {
                 if first >= PRESS {
                     rack.master_release = Some((2, 2.0));
                 }
-                let mut s: Vec<f32> = (first..first + 256).flat_map(|n| { let x = (n as f32 * 0.37).sin() * 0.25; [x, -x] }).collect();
+                let mut s: Vec<f32> = (first..first + 256)
+                    .flat_map(|n| {
+                        let x = (n as f32 * 0.37).sin() * 0.25;
+                        [x, -x]
+                    })
+                    .collect();
                 rack.process(MASTER, &mut s, rate as u32);
                 out.extend(s);
             }
             out
         }
-        assert_ne!(render(false), render(true), "the master's BACK SPIN ignores rekordbox parity");
+        assert_ne!(
+            render(false),
+            render(true),
+            "the master's BACK SPIN ignores rekordbox parity"
+        );
     }
 
     #[test]
@@ -5181,7 +7187,11 @@ mod tests {
         let mut p = UnitParams::new();
         p.live_depth = Some(LiveDepthLimit::Full);
         p.single = true;
-        p.one = SlotParams { on: true, level: 0.6, ..SlotParams::new(Kind::Helix) };
+        p.one = SlotParams {
+            on: true,
+            level: 0.6,
+            ..SlotParams::new(Kind::Helix)
+        };
         p.bpm = [120.0; CHANNELS];
         for rate in [48_000u32, 44_100] {
             for _ in 0..rate as usize / 256 {
@@ -5204,17 +7214,23 @@ mod tests {
                 p.assign[0] = true;
                 p.live_depth = Some(LiveDepthLimit::Full);
                 p.one = SlotParams {
-                    on: true, level: 0.5, knob: [0.0, 0.5], time_ms: Some(25.0),
+                    on: true,
+                    level: 0.5,
+                    knob: [0.0, 0.5],
+                    time_ms: Some(25.0),
                     ..SlotParams::new(Kind::PitchEcho)
                 };
                 rack.units[0].params = p;
-                rack.units[0].channels[0] = Some(Box::new(Channel::try_new_at(rate.max(BASE_RATE)).unwrap()));
+                rack.units[0].channels[0] =
+                    Some(Box::new(Channel::try_new_at(rate.max(BASE_RATE)).unwrap()));
                 rack.prepare_rev();
                 rack.enabled = true;
                 let mut warm = vec![0.0; 2 * (rate / 8)];
                 let mut tail = vec![0.0; 2 * (rate / 10)];
                 let ((), heap) = crate::rt_guard::forbid_alloc(|| {
-                    for block in warm.chunks_mut(256) { rack.process(0, block, rate as u32); }
+                    for block in warm.chunks_mut(256) {
+                        rack.process(0, block, rate as u32);
+                    }
                     rack.process(0, &mut [0.5, -0.25], rate as u32);
                     match exit {
                         1 => rack.units[0].params.one.on = false,
@@ -5222,18 +7238,30 @@ mod tests {
                         3 => rack.enabled = false,
                         _ => {}
                     }
-                    for block in tail.chunks_mut(254) { rack.process(0, block, rate as u32); }
+                    for block in tail.chunks_mut(254) {
+                        rack.process(0, block, rate as u32);
+                    }
                 });
                 assert_eq!(heap, 0);
                 tail
             };
             let held = render(0);
             let repeat = 2 * (rate / 20)..2 * (rate * 6 / 100);
-            assert!(held[repeat.clone()].iter().any(|s| s.abs() > 0.01), "no repeat at {rate}");
+            assert!(
+                held[repeat.clone()].iter().any(|s| s.abs() > 0.01),
+                "no repeat at {rate}"
+            );
             for exit in 1..=3 {
                 let tail = render(exit);
-                let error = tail.iter().zip(&held).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-                assert!(error < 1e-5, "missing shifted return at {rate}, exit {exit}, error {error}");
+                let error = tail
+                    .iter()
+                    .zip(&held)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f32::max);
+                assert!(
+                    error < 1e-5,
+                    "missing shifted return at {rate}, exit {exit}, error {error}"
+                );
                 assert!(tail[2 * (rate * 8 / 100)..].iter().all(|s| *s == 0.0));
             }
         }
@@ -5266,19 +7294,28 @@ mod tests {
                     1 => rack.units[0].params.assign[0] = false,
                     _ => rack.enabled = false,
                 }
-                assert!(rack.active(), "an unassigned effect needs its drain callbacks");
+                assert!(
+                    rack.active(),
+                    "an unassigned effect needs its drain callbacks"
+                );
                 let mut tail = vec![0.0f32; 2 * rate * 8 / 10];
                 for chunk in tail.chunks_mut(128) {
                     rack.process(0, chunk, rate as u32);
                 }
                 let from = 2 * (rate / 40 - 32);
                 let until = 2 * (rate / 40 + 32);
-                assert!(tail[from..until].iter().any(|sample| sample.abs() > 0.01),
-                    "impact after OFF: rate {rate}, exit {end}");
+                assert!(
+                    tail[from..until].iter().any(|sample| sample.abs() > 0.01),
+                    "impact after OFF: rate {rate}, exit {end}"
+                );
                 // (#258: the tail rings until feedback 0.7 has taken it 60 dB down, 21 repeats of
                 // 25 ms, then the gate closes.)
-                assert!(tail[2 * rate * 6 / 10..].iter().all(|sample| *sample == 0.0),
-                    "draining is time-bounded: rate {rate}, exit {end}");
+                assert!(
+                    tail[2 * rate * 6 / 10..]
+                        .iter()
+                        .all(|sample| *sample == 0.0),
+                    "draining is time-bounded: rate {rate}, exit {end}"
+                );
                 if end != 0 {
                     assert!(!rack.active(), "a drained route can sleep");
                 }
@@ -5298,12 +7335,18 @@ mod tests {
             rack.pad_bpm[0] = 120.0;
             rack.pad_set[0].beat = Some(p);
             let mut old = [0.5; 128];
-            let last = (0..rate / 64).find_map(|_| {
-                old.fill(0.5);
-                rack.process(0, &mut old, rate);
-                (old[126].abs() < 0.1).then_some(old[126])
-            }).expect("TRANS uses its closed section to make the transition audible");
-            rack.pad_set[0].beat = Some(SlotParams { on: true, level: 0.0, ..SlotParams::new(Kind::Delay) });
+            let last = (0..rate / 64)
+                .find_map(|_| {
+                    old.fill(0.5);
+                    rack.process(0, &mut old, rate);
+                    (old[126].abs() < 0.1).then_some(old[126])
+                })
+                .expect("TRANS uses its closed section to make the transition audible");
+            rack.pad_set[0].beat = Some(SlotParams {
+                on: true,
+                level: 0.0,
+                ..SlotParams::new(Kind::Delay)
+            });
             let mut new = [0.5; 1024];
             for piece in new.chunks_mut(64) {
                 rack.process(0, piece, rate);
@@ -5321,7 +7364,11 @@ mod tests {
             let pc = PadChan::try_new_at(rate as usize).unwrap();
             rack.pads[0] = Some(Box::new(pc));
             let mut set = PadSet::NONE;
-            set.rx3_input = rx3_release::Input { track: 1, press: 1, record: true };
+            set.rx3_input = rx3_release::Input {
+                track: 1,
+                press: 1,
+                record: true,
+            };
             set.rx3 = Some(rx3_release::Effect::Mute);
             rack.pad_set[0] = set;
             let mut muted = [0.5; 1024];
@@ -5337,7 +7384,11 @@ mod tests {
                 rack.process(0, buf, rate);
             }
             assert_eq!(next[..2], muted[1022..], "no boundary step");
-            assert_eq!(next[1022..], [0.25; 2], "new source replaces the old source");
+            assert_eq!(
+                next[1022..],
+                [0.25; 2],
+                "new source replaces the old source"
+            );
             assert!(rack.pads[0].as_ref().unwrap().rx3_fade.is_none());
         }
     }
@@ -5381,7 +7432,8 @@ mod tests {
                         .flat_map(|n| {
                             let x = if n % period < period / 2 { 0.5 } else { -0.5 };
                             [x, -x]
-                        }).collect();
+                        })
+                        .collect();
                     c.remember(&chunk);
                     c.process(&p, 0, &mut chunk, rate, None);
                     audio.extend(chunk);
@@ -5391,11 +7443,18 @@ mod tests {
             let audio = render(127);
             let period = rate as usize / 32;
             for join in [period, period * 2] {
-                assert_eq!(audio[(join - 1) * 2..join * 2], audio[join * 2..join * 2 + 2]);
+                assert_eq!(
+                    audio[(join - 1) * 2..join * 2],
+                    audio[join * 2..join * 2 + 2]
+                );
             }
             let after = (period + splice_frames(rate as f32, period) + 1) * 2;
             assert!((audio[after] - 0.35).abs() < 0.00001);
-            assert_eq!(audio, render(256), "splice duration doesn't depend on block size");
+            assert_eq!(
+                audio,
+                render(256),
+                "splice duration doesn't depend on block size"
+            );
         }
     }
 
@@ -5430,8 +7489,16 @@ mod tests {
             result
         }
         let improved = render(usize::MAX);
-        assert_ne!(improved, render(0), "the setting must change this spin's reads");
-        assert_eq!(improved, render(PRESS + 4_864), "the spin switched its reads mid-spin");
+        assert_ne!(
+            improved,
+            render(0),
+            "the setting must change this spin's reads"
+        );
+        assert_eq!(
+            improved,
+            render(PRESS + 4_864),
+            "the spin switched its reads mid-spin"
+        );
     }
 
     #[test]
@@ -5484,13 +7551,25 @@ mod tests {
             let (mut clean, mut bad) = (Slot::new(), Slot::new());
             clean.ensure_rev(kind, true);
             bad.ensure_rev(kind, true);
-            let safe = SlotParams { on: true, level: 0.0, ..SlotParams::new(kind) };
-            let invalid = SlotParams {
-                time_ms: Some(f32::NAN), knob: [f32::NAN, f32::INFINITY],
-                value: f32::NEG_INFINITY, level: f32::NAN, ..safe
+            let safe = SlotParams {
+                on: true,
+                level: 0.0,
+                ..SlotParams::new(kind)
             };
-            let normal = SlotParams { level: 0.75, ..safe };
-            for (actual, reference, beat) in [(invalid, safe, Some(f64::NAN)), (normal, normal, None)] {
+            let invalid = SlotParams {
+                time_ms: Some(f32::NAN),
+                knob: [f32::NAN, f32::INFINITY],
+                value: f32::NEG_INFINITY,
+                level: f32::NAN,
+                ..safe
+            };
+            let normal = SlotParams {
+                level: 0.75,
+                ..safe
+            };
+            for (actual, reference, beat) in
+                [(invalid, safe, Some(f64::NAN)), (normal, normal, None)]
+            {
                 let mut a = tone(512, 440.0);
                 let mut b = a.clone();
                 bad.process(&actual, 120.0, &mut a, 48_000, &ring, beat, false);
@@ -5519,7 +7598,11 @@ mod tests {
                     let ring = Ring::new();
                     let mut a = vec![0.125; 2 * frames];
                     let mut b = a.clone();
-                    let p = SlotParams { on: true, level: 0.6, ..SlotParams::new(kind) };
+                    let p = SlotParams {
+                        on: true,
+                        level: 0.6,
+                        ..SlotParams::new(kind)
+                    };
                     lazy.process(&p, 120.0, &mut a, 44_100, &ring, None, true);
                     eager.process(&p, 120.0, &mut b, 44_100, &ring, None, true);
                     // Nonzero stale data makes a clear distinguishable from ordinary writes.
@@ -5534,7 +7617,10 @@ mod tests {
                     eager.process(&p, 120.0, &mut b, rate as u32, &ring, None, true);
                     assert_eq!(heap, 0, "{kind:?}, {rate} Hz, {frames} frames");
                     assert_eq!(a, b, "{kind:?}, {rate} Hz, {frames} frames");
-                    assert_eq!(lazy.delay.iter().filter(|&&v| v != stale).count(), 8 * frames);
+                    assert_eq!(
+                        lazy.delay.iter().filter(|&&v| v != stale).count(),
+                        8 * frames
+                    );
                     assert_eq!(lazy.delay.len() * size_of::<f32>(), (4 * rate + 2) * 8);
                 }
             }
@@ -5550,8 +7636,14 @@ mod tests {
             for (part, delay) in offsets.into_iter().enumerate() {
                 let expected = if frame >= delay {
                     ((frame - delay) % 997) as f32 / 1000.0
-                } else { 0.0 };
-                assert_eq!(slot.part_tap(part, delay as f32, 0), expected, "frame {frame}, part {part}");
+                } else {
+                    0.0
+                };
+                assert_eq!(
+                    slot.part_tap(part, delay as f32, 0),
+                    expected,
+                    "frame {frame}, part {part}"
+                );
                 slot.part_put(part, (frame % 997) as f32 / 1000.0, 0.0);
             }
             slot.advance_parts();
@@ -5571,7 +7663,10 @@ mod tests {
         assert_eq!(slot.tap(1.0, 0), 0.5);
         slot.clear();
         assert_eq!(slot.tap(1.0, 0), 0.0);
-        assert!(slot.delay.contains(&0.5), "reset must not scrub physical storage");
+        assert!(
+            slot.delay.contains(&0.5),
+            "reset must not scrub physical storage"
+        );
     }
 
     #[test]
@@ -5593,17 +7688,20 @@ mod tests {
         assert_eq!(guard(1000.0), 64.0);
     }
 
-
     #[test]
     fn idle_slot_changes_preserve_the_same_samples_and_tails_as_eager_delay_resets() {
         let mut slot = Slot::new();
         let mut eager = Slot::new();
         let mut ring = Ring::new();
         for (kind, on, frames) in [
-            (Kind::Roll, false, 128), (Kind::SpiralUp, false, 128),
-            (Kind::Flanger, true, 512), (Kind::Flanger, false, 32),
-            (Kind::SpiralUp, true, 1024), (Kind::SpiralUp, false, 512),
-            (Kind::Roll, false, 64), (Kind::Flanger, true, 512),
+            (Kind::Roll, false, 128),
+            (Kind::SpiralUp, false, 128),
+            (Kind::Flanger, true, 512),
+            (Kind::Flanger, false, 32),
+            (Kind::SpiralUp, true, 1024),
+            (Kind::SpiralUp, false, 512),
+            (Kind::Roll, false, 64),
+            (Kind::Flanger, true, 512),
         ] {
             let mut controls = SlotParams::new(kind);
             controls.on = on;
@@ -5618,9 +7716,15 @@ mod tests {
             }
             eager.process(&controls, 123., &mut reference, 48_000, &ring, None, true);
             slot.process(&controls, 123., &mut audio, 48_000, &ring, None, true);
-            assert!(audio.iter().zip(&reference).all(|(actual, want)| actual.to_bits() == want.to_bits()));
+            assert!(audio
+                .iter()
+                .zip(&reference)
+                .all(|(actual, want)| actual.to_bits() == want.to_bits()));
             if !on && slot.gate <= 0.0 {
-                assert_eq!((slot.delay_valid, slot.aux_valid, slot.parts_valid), (0, 0, 0));
+                assert_eq!(
+                    (slot.delay_valid, slot.aux_valid, slot.parts_valid),
+                    (0, 0, 0)
+                );
             }
         }
     }
@@ -5632,18 +7736,24 @@ mod tests {
         let mut expected = ring.buf.clone();
         let mut cursor = ring.w;
         for samples in [0, 1, 4, 2, 131, 2048, 2 * RING_LEN + 18, 256] {
-            let input: Vec<_> = (0..samples).map(|n| match n % 89 {
-                0 => -0.0,
-                1 => f32::from_bits(0x7fc0_0042),
-                _ => n as f32,
-            }).collect();
+            let input: Vec<_> = (0..samples)
+                .map(|n| match n % 89 {
+                    0 => -0.0,
+                    1 => f32::from_bits(0x7fc0_0042),
+                    _ => n as f32,
+                })
+                .collect();
             for frame in input.chunks_exact(2) {
                 expected[2 * cursor..2 * cursor + 2].copy_from_slice(frame);
                 cursor = (cursor + 1) % RING_LEN;
             }
             ring.write(&input);
             assert_eq!(ring.w, cursor);
-            assert!(ring.buf.iter().zip(&expected).all(|(actual, want)| actual.to_bits() == want.to_bits()));
+            assert!(ring
+                .buf
+                .iter()
+                .zip(&expected)
+                .all(|(actual, want)| actual.to_bits() == want.to_bits()));
         }
     }
 
@@ -5654,25 +7764,56 @@ mod tests {
     #[test]
     fn cores_made_outside_the_lock_are_the_ones_ensure_rev_makes() {
         use Kind::*;
-        let kinds = [Delay, Echo, Spiral, Reverb, RevDelay, MtDelay, PitchEcho, UpEcho, DownEcho, Trans, Pan, Filter, Flanger, Phaser, SlipRoll, Roll, RevRoll, Robot, Pitch, EnigmaJet, MobiusSaw, MobiusTri, LowCutEcho, PingPong, Helix, VinylBrake, Stretch, BpfEcho, Noise, SpiralUp, ReverbUp, HpfEcho, LpfEcho, CrushEcho, SpiralDown, ReverbDown];
+        let kinds = [
+            Delay, Echo, Spiral, Reverb, RevDelay, MtDelay, PitchEcho, UpEcho, DownEcho, Trans,
+            Pan, Filter, Flanger, Phaser, SlipRoll, Roll, RevRoll, Robot, Pitch, EnigmaJet,
+            MobiusSaw, MobiusTri, LowCutEcho, PingPong, Helix, VinylBrake, Stretch, BpfEcho, Noise,
+            SpiralUp, ReverbUp, HpfEcho, LpfEcho, CrushEcho, SpiralDown, ReverbDown,
+        ];
         for k in kinds {
             for single in [false, true] {
                 let mut a = Slot::new();
                 a.ensure_rev(k, single);
-                assert_eq!(a.rev_needs(k, single), 0, "{k:?} single {single}: ensure_rev leaves something rev_needs asks for");
+                assert_eq!(
+                    a.rev_needs(k, single),
+                    0,
+                    "{k:?} single {single}: ensure_rev leaves something rev_needs asks for"
+                );
                 let mut b = Slot::new();
                 let bits = b.rev_needs(k, single);
                 let _old = b.rev_install(k, single, NewCores::make(bits, single));
-                assert_eq!(b.rev_needs(k, single), 0, "{k:?} single {single}: the installed cores do not cover the need");
-                let has = |s: &Slot| (s.rv.is_some(), s.ec.is_some(), s.pe.is_some(), s.mt.is_some(), s.fxp.as_ref().map(|f| f.single()), s.nzf.ready(), s.vbh.is_some());
-                assert_eq!(has(&a), has(&b), "{k:?} single {single}: the two ways make different cores");
+                assert_eq!(
+                    b.rev_needs(k, single),
+                    0,
+                    "{k:?} single {single}: the installed cores do not cover the need"
+                );
+                let has = |s: &Slot| {
+                    (
+                        s.rv.is_some(),
+                        s.ec.is_some(),
+                        s.pe.is_some(),
+                        s.mt.is_some(),
+                        s.fxp.as_ref().map(|f| f.single()),
+                        s.nzf.ready(),
+                        s.vbh.is_some(),
+                    )
+                };
+                assert_eq!(
+                    has(&a),
+                    has(&b),
+                    "{k:?} single {single}: the two ways make different cores"
+                );
             }
         }
     }
 
-
     fn tone(frames: usize, freq: f32) -> Vec<f32> {
-        (0..frames).flat_map(|i| { let v = (i as f32 * freq * std::f32::consts::TAU / 48000.0).sin() * 0.5; [v, v] }).collect()
+        (0..frames)
+            .flat_map(|i| {
+                let v = (i as f32 * freq * std::f32::consts::TAU / 48000.0).sin() * 0.5;
+                [v, v]
+            })
+            .collect()
     }
 
     fn rms(x: &[f32]) -> f32 {
@@ -5682,7 +7823,12 @@ mod tests {
     fn unit(kind: Kind, value: f32, level: f32) -> UnitParams {
         let mut p = UnitParams::new();
         p.assign = [true, false, false, false, false, false];
-        p.slots[0] = SlotParams { on: true, level, value, ..SlotParams::new(kind) };
+        p.slots[0] = SlotParams {
+            on: true,
+            level,
+            value,
+            ..SlotParams::new(kind)
+        };
         p.bpm = [120.0; CHANNELS];
         p
     }
@@ -5690,13 +7836,33 @@ mod tests {
     #[test]
     fn live_additive_fx_preserve_dry_without_flattening_intentional_cuts() {
         let additive = [
-            Kind::Delay, Kind::RevDelay, Kind::MtDelay, Kind::Echo, Kind::PitchEcho,
-            Kind::LowCutEcho, Kind::PingPong, Kind::Reverb,
+            Kind::Delay,
+            Kind::RevDelay,
+            Kind::MtDelay,
+            Kind::Echo,
+            Kind::PitchEcho,
+            Kind::LowCutEcho,
+            Kind::PingPong,
+            Kind::Reverb,
         ];
         for p in &INFO {
-            let expected = if additive.contains(&p.kind) { 1.0 } else { 0.375 };
-            assert_eq!(live_additive_dry(p.kind, false, 0.375), expected, "{:?}", p.kind);
-            assert_eq!(live_additive_dry(p.kind, true, 0.375), 0.375, "{:?} freeze", p.kind);
+            let expected = if additive.contains(&p.kind) {
+                1.0
+            } else {
+                0.375
+            };
+            assert_eq!(
+                live_additive_dry(p.kind, false, 0.375),
+                expected,
+                "{:?}",
+                p.kind
+            );
+            assert_eq!(
+                live_additive_dry(p.kind, true, 0.375),
+                0.375,
+                "{:?} freeze",
+                p.kind
+            );
         }
 
         for kind in additive {
@@ -5723,12 +7889,19 @@ mod tests {
                 for block in audio.chunks_mut(256) {
                     rack.process(0, block, 48_000);
                 }
-                assert!((audio[start] - 0.25).abs() < 1e-6 &&
-                        (audio[start + 1] + 0.125).abs() < 1e-6,
-                        "{kind:?}, multi={multi}: dry impulse changed: {:?}", &audio[start..start + 2]);
-                assert!(audio[start + 2..].iter().any(|&v| v.abs() > 1e-6),
-                        "{kind:?}, multi={multi}: no wet signal after the impulse");
-                assert!(audio.iter().all(|v| v.is_finite()), "{kind:?}, multi={multi}");
+                assert!(
+                    (audio[start] - 0.25).abs() < 1e-6 && (audio[start + 1] + 0.125).abs() < 1e-6,
+                    "{kind:?}, multi={multi}: dry impulse changed: {:?}",
+                    &audio[start..start + 2]
+                );
+                assert!(
+                    audio[start + 2..].iter().any(|&v| v.abs() > 1e-6),
+                    "{kind:?}, multi={multi}: no wet signal after the impulse"
+                );
+                assert!(
+                    audio.iter().all(|v| v.is_finite()),
+                    "{kind:?}, multi={multi}"
+                );
             }
         }
     }
@@ -5736,8 +7909,11 @@ mod tests {
     #[test]
     fn live_depth_attenuates_then_preserves_the_delay_range() {
         // No controller-specific re-quantization: all adjacent 14-bit values remain distinct.
-        assert!((1..=16_383).all(|n| live_strength((n - 1) as f32 / 16_383.0)
-            < live_strength(n as f32 / 16_383.0)));
+        assert!(
+            (1..=16_383)
+                .all(|n| live_strength((n - 1) as f32 / 16_383.0)
+                    < live_strength(n as f32 / 16_383.0))
+        );
         let measure = |level, live_depth| {
             let mut rack = Rack::new();
             rack.enabled = true;
@@ -5762,8 +7938,14 @@ mod tests {
             let old = measure(level, None);
             let live = measure(level, Some(LiveDepthLimit::Full));
             assert!(old.0 > 0.0001 && old.1 > 0.01);
-            assert!((live.0 / old.0 - level * level).abs() < 0.001, "level {level}: {old:?}, {live:?}");
-            assert!((live.1 / old.1 - level * level).abs() < 0.001, "level {level}: {old:?}, {live:?}");
+            assert!(
+                (live.0 / old.0 - level * level).abs() < 0.001,
+                "level {level}: {old:?}, {live:?}"
+            );
+            assert!(
+                (live.1 / old.1 - level * level).abs() < 0.001,
+                "level {level}: {old:?}, {live:?}"
+            );
         }
     }
 
@@ -5790,13 +7972,19 @@ mod tests {
             }
             let repeat = |n: usize| {
                 let at = (impulse + n * 1_200) * 2;
-                audio[at - 12..at + 14].iter().map(|v| v.abs()).fold(0.0, f32::max)
+                audio[at - 12..at + 14]
+                    .iter()
+                    .map(|v| v.abs())
+                    .fold(0.0, f32::max)
             };
             assert!(repeat(1) > 0.03);
             repeat(2) / repeat(1)
         };
         assert!((decay(None, false) - 0.7).abs() < 0.01);
-        assert!((decay(Some(LiveDepthLimit::Full), false) - 0.7).abs() < 0.01, "LEVEL must not shorten the decay by default");
+        assert!(
+            (decay(Some(LiveDepthLimit::Full), false) - 0.7).abs() < 0.01,
+            "LEVEL must not shorten the decay by default"
+        );
         assert!((decay(Some(LiveDepthLimit::Quarter), false) - 0.7).abs() < 0.01);
         // The preference restores the earlier law.
         assert!((decay(Some(LiveDepthLimit::Full), true) - 0.175).abs() < 0.01);
@@ -5823,7 +8011,11 @@ mod tests {
         rack.process(0, &mut output, 48_000);
         assert_eq!(output[0], input[input.len() - 2]);
         assert!(output[1022] > 0.35);
-        assert!(output.chunks_exact(2).map(|lr| lr[0]).collect::<Vec<_>>().windows(2)
+        assert!(output
+            .chunks_exact(2)
+            .map(|lr| lr[0])
+            .collect::<Vec<_>>()
+            .windows(2)
             .all(|pair| (pair[1] - pair[0]).abs() < 0.005));
     }
 
@@ -5834,7 +8026,9 @@ mod tests {
             let mut rack = Rack::new();
             rack.enabled = true;
             let mut p = unit(kind, beat, 1.0);
-            if kind == Kind::Delay { p.slots[0].time_ms = Some(25.0); }
+            if kind == Kind::Delay {
+                p.slots[0].time_ms = Some(25.0);
+            }
             p.live_depth = Some(limit);
             rack.units[0].params = p;
             rack.units[0].prepare(&p.assign);
@@ -5843,17 +8037,32 @@ mod tests {
             for chunk in wet.chunks_mut(258) {
                 rack.process(0, chunk, 48_000);
             }
-            let tail: Vec<_> = wet.iter().zip(&dry).skip(12_000).map(|(w, d)| w - d).collect();
+            let tail: Vec<_> = wet
+                .iter()
+                .zip(&dry)
+                .skip(12_000)
+                .map(|(w, d)| w - d)
+                .collect();
             (rms(&tail), tail.iter().map(|v| v.abs()).fold(0.0, f32::max))
         };
         for (kind, beat) in [(Kind::Delay, 1.0), (Kind::Reverb, 25.0), (Kind::Trans, 0.5)] {
             let full = measure(kind, beat, LiveDepthLimit::Full);
             assert!(full.0 > 0.01 && full.1 > 0.01);
             assert_eq!(measure(kind, beat, LiveDepthLimit::default()), full);
-            for limit in [LiveDepthLimit::Quarter, LiveDepthLimit::Half, LiveDepthLimit::ThreeQuarters] {
+            for limit in [
+                LiveDepthLimit::Quarter,
+                LiveDepthLimit::Half,
+                LiveDepthLimit::ThreeQuarters,
+            ] {
                 let (rms, peak) = measure(kind, beat, limit);
-                assert!((rms / full.0 - limit.factor()).abs() < 0.001, "{kind:?} {limit:?}");
-                assert!((peak / full.1 - limit.factor()).abs() < 0.001, "{kind:?} {limit:?}");
+                assert!(
+                    (rms / full.0 - limit.factor()).abs() < 0.001,
+                    "{kind:?} {limit:?}"
+                );
+                assert!(
+                    (peak / full.1 - limit.factor()).abs() < 0.001,
+                    "{kind:?} {limit:?}"
+                );
             }
         }
     }
@@ -5881,7 +8090,10 @@ mod tests {
         assert!((output[0] - prior).abs() < 0.003);
         let expected = dry + (prior - dry) * 0.25;
         assert!((output[1022] - expected).abs() < 0.001);
-        assert!(output.iter().step_by(2).zip(output.iter().skip(2).step_by(2))
+        assert!(output
+            .iter()
+            .step_by(2)
+            .zip(output.iter().skip(2).step_by(2))
             .all(|(a, b)| (a - b).abs() < 0.003));
     }
 
@@ -5890,13 +8102,32 @@ mod tests {
         let shared = Mutex::new(Some(Box::new(Rack::new())));
         let mut guard = shared.lock();
         let attempts = std::cell::Cell::new(0);
-        prepare_box(&mut guard, Some(MASTER), |rack| &mut rack.master_rel, 96_000, 30, 0, |rate| {
-            assert!(shared.try_lock().is_some(), "rack locked while preparing {rate}");
-            attempts.set(attempts.get() + 1);
-            if rate == BASE_RATE { Channel::try_without_slots(rate) } else { None }
-        }).unwrap();
+        prepare_box(
+            &mut guard,
+            Some(MASTER),
+            |rack| &mut rack.master_rel,
+            96_000,
+            30,
+            0,
+            |rate| {
+                assert!(
+                    shared.try_lock().is_some(),
+                    "rack locked while preparing {rate}"
+                );
+                attempts.set(attempts.get() + 1);
+                if rate == BASE_RATE {
+                    Channel::try_without_slots(rate)
+                } else {
+                    None
+                }
+            },
+        )
+        .unwrap();
         assert_eq!(attempts.get(), 2);
-        assert_eq!(rack(&mut guard).capacity_reduction(), CapacityReduction::new(96_000, BASE_RATE));
+        assert_eq!(
+            rack(&mut guard).capacity_reduction(),
+            CapacityReduction::new(96_000, BASE_RATE)
+        );
         assert!(rack(&mut guard).master_rel.is_some());
     }
 
@@ -5904,15 +8135,35 @@ mod tests {
     fn first_use_allocation_releases_the_lock_and_preserves_live_state() {
         let shared = Mutex::new(Some(Box::new(Rack::new())));
         let mut guard = shared.lock();
-        prepare_box(&mut guard, Some(MASTER), |rack| &mut rack.master_rel, BASE_RATE, 30, 0, |_| {
-            let mut concurrent = shared.try_lock().expect("audio must be able to take the lock");
-            let mut live = Channel::try_without_slots(BASE_RATE).unwrap();
-            live.ring.w = 27;
-            rack(&mut concurrent).master_rel = Some(Box::new(live));
-            Channel::try_without_slots(BASE_RATE)
-        }).unwrap();
+        prepare_box(
+            &mut guard,
+            Some(MASTER),
+            |rack| &mut rack.master_rel,
+            BASE_RATE,
+            30,
+            0,
+            |_| {
+                let mut concurrent = shared
+                    .try_lock()
+                    .expect("audio must be able to take the lock");
+                let mut live = Channel::try_without_slots(BASE_RATE).unwrap();
+                live.ring.w = 27;
+                rack(&mut concurrent).master_rel = Some(Box::new(live));
+                Channel::try_without_slots(BASE_RATE)
+            },
+        )
+        .unwrap();
         assert_eq!(rack(&mut guard).master_rel.as_ref().unwrap().ring.w, 27);
-        prepare_box(&mut guard, Some(MASTER), |rack| &mut rack.master_rel, BASE_RATE, 30, 0, |_| panic!("existing buffer was recreated")).unwrap();
+        prepare_box(
+            &mut guard,
+            Some(MASTER),
+            |rack| &mut rack.master_rel,
+            BASE_RATE,
+            30,
+            0,
+            |_| panic!("existing buffer was recreated"),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -5923,14 +8174,30 @@ mod tests {
         settings[1].assign = [false; CHANNELS];
         settings[0].assign[2] = true;
         {
-            let mut r = lock_prepared(&shared, settings, [false; 4], [PadSet::NONE; 4], false, false);
+            let mut r = lock_prepared(
+                &shared,
+                settings,
+                [false; 4],
+                [PadSet::NONE; 4],
+                false,
+                false,
+            );
             let ch = r.units[0].channels[2].as_deref_mut().unwrap();
             ch.remember(&[0.125, -0.25]);
             assert_eq!(ch.ring.w, 1);
             assert!(r.units[1].channels.iter().all(Option::is_none));
-            assert!(r.pads.iter().all(Option::is_none) && r.master_rel.is_none() && r.merge.is_none());
+            assert!(
+                r.pads.iter().all(Option::is_none) && r.master_rel.is_none() && r.merge.is_none()
+            );
         }
-        let r = lock_prepared(&shared, settings, [true, false, false, false], [PadSet::NONE; 4], false, false);
+        let r = lock_prepared(
+            &shared,
+            settings,
+            [true, false, false, false],
+            [PadSet::NONE; 4],
+            false,
+            false,
+        );
         assert!(r.has_pad(0) && !r.has_pad(1));
         let ring = &r.units[0].channels[2].as_ref().unwrap().ring;
         assert_eq!((ring.w, ring.at(0.0)), (1, (0.125, -0.25)));
@@ -5982,7 +8249,14 @@ mod tests {
     #[test]
     fn delay_repeats_once_one_beat_later_and_echo_keeps_repeating() {
         // A 10 ms burst, then silence; 120 BPM, 1 beat = 0.5 s = 24,000 frames.
-        let burst = |n: usize| -> Vec<f32> { (0..n).flat_map(|i| { let v = if i < 480 { 0.5 } else { 0.0 }; [v, v] }).collect() };
+        let burst = |n: usize| -> Vec<f32> {
+            (0..n)
+                .flat_map(|i| {
+                    let v = if i < 480 { 0.5 } else { 0.0 };
+                    [v, v]
+                })
+                .collect()
+        };
         for (kind, third) in [(Kind::Delay, false), (Kind::Echo, true)] {
             let mut rack = Rack::new();
             rack.enabled = true;
@@ -5994,10 +8268,18 @@ mod tests {
             let at = |f: usize| rms(&x[f * 2..(f + 480) * 2]);
             assert!(at(0) > 0.45, "{kind:?}: the dry burst");
             assert!(at(12000) < 0.01, "{kind:?}: silence between");
-            assert!(at(24000) > 0.4, "{kind:?}: the repeat a beat later, {}", at(24000));
+            assert!(
+                at(24000) > 0.4,
+                "{kind:?}: the repeat a beat later, {}",
+                at(24000)
+            );
             if third {
                 // ECHO: the second repeat at 0.7 of the first.
-                assert!((at(48000) / at(24000) - 0.7).abs() < 0.05, "{}", at(48000) / at(24000));
+                assert!(
+                    (at(48000) / at(24000) - 0.7).abs() < 0.05,
+                    "{}",
+                    at(48000) / at(24000)
+                );
             } else {
                 assert!(at(48000) < 0.01, "DELAY repeats once");
             }
@@ -6016,14 +8298,24 @@ mod tests {
         let a = rack.units[0].params.assign;
         rack.units[0].prepare(&a);
         rack.prepare_rev();
-        let x: Vec<f32> = (0..60000).flat_map(|t| { let v = (t % 20000) as f32 * 1e-4 - 1.0; [v, v] }).collect();
+        let x: Vec<f32> = (0..60000)
+            .flat_map(|t| {
+                let v = (t % 20000) as f32 * 1e-4 - 1.0;
+                [v, v]
+            })
+            .collect();
         let mut y = x.clone();
         for c in y.chunks_mut(960) {
             rack.process(0, c, 48000);
         }
         let j = 24000 + 159;
         for k in [200usize, 5000, 20000] {
-            assert!((y[(j + k) * 2] - x[(23999 - k) * 2]).abs() < 1e-5, "{k}: {} vs {}", y[(j + k) * 2], x[(23999 - k) * 2]);
+            assert!(
+                (y[(j + k) * 2] - x[(23999 - k) * 2]).abs() < 1e-5,
+                "{k}: {} vs {}",
+                y[(j + k) * 2],
+                x[(23999 - k) * 2]
+            );
         }
     }
 
@@ -6036,20 +8328,39 @@ mod tests {
         rack.enabled = true;
         let mut p = unit(Kind::Echo, 1.0, 1.0);
         p.single = true;
-        p.one = SlotParams { on: true, level: 1.0, value: 1.0, knob: [0.5, 0.5], btn: [true, false], ..SlotParams::new(Kind::Echo) };
+        p.one = SlotParams {
+            on: true,
+            level: 1.0,
+            value: 1.0,
+            knob: [0.5, 0.5],
+            btn: [true, false],
+            ..SlotParams::new(Kind::Echo)
+        };
         rack.units[0].params = p;
         rack.units[0].prepare(&p.assign);
         rack.prepare_rev();
-        let mut y: Vec<f32> = (0..96000).flat_map(|t| { let v = if t == 10000 { 1.0 } else { 0.0 }; [v, v] }).collect();
+        let mut y: Vec<f32> = (0..96000)
+            .flat_map(|t| {
+                let v = if t == 10000 { 1.0 } else { 0.0 };
+                [v, v]
+            })
+            .collect();
         for c in y.chunks_mut(960) {
             rack.process(0, c, 48000);
         }
-        let peaks: Vec<(usize, f32)> = (0..96000).filter(|&t| y[t * 2].abs() > 0.05).map(|t| (t, y[t * 2])).collect();
+        let peaks: Vec<(usize, f32)> = (0..96000)
+            .filter(|&t| y[t * 2].abs() > 0.05)
+            .map(|t| (t, y[t * 2]))
+            .collect();
         // The click (dry gone at LEVEL/DEPTH 1 once the line is full) is read back after the
         // restart at 24000: shut 159 frames, read from 23999 back to 10000 = frame 38158.
         assert!(peaks.iter().any(|&(t, _)| t == 24159 + 13999), "{peaks:?}");
         let first = peaks.iter().find(|&&(t, _)| t == 38158).unwrap().1;
-        let next = peaks.iter().find(|&&(t, _)| t == 38158 + 24000).map(|p| p.1).unwrap_or(0.0);
+        let next = peaks
+            .iter()
+            .find(|&&(t, _)| t == 38158 + 24000)
+            .map(|p| p.1)
+            .unwrap_or(0.0);
         assert!((next / first - 0.7).abs() < 0.02, "{first} {next}");
     }
 
@@ -6062,16 +8373,34 @@ mod tests {
         rack.enabled = true;
         let mut p = unit(Kind::Echo, 1.0, 1.0);
         p.single = true;
-        p.one = SlotParams { on: true, level: 0.5, value: 1.0, knob: [0.5, 0.5], btn: [true, false], ..SlotParams::new(Kind::PitchEcho) };
+        p.one = SlotParams {
+            on: true,
+            level: 0.5,
+            value: 1.0,
+            knob: [0.5, 0.5],
+            btn: [true, false],
+            ..SlotParams::new(Kind::PitchEcho)
+        };
         rack.units[0].params = p;
         rack.units[0].prepare(&p.assign);
         rack.prepare_rev();
-        let mut y: Vec<f32> = (0..96000).flat_map(|t| { let v = if t == 10000 { 1.0 } else { 0.0 }; [v, v] }).collect();
+        let mut y: Vec<f32> = (0..96000)
+            .flat_map(|t| {
+                let v = if t == 10000 { 1.0 } else { 0.0 };
+                [v, v]
+            })
+            .collect();
         for c in y.chunks_mut(960) {
             rack.process(0, c, 48000);
         }
         assert!(y.iter().all(|v| v.is_finite()));
-        let e = |a: usize| y[(a - 600) * 2..(a + 600) * 2].iter().map(|v| v * v).sum::<f32>().sqrt();
+        let e = |a: usize| {
+            y[(a - 600) * 2..(a + 600) * 2]
+                .iter()
+                .map(|v| v * v)
+                .sum::<f32>()
+                .sqrt()
+        };
         // (The shifter in the loop adds its 30 ms start-up delay, 1440 frames, to each pass.)
         let (a, b) = (e(38158 + 1440), e(38158 + 24000 + 2 * 1440));
         assert!(a > 0.2 && (b / a - 0.85).abs() < 0.05, "{a} {b}");
@@ -6102,7 +8431,11 @@ mod tests {
         // (`MultiBeatFxEcho::updateParameter`); from the block after it, only the repeats.
         assert!((rms(&y[2000..40000]) - rms(&x[2000..40000])).abs() < 0.01);
         assert!(rms(&y[2 * 24600..2 * 25000]) > 0.1);
-        let d: Vec<f32> = y[2 * 24600..2 * 30000].iter().zip(&x[2 * (24600 - 24000)..2 * (30000 - 24000)]).map(|(a, b)| a - b).collect();
+        let d: Vec<f32> = y[2 * 24600..2 * 30000]
+            .iter()
+            .zip(&x[2 * (24600 - 24000)..2 * (30000 - 24000)])
+            .map(|(a, b)| a - b)
+            .collect();
         assert!(rms(&d) < 0.01, "only the repeat: {}", rms(&d));
     }
 
@@ -6141,7 +8474,14 @@ mod tests {
         rack.units[0].params.assign = [true, false, false, false, false, false];
         let a = rack.units[0].params.assign;
         rack.units[0].prepare(&a);
-        let ramp = |from: usize, n: usize| -> Vec<f32> { (from..from + n).flat_map(|i| { let v = i as f32 / 96000.0; [v, v] }).collect() };
+        let ramp = |from: usize, n: usize| -> Vec<f32> {
+            (from..from + n)
+                .flat_map(|i| {
+                    let v = i as f32 / 96000.0;
+                    [v, v]
+                })
+                .collect()
+        };
         let mut hist = ramp(0, 48000);
         rack.process(0, &mut hist, 48000);
         // ROLL on, 1/4 beat = 6,000 frames at 120 BPM (no beat grid: it starts at once).
@@ -6153,9 +8493,23 @@ mod tests {
         }
         let v = |f: usize| x[f * 2];
         let src = |k: usize| input[k * 2];
-        assert!((v(3000) - src(3000)).abs() < 1e-6, "{} vs {}", v(3000), src(3000));
-        assert!((v(9000) - src(9000 - 6159)).abs() < 1e-6, "second turn {} vs {}", v(9000), src(9000 - 6159));
-        assert!((v(15000) - src(15000 - 12159)).abs() < 1e-6, "third turn {}", v(15000));
+        assert!(
+            (v(3000) - src(3000)).abs() < 1e-6,
+            "{} vs {}",
+            v(3000),
+            src(3000)
+        );
+        assert!(
+            (v(9000) - src(9000 - 6159)).abs() < 1e-6,
+            "second turn {} vs {}",
+            v(9000),
+            src(9000 - 6159)
+        );
+        assert!(
+            (v(15000) - src(15000 - 12159)).abs() < 1e-6,
+            "third turn {}",
+            v(15000)
+        );
     }
 
     #[test]
@@ -6164,7 +8518,12 @@ mod tests {
         // buttons at each extreme: bounded, audible, and after OFF the dry sound exactly.
         for info in INFO.iter() {
             let kind = info.kind;
-            for (single, knob, btn) in [(false, [0.5, 0.5], [false, false]), (true, [0.0, 0.0], [true, false]), (true, [1.0, 1.0], [false, true]), (true, [1.0, 0.0], [true, true])] {
+            for (single, knob, btn) in [
+                (false, [0.5, 0.5], [false, false]),
+                (true, [0.0, 0.0], [true, false]),
+                (true, [1.0, 1.0], [false, true]),
+                (true, [1.0, 0.0], [true, true]),
+            ] {
                 if single && info.single_id < 0 {
                     continue;
                 }
@@ -6173,7 +8532,11 @@ mod tests {
                 let mut p = unit(kind, default_value(kind), 0.8);
                 if single {
                     p.single = true;
-                    p.one = SlotParams { knob, btn, ..p.slots[0] };
+                    p.one = SlotParams {
+                        knob,
+                        btn,
+                        ..p.slots[0]
+                    };
                     p.slots[0].on = false;
                 }
                 rack.units[0].params = p;
@@ -6195,7 +8558,10 @@ mod tests {
                 // (ENIGMA JET's frozen comb at full FEEDBACK rings up to 22 times at its peak, as
                 // rekordbox's does: feedback 0.954 of the opposite sign.)
                 let most = if kind == Kind::EnigmaJet { 10.0 } else { 4.0 };
-                assert!(y.iter().all(|v| v.is_finite()) && peak < most, "{kind:?} {knob:?} {btn:?} peak {peak}");
+                assert!(
+                    y.iter().all(|v| v.is_finite()) && peak < most,
+                    "{kind:?} {knob:?} {btn:?} peak {peak}"
+                );
                 let diff = rms(&x.iter().zip(&y).map(|(a, b)| a - b).collect::<Vec<f32>>());
                 // (HELIX's low cut + high cut leave it only a band of the 330 Hz tone; the
                 // echoes with FEEDBACK at zero are quiet. All must still be heard.)
@@ -6205,13 +8571,22 @@ mod tests {
                 // tone.)
                 // (fx7b: SPIRAL with FEEDBACK at zero is silent: `SpiralCore` writes
                 // (repeat + input) x feedback, so the first repeat is at the feedback too.)
-                assert!(diff > 0.002 || (matches!(kind, Kind::Pan | Kind::Noise | Kind::Spiral) && knob[0] == 0.0) || (kind == Kind::ReverbUp && knob[1] == 1.0), "{kind:?} {knob:?} {btn:?} does something ({diff})");
+                assert!(
+                    diff > 0.002
+                        || (matches!(kind, Kind::Pan | Kind::Noise | Kind::Spiral)
+                            && knob[0] == 0.0)
+                        || (kind == Kind::ReverbUp && knob[1] == 1.0),
+                    "{kind:?} {knob:?} {btn:?} does something ({diff})"
+                );
                 rack.units[0].params.slots[0].on = false;
                 rack.units[0].params.one.on = false;
                 let dry = tone(4800, 330.0);
                 let mut z = dry.clone();
                 rack.process(0, &mut z, 48000);
-                assert!(z[2000..] == dry[2000..], "{kind:?} {knob:?} {btn:?}: the dry sound is back after OFF");
+                assert!(
+                    z[2000..] == dry[2000..],
+                    "{kind:?} {knob:?} {btn:?}: the dry sound is back after OFF"
+                );
             }
         }
     }
@@ -6221,41 +8596,98 @@ mod tests {
         // 35 effects in multi mode, 34 in single; engine ids are a permutation of 0..n.
         for (single, n) in [(false, 35usize), (true, 34)] {
             assert_eq!(list(single).count(), n);
-            let mut ids: Vec<i8> = list(single).map(|i| if single { i.single_id } else { i.multi_id }).collect();
+            let mut ids: Vec<i8> = list(single)
+                .map(|i| if single { i.single_id } else { i.multi_id })
+                .collect();
             ids.sort();
             assert_eq!(ids, (0..n as i8).collect::<Vec<i8>>());
             for id in 0..n as i64 {
                 assert!(from_id(id, single).is_some());
             }
         }
-        assert_eq!(list(false).map(|i| i.name).take(9).collect::<Vec<_>>(), ["DELAY", "ECHO", "SPIRAL", "REVERB", "REV DELAY", "MT DELAY", "UP ECHO", "DOWN ECHO", "TRANS"]);
+        assert_eq!(
+            list(false).map(|i| i.name).take(9).collect::<Vec<_>>(),
+            [
+                "DELAY",
+                "ECHO",
+                "SPIRAL",
+                "REVERB",
+                "REV DELAY",
+                "MT DELAY",
+                "UP ECHO",
+                "DOWN ECHO",
+                "TRANS"
+            ]
+        );
         assert_eq!(list(true).nth(6).unwrap().name, "PITCH ECHO");
         assert_eq!(list(true).nth(24).unwrap().name, "STRETCH");
         assert_eq!(list(false).nth(26).unwrap().name, "BPF ECHO");
-        assert_eq!((from_id(3, true), from_id(2, false), from_id(12, false), from_id(11, false), from_id(34, false)), (Some(Kind::Spiral), Some(Kind::RevDelay), Some(Kind::RevRoll), Some(Kind::Robot), Some(Kind::Stretch)));
+        assert_eq!(
+            (
+                from_id(3, true),
+                from_id(2, false),
+                from_id(12, false),
+                from_id(11, false),
+                from_id(34, false)
+            ),
+            (
+                Some(Kind::Spiral),
+                Some(Kind::RevDelay),
+                Some(Kind::RevRoll),
+                Some(Kind::Robot),
+                Some(Kind::Stretch)
+            )
+        );
         // Defaults: VINYL BRAKE 4 beats, STRETCH 2, the signed table +4, ROBOT 0 %, REVERB 50 %.
         assert_eq!(default_value(Kind::VinylBrake), 4.0);
         assert_eq!(default_value(Kind::Stretch), 2.0);
-        assert_eq!((default_value(Kind::EnigmaJet), beat_table(Kind::MobiusSaw).0.len()), (4.0, 22));
-        assert_eq!((default_value(Kind::Robot), default_value(Kind::Pitch), default_value(Kind::Reverb)), (0.0, -50.0, 50.0));
+        assert_eq!(
+            (
+                default_value(Kind::EnigmaJet),
+                beat_table(Kind::MobiusSaw).0.len()
+            ),
+            (4.0, 22)
+        );
+        assert_eq!(
+            (
+                default_value(Kind::Robot),
+                default_value(Kind::Pitch),
+                default_value(Kind::Reverb)
+            ),
+            (0.0, -50.0, 50.0)
+        );
         assert!(beat_table(Kind::BpfEcho).0.is_empty());
         assert_eq!(value_text(Kind::EnigmaJet, 4.0), "+4");
         assert_eq!(value_text(Kind::EnigmaJet, -0.0625), "-1/16");
         assert_eq!(value_text(Kind::Robot, -37.0), "-37%");
         assert_eq!(value_text(Kind::Noise, 0.0), "-");
-        assert_eq!(info_of(Kind::VinylBrake).labels, ["REPEAT", "ECHO", "ON", "BPF"]);
+        assert_eq!(
+            info_of(Kind::VinylBrake).labels,
+            ["REPEAT", "ECHO", "ON", "BPF"]
+        );
         // Laws: the echo's feedback (0 .. 0.7 .. 1), MT DELAY's mix, STRETCH's speed.
         assert!((fb_law(0.0, 0.7), fb_law(0.5, 0.7), fb_law(1.0, 0.7)) == (0.0, 0.7, 1.0));
         assert!((fb_law(0.25, 0.7) - 0.35).abs() < 1e-6 && (fb_law(0.75, 0.7) - 0.85).abs() < 1e-6);
         assert_eq!(mt_mix(0.0), (1.0, 0.0));
-        assert!((mt_mix(0.25).1 - 0.35).abs() < 1e-6 && (mt_mix(0.5).0 - 1.0).abs() < 1e-6 && (mt_mix(1.0).0 - 0.7).abs() < 1e-6 && mt_mix(1.0).1 == 0.7);
-        assert_eq!((stretch_speed(0.0), stretch_speed(0.5), stretch_speed(1.0)), (1.0, 0.5, 0.25));
+        assert!(
+            (mt_mix(0.25).1 - 0.35).abs() < 1e-6
+                && (mt_mix(0.5).0 - 1.0).abs() < 1e-6
+                && (mt_mix(1.0).0 - 0.7).abs() < 1e-6
+                && mt_mix(1.0).1 == 0.7
+        );
+        assert_eq!(
+            (stretch_speed(0.0), stretch_speed(0.5), stretch_speed(1.0)),
+            (1.0, 0.5, 0.25)
+        );
         assert_eq!((echo_mix(0.75), echo_mix(1.0)), ((1.0, 1.0), (0.0, 1.0)));
     }
 
     /// Cycles of the strongest tone, counted from zero crossings of the left channel.
     fn crossings(x: &[f32]) -> usize {
-        x.chunks_exact(2).zip(x.chunks_exact(2).skip(1)).filter(|(a, b)| a[0] <= 0.0 && b[0] > 0.0).count()
+        x.chunks_exact(2)
+            .zip(x.chunks_exact(2).skip(1))
+            .filter(|(a, b)| a[0] <= 0.0 && b[0] > 0.0)
+            .count()
     }
 
     #[test]
@@ -6272,20 +8704,37 @@ mod tests {
             let mut x = tone(48000 * 2, 440.0);
             rack.process(0, &mut x, 48000);
             let hz = crossings(&x[48000 * 2..]) as f32;
-            assert!((hz - want).abs() < want * 0.08, "{pct}%: {hz} Hz, wanted {want}");
+            assert!(
+                (hz - want).abs() < want * 0.08,
+                "{pct}%: {hz} Hz, wanted {want}"
+            );
         }
     }
 
     #[test]
     fn single_mode_runs_its_one_effect_and_its_knobs_act() {
-        let burst = |n: usize| -> Vec<f32> { (0..n).flat_map(|i| { let v = if i < 480 { 0.5 } else { 0.0 }; [v, v] }).collect() };
+        let burst = |n: usize| -> Vec<f32> {
+            (0..n)
+                .flat_map(|i| {
+                    let v = if i < 480 { 0.5 } else { 0.0 };
+                    [v, v]
+                })
+                .collect()
+        };
         let run = |knob: [f32; 2], btn: [bool; 2], kind: Kind| -> Vec<f32> {
             let mut rack = Rack::new();
             rack.enabled = true;
             let mut p = unit(Kind::Trans, 1.0, 1.0);
             // (The multi slot is on too: in single mode it must not act.)
             p.single = true;
-            p.one = SlotParams { on: true, level: 0.75, value: 1.0, knob, btn, ..SlotParams::new(kind) };
+            p.one = SlotParams {
+                on: true,
+                level: 0.75,
+                value: 1.0,
+                knob,
+                btn,
+                ..SlotParams::new(kind)
+            };
             rack.units[0].params = p;
             rack.units[0].prepare(&p.assign);
             let mut x = burst(48000 * 2);
@@ -6306,12 +8755,22 @@ mod tests {
         // FREEZE takes hold once the line holds the delay (`SingleBeatFxEcho`: the burst is in by
         // then); from there nothing new enters and the repeats keep their level (feedback 1).
         let x = run([0.5, 0.5], [false, true], Kind::Echo);
-        assert!(at(&x, 24000) > 0.4 && (at(&x, 72000) / at(&x, 24000) - 1.0).abs() < 0.02, "{} {}", at(&x, 24000), at(&x, 72000));
+        assert!(
+            at(&x, 24000) > 0.4 && (at(&x, 72000) / at(&x, 24000) - 1.0).abs() < 0.02,
+            "{} {}",
+            at(&x, 24000),
+            at(&x, 72000)
+        );
         // FILTER to the left: the repeat is duller (a 10 ms step keeps less of its edge).
         let dull = run([0.5, 0.0], [false, false], Kind::Echo);
         let bright = run([0.5, 0.5], [false, false], Kind::Echo);
         let edge = |x: &[f32]| (x[24001 * 2] - x[23999 * 2]).abs();
-        assert!(edge(&dull) < edge(&bright) * 0.5, "{} vs {}", edge(&dull), edge(&bright));
+        assert!(
+            edge(&dull) < edge(&bright) * 0.5,
+            "{} vs {}",
+            edge(&dull),
+            edge(&bright)
+        );
         // DELAY, LR RATIO at the left end (1:3): the left repeat at the beat value, the right one
         // at three times it (`SingleBeatFxDelayBase::updateAndSetParameter` multiplies).
         let x = run([0.5, 0.0], [false, false], Kind::Delay);
@@ -6330,18 +8789,32 @@ mod tests {
         }
         // TRANS in single mode with DUTY where rekordbox's law gives a quarter (0.5 - 0.4375 x
         // the right half's reading): open for a quarter of the beat.
-        assert!((trans_single_duty(0.7910) - 0.25).abs() < 0.002 && trans_single_duty(1.0) == 0.0625 && trans_single_duty(0.0) == 1.0);
+        assert!(
+            (trans_single_duty(0.7910) - 0.25).abs() < 0.002
+                && trans_single_duty(1.0) == 0.0625
+                && trans_single_duty(0.0) == 1.0
+        );
         let mut rack = Rack::new();
         rack.enabled = true;
         let mut p = unit(Kind::Echo, 1.0, 1.0);
         p.slots[0].on = false;
         p.single = true;
-        p.one = SlotParams { on: true, level: 1.0, value: 1.0, knob: [0.7910, 0.5], ..SlotParams::new(Kind::Trans) };
+        p.one = SlotParams {
+            on: true,
+            level: 1.0,
+            value: 1.0,
+            knob: [0.7910, 0.5],
+            ..SlotParams::new(Kind::Trans)
+        };
         rack.units[0].params = p;
         rack.units[0].prepare(&p.assign);
         let mut x = tone(48000, 440.0);
         rack.process(0, &mut x, 48000);
-        assert!(rms(&x[1000 * 2..5000 * 2]) > 0.3 && rms(&x[7000 * 2..23000 * 2]) < 0.01 && rms(&x[25000 * 2..29000 * 2]) > 0.3);
+        assert!(
+            rms(&x[1000 * 2..5000 * 2]) > 0.3
+                && rms(&x[7000 * 2..23000 * 2]) < 0.01
+                && rms(&x[25000 * 2..29000 * 2]) > 0.3
+        );
     }
 
     #[test]
@@ -6365,7 +8838,11 @@ mod tests {
                 beat += 480.0 / 24000.0;
             }
             if quantize {
-                let (w, o, c) = (rms(&x[500 * 2..4500 * 2]), rms(&x[6000 * 2..16000 * 2]), rms(&x[18000 * 2..28000 * 2]));
+                let (w, o, c) = (
+                    rms(&x[500 * 2..4500 * 2]),
+                    rms(&x[6000 * 2..16000 * 2]),
+                    rms(&x[18000 * 2..28000 * 2]),
+                );
                 assert!(w > 0.3 && o > 0.3 && c < 0.01, "{w} {o} {c}");
             } else {
                 let (o, c) = (rms(&x[500 * 2..11000 * 2]), rms(&x[13000 * 2..23000 * 2]));
@@ -6379,7 +8856,12 @@ mod tests {
         rack.units[0].params.assign = [true, false, false, false, false, false];
         let a = rack.units[0].params.assign;
         rack.units[0].prepare(&a);
-        let mut hist: Vec<f32> = (0..48000).flat_map(|i| { let v = i as f32 / 48000.0; [v, v] }).collect();
+        let mut hist: Vec<f32> = (0..48000)
+            .flat_map(|i| {
+                let v = i as f32 / 48000.0;
+                [v, v]
+            })
+            .collect();
         rack.process(0, &mut hist, 48000);
         rack.units[0].params = unit(Kind::Roll, 0.5, 1.0);
         rack.beat[0] = Some(4.1);
@@ -6387,7 +8869,11 @@ mod tests {
         rack.process(0, &mut x, 48000);
         // Started 0.1 beat (2,400 frames) after beat 4: the roll plays the sound from beat 4,
         // which began 2,400 frames before this buffer.
-        assert!((x[400 * 2] - (48000.0 - 2400.0 + 400.0) / 48000.0).abs() < 0.001, "{}", x[400 * 2]);
+        assert!(
+            (x[400 * 2] - (48000.0 - 2400.0 + 400.0) / 48000.0).abs() < 0.001,
+            "{}",
+            x[400 * 2]
+        );
     }
 
     #[test]
@@ -6398,7 +8884,13 @@ mod tests {
         let mut p = unit(Kind::Trans, 4.0, 0.5);
         p.slots[0].on = false;
         p.single = true;
-        p.one = SlotParams { on: true, level: 0.5, value: 4.0, btn: [true, false], ..SlotParams::new(Kind::Stretch) };
+        p.one = SlotParams {
+            on: true,
+            level: 0.5,
+            value: 4.0,
+            btn: [true, false],
+            ..SlotParams::new(Kind::Stretch)
+        };
         rack.units[0].params = p;
         rack.units[0].prepare(&p.assign);
         let mut x = tone(48000, 440.0);
@@ -6423,7 +8915,13 @@ mod tests {
         // (rekordbox's tail below 1/8 speed) stopped 0.6 s after it.
         let mut rack = Rack::new();
         rack.enabled = true;
-        p.one = SlotParams { on: true, level: 1.0, value: 1.0, knob: [0.5, 0.0], ..SlotParams::new(Kind::VinylBrake) };
+        p.one = SlotParams {
+            on: true,
+            level: 1.0,
+            value: 1.0,
+            knob: [0.5, 0.0],
+            ..SlotParams::new(Kind::VinylBrake)
+        };
         rack.units[0].params = p;
         rack.units[0].prepare(&p.assign);
         let mut x = tone(96000, 440.0);
@@ -6439,7 +8937,12 @@ mod tests {
         assert_eq!(roll_gates(0.5), (1.0, 0.0, 0.0, 0.0));
         assert_eq!(roll_gates(0.0), (0.0, 0.0, 1.0, 0.0));
         let (rd, rh, dd, dh) = roll_gates(0.48627 / 2.0);
-        assert!((rd - 0.5).abs() < 1e-4 && rh == 0.0 && (dd - 0.5).abs() < 1e-4 && (dh - 0.5).abs() < 1e-4);
+        assert!(
+            (rd - 0.5).abs() < 1e-4
+                && rh == 0.0
+                && (dd - 0.5).abs() < 1e-4
+                && (dh - 0.5).abs() < 1e-4
+        );
         // Right: the roll's share shrinks to 5 %, the rest is silent.
         let (rd, _, dd, _) = roll_gates(1.0);
         assert!((rd - 0.05).abs() < 1e-6 && dd == 0.0);
@@ -6450,7 +8953,13 @@ mod tests {
         rack.enabled = true;
         let mut p = unit(Kind::Roll, 1.0, 1.0);
         p.single = true;
-        p.one = SlotParams { on: false, level: 1.0, value: 1.0, knob: [0.48627 / 2.0, 0.5], ..SlotParams::new(Kind::Roll) };
+        p.one = SlotParams {
+            on: false,
+            level: 1.0,
+            value: 1.0,
+            knob: [0.48627 / 2.0, 0.5],
+            ..SlotParams::new(Kind::Roll)
+        };
         rack.units[0].params = p;
         let a = rack.units[0].params.assign;
         rack.units[0].prepare(&a);
@@ -6467,8 +8976,16 @@ mod tests {
             rack.process(0, c, 48000);
         }
         // Turn = 1 beat = 24,000 frames: frames 14,000..23,000 of it are the live sound.
-        let d: f32 = y[14000 * 2..23000 * 2].iter().zip(&live[14000 * 2..23000 * 2]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        let r: f32 = y[1000 * 2..11000 * 2].iter().zip(&live[1000 * 2..11000 * 2]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        let d: f32 = y[14000 * 2..23000 * 2]
+            .iter()
+            .zip(&live[14000 * 2..23000 * 2])
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        let r: f32 = y[1000 * 2..11000 * 2]
+            .iter()
+            .zip(&live[1000 * 2..11000 * 2])
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
         assert!(d < 0.02 && r > 0.2, "live part off by {d}, roll part {r}");
     }
 
@@ -6489,14 +9006,27 @@ mod tests {
             n += 1;
         }
         assert!((n as f32 / 48000.0 - 0.7).abs() < 0.001, "{n}");
-        assert_eq!((crate::fx_core::helix_gain(1.5), crate::fx_core::helix_gain(3.0), crate::fx_core::helix_gain(9.0)), (1.0, 0.5, 0.25));
+        assert_eq!(
+            (
+                crate::fx_core::helix_gain(1.5),
+                crate::fx_core::helix_gain(3.0),
+                crate::fx_core::helix_gain(9.0)
+            ),
+            (1.0, 0.5, 0.25)
+        );
         // In a run: single HELIX on a 440 Hz tone, then silence and TIME from the centre to the
         // right end (a quarter of the beat): the held loop goes up two octaves, to 1760 Hz.
         let mut rack = Rack::new();
         rack.enabled = true;
         let mut p = unit(Kind::Helix, 1.0, 0.5);
         p.single = true;
-        p.one = SlotParams { on: true, level: 0.5, value: 1.0, knob: [0.5, 0.0], ..SlotParams::new(Kind::Helix) };
+        p.one = SlotParams {
+            on: true,
+            level: 0.5,
+            value: 1.0,
+            knob: [0.5, 0.0],
+            ..SlotParams::new(Kind::Helix)
+        };
         rack.units[0].params = p;
         let a = rack.units[0].params.assign;
         rack.units[0].prepare(&a);
@@ -6512,7 +9042,12 @@ mod tests {
         // (fx7b: `HelixCore` then records the quarter-beat loop from the sped-up one (state 4)
         // and loops it at speed 1 (state 2): 6000 frames.)
         let slot = &rack.units[0].channels[0].as_ref().unwrap().slots[3];
-        assert!(slot.hxc.state == 2 && slot.hxc.speed == 1.0, "{} {}", slot.hxc.state, slot.hxc.speed);
+        assert!(
+            slot.hxc.state == 2 && slot.hxc.speed == 1.0,
+            "{} {}",
+            slot.hxc.state,
+            slot.hxc.speed
+        );
         let _ = &y;
     }
 
@@ -6521,10 +9056,20 @@ mod tests {
         // `SingleFxRobot::updateParameter`: PITCH GAIN 1 - 0.01 v (v = MOD x 255, 0.75 from 25),
         // FLANGER GAIN = MOD, resonance 0.267; LEVEL/DEPTH is the mix (`calculateMixRatio`).
         let ring = Ring::new();
-        let tone: Vec<f32> = (0..4800).flat_map(|i| { let v = (i as f32 * 0.05).sin() * 0.5; [v, v] }).collect();
+        let tone: Vec<f32> = (0..4800)
+            .flat_map(|i| {
+                let v = (i as f32 * 0.05).sin() * 0.5;
+                [v, v]
+            })
+            .collect();
         let run = |k2: f32, level: f32| {
             let mut s = Slot::new();
-            let mut p = SlotParams { on: true, level, knob: [0.5, k2], ..SlotParams::new(Kind::Robot) };
+            let mut p = SlotParams {
+                on: true,
+                level,
+                knob: [0.5, k2],
+                ..SlotParams::new(Kind::Robot)
+            };
             p.value = 0.0;
             let mut y = tone.clone();
             for c in y.chunks_mut(512 * 2) {
@@ -6535,22 +9080,46 @@ mod tests {
         let (_, ga) = run(0.0, 1.0);
         assert!((ga[0] - 1.0).abs() < 1e-6 && ga[1].abs() < 1e-6, "{ga:?}");
         let (_, ga) = run(1.0, 1.0);
-        assert!((ga[0] - 0.75).abs() < 1e-6 && (ga[1] - 1.0).abs() < 1e-6, "{ga:?}");
+        assert!(
+            (ga[0] - 0.75).abs() < 1e-6 && (ga[1] - 1.0).abs() < 1e-6,
+            "{ga:?}"
+        );
         assert_eq!(half_mix(0.25), (0.5, 0.5));
         // LEVEL at 0: the dry sound alone.
         let (y, _) = run(1.0, 0.0);
-        assert!(y.iter().zip(&tone).skip(2000).all(|(a, b)| (a - b).abs() < 1e-3));
+        assert!(y
+            .iter()
+            .zip(&tone)
+            .skip(2000)
+            .all(|(a, b)| (a - b).abs() < 1e-3));
     }
 
     #[test]
     fn single_reverb_decay_law() {
         // rekordbox's polynomial at the ends and the centre, and the input gain.
-        assert!((reverb_decay_secs(1.0) - 1.5318).abs() < 1e-3 && (reverb_decay_secs(50.0) - 8.7007).abs() < 2e-3 && (reverb_decay_secs(100.0) - 100.6).abs() < 0.1, "{} {} {}", reverb_decay_secs(1.0), reverb_decay_secs(50.0), reverb_decay_secs(100.0));
-        assert_eq!((reverb_decay_in_gain(0.0), reverb_decay_in_gain(0.5)), (0.2, 0.2));
+        assert!(
+            (reverb_decay_secs(1.0) - 1.5318).abs() < 1e-3
+                && (reverb_decay_secs(50.0) - 8.7007).abs() < 2e-3
+                && (reverb_decay_secs(100.0) - 100.6).abs() < 0.1,
+            "{} {} {}",
+            reverb_decay_secs(1.0),
+            reverb_decay_secs(50.0),
+            reverb_decay_secs(100.0)
+        );
+        assert_eq!(
+            (reverb_decay_in_gain(0.0), reverb_decay_in_gain(0.5)),
+            (0.2, 0.2)
+        );
         assert!((reverb_decay_in_gain(1.0) - 0.1).abs() < 1e-6);
         // The comb gains come out as rekordbox writes them: 10^(-k x size / time), with k =
         // 0.066281 for the first left comb (3 x 22.0938 ms).
-        let (_, _, g) = crate::fx_verb::dyn_params(crate::fx_verb::VerbLaw::Single { decay: 50.0, gin: 0.2 }, 50);
+        let (_, _, g) = crate::fx_verb::dyn_params(
+            crate::fx_verb::VerbLaw::Single {
+                decay: 50.0,
+                gin: 0.2,
+            },
+            50,
+        );
         let want = 10f32.powf(-0.066281 * reverb_size(50.0) / reverb_decay_secs(50.0));
         assert!((g[0] - want).abs() < 1e-4, "{} {}", g[0], want);
     }
@@ -6559,9 +9128,19 @@ mod tests {
     fn phaser_stage_knob_law() {
         // `SingleBeatFxPhaser::updateParameter`, KnobPara2Assign 0: centre 6 / 6; left end 60 on
         // the left channel; right end 60 on the right; even counts on the way.
-        assert_eq!((phaser_stages(0.5), phaser_stages(0.0), phaser_stages(1.0)), ((6, 6), (60, 6), (6, 60)));
+        assert_eq!(
+            (phaser_stages(0.5), phaser_stages(0.0), phaser_stages(1.0)),
+            ((6, 6), (60, 6), (6, 60))
+        );
         let (l, r) = phaser_stages(0.3);
-        assert!(r == 6 && l % 2 == 0 && l == { let n = (through_value(0.3) * 54.0) as usize + 6; n + n % 2 });
+        assert!(
+            r == 6
+                && l % 2 == 0
+                && l == {
+                    let n = (through_value(0.3) * 54.0) as usize + 6;
+                    n + n % 2
+                }
+        );
     }
 
     #[test]
@@ -6587,7 +9166,10 @@ mod tests {
             last = time(&rack);
         }
         // After a second it has moved, but far from all the way (0.5 x 0.087 x 48,000 at most).
-        assert!(last > 12000.5 && last < 14200.0 && max_step < 480.0 * 0.1, "{last} {max_step}");
+        assert!(
+            last > 12000.5 && last < 14200.0 && max_step < 480.0 * 0.1,
+            "{last} {max_step}"
+        );
         assert!(x.iter().all(|v| v.is_finite()));
     }
 
@@ -6604,7 +9186,10 @@ mod tests {
         let dry = tone(4800, 440.0);
         let mut y = dry.clone();
         rack.process(0, &mut y, 48000);
-        assert!(y[2000..].iter().zip(&dry[2000..]).all(|(a, b)| (a - b).abs() < 1e-5));
+        assert!(y[2000..]
+            .iter()
+            .zip(&dry[2000..])
+            .all(|(a, b)| (a - b).abs() < 1e-5));
     }
 
     #[test]
@@ -6622,17 +9207,29 @@ mod tests {
             rack.process(0, &mut x, 48000);
             let peak = x.iter().fold(0.0f32, |a, b| a.max(b.abs()));
             assert!(peak.is_finite() && peak < 2.0);
-            assert!(rms(&x[2000 * 2..6000 * 2]) > 0.05, "release {kind} is heard");
+            assert!(
+                rms(&x[2000 * 2..6000 * 2]) > 0.05,
+                "release {kind} is heard"
+            );
             if kind != 1 {
                 // The brake (1 beat = 0.5 s, then its 0.6 s tail) and the back spin (0.67 s)
                 // have stopped.
-                assert!(rms(&x[56000 * 2..]) < 0.01, "release {kind} ends in silence");
+                assert!(
+                    rms(&x[56000 * 2..]) < 0.01,
+                    "release {kind} ends in silence"
+                );
             }
             rack.units[0].params.release = None;
             let dry = tone(4800, 440.0);
             let mut y = dry.clone();
             rack.process(0, &mut y, 48000);
-            assert!(y[2000..].iter().zip(&dry[2000..]).all(|(a, b)| (a - b).abs() < 1e-5), "release {kind}: the track is back");
+            assert!(
+                y[2000..]
+                    .iter()
+                    .zip(&dry[2000..])
+                    .all(|(a, b)| (a - b).abs() < 1e-5),
+                "release {kind}: the track is back"
+            );
         }
     }
 
@@ -6656,27 +9253,70 @@ mod tests {
                 rack.process(0, chunk, 48000);
             }
             let secs = t.elapsed().as_secs_f64();
-            println!("fx cost: {label:<34} {:6.2} % of real time ({:.1} us per 512-frame buffer)", secs / 20.0 * 100.0, secs / (48000.0 * 20.0 / 512.0) * 1e6);
+            println!(
+                "fx cost: {label:<34} {:6.2} % of real time ({:.1} us per 512-frame buffer)",
+                secs / 20.0 * 100.0,
+                secs / (48000.0 * 20.0 / 512.0) * 1e6
+            );
         };
         run("assigned, nothing on", &|_| {});
-        run("DELAY + ECHO + SPIRAL", &|p| p.slots.iter_mut().for_each(|s| s.on = true));
+        run("DELAY + ECHO + SPIRAL", &|p| {
+            p.slots.iter_mut().for_each(|s| s.on = true)
+        });
         for info in INFO.iter() {
             let label = format!("{} alone", info.name);
-            run(&label, &|p| p.slots[0] = SlotParams { on: true, level: 0.7, ..SlotParams::new(info.kind) });
+            run(&label, &|p| {
+                p.slots[0] = SlotParams {
+                    on: true,
+                    level: 0.7,
+                    ..SlotParams::new(info.kind)
+                }
+            });
         }
         // Single mode with REV held: both cores run (`BeatFxEcho`).
-        for kind in [Kind::Echo, Kind::PingPong, Kind::LowCutEcho, Kind::PitchEcho, Kind::BpfEcho, Kind::HpfEcho, Kind::LpfEcho, Kind::CrushEcho] {
+        for kind in [
+            Kind::Echo,
+            Kind::PingPong,
+            Kind::LowCutEcho,
+            Kind::PitchEcho,
+            Kind::BpfEcho,
+            Kind::HpfEcho,
+            Kind::LpfEcho,
+            Kind::CrushEcho,
+        ] {
             let label = format!("{} REV (single)", info_of(kind).name);
             run(&label, &|p| {
                 p.single = true;
-                p.one = SlotParams { on: true, level: 0.7, knob: [0.5, 0.5], btn: [true, false], ..SlotParams::new(kind) };
+                p.one = SlotParams {
+                    on: true,
+                    level: 0.7,
+                    knob: [0.5, 0.5],
+                    btn: [true, false],
+                    ..SlotParams::new(kind)
+                };
             });
         }
         run("REVERB + PHASER + PITCH ECHO-like", &|p| {
-            p.slots = [SlotParams { on: true, ..SlotParams::new(Kind::Reverb) }, SlotParams { on: true, ..SlotParams::new(Kind::Phaser) }, SlotParams { on: true, ..SlotParams::new(Kind::UpEcho) }];
+            p.slots = [
+                SlotParams {
+                    on: true,
+                    ..SlotParams::new(Kind::Reverb)
+                },
+                SlotParams {
+                    on: true,
+                    ..SlotParams::new(Kind::Phaser)
+                },
+                SlotParams {
+                    on: true,
+                    ..SlotParams::new(Kind::UpEcho)
+                },
+            ];
         });
         // The Sound Color FX on one channel, COLOR at 0.85.
-        for (name, kind) in crate::cfx::LIST.iter().filter_map(|(n, k)| k.map(|k| (*n, k))) {
+        for (name, kind) in crate::cfx::LIST
+            .iter()
+            .filter_map(|(n, k)| k.map(|k| (*n, k)))
+        {
             let mut c = crate::cfx::Cfx::new();
             let mut x = tone(48000 * 20, 330.0);
             let t = std::time::Instant::now();
@@ -6684,7 +9324,11 @@ mod tests {
                 c.process(kind, 0.85, 0.5, chunk, 48000);
             }
             let secs = t.elapsed().as_secs_f64();
-            println!("fx cost: CFX {name:<30} {:6.2} % of real time ({:.1} us per 512-frame buffer)", secs / 20.0 * 100.0, secs / (48000.0 * 20.0 / 512.0) * 1e6);
+            println!(
+                "fx cost: CFX {name:<30} {:6.2} % of real time ({:.1} us per 512-frame buffer)",
+                secs / 20.0 * 100.0,
+                secs / (48000.0 * 20.0 / 512.0) * 1e6
+            );
         }
     }
 
@@ -6722,7 +9366,10 @@ mod tests {
             x
         };
         run(&mut rack, 0.3);
-        let st = |rack: &Rack| { let s = &rack.units[0].channels[0].as_ref().unwrap().slots[0]; (s.vb_state, s.speed) };
+        let st = |rack: &Rack| {
+            let s = &rack.units[0].channels[0].as_ref().unwrap().slots[0];
+            (s.vb_state, s.speed)
+        };
         let (state, sp) = st(&rack);
         assert!(state == 1 && sp < 0.9, "braking: {state} {sp}");
         // Back by more than 1/32: the release state, speed taken from the knob's line.
@@ -6733,7 +9380,10 @@ mod tests {
         rack.units[0].params.slots[0].level = 0.011;
         run(&mut rack, 0.05);
         let (_, sp_low) = st(&rack);
-        assert!(sp_low > sp_mid && sp_low > 0.9, "the speed comes back as the knob returns: {sp_mid} -> {sp_low}");
+        assert!(
+            sp_low > sp_mid && sp_low > 0.9,
+            "the speed comes back as the knob returns: {sp_mid} -> {sp_low}"
+        );
         // Under 1/128: idle, the dry sound.
         rack.units[0].params.slots[0].level = 0.0;
         run(&mut rack, 0.05);
@@ -6746,10 +9396,15 @@ mod tests {
         // ENIGMA JET: LEVEL/DEPTH (10-bit) to the feedback pair and the wet share.
         assert_eq!(EnigmaJet::level_law(9), (0.0, 0.0, 0.0));
         let (a, b, w) = EnigmaJet::level_law(511);
-        assert!((a - 0.69861).abs() < 1e-4 && (b - 0.89821).abs() < 1e-4 && (w - 0.49900).abs() < 1e-4);
+        assert!(
+            (a - 0.69861).abs() < 1e-4 && (b - 0.89821).abs() < 1e-4 && (w - 0.49900).abs() < 1e-4
+        );
         let (a, b, w) = EnigmaJet::level_law(1023);
         assert!((a - 0.89961).abs() < 1e-4 && (b - 0.98982).abs() < 1e-4 && w == 0.5);
-        assert!((EnigmaJet::feedback((0.7, 0.9), 255) - 0.9).abs() < 1e-3 && EnigmaJet::feedback((0.7, 0.9), 0) == 0.0);
+        assert!(
+            (EnigmaJet::feedback((0.7, 0.9), 255) - 0.9).abs() < 1e-3
+                && EnigmaJet::feedback((0.7, 0.9), 0) == 0.0
+        );
         assert_eq!(EnigmaJet::mod_law(128), (0.0, 0.0));
         let (r, d) = EnigmaJet::mod_law(0);
         assert!((r - 4.0).abs() < 1e-6 && (d - 0.25).abs() < 1e-6);
@@ -6763,13 +9418,26 @@ mod tests {
         let (inp, ms, dry, fb, _) = rmx_spiral_law(0.0, false, true, 500.0);
         assert_eq!((inp, ms, dry, fb), (0.0, 100.0, 1.0, 0.8));
         let (inp, ms, _, fb, og) = rmx_spiral_law(1.0, false, true, 500.0);
-        assert!(inp == 1.0 && (ms - 5.0).abs() < 0.01 && (fb - 1.5).abs() < 1e-4 && (og - 0.4612).abs() < 0.01, "{ms} {fb} {og}");
+        assert!(
+            inp == 1.0
+                && (ms - 5.0).abs() < 0.01
+                && (fb - 1.5).abs() < 1e-4
+                && (og - 0.4612).abs() < 0.01,
+            "{ms} {fb} {og}"
+        );
         let (_, ms, dry, fb, _) = rmx_spiral_law(1.0, true, true, 500.0);
         assert!((ms - 500.0).abs() < 0.1 && dry.abs() < 0.01 && (fb - 1.2).abs() < 1e-4);
         assert!((rmx_spiral_law(1.0, false, false, 500.0).3 - 0.993).abs() < 1e-4);
         // REVERB UP / DOWN.
         let (fc, q, g, size, rt, gin) = reverb_up_law(255, 127);
-        assert!((fc - 5212.0).abs() < 2.0 && (q - 2.0101).abs() < 0.001 && (g - 1.8).abs() < 0.01 && (size - 0.3).abs() < 1e-4 && gin == 0.13, "{fc} {q} {g} {size} {rt}");
+        assert!(
+            (fc - 5212.0).abs() < 2.0
+                && (q - 2.0101).abs() < 0.001
+                && (g - 1.8).abs() < 0.01
+                && (size - 0.3).abs() < 1e-4
+                && gin == 0.13,
+            "{fc} {q} {g} {size} {rt}"
+        );
         assert_eq!(reverb_up_law(0, 0), (200.0, 0.0101, 1.0, 3.3, 1.0, 0.0));
         assert!((fxrev_time(255, 255) - 50.0).abs() < 0.01);
         let (size, _, _, dry) = reverb_down_law(255, 127);
@@ -6777,10 +9445,22 @@ mod tests {
         assert_eq!(fxrev_filter(false, 0), 54.0);
         assert!((fxrev_filter(true, 255) - 261.0).abs() < 1.0);
         // MT DELAY's taps.
-        assert_eq!(mt_taps(0.5, true, 0.5), [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0]);
-        assert_eq!(mt_taps(1.0, true, 0.5), [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0]);
-        assert_eq!(mt_taps(0.5, false, 0.0), [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
-        assert_eq!(mt_taps(0.5, false, 1.0), [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(
+            mt_taps(0.5, true, 0.5),
+            [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            mt_taps(1.0, true, 0.5),
+            [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0]
+        );
+        assert_eq!(
+            mt_taps(0.5, false, 0.0),
+            [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            mt_taps(0.5, false, 1.0),
+            [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0]
+        );
         // NOISE.
         assert_eq!(noise_gain(3), 0.0);
         assert!((noise_gain(51) - 0.8).abs() < 1e-4 && (noise_gain(255) - 0.0801).abs() < 0.001);
@@ -6792,21 +9472,66 @@ mod tests {
         assert_eq!(pitch_echo_fb(0.5, false), 0.85);
         assert!((pitch_echo_fb(1.0, false) - 0.993).abs() < 1e-4);
         // VINYL BRAKE's knobs and brake length; DELAY's pan zones.
-        assert_eq!((vinyl_repeat_beats(0.0), vinyl_repeat_beats(0.5), vinyl_repeat_beats(1.0)), (0.0625, 0.5, 4.0));
-        assert_eq!((vinyl_echo_beats(0.5), vinyl_echo_beats(1.0)), (None, Some(2.0)));
-        assert_eq!((vinyl_brake_beats(0.1), vinyl_brake_beats(1.0)), (4.0, 0.125));
+        assert_eq!(
+            (
+                vinyl_repeat_beats(0.0),
+                vinyl_repeat_beats(0.5),
+                vinyl_repeat_beats(1.0)
+            ),
+            (0.0625, 0.5, 4.0)
+        );
+        assert_eq!(
+            (vinyl_echo_beats(0.5), vinyl_echo_beats(1.0)),
+            (None, Some(2.0))
+        );
+        assert_eq!(
+            (vinyl_brake_beats(0.1), vinyl_brake_beats(1.0)),
+            (4.0, 0.125)
+        );
         // Single-mode knobs.
-        let pr = |k: f32| { let p = crate::fx_lfo::PanPar::single(1.0, k, 0.5, 250.0); (p.free, p.free_ms) };
-        assert_eq!((pr(0.0), pr(0.5), pr(1.0)), (([true, false], [62.5, 0.0]), ([false, false], [0.0, 0.0]), ([false, true], [0.0, 62.5])));
-        assert_eq!((filter_single_reso(0.0), filter_single_reso(0.5)), (0.0, 0.72));
+        let pr = |k: f32| {
+            let p = crate::fx_lfo::PanPar::single(1.0, k, 0.5, 250.0);
+            (p.free, p.free_ms)
+        };
+        assert_eq!(
+            (pr(0.0), pr(0.5), pr(1.0)),
+            (
+                ([true, false], [62.5, 0.0]),
+                ([false, false], [0.0, 0.0]),
+                ([false, true], [0.0, 62.5])
+            )
+        );
+        assert_eq!(
+            (filter_single_reso(0.0), filter_single_reso(0.5)),
+            (0.0, 0.72)
+        );
         assert!((filter_single_reso(1.0) - 0.96).abs() < 1e-6);
-        assert_eq!((flanger_fb(0.5, false), flanger_fb(0.5, true)), (0.26667, -0.8));
-        assert!((flanger_fb(1.0, false) - 0.93).abs() < 1e-5 && (flanger_fb(1.0, true) + 0.95).abs() < 1e-5);
+        assert_eq!(
+            (flanger_fb(0.5, false), flanger_fb(0.5, true)),
+            (0.26667, -0.8)
+        );
+        assert!(
+            (flanger_fb(1.0, false) - 0.93).abs() < 1e-5
+                && (flanger_fb(1.0, true) + 0.95).abs() < 1e-5
+        );
         assert!((flanger_gain(1.0, false) - (3.6603 - 3.3254 * 0.93)).abs() < 1e-4);
-        assert_eq!((reverb_room(0.0), reverb_room(0.5), reverb_room(1.0)), (1, 50, 100));
-        assert_eq!((helix_time(0.0, 500.0), helix_time(0.5, 500.0), helix_time(1.0, 500.0)), (2000.0, 500.0, 125.0));
+        assert_eq!(
+            (reverb_room(0.0), reverb_room(0.5), reverb_room(1.0)),
+            (1, 50, 100)
+        );
+        assert_eq!(
+            (
+                helix_time(0.0, 500.0),
+                helix_time(0.5, 500.0),
+                helix_time(1.0, 500.0)
+            ),
+            (2000.0, 500.0, 125.0)
+        );
         // The centre-detent readings.
-        assert_eq!((half_value(0.5), through_value(0.5), recommend_value(0.5)), (-1.0, 0.0, 0.5));
+        assert_eq!(
+            (half_value(0.5), through_value(0.5), recommend_value(0.5)),
+            (-1.0, 0.0, 0.5)
+        );
         assert_eq!((through_value(0.0), recommend_value(1.0)), (1.0, 1.0));
     }
 
@@ -6814,29 +9539,98 @@ mod tests {
     fn traced_laws() {
         let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
         // TRANS / PAN, FLANGER / PHASER, FILTER, ROLL mixes.
-        assert_eq!((half_mix(0.25), half_mix(0.5), half_mix(1.0)), ((0.5, 0.5), (0.0, 1.0), (0.0, 1.0)));
-        assert_eq!((quarter_mix(0.1), quarter_mix(0.25), quarter_mix(1.0)), ((0.9, 0.3), (0.75, 0.75), (0.75, 0.75)));
+        assert_eq!(
+            (half_mix(0.25), half_mix(0.5), half_mix(1.0)),
+            ((0.5, 0.5), (0.0, 1.0), (0.0, 1.0))
+        );
+        assert_eq!(
+            (quarter_mix(0.1), quarter_mix(0.25), quarter_mix(1.0)),
+            ((0.9, 0.3), (0.75, 0.75), (0.75, 0.75))
+        );
         assert!(near(mod_fb(0.25), 0.0) && near(mod_fb(1.0), 0.8) && mod_fb(0.1) == 0.0);
-        assert!(near(trans_duty(0.3), 0.5) && near(trans_duty(1.0), 0.0625) && near(trans_duty(0.75), 0.28125));
-        assert!(near(filter_mix(0.0).0, 1.0) && filter_mix(0.2) == (0.0, 1.0) && near(filter_mix(0.078125).0, 0.5));
-        assert!(near(filter_reso(1.0), 0.96) && near(filter_reso(0.5), 0.72) && filter_reso(0.2) < 0.001);
-        assert!(roll_mix(0.0) == (1.0, 0.0) && roll_mix(0.6) == (0.0, 1.0) && near(roll_mix(0.25).0, 0.748039) && near(roll_mix(0.25).1, 0.748039));
+        assert!(
+            near(trans_duty(0.3), 0.5)
+                && near(trans_duty(1.0), 0.0625)
+                && near(trans_duty(0.75), 0.28125)
+        );
+        assert!(
+            near(filter_mix(0.0).0, 1.0)
+                && filter_mix(0.2) == (0.0, 1.0)
+                && near(filter_mix(0.078125).0, 0.5)
+        );
+        assert!(
+            near(filter_reso(1.0), 0.96)
+                && near(filter_reso(0.5), 0.72)
+                && filter_reso(0.2) < 0.001
+        );
+        assert!(
+            roll_mix(0.0) == (1.0, 0.0)
+                && roll_mix(0.6) == (0.0, 1.0)
+                && near(roll_mix(0.25).0, 0.748039)
+                && near(roll_mix(0.25).1, 0.748039)
+        );
         assert!(near(roll_mix(0.03125).0, 0.996063) && near(roll_mix(0.46875).0, 0.1142));
         // UP ECHO: nothing bent up to the centre, 16.667 % a repeat fully up; the percent law.
-        assert!(up_echo(0.25) == (0.35, 0.0) && near(up_echo(1.0).1, 16.666) && up_echo(1.0).0 == 0.7);
-        assert!(near(pitch_ratio(-100.0), 0.5) && near(pitch_ratio(100.0), 2.0) && near(pitch_ratio(200.0), 4.0) && near(pitch_ratio(-50.0), 0.75) && pitch_ratio(0.0) == 1.0);
+        assert!(
+            up_echo(0.25) == (0.35, 0.0) && near(up_echo(1.0).1, 16.666) && up_echo(1.0).0 == 0.7
+        );
+        assert!(
+            near(pitch_ratio(-100.0), 0.5)
+                && near(pitch_ratio(100.0), 2.0)
+                && near(pitch_ratio(200.0), 4.0)
+                && near(pitch_ratio(-50.0), 0.75)
+                && pitch_ratio(0.0) == 1.0
+        );
         // SPIRAL: feedback 0.8 over the middle, past 1 fully up while on, under 1 once off.
-        assert!(near(spiral_law(0.05, true).1, 0.4) && near(spiral_law(0.3, true).1, 0.8) && near(spiral_law(0.75, true).1, 1.0) && near(spiral_law(1.0, true).1, 1.2));
-        assert!(near(spiral_law(1.0, false).1, 0.993) && near(spiral_law(0.75, false).1, 0.8965) && near(spiral_law(1.0, true).2, 0.499) && near(spiral_law(0.6, true).0, 0.7998));
+        assert!(
+            near(spiral_law(0.05, true).1, 0.4)
+                && near(spiral_law(0.3, true).1, 0.8)
+                && near(spiral_law(0.75, true).1, 1.0)
+                && near(spiral_law(1.0, true).1, 1.2)
+        );
+        assert!(
+            near(spiral_law(1.0, false).1, 0.993)
+                && near(spiral_law(0.75, false).1, 0.8965)
+                && near(spiral_law(1.0, true).2, 0.499)
+                && near(spiral_law(0.6, true).0, 0.7998)
+        );
         // HELIX: through at 0, the loop held and the input shut fully up.
-        assert!(helix_law(0.0) == (0.0, 1.0) && near(helix_law(0.5).0, 0.85) && near(helix_law(0.5).1, 0.45) && near(helix_law(1.0).0, 1.0) && near(helix_law(1.0).1, 0.0));
-        assert!(robot_law(0.0) == (1.0, 0.0, 0.0) && robot_law(0.5).0 == 0.75 && near(robot_law(1.0).2, 0.8));
+        assert!(
+            helix_law(0.0) == (0.0, 1.0)
+                && near(helix_law(0.5).0, 0.85)
+                && near(helix_law(0.5).1, 0.45)
+                && near(helix_law(1.0).0, 1.0)
+                && near(helix_law(1.0).1, 0.0)
+        );
+        assert!(
+            robot_law(0.0) == (1.0, 0.0, 0.0)
+                && robot_law(0.5).0 == 0.75
+                && near(robot_law(1.0).2, 0.8)
+        );
         // REVERB: the size and input gain laws, and the decay time at a few values (rekordbox's
         // tables give 765 ms at 1 %, 9.08 s at 50 %, 249.6 s at 100 %).
-        assert!(near(reverb_size(50.0), 1.0) && near(reverb_size(1.0), 0.3826) && near(reverb_size(100.0), 2.0805));
-        assert!(near(reverb_in_gain(55.0), 0.2) && near(reverb_in_gain(1.0), 0.0072) && near(reverb_in_gain(100.0), 0.0826));
-        for (p, want) in [(1.0, 765.0), (22.0, 1329.0), (50.0, 9080.0), (78.0, 69970.0), (100.0, 249600.0)] {
-            assert!((reverb_rt60_ms(p) / want - 1.0).abs() < 0.05, "{p}: {}", reverb_rt60_ms(p));
+        assert!(
+            near(reverb_size(50.0), 1.0)
+                && near(reverb_size(1.0), 0.3826)
+                && near(reverb_size(100.0), 2.0805)
+        );
+        assert!(
+            near(reverb_in_gain(55.0), 0.2)
+                && near(reverb_in_gain(1.0), 0.0072)
+                && near(reverb_in_gain(100.0), 0.0826)
+        );
+        for (p, want) in [
+            (1.0, 765.0),
+            (22.0, 1329.0),
+            (50.0, 9080.0),
+            (78.0, 69970.0),
+            (100.0, 249600.0),
+        ] {
+            assert!(
+                (reverb_rt60_ms(p) / want - 1.0).abs() < 0.05,
+                "{p}: {}",
+                reverb_rt60_ms(p)
+            );
         }
         // The brake: a straight line to 1/8 speed, then 0.20559 a second.
         let mut sp = 1.0f32;
@@ -6849,16 +9643,40 @@ mod tests {
         }
         assert!(near(sp, 0.125 - 0.20559 * 0.125), "{sp}");
         // The FX+ filters' ends and mixes.
-        assert!(near(fxplus_fc(Kind::LpfEcho, 4.0), 20000.0) && (fxplus_fc(Kind::LpfEcho, 255.0) - 96.0).abs() < 2.0);
-        assert!((fxplus_fc(Kind::HpfEcho, 255.0) - 9000.0).abs() < 60.0 && (fxplus_fc(Kind::BpfEcho, 255.0) - 8700.0).abs() < 60.0 && (fxplus_fc(Kind::CrushEcho, 255.0) - 4000.0).abs() < 30.0);
-        assert!(fxplus_mix(Kind::LpfEcho, 0.0) == (1.0, 0.0) && fxplus_mix(Kind::LpfEcho, 100.0) == (0.0, 1.0) && near(fxplus_mix(Kind::LpfEcho, 255.0).1, 0.5));
-        assert!(fxplus_mix(Kind::BpfEcho, 0.0) == (1.0, 0.0) && fxplus_mix(Kind::BpfEcho, 255.0).0 == 1.0 && near(fxplus_mix(Kind::HpfEcho, 255.0).0, 0.0));
+        assert!(
+            near(fxplus_fc(Kind::LpfEcho, 4.0), 20000.0)
+                && (fxplus_fc(Kind::LpfEcho, 255.0) - 96.0).abs() < 2.0
+        );
+        assert!(
+            (fxplus_fc(Kind::HpfEcho, 255.0) - 9000.0).abs() < 60.0
+                && (fxplus_fc(Kind::BpfEcho, 255.0) - 8700.0).abs() < 60.0
+                && (fxplus_fc(Kind::CrushEcho, 255.0) - 4000.0).abs() < 30.0
+        );
+        assert!(
+            fxplus_mix(Kind::LpfEcho, 0.0) == (1.0, 0.0)
+                && fxplus_mix(Kind::LpfEcho, 100.0) == (0.0, 1.0)
+                && near(fxplus_mix(Kind::LpfEcho, 255.0).1, 0.5)
+        );
+        assert!(
+            fxplus_mix(Kind::BpfEcho, 0.0) == (1.0, 0.0)
+                && fxplus_mix(Kind::BpfEcho, 255.0).0 == 1.0
+                && near(fxplus_mix(Kind::HpfEcho, 255.0).0, 0.0)
+        );
         // The filter tables' ends.
-        assert!((knots(&LFO_LPF_MAIN, 0.0) - 23718.6).abs() < 1.0 && (knots(&LFO_LPF_MAIN, 1.0) - 485.0).abs() < 0.1 && (knots(&LFO_HPF_MAIN, 0.5) - 969.9).abs() < 0.1);
+        assert!(
+            (knots(&LFO_LPF_MAIN, 0.0) - 23718.6).abs() < 1.0
+                && (knots(&LFO_LPF_MAIN, 1.0) - 485.0).abs() < 0.1
+                && (knots(&LFO_HPF_MAIN, 0.5) - 969.9).abs() < 0.1
+        );
     }
 
     fn burst(n: usize) -> Vec<f32> {
-        (0..n).flat_map(|i| { let v = if i < 480 { 0.5 } else { 0.0 }; [v, v] }).collect()
+        (0..n)
+            .flat_map(|i| {
+                let v = if i < 480 { 0.5 } else { 0.0 };
+                [v, v]
+            })
+            .collect()
     }
 
     #[test]
@@ -6883,23 +9701,40 @@ mod tests {
         };
 
         let (dry, _) = render(true, 0.0, 1.0);
-        assert!(dry == input, "zero LEVEL/DEPTH must preserve the dry signal");
+        assert!(
+            dry == input,
+            "zero LEVEL/DEPTH must preserve the dry signal"
+        );
         let (half, _) = render(true, 0.25, 1.0);
         let (wet, _) = render(true, 0.5, 1.0);
-        assert!(half.iter().zip(&dry).zip(&wet).all(|((&a, &d), &w)| (a - (d + w) * 0.5).abs() < 1e-5),
-            "25% LEVEL/DEPTH should mix equal amounts of dry and wet audio");
+        assert!(
+            half.iter()
+                .zip(&dry)
+                .zip(&wet)
+                .all(|((&a, &d), &w)| (a - (d + w) * 0.5).abs() < 1e-5),
+            "25% LEVEL/DEPTH should mix equal amounts of dry and wet audio"
+        );
         let (fully_wet, gains) = render(true, 1.0, 1.0);
-        assert!(wet == fully_wet, "LEVEL/DEPTH should remain fully wet from the midpoint");
+        assert!(
+            wet == fully_wet,
+            "LEVEL/DEPTH should remain fully wet from the midpoint"
+        );
         assert_eq!(gains, [0.75, 1.0]);
         let (unmodulated, gains) = render(true, 1.0, 0.0);
         assert_eq!(gains, [1.0, 0.0]);
-        assert!(unmodulated.iter().zip(&wet).any(|(&a, &b)| (a - b).abs() > 0.05));
+        assert!(unmodulated
+            .iter()
+            .zip(&wet)
+            .any(|(&a, &b)| (a - b).abs() > 0.05));
 
         // Multi mode gets both voice gains from LEVEL/DEPTH and has no MODULATION knob.
         let (multi, gains) = render(false, 0.05, 0.0);
         let (pitch, flanger, _) = robot_law(0.05);
         assert_eq!(gains, [pitch, flanger]);
-        assert!(render(false, 0.05, 1.0).0 == multi, "multi mode should ignore the single-mode knob");
+        assert!(
+            render(false, 0.05, 1.0).0 == multi,
+            "multi mode should ignore the single-mode knob"
+        );
     }
 
     #[test]
@@ -6915,13 +9750,23 @@ mod tests {
         // PING PONG, 1 beat: the left repeat a beat later, the right one at three quarters.
         let mut x = burst(48000 * 2);
         run(Kind::PingPong, 0.75, &mut x);
-        assert!(x[24200 * 2] > 0.3 && x[24200 * 2 + 1].abs() < 0.01 && x[18200 * 2 + 1] > 0.3 && x[18200 * 2].abs() < 0.01);
+        assert!(
+            x[24200 * 2] > 0.3
+                && x[24200 * 2 + 1].abs() < 0.01
+                && x[18200 * 2 + 1] > 0.3
+                && x[18200 * 2].abs() < 0.01
+        );
         // Its second repeats at 0.7.
-        assert!((x[48200 * 2] / x[24200 * 2] - 0.7).abs() < 0.03 && (x[36200 * 2 + 1] / x[18200 * 2 + 1] - 0.7).abs() < 0.03);
+        assert!(
+            (x[48200 * 2] / x[24200 * 2] - 0.7).abs() < 0.03
+                && (x[36200 * 2 + 1] / x[18200 * 2 + 1] - 0.7).abs() < 0.03
+        );
         // UP ECHO at the centre: repeats at 0.85 of each other, at 0.7 of the sound, unbent.
         let mut x = burst(48000 * 2);
         run(Kind::UpEcho, 0.5, &mut x);
-        assert!((x[24200 * 2] - 0.35).abs() < 0.02 && (x[48200 * 2] / x[24200 * 2] - 0.85).abs() < 0.03);
+        assert!(
+            (x[24200 * 2] - 0.35).abs() < 0.02 && (x[48200 * 2] / x[24200 * 2] - 0.85).abs() < 0.03
+        );
         // LOW CUT ECHO: a 100 Hz tone is not repeated, a 2 kHz one is.
         for (freq, repeated) in [(100.0, false), (2000.0, true)] {
             let mut x: Vec<f32> = tone(12000, freq);
@@ -6949,7 +9794,10 @@ mod tests {
             rack.enabled = true;
             let mut p = unit(Kind::LowCutEcho, 1.0, 1.0);
             p.single = true;
-            p.one = SlotParams { knob: [0.5, swing], ..p.slots[0] };
+            p.one = SlotParams {
+                knob: [0.5, swing],
+                ..p.slots[0]
+            };
             rack.units[0].params = p;
             rack.units[0].prepare(&p.assign);
 
@@ -6959,7 +9807,10 @@ mod tests {
                 rack.process(0, chunk, rate);
             }
             for (side, delay) in [left, right].into_iter().enumerate() {
-                let repeat = audio.chunks_exact(2).enumerate().skip(click + 1)
+                let repeat = audio
+                    .chunks_exact(2)
+                    .enumerate()
+                    .skip(click + 1)
                     .find(|(_, frame)| frame[side].abs() > 0.001)
                     .map(|(i, _)| i);
                 assert_eq!(repeat, Some(click + delay), "swing {swing}, channel {side}");
@@ -6977,7 +9828,16 @@ mod tests {
         rack.units[0].params = unit(Kind::Reverb, 25.0, 1.0);
         let a = rack.units[0].params.assign;
         rack.units[0].prepare(&a);
-        let mut x: Vec<f32> = (0..48000 * 3).flat_map(|i| { let v = if (7200..9600).contains(&i) { ((i * 7919 % 1000) as f32 / 500.0 - 1.0) * 0.5 } else { 0.0 }; [v, v] }).collect();
+        let mut x: Vec<f32> = (0..48000 * 3)
+            .flat_map(|i| {
+                let v = if (7200..9600).contains(&i) {
+                    ((i * 7919 % 1000) as f32 / 500.0 - 1.0) * 0.5
+                } else {
+                    0.0
+                };
+                [v, v]
+            })
+            .collect();
         for chunk in x.chunks_mut(512 * 2) {
             rack.process(0, chunk, 48000);
         }
@@ -7004,7 +9864,11 @@ mod tests {
         let open = rms(&x[300 * 2..900 * 2]);
         let shut = rms(&x[11700 * 2..12300 * 2]);
         assert!(open > 0.25, "{open}");
-        assert!(20.0 * (shut / open).log10() < -45.0, "{}", 20.0 * (shut / open).log10());
+        assert!(
+            20.0 * (shut / open).log10() < -45.0,
+            "{}",
+            20.0 * (shut / open).log10()
+        );
     }
 
     #[test]
@@ -7015,7 +9879,12 @@ mod tests {
         // round(60 x 48000 / 125) = 23040 frames.
         let mut s = Slot::new();
         let ring = Ring::new();
-        let p = SlotParams { on: true, level: 0.5, value: 1.0, ..SlotParams::new(Kind::Echo) };
+        let p = SlotParams {
+            on: true,
+            level: 0.5,
+            value: 1.0,
+            ..SlotParams::new(Kind::Echo)
+        };
         let mut beat = 8.0f64;
         let mut bpm = 120.0f32;
         let mut seen = Vec::new();
@@ -7028,8 +9897,18 @@ mod tests {
             seen.push((beat, s.time, s.dpend));
             beat += 480.0 * bpm as f64 / (60.0 * 48000.0);
         }
-        assert!(seen.iter().filter(|v| v.0 < 8.99).all(|v| v.1 == 24000.0), "{:?}", &seen[..5]);
-        assert!(seen.iter().filter(|v| v.0 > 9.05).all(|v| v.1 == 23040.0 || v.2 == 23040.0), "{:?}", seen.iter().find(|v| v.0 > 9.05));
+        assert!(
+            seen.iter().filter(|v| v.0 < 8.99).all(|v| v.1 == 24000.0),
+            "{:?}",
+            &seen[..5]
+        );
+        assert!(
+            seen.iter()
+                .filter(|v| v.0 > 9.05)
+                .all(|v| v.1 == 23040.0 || v.2 == 23040.0),
+            "{:?}",
+            seen.iter().find(|v| v.0 > 9.05)
+        );
     }
 
     #[test]
@@ -7074,7 +9953,10 @@ mod tests {
         let change = live.len() / 2;
         assert!(live[..change] == parity[..change], "normal speed");
         assert!(live[change..] != parity[change..], "faster loop");
-        assert!(render(false, false) == render(false, true), "reference path");
+        assert!(
+            render(false, false) == render(false, true),
+            "reference path"
+        );
     }
 
     #[test]
@@ -7086,13 +9968,26 @@ mod tests {
             let mut s = Slot::new();
             s.sound.rekordbox_parity = parity;
             let ring = Ring::new();
-            let mut p = SlotParams { on: true, level: 0.85, ..SlotParams::new(Kind::Delay) };
+            let mut p = SlotParams {
+                on: true,
+                level: 0.85,
+                ..SlotParams::new(Kind::Delay)
+            };
             let mut lowest = f32::MAX;
             for (n, (ms, frames)) in [(50.0, 9600), (80.0, 2400)].into_iter().enumerate() {
                 p.time_ms = Some(ms);
                 let mut buf = vec![0.25; frames * 2];
                 for chunk in buf.chunks_mut(128) {
-                    s.process_with_depth(&p, 120.0, chunk, 48_000, &ring, None, true, Some(LiveDepthLimit::Full));
+                    s.process_with_depth(
+                        &p,
+                        120.0,
+                        chunk,
+                        48_000,
+                        &ring,
+                        None,
+                        true,
+                        Some(LiveDepthLimit::Full),
+                    );
                 }
                 if n == 1 {
                     lowest = buf.iter().copied().fold(lowest, f32::min);
@@ -7103,9 +9998,15 @@ mod tests {
             assert_eq!(s.time, 3840.0, "parity={parity}: the new time is in use");
             println!("PARITY {parity}: lowest output after the time change {lowest:.4} (dry 0.25)");
             if parity {
-                assert!(lowest < 0.2501, "parity: the wet signal did not dip (lowest {lowest})");
+                assert!(
+                    lowest < 0.2501,
+                    "parity: the wet signal did not dip (lowest {lowest})"
+                );
             } else {
-                assert!(lowest > 0.28, "improved: the wet signal dropped to {lowest}");
+                assert!(
+                    lowest > 0.28,
+                    "improved: the wet signal dropped to {lowest}"
+                );
             }
         }
     }
@@ -7115,7 +10016,11 @@ mod tests {
         let render = |block: usize| {
             let mut s = Slot::new();
             let ring = Ring::new();
-            let mut p = SlotParams { on: true, level: 0.85, ..SlotParams::new(Kind::Delay) };
+            let mut p = SlotParams {
+                on: true,
+                level: 0.85,
+                ..SlotParams::new(Kind::Delay)
+            };
             let mut out = Vec::new();
             assert!(s.ec.is_none());
             for (ms, frames) in [(50.0, 9600), (80.0, 49), (40.0, 57), (70.0, 1200)] {
@@ -7123,7 +10028,16 @@ mod tests {
                 let mut buf = vec![0.25; frames * 2];
                 let ((), allocations) = crate::rt_guard::forbid_alloc(|| {
                     for chunk in buf.chunks_mut(block * 2) {
-                        s.process_with_depth(&p, 120.0, chunk, 48_000, &ring, None, true, Some(LiveDepthLimit::Full));
+                        s.process_with_depth(
+                            &p,
+                            120.0,
+                            chunk,
+                            48_000,
+                            &ring,
+                            None,
+                            true,
+                            Some(LiveDepthLimit::Full),
+                        );
                     }
                 });
                 assert_eq!(allocations, 0);
@@ -7138,7 +10052,11 @@ mod tests {
         };
         let a = render(64);
         let b = render(511);
-        assert!(a == b, "first difference: {:?}", a.iter().zip(&b).position(|(x, y)| x != y));
+        assert!(
+            a == b,
+            "first difference: {:?}",
+            a.iter().zip(&b).position(|(x, y)| x != y)
+        );
     }
 
     #[test]
@@ -7148,8 +10066,18 @@ mod tests {
         // keep their pitch (a steady tone's repeats keep its zero crossings' spacing).
         let mut s = Slot::new();
         let ring = Ring::new();
-        let mut p = SlotParams { on: true, level: 1.0, value: 0.5, ..SlotParams::new(Kind::Echo) };
-        let tone: Vec<f32> = (0..48000).flat_map(|i| { let v = (i as f32 * 440.0 * TAU / 48000.0).sin() * 0.5; [v, v] }).collect();
+        let mut p = SlotParams {
+            on: true,
+            level: 1.0,
+            value: 0.5,
+            ..SlotParams::new(Kind::Echo)
+        };
+        let tone: Vec<f32> = (0..48000)
+            .flat_map(|i| {
+                let v = (i as f32 * 440.0 * TAU / 48000.0).sin() * 0.5;
+                [v, v]
+            })
+            .collect();
         let mut x = tone.clone();
         s.process(&p, 120.0, &mut x, 48000, &ring, None, true);
         assert_eq!(s.time, 12000.0);
@@ -7157,11 +10085,18 @@ mod tests {
         let mut y = tone.clone();
         s.process(&p, 120.0, &mut y[..512 * 2], 48000, &ring, None, true);
         assert_eq!(s.time, 24000.0);
-        assert!(s.dpend == 0.0 && s.dg[0].cur > 0.9, "the gate opens again within the buffer");
+        assert!(
+            s.dpend == 0.0 && s.dg[0].cur > 0.9,
+            "the gate opens again within the buffer"
+        );
         // A repeat of the tone through the jump: still 440 Hz once the gate is open.
         let mut z = vec![0.0f32; 4800 * 2];
         s.process(&p, 120.0, &mut z, 48000, &ring, None, true);
-        let c = z.chunks_exact(2).zip(z.chunks_exact(2).skip(1)).filter(|(a, b)| a[0] <= 0.0 && b[0] > 0.0).count();
+        let c = z
+            .chunks_exact(2)
+            .zip(z.chunks_exact(2).skip(1))
+            .filter(|(a, b)| a[0] <= 0.0 && b[0] > 0.0)
+            .count();
         assert!((c as i32 - 44).abs() <= 1, "{c}");
     }
 
@@ -7173,15 +10108,25 @@ mod tests {
         assert_eq!(lp, crate::fx_core::iir_1st(14000.0, 48000.0, false));
         assert_eq!(hp, crate::fx_core::iir_1st(80.0, 48000.0, true));
         assert_eq!(lo, crate::fx_core::iir_1st(20500.0, 48000.0, false));
-        assert_eq!(crate::fx_verb::static_filters(44100.0, false)[2], crate::fx_core::iir_1st(18000.0, 44100.0, false));
-        assert_eq!(crate::fx_verb::static_filters(44100.0, true)[2], crate::fx_core::iir_1st(21500.0, 44100.0, false));
+        assert_eq!(
+            crate::fx_verb::static_filters(44100.0, false)[2],
+            crate::fx_core::iir_1st(18000.0, 44100.0, false)
+        );
+        assert_eq!(
+            crate::fx_verb::static_filters(44100.0, true)[2],
+            crate::fx_core::iir_1st(21500.0, 44100.0, false)
+        );
         // A first-order high-pass at 80 Hz: -3 dB there (bilinear, pre-warped).
         let w = std::f64::consts::TAU * 80.0 / 48000.0;
         let (re, im) = (w.cos(), -w.sin());
         let (nr, ni) = (hp[0] as f64 + hp[1] as f64 * re, hp[1] as f64 * im);
         let (dr, di) = (1.0 + hp[2] as f64 * re, hp[2] as f64 * im);
         let g = ((nr * nr + ni * ni) / (dr * dr + di * di)).sqrt();
-        assert!((20.0 * g.log10() + 3.0103).abs() < 0.01, "{}", 20.0 * g.log10());
+        assert!(
+            (20.0 * g.log10() + 3.0103).abs() < 0.01,
+            "{}",
+            20.0 * g.log10()
+        );
     }
 
     #[test]
@@ -7248,7 +10193,11 @@ mod tests {
         assert_eq!(s.flo[0].pos, 24000 - 159);
         let mut y = vec![0.0f32; 170 * 2];
         s.process(&p, 120.0, &mut y, 48000, &ring, None, true);
-        assert!(!s.fclose && s.flo[0].pos == 11 && s.flo[1].pos == 11, "{}", s.flo[0].pos);
+        assert!(
+            !s.fclose && s.flo[0].pos == 11 && s.flo[1].pos == 11,
+            "{}",
+            s.flo[0].pos
+        );
     }
 
     #[test]
@@ -7256,7 +10205,11 @@ mod tests {
         // The 129 cutoffs read from the installed rekordbox (skipped without it): HPF_RESO is
         // four times HPF_MAIN; the first and every 8th entry are the knots above.
         if let Some(t) = crate::cfx::fc_tables_now().and_then(|t| t.lfo.as_deref()) {
-            assert!((t[0][0] - 23718.6).abs() < 0.1 && (t[0][8] - 16080.8).abs() < 0.1 && (t[2][128] - 8892.1).abs() < 0.1);
+            assert!(
+                (t[0][0] - 23718.6).abs() < 0.1
+                    && (t[0][8] - 16080.8).abs() < 0.1
+                    && (t[2][128] - 8892.1).abs() < 0.1
+            );
             assert!((t[3][64] / t[2][64] - 4.0).abs() < 1e-3);
         }
         // `CoefficientTable`: the cutoff warped twice, b0 kept. LPF_MAIN[0] at 48 kHz: 23718.6 Hz
@@ -7265,7 +10218,12 @@ mod tests {
         let [m, _] = lfo_filter_tables(false, 48000);
         let w = (48000.0f64 / std::f64::consts::PI) * (std::f64::consts::PI * 0.319).tan();
         let tt = (std::f64::consts::PI * w / 48000.0).tan();
-        assert!((m[0] as f64 - tt / (1.0 + tt)).abs() < 1e-4, "{} {}", m[0], tt / (1.0 + tt));
+        assert!(
+            (m[0] as f64 - tt / (1.0 + tt)).abs() < 1e-4,
+            "{} {}",
+            m[0],
+            tt / (1.0 + tt)
+        );
         let [h, l] = lfo_filter_tables(true, 48000);
         assert!(h[0] > 0.99 && h[128] < h[0] && l[0] < 0.1);
     }
@@ -7273,14 +10231,25 @@ mod tests {
     #[test]
     fn pad_fx_unit_runs_what_its_pads_hold() {
         let mut rack = Rack::new();
-        rack.pads[0] = Some(Box::new(PadChan::try_new_at(BASE_RATE).expect("FX storage")));
+        rack.pads[0] = Some(Box::new(
+            PadChan::try_new_at(BASE_RATE).expect("FX storage"),
+        ));
         assert!(rack.has_pad(0) && !rack.active());
         // A held ECHO pad (1/2 beat, LEVEL/DEPTH 30): the rack is in use and the echo is heard.
-        rack.pad_set[0].beat = Some(SlotParams { on: true, level: 0.3, value: 0.5, ..SlotParams::new(Kind::Echo) });
+        rack.pad_set[0].beat = Some(SlotParams {
+            on: true,
+            level: 0.3,
+            value: 0.5,
+            ..SlotParams::new(Kind::Echo)
+        });
         assert!(rack.active());
         let mut x = burst(48000);
         rack.process(0, &mut x, 48000);
-        assert!((x[12200 * 2] - 0.5 * 1.3333 * 0.3).abs() < 0.02, "{}", x[12200 * 2]);
+        assert!(
+            (x[12200 * 2] - 0.5 * 1.3333 * 0.3).abs() < 0.02,
+            "{}",
+            x[12200 * 2]
+        );
         // Let go: the pad's effect fades out and the sound is the dry one again.
         rack.pad_set[0] = PadSet::NONE;
         let dry = tone(9600, 440.0);
@@ -7295,8 +10264,14 @@ mod tests {
         rack.process(0, &mut y, 48000);
         let mut y = vec![0.0f32; 12000 * 2];
         rack.process(0, &mut y, 48000);
-        assert!(rms(&y[2000..]) > 0.1, "the release echo repeats what was playing");
-        rack.pad_set[0] = PadSet { color: Some((crate::cfx::LPF, 1.0, 0.5)), ..PadSet::NONE };
+        assert!(
+            rms(&y[2000..]) > 0.1,
+            "the release echo repeats what was playing"
+        );
+        rack.pad_set[0] = PadSet {
+            color: Some((crate::cfx::LPF, 1.0, 0.5)),
+            ..PadSet::NONE
+        };
         let mut y = tone(48000, 5000.0);
         rack.process(0, &mut y, 48000);
         assert!(rms(&y[40000 * 2..]) < 0.01);
@@ -7314,7 +10289,14 @@ mod tests {
         // (Found by another track: the brake used to play 15-second-old audio.) The history is
         // a ramp and the sound goes on as the same ramp while the brake is held: its first
         // output frames are the dry signal at the press, falling behind as it slows.
-        let ramp = |from: usize, n: usize| -> Vec<f32> { (from..from + n).flat_map(|i| { let v = i as f32 / 100000.0; [v, v] }).collect() };
+        let ramp = |from: usize, n: usize| -> Vec<f32> {
+            (from..from + n)
+                .flat_map(|i| {
+                    let v = i as f32 / 100000.0;
+                    [v, v]
+                })
+                .collect()
+        };
         let mut rack = Rack::new();
         rack.enabled = true;
         rack.units[0].params.assign = [true, false, false, false, false, false];
@@ -7331,7 +10313,12 @@ mod tests {
         // rekordbox's speed curve (`VinylBrakeCore`: 0.42857 + 0.57143 v).
         for f in [200usize, 300, 600] {
             let w = crate::fx_spin::brake_gain(1.0 - (f + 1) as f32 / 96000.0);
-            assert!((x[f * 2] / w - dry[f * 2]).abs() < 3.0 / 100000.0, "frame {f}: {} vs {}", x[f * 2] / w, dry[f * 2]);
+            assert!(
+                (x[f * 2] / w - dry[f * 2]).abs() < 3.0 / 100000.0,
+                "frame {f}: {} vs {}",
+                x[f * 2] / w,
+                dry[f * 2]
+            );
         }
         // Later it is clearly behind the live sound (slower), never ahead, never the old history.
         let w = crate::fx_spin::brake_gain(1.0 - 4701.0 / 96000.0);
@@ -7346,7 +10333,14 @@ mod tests {
         rack.enabled = true;
         let mut p = unit(kind, 1.0, level);
         p.single = true;
-        p.one = SlotParams { on: true, level, value: 1.0, knob, btn: [false, false], ..SlotParams::new(kind) };
+        p.one = SlotParams {
+            on: true,
+            level,
+            value: 1.0,
+            knob,
+            btn: [false, false],
+            ..SlotParams::new(kind)
+        };
         rack.units[0].params = p;
         rack.units[0].prepare(&p.assign);
         rack.prepare_rev();
@@ -7361,21 +10355,46 @@ mod tests {
         // block of 1.0 at 5000. The dry sound stays whole until the line holds a beat
         // (`SingleBeatFxEcho::calcMixRatioInternal`); the repeats come whole frames of the beat
         // later through `EchoCore`, 0.7 each.
-        let mut y: Vec<f32> = (0..72000).flat_map(|t| { let v = if (5000..5480).contains(&t) { 1.0 } else { 0.0 }; [v, v] }).collect();
+        let mut y: Vec<f32> = (0..72000)
+            .flat_map(|t| {
+                let v = if (5000..5480).contains(&t) { 1.0 } else { 0.0 };
+                [v, v]
+            })
+            .collect();
         run_single(Kind::Echo, 1.0, [0.5, 0.5], &mut y);
-        assert!((y[5200 * 2] - 1.0).abs() < 1e-4, "dry whole before the line is full: {}", y[5200 * 2]);
+        assert!(
+            (y[5200 * 2] - 1.0).abs() < 1e-4,
+            "dry whole before the line is full: {}",
+            y[5200 * 2]
+        );
         let first = (20000..40000).find(|&t| y[t * 2].abs() > 1e-6).unwrap();
         assert_eq!(first, 29000, "first repeat a beat (24000 frames) on");
         assert!((y[29200 * 2] - 1.0).abs() < 1e-4, "{}", y[29200 * 2]);
-        assert!((y[53200 * 2] - 0.7).abs() < 1e-4, "second repeat at the feedback: {}", y[53200 * 2]);
-        assert!(y[(5000 + 24000 + 600) * 2].abs() < 1e-6, "dry gone once the line is full");
+        assert!(
+            (y[53200 * 2] - 0.7).abs() < 1e-4,
+            "second repeat at the feedback: {}",
+            y[53200 * 2]
+        );
+        assert!(
+            y[(5000 + 24000 + 600) * 2].abs() < 1e-6,
+            "dry gone once the line is full"
+        );
     }
 
     #[test]
     fn low_cut_echo_swing_shortens_one_side() {
         // SWING turned fully left: the left side at 0.75 of the beat (18000 frames), the right at
         // the beat (`SingleLowCutFxEcho::updateParameter`).
-        let mut y: Vec<f32> = (0..48000).flat_map(|t| { let v = if (5000..5480).contains(&t) { (t as f32 * 0.25).sin() } else { 0.0 }; [v, v] }).collect();
+        let mut y: Vec<f32> = (0..48000)
+            .flat_map(|t| {
+                let v = if (5000..5480).contains(&t) {
+                    (t as f32 * 0.25).sin()
+                } else {
+                    0.0
+                };
+                [v, v]
+            })
+            .collect();
         run_single(Kind::LowCutEcho, 1.0, [0.5, 0.0], &mut y);
         let l = (15000..40000).find(|&t| y[t * 2].abs() > 1e-3).unwrap();
         let r = (15000..40000).find(|&t| y[t * 2 + 1].abs() > 1e-3).unwrap();
@@ -7401,25 +10420,55 @@ mod tests {
         assert!((y[2 * 95000] - g * g * g).abs() < 1e-3, "{}", y[2 * 95000]);
         // BPF ECHO with ECHO MIX at 0.25 (the quarter-beat core alone): the first repeat of a burst
         // comes a quarter beat (6000 frames at 120 BPM) after it.
-        let mut y: Vec<f32> = (0..48000).flat_map(|t| { let v = if (5000..5480).contains(&t) { (t as f32 * 0.3).sin() } else { 0.0 }; [v, v] }).collect();
+        let mut y: Vec<f32> = (0..48000)
+            .flat_map(|t| {
+                let v = if (5000..5480).contains(&t) {
+                    (t as f32 * 0.3).sin()
+                } else {
+                    0.0
+                };
+                [v, v]
+            })
+            .collect();
         run_single(Kind::BpfEcho, 0.6, [0.25, 0.0], &mut y);
-        let quiet = (5480 + 2000..11000).map(|t| y[t * 2].abs()).fold(0.0f32, f32::max);
-        let loud = (11000..11480).map(|t| y[t * 2].abs()).fold(0.0f32, f32::max);
-        assert!(loud > 0.05 && quiet < loud * 0.05, "repeat {loud} vs between {quiet}");
+        let quiet = (5480 + 2000..11000)
+            .map(|t| y[t * 2].abs())
+            .fold(0.0f32, f32::max);
+        let loud = (11000..11480)
+            .map(|t| y[t * 2].abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            loud > 0.05 && quiet < loud * 0.05,
+            "repeat {loud} vs between {quiet}"
+        );
     }
 
     #[test]
     fn failure_to_reserve_a_high_rate_path_uses_existing_baseline_policy() {
         let shared = Mutex::new(Some(Box::new(Rack::new())));
         let mut guard = shared.lock();
-        prepare_box(&mut guard, Some(MASTER), |rack| &mut rack.master_rel, 192_000, 30, 0, |rate| {
-            if rate > BASE_RATE { return None; }
-            Channel::try_without_slots(rate)
-        }).unwrap();
+        prepare_box(
+            &mut guard,
+            Some(MASTER),
+            |rack| &mut rack.master_rel,
+            192_000,
+            30,
+            0,
+            |rate| {
+                if rate > BASE_RATE {
+                    return None;
+                }
+                Channel::try_without_slots(rate)
+            },
+        )
+        .unwrap();
         let live = rack(&mut guard);
         assert_eq!(live.expanded_bytes, 0);
         assert_eq!(live.limited_capacity(), Some(BASE_RATE));
-        assert_eq!(live.master_rel.as_ref().unwrap().ring.frames(), 15 * BASE_RATE);
+        assert_eq!(
+            live.master_rel.as_ref().unwrap().ring.frames(),
+            15 * BASE_RATE
+        );
     }
 
     #[test]
@@ -7450,16 +10499,28 @@ mod tests {
         rack.note_capacity(96_000, 48_000);
         // The most limited path's rates belong together, not the maximum
         // requested rate from a different path plus the minimum prepared rate.
-        assert_eq!(rack.capacity_reduction(), CapacityReduction::new(96_000, 48_000));
+        assert_eq!(
+            rack.capacity_reduction(),
+            CapacityReduction::new(96_000, 48_000)
+        );
         rack.rejected_rate = Some(192_000);
-        assert_eq!(rack.capacity_reduction(), CapacityReduction::new(96_000, 48_000));
+        assert_eq!(
+            rack.capacity_reduction(),
+            CapacityReduction::new(96_000, 48_000)
+        );
 
         rack.note_capacity(192_000, 48_000);
-        assert_eq!(rack.capacity_reduction(), CapacityReduction::new(192_000, 48_000));
+        assert_eq!(
+            rack.capacity_reduction(),
+            CapacityReduction::new(192_000, 48_000)
+        );
         assert_eq!(rack.limited_capacity(), Some(48_000));
 
         rack.reduced_capacity = None;
-        assert_eq!(rack.capacity_reduction(), CapacityReduction::new(192_000, 96_000));
+        assert_eq!(
+            rack.capacity_reduction(),
+            CapacityReduction::new(192_000, 96_000)
+        );
     }
 
     #[test]
@@ -7485,7 +10546,15 @@ mod tests {
         p.bpm = [60.0; CHANNELS];
         p.quantize = [false; CHANNELS];
         for rate in [44_100u32, 48_000, 88_200, 96_000, 176_400, 192_000, 48_000] {
-            let mut rack = lock_prepared_at(&shared, [p, UnitParams::new()], [false; 4], [PadSet::NONE; 4], false, false, rate);
+            let mut rack = lock_prepared_at(
+                &shared,
+                [p, UnitParams::new()],
+                [false; 4],
+                [PadSet::NONE; 4],
+                false,
+                false,
+                rate,
+            );
             rack.enabled = true;
             rack.units[0].params = p;
             let second = rate as usize;
@@ -7503,12 +10572,19 @@ mod tests {
                 for (i, lr) in buf.chunks_exact(2).enumerate() {
                     let at = start + i;
                     if at > burst && lr[0].abs() > 0.1 {
-                        assert!(wet.is_none(), "unexpected second wet impulse at {rate} Hz, frame {at}");
+                        assert!(
+                            wet.is_none(),
+                            "unexpected second wet impulse at {rate} Hz, frame {at}"
+                        );
                         wet = Some((at, lr[0], lr[1]));
                     }
                 }
             }
-            assert_eq!(wet, Some((delayed, 0.5, -0.25)), "four-second stereo repeat at {rate} Hz");
+            assert_eq!(
+                wet,
+                Some((delayed, 0.5, -0.25)),
+                "four-second stereo repeat at {rate} Hz"
+            );
         }
     }
 
@@ -7519,16 +10595,30 @@ mod tests {
         let settings = [p, UnitParams::new()];
         let mut prior = None;
         for rate in [44_100u32, 48_000, 44_100] {
-            let mut rack = lock_prepared_at(&shared, settings, [false; 4], [PadSet::NONE; 4], false, false, rate);
+            let mut rack = lock_prepared_at(
+                &shared,
+                settings,
+                [false; 4],
+                [PadSet::NONE; 4],
+                false,
+                false,
+                rate,
+            );
             rack.enabled = true;
             rack.units[0].params = p;
             let mut audio = [0.125; 514];
             rack.process(0, &mut audio, rate);
-            let pe = rack.units[0].channels[0].as_ref().unwrap().slots[0].pe.as_deref().unwrap();
+            let pe = rack.units[0].channels[0].as_ref().unwrap().slots[0]
+                .pe
+                .as_deref()
+                .unwrap();
             assert_eq!(pe.rate(), rate as f32);
             let address = std::ptr::from_ref(pe);
             if let Some(prior) = prior {
-                assert_eq!(address, prior, "same-capacity reconfiguration must keep the existing core");
+                assert_eq!(
+                    address, prior,
+                    "same-capacity reconfiguration must keep the existing core"
+                );
             }
             prior = Some(address);
             assert!(audio.iter().all(|v| v.is_finite()));
@@ -7542,20 +10632,38 @@ mod tests {
         p.bpm = [60.0; CHANNELS];
         p.quantize = [false; CHANNELS];
         for rate in [48_000u32, 96_000, 192_000] {
-            let mut rack = lock_prepared_at(&shared, [p, UnitParams::new()], [false; 4], [PadSet::NONE; 4], false, false, rate);
+            let mut rack = lock_prepared_at(
+                &shared,
+                [p, UnitParams::new()],
+                [false; 4],
+                [PadSet::NONE; 4],
+                false,
+                false,
+                rate,
+            );
             rack.enabled = true;
             rack.units[0].params = p;
             let sec = rate as usize;
             // Insert two unmistakable blocks near opposite ends of the full four-second
             // record. A one- or two-second line cannot replay the second one four seconds later.
             let signal = |t| {
-                if (sec / 2..sec * 3 / 4).contains(&t) { 0.25 }
-                else if (sec * 7 / 2..sec * 15 / 4).contains(&t) { 0.75 }
-                else { 0.0 }
+                if (sec / 2..sec * 3 / 4).contains(&t) {
+                    0.25
+                } else if (sec * 7 / 2..sec * 15 / 4).contains(&t) {
+                    0.75
+                } else {
+                    0.0
+                }
             };
             let mut buf = [0.0; 514];
             let mut at = 0;
-            for (t, expected) in [(5 * sec / 8, 0.25), (29 * sec / 8, 0.75), (37 * sec / 8, 0.25), (49 * sec / 8, 0.0), (61 * sec / 8, 0.75)] {
+            for (t, expected) in [
+                (5 * sec / 8, 0.25),
+                (29 * sec / 8, 0.75),
+                (37 * sec / 8, 0.25),
+                (49 * sec / 8, 0.0),
+                (61 * sec / 8, 0.75),
+            ] {
                 while at <= t {
                     for (k, lr) in buf.chunks_exact_mut(2).enumerate() {
                         let v = signal(at + k);
@@ -7565,7 +10673,11 @@ mod tests {
                     at += 257;
                 }
                 let i = (t + 257 - at) * 2;
-                assert_eq!((buf[i], buf[i + 1]), (expected, -expected), "ROLL at {rate} Hz, frame {t}");
+                assert_eq!(
+                    (buf[i], buf[i + 1]),
+                    (expected, -expected),
+                    "ROLL at {rate} Hz, frame {t}"
+                );
             }
         }
     }
@@ -7575,7 +10687,15 @@ mod tests {
         let shared = Mutex::new(None);
         let settings = [UnitParams::new(), UnitParams::new()];
         for rate in [48_000u32, 96_000, 192_000] {
-            let mut rack = lock_prepared_at(&shared, settings, [false; 4], [PadSet::NONE; 4], true, false, rate);
+            let mut rack = lock_prepared_at(
+                &shared,
+                settings,
+                [false; 4],
+                [PadSet::NONE; 4],
+                true,
+                false,
+                rate,
+            );
             rack.master_release = Some((1, 4.0));
             rack.master_bpm = 60.0;
             let sec = rate as usize;
@@ -7591,7 +10711,9 @@ mod tests {
                 }
                 rack.process(MASTER, &mut buf, rate);
                 for (i, lr) in buf.chunks_exact(2).enumerate() {
-                    if lr[0].abs() > 0.1 { repeats.push((at + i, lr[0], lr[1])); }
+                    if lr[0].abs() > 0.1 {
+                        repeats.push((at + i, lr[0], lr[1]));
+                    }
                 }
             }
             assert_eq!(repeats.len(), 3, "master RELEASE ECHO at {rate} Hz");
@@ -7608,7 +10730,15 @@ mod tests {
         let shared = Mutex::new(None);
         let settings = [unit(Kind::Delay, 1.0, 1.0), UnitParams::new()];
         for rate in [44_100u32, 48_000, 88_200, 96_000, 176_400, 192_000] {
-            let mut rack = lock_prepared_at(&shared, settings, [false; 4], [PadSet::NONE; 4], false, false, rate);
+            let mut rack = lock_prepared_at(
+                &shared,
+                settings,
+                [false; 4],
+                [PadSet::NONE; 4],
+                false,
+                false,
+                rate,
+            );
             let capacity_rate = allocation_rate(rate);
             let ch = rack.units[0].channels[0].as_mut().unwrap();
             assert_eq!(ch.ring.frames(), 15 * capacity_rate);
@@ -7618,10 +10748,17 @@ mod tests {
 
             // Write a distinctive impulse and advance exactly four seconds.
             slot.push(1.0, -1.0);
-            for _ in 1..4 * rate { slot.push(0.0, 0.0); }
+            for _ in 1..4 * rate {
+                slot.push(0.0, 0.0);
+            }
             assert_eq!(slot.tap(4.0 * rate as f32, 0), 1.0);
             assert_eq!(slot.tap(4.0 * rate as f32, 1), -1.0);
-            let p = SlotParams { on: true, level: 1.0, value: 32.0, ..SlotParams::new(Kind::Roll) };
+            let p = SlotParams {
+                on: true,
+                level: 1.0,
+                value: 32.0,
+                ..SlotParams::new(Kind::Roll)
+            };
             let mut buffer = [0.25; 256];
             ch.ring.write(&buffer);
             slot.process(&p, 60.0, &mut buffer, rate, &ch.ring, Some(32.0), false);
@@ -7651,7 +10788,9 @@ mod tests {
                             *on = !*on;
                         }
                         rack.beat[0] = Some(call as f64 * 512.0 * 2.0 / f64::from(rate));
-                        let mut x: Vec<f32> = (0..1024).map(|i| ((call * 1024 + i) as f32 * 0.01).sin()).collect();
+                        let mut x: Vec<f32> = (0..1024)
+                            .map(|i| ((call * 1024 + i) as f32 * 0.01).sin())
+                            .collect();
                         rack.process(0, &mut x, rate);
                         assert!(x.iter().all(|v| v.is_finite()), "{kind:?} at {rate} Hz");
                     }
@@ -7659,7 +10798,9 @@ mod tests {
             }
             done_tx.send(()).unwrap();
         });
-        done_rx.recv_timeout(std::time::Duration::from_secs(60)).expect("a ROLL effect did not return from the audio callback");
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("a ROLL effect did not return from the audio callback");
     }
 
     #[test]
@@ -7668,7 +10809,13 @@ mod tests {
         let delay_line = slot.delay.as_ptr();
         let mut ring = Ring::new();
         let mut out = [0.25; 256];
-        let p = SlotParams { on: true, level: 1.0, value: 1.0, knob: [0.5, 0.0], ..SlotParams::new(Kind::Roll) };
+        let p = SlotParams {
+            on: true,
+            level: 1.0,
+            value: 1.0,
+            knob: [0.5, 0.0],
+            ..SlotParams::new(Kind::Roll)
+        };
 
         ring.write(&out);
         slot.process(&p, 120.0, &mut out, 44_100, &ring, Some(18_000.0), false);
@@ -7704,22 +10851,26 @@ mod offline_render;
 /// The audio callback's floating-point mode (`audio::fill_guarded`: denormals flushed), for
 /// `fx_quality`'s measurements.
 #[cfg(test)]
-fn ab_shipped_fp() -> crate::rt_fp::DenormalsFlushed { crate::rt_fp::DenormalsFlushed::enter() }
+fn ab_shipped_fp() -> crate::rt_fp::DenormalsFlushed {
+    crate::rt_fp::DenormalsFlushed::enter()
+}
 /// What `ui_fx::routed` does to every unit it routes: the live path at the default limit.
 #[cfg(test)]
-fn ab_shipped_unit(u: &mut UnitParams) { u.live_depth = Some(LiveDepthLimit::Full); }
+fn ab_shipped_unit(u: &mut UnitParams) {
+    u.live_depth = Some(LiveDepthLimit::Full);
+}
 #[cfg(test)]
 #[path = "fx/fx_quality.rs"]
 mod fx_quality;
 #[cfg(test)]
-#[path = "fx/live_route_tests.rs"]
-mod live_route_tests;
+#[path = "fx/fx_sound_report.rs"]
+mod fx_sound_report;
 #[cfg(test)]
 #[path = "fx/fx_transition_tests.rs"]
 mod fx_transition_tests;
 #[cfg(test)]
-#[path = "fx/fx_sound_report.rs"]
-mod fx_sound_report;
+#[path = "fx/live_route_tests.rs"]
+mod live_route_tests;
 
 #[cfg(test)]
 mod logical_delay_clear_tests {
@@ -7737,18 +10888,33 @@ mod logical_delay_clear_tests {
         let mut out = input;
         for kind in [Kind::Roll, Kind::RevRoll, Kind::SlipRoll, Kind::Helix] {
             slot.delay.fill(stale);
-            let params = SlotParams { on: true, level: 0.7, time_ms: Some(30.0), ..SlotParams::new(kind) };
+            let params = SlotParams {
+                on: true,
+                level: 0.7,
+                time_ms: Some(30.0),
+                ..SlotParams::new(kind)
+            };
             out.copy_from_slice(&input);
             let ((), allocations) = crate::rt_guard::forbid_alloc(|| {
                 slot.process(&params, 120.0, &mut out, rate as u32, &ring, None, true);
             });
-            let touched = slot.delay.iter().filter(|v| v.to_bits() != stale.to_bits()).count();
+            let touched = slot
+                .delay
+                .iter()
+                .filter(|v| v.to_bits() != stale.to_bits())
+                .count();
             assert_eq!(allocations, 0, "{kind:?} allocated in the callback");
-            assert!(out.iter().all(|v| v.is_finite()), "{kind:?} read expired history");
+            assert!(
+                out.iter().all(|v| v.is_finite()),
+                "{kind:?} read expired history"
+            );
             assert!(touched >= frames * 2, "{kind:?} wrote no real capture");
             // Two writers may cross a page boundary in each direction; no
             // callback may visit the other ~7 MiB of stale prepared memory.
-            assert!(touched <= (frames + 4 * 64) * 2, "{kind:?} touched {touched} samples");
+            assert!(
+                touched <= (frames + 4 * 64) * 2,
+                "{kind:?} touched {touched} samples"
+            );
         }
     }
 

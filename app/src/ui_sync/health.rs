@@ -59,7 +59,12 @@ impl View {
             let row = &rows[i];
             let e = &row.entry;
             let fold = |s: &str| s.trim().nfc().collect::<String>().to_lowercase();
-            (fold(&e.artist), fold(&e.title), e.size, row.class != Class::Present || row.online_only)
+            (
+                fold(&e.artist),
+                fold(&e.title),
+                e.size,
+                row.class != Class::Present || row.online_only,
+            )
         });
         let mut view = Self {
             song_order,
@@ -79,7 +84,13 @@ impl View {
         let rows = &self.report.locations.rows;
         let matches = self.filter.matcher();
         self.shown = (0..rows.len())
-            .map(|i| if self.group_songs { self.song_order[i] } else { i })
+            .map(|i| {
+                if self.group_songs {
+                    self.song_order[i]
+                } else {
+                    i
+                }
+            })
             .filter(|&i| matches(&rows[i], &self.search[i]))
             .collect();
     }
@@ -313,7 +324,11 @@ fn line(row: &Row) -> String {
     let mut line = format!(
         "#{} · {} · {} – {} · {}",
         e.id,
-        if row.class == Class::Present && !row.online_only { "Present here · available local file" } else { row.class.label() },
+        if row.class == Class::Present && !row.online_only {
+            "Present here · available local file"
+        } else {
+            row.class.label()
+        },
         e.artist,
         e.title,
         e.path
@@ -553,8 +568,10 @@ pub(super) struct Panel {
 
 impl Panel {
     pub(super) fn reviewed_remaps(&self) -> Option<&[Remap]> {
-        (!self.stale && !self.remaps.is_empty() && matches!(&self.state, State::Done(view) if view.export.is_none()))
-            .then_some(self.remaps.as_slice())
+        (!self.stale
+            && !self.remaps.is_empty()
+            && matches!(&self.state, State::Done(view) if view.export.is_none()))
+        .then_some(self.remaps.as_slice())
     }
 
     pub(super) fn running(&self) -> bool {
@@ -943,7 +960,11 @@ mod tests {
     #[test]
     fn grouping_ranks_a_present_local_copy_first_without_choosing_it_for_write_back() {
         let mut report = Report::default();
-        for (id, class) in [("1", Class::CloudOnly), ("2",Class::Missing), ("3",Class::Present)] {
+        for (id, class) in [
+            ("1", Class::CloudOnly),
+            ("2", Class::Missing),
+            ("3", Class::Present),
+        ] {
             let mut record = row(id, class);
             record.entry.title = "Track".into();
             record.entry.size = 123;
@@ -953,9 +974,14 @@ mod tests {
         view.group_songs = true;
         view.refilter();
         assert_eq!(view.shown, [2, 0, 1]);
-        let mut panel = Panel { state: State::Done(Box::new(view)), ..Default::default() };
+        let mut panel = Panel {
+            state: State::Done(Box::new(view)),
+            ..Default::default()
+        };
         assert!(panel.reviewed_remaps().is_none());
-        panel.remaps.push(Remap::parse("/old", PathBuf::from("new")).unwrap());
+        panel
+            .remaps
+            .push(Remap::parse("/old", PathBuf::from("new")).unwrap());
         assert!(panel.reviewed_remaps().is_some());
         panel.changed();
         assert!(panel.reviewed_remaps().is_none());

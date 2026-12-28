@@ -27,7 +27,13 @@ fn mean_link(x: &[f64], start: i64, len: i64) -> f64 {
 
 /// `BlockAverage` → (p6: mean of `lvl` per block, p7: mean of `lowpeak` per block,
 /// p8: per-bar mean of `bar_src`). `None` when the reference fails.
-pub fn block_average(pos: &[i32], lvl: &[f64], lowpeak: &[f64], bar: i32, bar_src: &[f64]) -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+pub fn block_average(
+    pos: &[i32],
+    lvl: &[f64],
+    lowpeak: &[f64],
+    bar: i32,
+    bar_src: &[f64],
+) -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {
     if lvl.is_empty() || lowpeak.is_empty() {
         return None;
     }
@@ -70,13 +76,21 @@ pub fn block_average(pos: &[i32], lvl: &[f64], lowpeak: &[f64], bar: i32, bar_sr
     if nb == 0 {
         return None;
     }
-    let p8: Vec<f64> = (0..nb).map(|k| sum_range(bar_src, 4 * k as i32, 4 * k as i32 + 3) * 0.25).collect();
+    let p8: Vec<f64> = (0..nb)
+        .map(|k| sum_range(bar_src, 4 * k as i32, 4 * k as i32 + 3) * 0.25)
+        .collect();
     Some((p6, p7, p8))
 }
 
 /// `UpSimpleloopAna`: kinds 30/50 whose high band rises steadily become 31 (in `kinds`).
 /// → (p6: start of the rise per entry, p7: peak level per entry).
-pub fn up_simpleloop(pos: &[i32], kinds: &mut [i32], all: &[f64], high: &[f64], lowblk: &[f64]) -> Option<(Vec<i32>, Vec<f64>)> {
+pub fn up_simpleloop(
+    pos: &[i32],
+    kinds: &mut [i32],
+    all: &[f64],
+    high: &[f64],
+    lowblk: &[f64],
+) -> Option<(Vec<i32>, Vec<f64>)> {
     if kinds.is_empty() || lowblk.is_empty() {
         return None;
     }
@@ -195,7 +209,11 @@ const PAT8: [u8; 16] = [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0];
 /// `Up4_8_16Ana`: snare rolls (4 → 8 → 16 hits per bar) before a section; marks them 32/33.
 /// → (new kinds, p4, p5, p6, p7).
 #[allow(clippy::type_complexity)]
-pub fn up4_8_16(pos: &[i32], kinds: &[i32], hits: &[u8]) -> Option<(Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>)> {
+pub fn up4_8_16(
+    pos: &[i32],
+    kinds: &[i32],
+    hits: &[u8],
+) -> Option<(Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>)> {
     if pos.is_empty() || kinds.is_empty() || hits.is_empty() {
         return None;
     }
@@ -207,7 +225,11 @@ pub fn up4_8_16(pos: &[i32], kinds: &[i32], hits: &[u8]) -> Option<(Vec<i32>, Ve
             hits.get(i as usize).copied().unwrap_or(0)
         }
     };
-    let eqp = |start: i64, pat: &[u8]| pat.iter().enumerate().all(|(k, p)| hb(start + k as i64) == *p);
+    let eqp = |start: i64, pat: &[u8]| {
+        pat.iter()
+            .enumerate()
+            .all(|(k, p)| hb(start + k as i64) == *p)
+    };
     let mut v20: Vec<i32> = kinds.to_vec();
     let mut p4 = vec![0i32; n];
     let mut p5 = vec![0i32; n];
@@ -248,14 +270,24 @@ pub fn up4_8_16(pos: &[i32], kinds: &[i32], hits: &[u8]) -> Option<(Vec<i32>, Ve
                     if eqp(v36, &PAT8) {
                         v145[v34] = 8;
                     } else if v34 >= 2 && v145[v34 - 1] == 8 {
-                        let ok = if v145[v34 - 2] == 8 { eqp(v36 + 2, &[1, 1]) } else { eqp(v36, &[1, 1, 1, 1]) };
+                        let ok = if v145[v34 - 2] == 8 {
+                            eqp(v36 + 2, &[1, 1])
+                        } else {
+                            eqp(v36, &[1, 1, 1, 1])
+                        };
                         if ok {
                             v145[v34] = 16;
                         }
                     }
                     v36 += 16;
                 }
-                let g = |k: i32| if k < 0 { 0 } else { v145.get(k as usize).copied().unwrap_or(0) };
+                let g = |k: i32| {
+                    if k < 0 {
+                        0
+                    } else {
+                        v145.get(k as usize).copied().unwrap_or(0)
+                    }
+                };
                 let mut v48 = false;
                 let mut v27: Option<i32> = None;
                 for j in 0..v148 {
@@ -312,7 +344,13 @@ pub fn up4_8_16(pos: &[i32], kinds: &[i32], hits: &[u8]) -> Option<(Vec<i32>, Ve
                 }
             }
             let v45 = v136;
-            if v20[v45] != 32 && v44 && v28 > 0 && v135 >= 35 && v145.get((v28 - 1) as usize).copied() == Some(4) && v28 == v140 - 2 {
+            if v20[v45] != 32
+                && v44
+                && v28 > 0
+                && v135 >= 35
+                && v145.get((v28 - 1) as usize).copied() == Some(4)
+                && v28 == v140 - 2
+            {
                 v20[v45] = 32;
                 let v47 = v32 + 4 * (v28 - 1);
                 p4[v45] = v47;
@@ -334,7 +372,11 @@ pub fn up4_8_16(pos: &[i32], kinds: &[i32], hits: &[u8]) -> Option<(Vec<i32>, Ve
         }
         let v75 = v18(i - 1) % 100;
         let v76 = v75 & !1;
-        let v77 = if v76 == 10 { 0.84999999999999998 } else { 0.90000000000000002 };
+        let v77 = if v76 == 10 {
+            0.84999999999999998
+        } else {
+            0.90000000000000002
+        };
         let v78 = data(i - 1);
         let v79 = data(i) - v78;
         let v80 = if v79 >= 0 { v79 } else { v79 + 3 };
@@ -378,7 +420,8 @@ pub fn up4_8_16(pos: &[i32], kinds: &[i32], hits: &[u8]) -> Option<(Vec<i32>, Ve
                 set = Some((33, di - 16, 0, 0, 0));
             }
         } else {
-            let v111 = (((((((f(16) + f(15)) + f(14)) + f(13)) + f(12)) + f(11)) + f(10)) + f(9)) * 0.125;
+            let v111 =
+                (((((((f(16) + f(15)) + f(14)) + f(13)) + f(12)) + f(11)) + f(10)) + f(9)) * 0.125;
             let v112 = (((f(6) + f(5)) + f(8)) + f(7)) * 0.25;
             let v113 = ((f(4) + f(3)) + f(2)) * 0.33333000000000002;
             let v114 = v112 * v77;
@@ -389,7 +432,11 @@ pub fn up4_8_16(pos: &[i32], kinds: &[i32], hits: &[u8]) -> Option<(Vec<i32>, Ve
                 let l = &v84[..v83 - 1];
                 let mx = l.iter().copied().max().unwrap_or(0);
                 let mn = l.iter().copied().min().unwrap_or(0);
-                let go = if mx - mn > 4 { v111 < (v113 + v112) * 0.5 } else { v112 <= v115 };
+                let go = if mx - mn > 4 {
+                    v111 < (v113 + v112) * 0.5
+                } else {
+                    v112 <= v115
+                };
                 if go {
                     set = Some((33, di - 32, 0, 0, 0));
                 }
@@ -431,9 +478,25 @@ fn smooth(v: &mut [f64], cnt: usize) {
 
 /// `SongStructureAna_Type_Genre_Judge` → (mood, structure type 1/2).
 #[allow(clippy::too_many_arguments)]
-pub fn type_genre_judge(lowpeak: &[f64], bar: i32, dur: f64, kinds_up: &[i32], kinds_roll: &[i32], mood_in: i32) -> Option<(i32, i32)> {
+pub fn type_genre_judge(
+    lowpeak: &[f64],
+    bar: i32,
+    dur: f64,
+    kinds_up: &[i32],
+    kinds_roll: &[i32],
+    mood_in: i32,
+) -> Option<(i32, i32)> {
     let n = lowpeak.len() as i32;
-    let (v19, v20, v21, v22) = if dur <= 600.0 { (1.5, 1, 3.0, 2) } else { (dur * 0.0041700000000000001, (dur * 0.0033300000000000001) as i32, dur * 0.0083300000000000006, (dur * 0.0066699999999999997) as i32) };
+    let (v19, v20, v21, v22) = if dur <= 600.0 {
+        (1.5, 1, 3.0, 2)
+    } else {
+        (
+            dur * 0.0041700000000000001,
+            (dur * 0.0033300000000000001) as i32,
+            dur * 0.0083300000000000006,
+            (dur * 0.0066699999999999997) as i32,
+        )
+    };
     let v272 = (n / 4).max(0) as usize;
     let v270 = v272 as i32 - 1;
     let cnt = v270.max(1) as usize;

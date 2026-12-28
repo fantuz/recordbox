@@ -114,13 +114,18 @@ impl Probe for System {
 /// `ActiveProfile` of one power-profiles-daemon service.
 #[cfg(target_os = "linux")]
 fn active_profile(name: &str, path: &str) -> Result<String, String> {
-    let connection =
-        zbus::blocking::Connection::system().map_err(|e| format!("no system D-Bus: {e}"))?;
-    let daemon =
-        zbus::blocking::Proxy::new(&connection, name, path, name).map_err(|e| e.to_string())?;
-    daemon
-        .get_property::<String>("ActiveProfile")
-        .map_err(|e| e.to_string())
+    zbus::block_on(async {
+        let connection = zbus::Connection::system()
+            .await
+            .map_err(|e| format!("no system D-Bus: {e}"))?;
+        let daemon = zbus::Proxy::new(&connection, name, path, name)
+            .await
+            .map_err(|e| e.to_string())?;
+        daemon
+            .get_property::<String>("ActiveProfile")
+            .await
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[cfg(test)]

@@ -4,130 +4,127 @@
 #![deny(float_literal_f32_fallback)]
 
 use eframe::egui;
+// The beat-grid reconstruction harness (fantuz/rekordbox-beatgrid-reconstruction,
+// tests/recordbox/build.py) copies these sources and patches them by exact text, so
+// they keep their own formatting. Reformat them together with the harness.
+#[rustfmt::skip]
 mod analysis;
 mod app;
 mod app_hooks;
 mod applog;
-mod renderer;
-mod package_advice;
-mod ui_package;
-mod instance;
 mod audio;
-mod rt_fp;
+mod instance;
 mod live_env;
+mod package_advice;
+mod renderer;
+mod rt_fp;
+mod ui_package;
 // Test builds count allocations on threads marked real-time (docs/ENGINEERING.md).
 #[cfg(test)]
 mod rt_guard;
 #[cfg(test)]
 #[global_allocator]
 static TEST_ALLOCATOR: rt_guard::CountingAlloc = rt_guard::CountingAlloc;
+mod artwork_thumbs;
 mod automix;
 mod backup;
 mod brand;
+mod browser_ext;
 mod cfx;
 mod cfx_space;
-mod live_pitch;
-mod live_delay;
-mod fx_health;
-mod browser_ext;
 mod collection_cleanup;
 mod contrast;
-mod db;
-mod disk_space;
 mod cue_tools;
-mod dvs_check;
+mod db;
 mod deck;
 mod deck_actions;
 mod demo;
-mod dupes;
 mod device_ext;
-mod onelibrary;
-mod onetagger;
+mod disk_space;
+mod dupes;
+mod dvs_check;
 mod edit_audio;
 mod edit_model;
 mod edit_project;
 mod edit_render;
 mod edit_selftest;
+mod exit_request;
 mod export;
-mod fx;
-mod fx_core;
-mod fx_lfo;
-mod fx_verb;
-mod fx_spin;
-mod fx_spiral;
-mod fx_helix;
-mod fx_noise;
-mod fx_roll;
-mod fx_sweep;
-mod fx_rev;
-mod fx_echo;
-mod fx_echo_plus;
 mod feel_selftest;
+mod file_ratings;
 mod frame_stats;
 mod frame_uploads;
-#[cfg(windows)]
-mod win_pointer;
+mod fx;
 #[cfg(test)]
 mod fx7b_tests;
 #[cfg(test)]
 mod fx9_tests;
-#[cfg(test)]
-mod sound_measure;
-mod mfx;
-mod mfx_att;
+mod fx_core;
+mod fx_echo;
+mod fx_echo_plus;
+mod fx_health;
+mod fx_helix;
+mod fx_lfo;
+mod fx_noise;
+mod fx_rev;
+mod fx_roll;
+mod fx_spin;
+mod fx_spiral;
+mod fx_sweep;
+mod fx_verb;
 mod gl_debug;
-mod exit_request;
-mod memory_budget;
-mod memory_pin;
-mod session_log;
+mod groove;
 mod icons;
 mod icons_player;
 mod icons_src;
 mod importer;
 mod itunes;
 mod jobs;
-mod keycmd_data;
-mod keycmd;
-mod keytest_selftest;
 mod key;
+mod keycmd;
+mod keycmd_data;
+mod keytest_selftest;
+mod lan_mix;
 mod library_ext;
+mod live_delay;
+mod live_pitch;
+mod manual;
+mod memory_budget;
+mod memory_pin;
 mod menus;
+mod mfx;
+mod mfx_att;
 mod midi;
 mod midi_cover;
 mod midi_csv;
 mod midi_map;
 mod mix_selftest;
 mod mixer;
-mod groove;
-mod ui_groove;
+// The beat-grid reconstruction harness (fantuz/rekordbox-beatgrid-reconstruction,
+// tests/recordbox/build.py) copies these sources and patches them by exact text, so
+// they keep their own formatting. Reformat them together with the harness.
+#[rustfmt::skip]
+mod model;
+mod motion;
+mod mpl;
+mod onelibrary;
+mod onetagger;
 mod pad_audio;
 mod pads;
 mod pads_ext;
 mod pads_selftest;
-mod mpl;
-mod pro_link_follow;
-mod pro_link_packet;
-mod pro_link_tool;
-#[cfg(windows)]
-mod pro_link_windows;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-mod pro_link_share;
 mod perf_selftest;
-mod sampler;
-mod sampler_ext;
-mod sampler_lib;
-mod sequencer;
-mod ui_sampler;
-mod model;
-mod motion;
-mod artwork_thumbs;
-mod manual;
 mod phrase;
 mod phrase_rb;
 mod phrase_rb_b;
 mod phrase_rb_c;
 mod phrase_rb_d;
 mod phrase_rb_d1;
+mod phrase_rb_d10;
+mod phrase_rb_d11;
+mod phrase_rb_d12;
+mod phrase_rb_d13;
+mod phrase_rb_d14;
 mod phrase_rb_d2;
 mod phrase_rb_d3;
 mod phrase_rb_d4;
@@ -136,75 +133,87 @@ mod phrase_rb_d6;
 mod phrase_rb_d7;
 mod phrase_rb_d8;
 mod phrase_rb_d9;
-mod phrase_rb_d10;
-mod phrase_rb_d11;
-mod phrase_rb_d12;
-mod phrase_rb_d13;
-mod phrase_rb_d14;
 mod phrase_rb_dsp;
-mod playlist_files;
-mod preview;
+mod planner;
 mod player_ext;
+mod playlist_art;
+mod playlist_files;
 mod prefs_bridge;
 mod prefs_ext;
 mod prefs_font;
 mod prefs_rb;
 mod prefs_selftest;
 mod prefs_shell;
+mod preview;
+mod pro_link_follow;
+mod pro_link_packet;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod pro_link_share;
+mod pro_link_tool;
+#[cfg(windows)]
+mod pro_link_windows;
 mod rbimport;
 mod recorder;
-mod sinc;
-mod shutdown;
-mod stems;
-mod stem_export;
-mod ui_stem_export;
-mod smart;
+mod sampler;
+mod sampler_ext;
+mod sampler_lib;
 mod search;
-mod watch;
-mod file_ratings;
+mod sequencer;
+mod session_log;
+mod shutdown;
+mod sinc;
+mod smart;
+#[cfg(test)]
+mod sound_measure;
+mod stem_export;
+mod stems;
 mod tagwrite;
-mod planner;
-mod playlist_art;
 mod theme;
 mod traffic;
 mod ui_automix;
 mod ui_browser;
 mod ui_browser_ext;
 mod ui_dialogs;
-mod ui_file_ratings;
 mod ui_edit;
 mod ui_edit_view;
-mod ui_kit;
 mod ui_feel;
+mod ui_file_ratings;
+mod ui_fx;
+mod ui_groove;
+mod ui_kit;
 mod ui_library_ext;
 mod ui_midi;
 mod ui_mpl;
-mod ui_sampler_lib;
+mod ui_padfx;
+mod ui_pads;
+mod ui_perf;
+mod ui_perf_layouts;
 mod ui_player;
+mod ui_player2;
 mod ui_prefs;
-mod ui_sync;
-mod ui_rec;
 mod ui_prefs_adv;
 mod ui_prefs_item;
 mod ui_prefs_keys;
 mod ui_prefs_perf;
 mod ui_prefs_view;
-mod ui_fx;
-mod ui_pads;
-mod ui_padfx;
-mod ui_perf;
-mod ui_perf_layouts;
-mod ui_player2;
-mod xmlexport;
-#[cfg(target_os = "linux")]
-mod x11_fullscreen;
-#[cfg(all(windows, target_pointer_width = "64"))]
-mod win_close;
+mod ui_rec;
+mod ui_sampler;
+mod ui_sampler_lib;
+mod ui_stem_export;
+mod ui_sync;
 mod vocal_rb;
 #[cfg(all(test, target_os = "macos"))]
 mod vocal_rb_mp3;
 mod vocal_rb_net;
+mod watch;
 mod wave_drag;
+#[cfg(all(windows, target_pointer_width = "64"))]
+mod win_close;
+#[cfg(windows)]
+mod win_pointer;
+#[cfg(target_os = "linux")]
+mod x11_fullscreen;
+mod xmlexport;
 
 use app::App;
 
@@ -239,7 +248,10 @@ impl UiPanics {
         self.consecutive = self.consecutive.saturating_add(1);
         // The panic hook has already logged the message and backtrace (UI thread, not real time).
         if self.consecutive == 1 || self.consecutive.is_power_of_two() {
-            applog::try_info(format!("interface: frame panicked ({} in a row, {} this session); playback continues", self.consecutive, self.total));
+            applog::try_info(format!(
+                "interface: frame panicked ({} in a row, {} this session); playback continues",
+                self.consecutive, self.total
+            ));
         }
         if !self.told {
             self.told = true;
@@ -268,15 +280,28 @@ impl PendingFullscreen {
     fn finish(self, ctx: &egui::Context) {
         // In the immediate library callback, eframe has refreshed both native windows.
         let still_active = ctx.input(|i| {
-            let Some(root) = i.raw.viewports.get(&egui::ViewportId::ROOT) else { return false };
-            let Some(library) = i.raw.viewports.get(&DetachedLibrary::id()) else { return false };
-            let origin = if self.origin == egui::ViewportId::ROOT { root } else { library };
+            let Some(root) = i.raw.viewports.get(&egui::ViewportId::ROOT) else {
+                return false;
+            };
+            let Some(library) = i.raw.viewports.get(&DetachedLibrary::id()) else {
+                return false;
+            };
+            let origin = if self.origin == egui::ViewportId::ROOT {
+                root
+            } else {
+                library
+            };
             (root.focused == Some(true) || library.focused == Some(true))
-                && !root.close_requested() && !library.close_requested()
-                && origin.minimized != Some(true) && origin.fullscreen != Some(self.fullscreen)
+                && !root.close_requested()
+                && !library.close_requested()
+                && origin.minimized != Some(true)
+                && origin.fullscreen != Some(self.fullscreen)
         });
         if still_active {
-            ctx.send_viewport_cmd_to(self.origin, egui::ViewportCommand::Fullscreen(self.fullscreen));
+            ctx.send_viewport_cmd_to(
+                self.origin,
+                egui::ViewportCommand::Fullscreen(self.fullscreen),
+            );
         }
     }
 }
@@ -292,12 +317,19 @@ impl DetachedLibrary {
         let size = ctx.screen_rect().size();
         let docked_size = windowed(ctx).then_some(size);
         let deck_window_height = player_height + 56.0; // Header and status bar.
-        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(MAIN_MIN_SIZE.x, deck_window_height)));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(
+            MAIN_MIN_SIZE.x,
+            deck_window_height,
+        )));
         if docked_size.is_some() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(size.x, deck_window_height)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                size.x,
+                deck_window_height,
+            )));
         }
         Self {
-            builder: egui::ViewportBuilder::default().with_title(Self::TITLE)
+            builder: egui::ViewportBuilder::default()
+                .with_title(Self::TITLE)
                 .with_inner_size([size.x, (size.y - deck_window_height).max(400.0)])
                 .with_min_inner_size([900.0, 360.0])
                 .with_fullscreen(main_fullscreen(ctx)),
@@ -311,7 +343,10 @@ impl DetachedLibrary {
         let height = player_height + 56.0;
         if self.deck_window_height != height {
             let size = ctx.screen_rect().size();
-            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(MAIN_MIN_SIZE.x, height)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(
+                MAIN_MIN_SIZE.x,
+                height,
+            )));
             // Follow deck layout changes only while the user has kept the compact height.
             if windowed(ctx) && (size.y - self.deck_window_height).abs() <= 2.0 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(size.x, height)));
@@ -357,10 +392,16 @@ fn log_gl_driver(cc: &eframe::CreationContext<'_>) {
     // SAFETY: eframe makes the context current before it creates the app, and these three
     // queries (OpenGL 1.1) only read strings, as egui_glow's own Painter::new does.
     let (version, vendor, renderer) = unsafe {
-        (gl.get_parameter_string(glow::VERSION), gl.get_parameter_string(glow::VENDOR), gl.get_parameter_string(glow::RENDERER))
+        (
+            gl.get_parameter_string(glow::VERSION),
+            gl.get_parameter_string(glow::VENDOR),
+            gl.get_parameter_string(glow::RENDERER),
+        )
     };
     eprintln!("renderer: OpenGL {version} | {vendor} | {renderer}");
-    crate::applog::info(format!("renderer: OpenGL {version} | {vendor} | {renderer}"));
+    crate::applog::info(format!(
+        "renderer: OpenGL {version} | {vendor} | {renderer}"
+    ));
 }
 
 /// Names the Direct3D 12 adapter that draws the window, like `log_gl_driver` (#97).
@@ -368,37 +409,57 @@ fn log_wgpu_adapter(cc: &eframe::CreationContext<'_>, attempt: &renderer::Attemp
     #[cfg(windows)]
     if let Some(state) = cc.wgpu_render_state.as_ref() {
         let info = state.adapter.get_info();
-        let line = format!("renderer: Direct3D 12 | {:?} | {} | driver {} {}", info.backend, info.name, info.driver, info.driver_info);
+        let line = format!(
+            "renderer: Direct3D 12 | {:?} | {} | driver {} {}",
+            info.backend, info.name, info.driver, info.driver_info
+        );
         eprintln!("{line}");
         crate::applog::info(line);
         // Each fault belongs to this window only. The UI thread performs recovery.
         let flag = attempt.fault.clone();
         let wake = cc.egui_ctx.clone();
-        state.device.on_uncaptured_error(Box::new(move |error: eframe::wgpu::Error| {
-            let fault = match &error {
-                eframe::wgpu::Error::OutOfMemory { .. } => renderer::WindowFault::OutOfMemory,
-                eframe::wgpu::Error::Validation { .. } => renderer::WindowFault::Validation,
-                eframe::wgpu::Error::Internal { .. } => renderer::WindowFault::Internal,
-            };
-            renderer::note_window_fault(&flag, fault);
-            if fault.needs_another_renderer() { wake.request_repaint_of(egui::ViewportId::ROOT); }
-            crate::applog::error(format!("renderer: Direct3D 12 {fault:?} error; playback continues: {error}"));
-        }));
+        state
+            .device
+            .on_uncaptured_error(Box::new(move |error: eframe::wgpu::Error| {
+                let fault = match &error {
+                    eframe::wgpu::Error::OutOfMemory { .. } => renderer::WindowFault::OutOfMemory,
+                    eframe::wgpu::Error::Validation { .. } => renderer::WindowFault::Validation,
+                    eframe::wgpu::Error::Internal { .. } => renderer::WindowFault::Internal,
+                };
+                renderer::note_window_fault(&flag, fault);
+                if fault.needs_another_renderer() {
+                    wake.request_repaint_of(egui::ViewportId::ROOT);
+                }
+                crate::applog::error(format!(
+                    "renderer: Direct3D 12 {fault:?} error; playback continues: {error}"
+                ));
+            }));
         let flag = attempt.fault.clone();
         let wake = cc.egui_ctx.clone();
-        state.device.set_device_lost_callback(move |reason: eframe::wgpu::DeviceLostReason, message: String| {
-            if reason == eframe::wgpu::DeviceLostReason::Destroyed { return; }
-            renderer::note_window_fault(&flag, renderer::WindowFault::DeviceLost);
-            wake.request_repaint_of(egui::ViewportId::ROOT);
-            crate::applog::error(format!("renderer: Direct3D 12 device lost ({reason:?}); playback continues: {message}"));
-        });
+        state.device.set_device_lost_callback(
+            move |reason: eframe::wgpu::DeviceLostReason, message: String| {
+                if reason == eframe::wgpu::DeviceLostReason::Destroyed {
+                    return;
+                }
+                renderer::note_window_fault(&flag, renderer::WindowFault::DeviceLost);
+                wake.request_repaint_of(egui::ViewportId::ROOT);
+                crate::applog::error(format!(
+                    "renderer: Direct3D 12 device lost ({reason:?}); playback continues: {message}"
+                ));
+            },
+        );
     }
     #[cfg(not(windows))]
     let _ = (cc, attempt);
 }
 
 /// The recorder's next frame, asked for after the transport has scheduled its own (#97).
-fn request_rec_redraw(ctx: &egui::Context, frames: ui_rec::RecFrames, transport_running: bool, minimized: Option<bool>) {
+fn request_rec_redraw(
+    ctx: &egui::Context,
+    frames: ui_rec::RecFrames,
+    transport_running: bool,
+    minimized: Option<bool>,
+) {
     if let Some(delay) = ui_rec::redraw_after(frames, transport_running, minimized == Some(true)) {
         // egui shortens nonzero delays by predicted_dt (see App::repaint_playback): add it
         // back so 36 ms stays 36 ms.
@@ -424,8 +485,16 @@ fn window_input(app: &mut App, ctx: &egui::Context) {
 
 /// A close confirmation applies to this quit attempt. If a live library write keeps
 /// the process open, future editor changes or recordings need a fresh confirmation.
-fn guard_library_write_close(ctx: &egui::Context, writing: bool, editor_quit_ok: &mut bool, recorder_quit_ok: &mut bool) {
-    if writing && ctx.viewport_id() == egui::ViewportId::ROOT && ctx.input(|i| i.viewport().close_requested()) {
+fn guard_library_write_close(
+    ctx: &egui::Context,
+    writing: bool,
+    editor_quit_ok: &mut bool,
+    recorder_quit_ok: &mut bool,
+) {
+    if writing
+        && ctx.viewport_id() == egui::ViewportId::ROOT
+        && ctx.input(|i| i.viewport().close_requested())
+    {
         *editor_quit_ok = false;
         *recorder_quit_ok = false;
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -433,11 +502,13 @@ fn guard_library_write_close(ctx: &egui::Context, writing: bool, editor_quit_ok:
 }
 
 fn library_panel(app: &mut App, ctx: &egui::Context) {
-    egui::CentralPanel::default().frame(egui::Frame::default().fill(theme::BG.c())).show(ctx, |ui| {
-        let rect = ui.max_rect();
-        ui_browser::browser(app, ui);
-        ui_feel::watch_library(app, rect);
-    });
+    egui::CentralPanel::default()
+        .frame(egui::Frame::default().fill(theme::BG.c()))
+        .show(ctx, |ui| {
+            let rect = ui.max_rect();
+            ui_browser::browser(app, ui);
+            ui_feel::watch_library(app, rect);
+        });
 }
 
 /// Only the window belongs to eframe. Keep the player, recorder, MIDI hub,
@@ -465,8 +536,15 @@ impl eframe::App for Window<'_> {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.attempt.in_renderer = false;
-        let fault = self.attempt.fault.load(std::sync::atomic::Ordering::Relaxed);
-        if fault && self.attempt.can_reopen && !self.attempt.quitting && !self.gui.shutdown.owns_window() {
+        let fault = self
+            .attempt
+            .fault
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if fault
+            && self.attempt.can_reopen
+            && !self.attempt.quitting
+            && !self.gui.shutdown.owns_window()
+        {
             // Close just this viewport. Do not enter the application's shutdown path.
             self.attempt.restart_requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -509,7 +587,10 @@ impl Gui {
         }
         self.renderer_start = start;
         self.renderer_frames = 0;
-        self.app.toast(format!("Display restarted with {}.", start.renderer.label()));
+        self.app.toast(format!(
+            "Display restarted with {}.",
+            start.renderer.label()
+        ));
         ctx.request_repaint();
     }
 }
@@ -518,7 +599,9 @@ impl eframe::App for Gui {
     /// PREPDECK_SHOT_DRAG (with --screenshot): drag hot cue A 100 px to the right with real
     /// pointer events, to check marker dragging end to end; the result goes to stderr.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
-        if self.shutdown.owns_window() || (raw.viewport_id == egui::ViewportId::ROOT && raw.viewport().close_requested()) {
+        if self.shutdown.owns_window()
+            || (raw.viewport_id == egui::ViewportId::ROOT && raw.viewport().close_requested())
+        {
             return;
         }
         ui_groove::frame_hook(&mut self.app, raw);
@@ -526,7 +609,9 @@ impl eframe::App for Gui {
         if self.app.screenshot.is_some() && raw.viewport_id == egui::ViewportId::ROOT {
             feel_selftest::raw_input(&mut self.app, raw);
         }
-        let Some((_, frame)) = self.app.screenshot.clone() else { return };
+        let Some((_, frame)) = self.app.screenshot.clone() else {
+            return;
+        };
         self.app.shot_player_events(frame, raw);
         self.app.shot_perf_events(frame, raw);
         self.app.shot_midi_events(frame, raw);
@@ -540,12 +625,28 @@ impl eframe::App for Gui {
         if std::env::var("PREPDECK_SHOT_DRAG").is_err() {
             return;
         }
-        let Some((r, pos, pps)) = self.app.deck.detail_map else { return };
-        let Some(a) = self.app.deck.cues.iter().find(|c| c.kind == model::CueKind::Hot && c.slot == 0).cloned() else { return };
+        let Some((r, pos, pps)) = self.app.deck.detail_map else {
+            return;
+        };
+        let Some(a) = self
+            .app
+            .deck
+            .cues
+            .iter()
+            .find(|c| c.kind == model::CueKind::Hot && c.slot == 0)
+            .cloned()
+        else {
+            return;
+        };
         let ax = r.center().x + ((a.start - pos) * pps) as f32 + 2.0;
         let y = r.min.y - 7.0;
         static START: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-        let press = |down: bool, x: f32| egui::Event::PointerButton { pos: egui::pos2(x, y), button: egui::PointerButton::Primary, pressed: down, modifiers: Default::default() };
+        let press = |down: bool, x: f32| egui::Event::PointerButton {
+            pos: egui::pos2(x, y),
+            button: egui::PointerButton::Primary,
+            pressed: down,
+            modifiers: Default::default(),
+        };
         let mv = |x: f32| egui::Event::PointerMoved(egui::pos2(x, y));
         match frame {
             80 => {
@@ -558,27 +659,74 @@ impl eframe::App for Gui {
                 let x0 = *START.get().unwrap_or(&ax);
                 raw.events.push(mv(x0 + 10.0 * (frame - 81) as f32));
             }
-            92 => raw.events.push(press(false, START.get().copied().unwrap_or(ax) + 100.0)),
+            92 => raw
+                .events
+                .push(press(false, START.get().copied().unwrap_or(ax) + 100.0)),
             100 => {
-                let saved = self.app.db.cues(a.track_id).unwrap_or_default().into_iter().find(|c| c.kind == model::CueKind::Hot && c.slot == 0);
-                eprintln!("drag: after: deck {:.3} s, saved {:?}, undo steps {}, 100 px = {:.3} s", a.start, saved.map(|c| c.start), self.app.undo_len(), 100.0 / pps);
+                let saved = self
+                    .app
+                    .db
+                    .cues(a.track_id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|c| c.kind == model::CueKind::Hot && c.slot == 0);
+                eprintln!(
+                    "drag: after: deck {:.3} s, saved {:?}, undo steps {}, 100 px = {:.3} s",
+                    a.start,
+                    saved.map(|c| c.start),
+                    self.app.undo_len(),
+                    100.0 / pps
+                );
             }
             101 => {
                 self.app.undo_edit();
-                let saved = self.app.db.cues(a.track_id).unwrap_or_default().into_iter().find(|c| c.kind == model::CueKind::Hot && c.slot == 0);
-                eprintln!("drag: after Undo: deck {:.3} s, saved {:?}", self.app.deck.cues.iter().find(|c| c.id == a.id).map(|c| c.start).unwrap_or(-1.0), saved.map(|c| c.start));
+                let saved = self
+                    .app
+                    .db
+                    .cues(a.track_id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|c| c.kind == model::CueKind::Hot && c.slot == 0);
+                eprintln!(
+                    "drag: after Undo: deck {:.3} s, saved {:?}",
+                    self.app
+                        .deck
+                        .cues
+                        .iter()
+                        .find(|c| c.id == a.id)
+                        .map(|c| c.start)
+                        .unwrap_or(-1.0),
+                    saved.map(|c| c.start)
+                );
             }
             // Second drag, cancelled with Esc while the button is still down.
             102 => raw.events.push(mv(ax)),
             103 => raw.events.push(press(true, ax)),
             104..=108 => raw.events.push(mv(ax + 15.0 * (frame - 103) as f32)),
             109 => eprintln!("drag: during second drag: deck {:.3} s", a.start),
-            110 => raw.events.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }),
+            110 => raw.events.push(egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }),
             111 => raw.events.push(mv(ax + 120.0)),
             112 => raw.events.push(press(false, ax + 120.0)),
             114 => {
-                let saved = self.app.db.cues(a.track_id).unwrap_or_default().into_iter().find(|c| c.kind == model::CueKind::Hot && c.slot == 0);
-                eprintln!("drag: after Esc: deck {:.3} s, saved {:?}, undo steps {}", a.start, saved.map(|c| c.start), self.app.undo_len());
+                let saved = self
+                    .app
+                    .db
+                    .cues(a.track_id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|c| c.kind == model::CueKind::Hot && c.slot == 0);
+                eprintln!(
+                    "drag: after Esc: deck {:.3} s, saved {:?}, undo steps {}",
+                    a.start,
+                    saved.map(|c| c.start),
+                    self.app.undo_len()
+                );
             }
             _ => {}
         }
@@ -597,6 +745,7 @@ impl eframe::App for Gui {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.app.lan_mix.stop();
         live_env::keep_awake(false);
         live_env::release_power_profile_at_exit();
         self.frame_stats.finish_at_exit();
@@ -610,8 +759,15 @@ impl eframe::App for Gui {
             midi::trace::finish();
             prefs_bridge::on_exit(&mut self.app);
             // No more frames will be drawn to service a deferred write.
-            crate::db::logged(self.app.write_preferences_on_exit(), "save preferences on exit");
-            let _ = self.app.db.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+            crate::db::logged(
+                self.app.write_preferences_on_exit(),
+                "save preferences on exit",
+            );
+            let _ = self
+                .app
+                .db
+                .conn
+                .execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
         }
         // macOS's Quit ends the process after this, without returning to main (#94). Elsewhere
         // main closes the session once the app has been dropped, so a crash there is reported.
@@ -626,20 +782,26 @@ impl Gui {
         if self.renderer_frames < 3 {
             self.renderer_frames += 1;
             if self.renderer_frames == 3 {
-                self.renderer_start.confirm_window_updates(&db::shared_data_dir());
+                self.renderer_start
+                    .confirm_window_updates(&db::shared_data_dir());
             }
         }
         self.app.link_tool.tick(ctx);
         self.shutdown.begin(&mut self.app, ctx);
         if self.shutdown.owns_window() {
+            self.app.lan_mix.stop();
             self.app.link_tool.stop_share();
             self.frame_stats.stop();
         }
         if self.shutdown.service(&mut self.app, ctx) {
             if let Some(window) = &self.app.library_window {
                 let reattach = ctx.show_viewport_immediate(
-                    DetachedLibrary::id(), window.builder.clone(), |child, class| {
-                        if class == egui::ViewportClass::Embedded || child.input(|i| i.viewport().close_requested()) {
+                    DetachedLibrary::id(),
+                    window.builder.clone(),
+                    |child, class| {
+                        if class == egui::ViewportClass::Embedded
+                            || child.input(|i| i.viewport().close_requested())
+                        {
                             return true;
                         }
                         egui::CentralPanel::default().show(child, |ui| {
@@ -668,7 +830,9 @@ impl Gui {
             let commit_warning = applog::take_commit_warning();
             let growth_warning = applog::take_growth_warning();
             if commit_warning {
-                app.toast_err("Windows is close to its system commit limit. Save your work and free memory.");
+                app.toast_err(
+                    "Windows is close to its system commit limit. Save your work and free memory.",
+                );
             } else if growth_warning {
                 app.toast_err(gl_debug::growth_toast_now());
             }
@@ -685,7 +849,10 @@ impl Gui {
         };
         // Why this update runs: the repaint requests egui collected since the previous one.
         let (mut repaint, input_events) = if capture {
-            (frame_stats::RepaintCauses::of(ctx), ctx.input(|input| input.events.len()))
+            (
+                frame_stats::RepaintCauses::of(ctx),
+                ctx.input(|input| input.events.len()),
+            )
         } else {
             Default::default()
         };
@@ -697,7 +864,9 @@ impl Gui {
         }
         // The benchmark reports slow steps. Frame capture records the longest instrumented step.
         macro_rules! step {
-            ($e:expr) => { step!(stringify!($e), $e) };
+            ($e:expr) => {
+                step!(stringify!($e), $e)
+            };
             ($label:expr, $e:expr) => {{
                 let start = (capture || benchmark).then(std::time::Instant::now);
                 $e;
@@ -715,7 +884,10 @@ impl Gui {
         step!(app.poll_import());
         step!(crate::watch::poll(app));
         step!(crate::tagwrite::poll(app));
-        step!("app.poll_analysis()", app.poll_analysis(analysis_saves.as_mut()));
+        step!(
+            "app.poll_analysis()",
+            app.poll_analysis(analysis_saves.as_mut())
+        );
         step!(app.poll_match_enrichment());
         step!(app.poll_load());
         step!(midi::poll(app));
@@ -748,11 +920,23 @@ impl Gui {
         }
 
         let recording_strip = !app.performance() && app.prefs.rec.panel_export;
-        let deck_height = if ui_edit::is_edit(app) { 293.0 } else { app.player_height() };
-        let deck_height = deck_height + if recording_strip { ui_rec::EXPORT_H } else { 0.0 };
-        let (toggle_library, meter_redraw) = egui::TopBottomPanel::top("header").exact_height(28.0).show_separator_line(false).frame(egui::Frame::default().fill(theme::HEADER.c())).show(ctx, |ui| {
-            ui_browser::header_bar(app, ui)
-        }).inner;
+        let deck_height = if ui_edit::is_edit(app) {
+            293.0
+        } else {
+            app.player_height()
+        };
+        let deck_height = deck_height
+            + if recording_strip {
+                ui_rec::EXPORT_H
+            } else {
+                0.0
+            };
+        let (toggle_library, meter_redraw) = egui::TopBottomPanel::top("header")
+            .exact_height(28.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::default().fill(theme::HEADER.c()))
+            .show(ctx, |ui| ui_browser::header_bar(app, ui))
+            .inner;
         let menu_toggle = std::mem::take(&mut app.toggle_library_window);
         if toggle_library || menu_toggle {
             if let Some(window) = app.library_window.take() {
@@ -763,12 +947,20 @@ impl Gui {
                 app.library_window = Some(window);
             }
         }
-        egui::TopBottomPanel::bottom("footer").exact_height(28.0).show_separator_line(false).frame(egui::Frame::default().fill(theme::BG.c())).show(ctx, |ui| {
-            ui_browser::footer(app, ui);
-        });
+        egui::TopBottomPanel::bottom("footer")
+            .exact_height(28.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::default().fill(theme::BG.c()))
+            .show(ctx, |ui| {
+                ui_browser::footer(app, ui);
+            });
         // EXPORT mode's recording panel, a strip under the top bar.
         if recording_strip {
-            egui::TopBottomPanel::top("recstrip").exact_height(ui_rec::EXPORT_H).show_separator_line(false).frame(egui::Frame::default().fill(theme::BG2.c())).show(ctx, |ui| ui_rec::export_strip(app, ui));
+            egui::TopBottomPanel::top("recstrip")
+                .exact_height(ui_rec::EXPORT_H)
+                .show_separator_line(false)
+                .frame(egui::Frame::default().fill(theme::BG2.c()))
+                .show(ctx, |ui| ui_rec::export_strip(app, ui));
         }
         let decks_visible = !ui_edit::is_edit(app) && (!app.full_browser() || app.performance());
         if ui_edit::is_edit(app) {
@@ -784,7 +976,18 @@ impl Gui {
             let h = app.player_height();
             let perf = app.performance();
             let mut draw_players = |app: &mut App| {
-                egui::TopBottomPanel::top(egui::Id::new(("player", if perf { 9 } else { app.prefs.player_layout.min(3) }))).exact_height(h).show_separator_line(false).frame(egui::Frame::default().fill(theme::BG.c())).show(ctx, |ui| match app.prefs.player_layout {
+                egui::TopBottomPanel::top(egui::Id::new((
+                    "player",
+                    if perf {
+                        9
+                    } else {
+                        app.prefs.player_layout.min(3)
+                    },
+                )))
+                .exact_height(h)
+                .show_separator_line(false)
+                .frame(egui::Frame::default().fill(theme::BG.c()))
+                .show(ctx, |ui| match app.prefs.player_layout {
                     _ if perf => step!(ui_perf::performance(app, ui)),
                     1 | 3 => step!(ui_player2::two_players(app, ui)),
                     2 => step!(ui_player2::simple_player(app, ui)),
@@ -805,28 +1008,36 @@ impl Gui {
             // can finish a transition after the peer's fullscreen command has been delivered.
             let root_pass = ctx.cumulative_pass_nr();
             let mut pending = if ctx.output(|o| o.num_completed_passes == 0) {
-                window.pending_fullscreen.take_if(|request| request.root_pass < root_pass)
+                window
+                    .pending_fullscreen
+                    .take_if(|request| request.root_pass < root_pass)
             } else {
                 None
             };
-            let reattach = ctx.show_viewport_immediate(library_id, window.builder.clone(), |child, class| {
-                if class == egui::ViewportClass::Embedded || child.input(|i| i.viewport().close_requested()) {
-                    return true;
-                }
-                if let Some(request) = pending.take() {
-                    request.finish(child);
-                }
-                if capture {
-                    repaint.add_library(child);
-                }
-                window_input(app, child);
-                theme::sync(child, app.prefs.rb.color_theme == 2 && !ui_edit::is_edit(app));
-                ui_feel::library_frame(app, child, |app| {
-                    step!(library_panel(app, child));
-                    step!(ui_dialogs::library_dialogs(app, child));
+            let reattach =
+                ctx.show_viewport_immediate(library_id, window.builder.clone(), |child, class| {
+                    if class == egui::ViewportClass::Embedded
+                        || child.input(|i| i.viewport().close_requested())
+                    {
+                        return true;
+                    }
+                    if let Some(request) = pending.take() {
+                        request.finish(child);
+                    }
+                    if capture {
+                        repaint.add_library(child);
+                    }
+                    window_input(app, child);
+                    theme::sync(
+                        child,
+                        app.prefs.rb.color_theme == 2 && !ui_edit::is_edit(app),
+                    );
+                    ui_feel::library_frame(app, child, |app| {
+                        step!(library_panel(app, child));
+                        step!(ui_dialogs::library_dialogs(app, child));
+                    });
+                    false
                 });
-                false
-            });
             if reattach {
                 if let Some(window) = app.library_window.take() {
                     self.pending_docked_size = window.reattach(ctx);
@@ -837,7 +1048,13 @@ impl Gui {
             step!(library_panel(app, ctx));
         }
         step!(ui_prefs::prefs_window(app, ctx));
-        step!(app.link_tool.window(ctx, app.export_job.is_some(), app.midi.hub.as_ref()));
+        if app.lan_mix.is_open() {
+            let in_edit = ui_edit::is_edit(app);
+            step!(app.lan_mix.window(ctx, &app.player, in_edit));
+        }
+        step!(app
+            .link_tool
+            .window(ctx, app.export_job.is_some(), app.midi.hub.as_ref()));
         step!(ui_package::notice(app, ctx));
         if app.library_window.is_none() {
             step!(ui_dialogs::library_dialogs(app, ctx));
@@ -883,32 +1100,37 @@ impl Gui {
         if let Some(analysis_saves) = analysis_saves {
             use std::sync::atomic::Ordering::Relaxed;
             let output = app.player.output_timing();
-            self.frame_stats.record(bench_t0, frame_stats::Frame {
-                update_ms: bench_t0.elapsed().as_secs_f32() * 1000.0,
-                prev_cpu_s,
-                slowest: slowest_step,
-                transport_running,
-                performance: app.performance(),
-                locks: [
-                    audio::AUDIO_CONTENDED.load(Relaxed),
-                    audio::AUDIO_DROPPED.load(Relaxed),
-                    audio::DECK_LOCK_TIMEOUTS.load(Relaxed),
-                    audio::SAMPLER_LOCK_TIMEOUTS.load(Relaxed),
-                    audio::RACK_LOCK_TIMEOUTS.load(Relaxed),
-                ],
-                over_budget: app.player.buffer_load_history().1,
-                master_nonfinite_samples: audio::MASTER_NONFINITE_SAMPLES.load(Relaxed),
-                audio_load_pct: output.as_ref().and_then(|o| o.load_pct),
-                audio_requested_frames: output.as_ref().and_then(|o| o.requested_frames),
-                audio_callback_frames: output.as_ref().and_then(|o| o.callback_frames),
-                audio_sample_rate_hz: output.as_ref().map(|o| o.sample_rate_hz),
-                analysis_saves,
-                playback_redraw_fps,
-                pointer,
-                audio_callback_frame_bounds: output.as_ref().and_then(|o| o.callback_frame_bounds),
-                input_events,
-                repaint,
-            });
+            self.frame_stats.record(
+                bench_t0,
+                frame_stats::Frame {
+                    update_ms: bench_t0.elapsed().as_secs_f32() * 1000.0,
+                    prev_cpu_s,
+                    slowest: slowest_step,
+                    transport_running,
+                    performance: app.performance(),
+                    locks: [
+                        audio::AUDIO_CONTENDED.load(Relaxed),
+                        audio::AUDIO_DROPPED.load(Relaxed),
+                        audio::DECK_LOCK_TIMEOUTS.load(Relaxed),
+                        audio::SAMPLER_LOCK_TIMEOUTS.load(Relaxed),
+                        audio::RACK_LOCK_TIMEOUTS.load(Relaxed),
+                    ],
+                    over_budget: app.player.buffer_load_history().1,
+                    master_nonfinite_samples: audio::MASTER_NONFINITE_SAMPLES.load(Relaxed),
+                    audio_load_pct: output.as_ref().and_then(|o| o.load_pct),
+                    audio_requested_frames: output.as_ref().and_then(|o| o.requested_frames),
+                    audio_callback_frames: output.as_ref().and_then(|o| o.callback_frames),
+                    audio_sample_rate_hz: output.as_ref().map(|o| o.sample_rate_hz),
+                    analysis_saves,
+                    playback_redraw_fps,
+                    pointer,
+                    audio_callback_frame_bounds: output
+                        .as_ref()
+                        .and_then(|o| o.callback_frame_bounds),
+                    input_events,
+                    repaint,
+                },
+            );
         }
 
         if app.analysis_total > 0 || app.importing.is_some() || app.export_job.is_some() {
@@ -922,8 +1144,15 @@ impl Gui {
             if let Some((_, frames)) = app.screenshot.clone() {
                 static TIMES: std::sync::Mutex<Vec<f32>> = std::sync::Mutex::new(Vec::new());
                 // PREPDECK_BENCH_MUTE=<frame>: mute the vocals at that frame (the stem waveform).
-                if std::env::var("PREPDECK_BENCH_MUTE").ok().and_then(|v| v.parse::<u32>().ok()) == Some(frames) {
-                    eprintln!("bench: stems ready at the mute {}", app.player.state.lock().stems.is_some());
+                if std::env::var("PREPDECK_BENCH_MUTE")
+                    .ok()
+                    .and_then(|v| v.parse::<u32>().ok())
+                    == Some(frames)
+                {
+                    eprintln!(
+                        "bench: stems ready at the mute {}",
+                        app.player.state.lock().stems.is_some()
+                    );
                     app.player.state.lock().stem_on[3] = false;
                 }
                 if frames == 60 {
@@ -942,10 +1171,25 @@ impl Gui {
                     let mut v = t.clone();
                     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
                     let avg = v.iter().sum::<f32>() / v.len() as f32;
-                    eprintln!("bench: {} frames, update avg {:.2} ms, median {:.2}, p95 {:.2}, max {:.2}", v.len(), avg, v[v.len() / 2], v[v.len() * 95 / 100], v[v.len() - 1]);
+                    eprintln!(
+                        "bench: {} frames, update avg {:.2} ms, median {:.2}, p95 {:.2}, max {:.2}",
+                        v.len(),
+                        avg,
+                        v[v.len() / 2],
+                        v[v.len() * 95 / 100],
+                        v[v.len() - 1]
+                    );
                     use std::sync::atomic::Ordering::Relaxed;
-                    eprintln!("bench: stems ready {}, separating {:?}, stem error {:?}", app.player.state.lock().stems.is_some(), app.stem.separating, app.stem.error_for(app.deck.track));
-                    eprintln!("bench: mixer meters deck 1 {:.1} dB, master {:.1} dB", app.px.mix[0].shown_db[0], app.px.master_db[0]);
+                    eprintln!(
+                        "bench: stems ready {}, separating {:?}, stem error {:?}",
+                        app.player.state.lock().stems.is_some(),
+                        app.stem.separating,
+                        app.stem.error_for(app.deck.track)
+                    );
+                    eprintln!(
+                        "bench: mixer meters deck 1 {:.1} dB, master {:.1} dB",
+                        app.px.mix[0].shown_db[0], app.px.master_db[0]
+                    );
                     if app.player.buffer_load_percent().is_some() {
                         let (peak, over) = app.player.buffer_load_history();
                         eprintln!("bench: audio callback peak {peak:.1}% of buffer period, {over} over-budget callbacks since output opened");
@@ -953,15 +1197,24 @@ impl Gui {
                     eprintln!("bench: audio callback lock contentions {}, lock timeouts {} (sampler {}, decks {}, effects rack {})",
                         audio::AUDIO_CONTENDED.load(Relaxed), audio::AUDIO_DROPPED.load(Relaxed),
                         audio::SAMPLER_LOCK_TIMEOUTS.load(Relaxed), audio::DECK_LOCK_TIMEOUTS.load(Relaxed), audio::RACK_LOCK_TIMEOUTS.load(Relaxed));
-                    eprintln!("bench: audio callback panics {}, effects bypassed {}",
-                        audio::AUDIO_PANICS.load(Relaxed), audio::FX_BYPASSED.load(Relaxed));
+                    eprintln!(
+                        "bench: audio callback panics {}, effects bypassed {}",
+                        audio::AUDIO_PANICS.load(Relaxed),
+                        audio::FX_BYPASSED.load(Relaxed)
+                    );
                 }
             }
         }
         // --screenshot: draw ~120 frames, then save the window picture and quit.
         if let Some((path, frames)) = app.screenshot.clone() {
             let shot = ctx.input(|i| {
-                i.events.iter().find_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None })
+                i.events.iter().find_map(|e| {
+                    if let egui::Event::Screenshot { image, .. } = e {
+                        Some(image.clone())
+                    } else {
+                        None
+                    }
+                })
             });
             if let Some(img) = shot {
                 let [w, h] = img.size;
@@ -981,7 +1234,10 @@ impl Gui {
             // Taken once the launch-time rekordbox sync has finished, so the picture shows the
             // synced library (up to ~20 s).
             static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            if frames >= 120 + bench && (app.rb_job.is_none() || frames >= 1200 + bench) && !ASKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            if frames >= 120 + bench
+                && (app.rb_job.is_none() || frames >= 1200 + bench)
+                && !ASKED.swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
                 if let Ok(report) = std::env::var("PREPDECK_CONTRAST") {
                     contrast::dump(ctx, &report);
                 }
@@ -992,7 +1248,9 @@ impl Gui {
                 std::process::exit(1);
             }
             app.screenshot = Some((path, frames + 1));
-            if !feel_selftest::idle_probe() { ctx.request_repaint(); }
+            if !feel_selftest::idle_probe() {
+                ctx.request_repaint();
+            }
         }
     }
 }
@@ -1007,14 +1265,25 @@ fn recordbox_actions() -> Vec<&'static str> {
 }
 
 /// F11 also works inside a search field. An explicit key binding for another action wins.
-fn window_fullscreen(prefs: &app::Prefs, ctx: &egui::Context, library: Option<&mut DetachedLibrary>) {
+fn window_fullscreen(
+    prefs: &app::Prefs,
+    ctx: &egui::Context,
+    library: Option<&mut DetachedLibrary>,
+) {
     let fullscreen = ctx.input_mut(|i| {
         if !i.focused {
             return None;
         }
         let mut toggle = false;
         i.events.retain(|event| {
-            if let egui::Event::Key { key: egui::Key::F11, pressed: true, repeat, modifiers, .. } = event {
+            if let egui::Event::Key {
+                key: egui::Key::F11,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } = event
+            {
                 if modifiers.is_none() && !keycmd::custom_f11_binding(prefs) {
                     toggle |= !repeat;
                     return false;
@@ -1029,7 +1298,12 @@ fn window_fullscreen(prefs: &app::Prefs, ctx: &egui::Context, library: Option<&m
     }
 }
 
-fn set_window_fullscreen(ctx: &egui::Context, origin: egui::ViewportId, library: Option<&mut DetachedLibrary>, fullscreen: bool) {
+fn set_window_fullscreen(
+    ctx: &egui::Context,
+    origin: egui::ViewportId,
+    library: Option<&mut DetachedLibrary>,
+    fullscreen: bool,
+) {
     #[cfg(target_os = "linux")]
     if x11_fullscreen::toggle(ctx, origin, library.is_some()) {
         if let Some(window) = library {
@@ -1042,12 +1316,21 @@ fn set_window_fullscreen(ctx: &egui::Context, origin: egui::ViewportId, library:
     if let Some(window) = library.filter(|_| origin == root || origin == library_id) {
         let peer = if origin == root { library_id } else { root };
         window.pending_fullscreen = None;
-        let peer_needs_change = ctx.input(|i| i.raw.viewports.get(&peer).is_some_and(|v| !v.close_requested() && v.fullscreen != Some(fullscreen)));
+        let peer_needs_change = ctx.input(|i| {
+            i.raw
+                .viewports
+                .get(&peer)
+                .is_some_and(|v| !v.close_requested() && v.fullscreen != Some(fullscreen))
+        });
         if peer_needs_change {
             // Native backends can activate a window entering fullscreen. eframe does not order
             // commands across viewports in one update, so transition the initiating window last.
             ctx.send_viewport_cmd_to(peer, egui::ViewportCommand::Fullscreen(fullscreen));
-            window.pending_fullscreen = Some(PendingFullscreen { origin, fullscreen, root_pass: ctx.cumulative_pass_nr_for(root) });
+            window.pending_fullscreen = Some(PendingFullscreen {
+                origin,
+                fullscreen,
+                root_pass: ctx.cumulative_pass_nr_for(root),
+            });
             ctx.request_repaint_of(root);
             return;
         }
@@ -1055,28 +1338,60 @@ fn set_window_fullscreen(ctx: &egui::Context, origin: egui::ViewportId, library:
     ctx.send_viewport_cmd_to(origin, egui::ViewportCommand::Fullscreen(fullscreen));
 }
 
-const HOT_CUE_DIGITS: [egui::Key; 8] = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8];
+const HOT_CUE_DIGITS: [egui::Key; 8] = [
+    egui::Key::Num1,
+    egui::Key::Num2,
+    egui::Key::Num3,
+    egui::Key::Num4,
+    egui::Key::Num5,
+    egui::Key::Num6,
+    egui::Key::Num7,
+    egui::Key::Num8,
+];
 
 /// A supported logical symbol (e.g. `!` or `/`) can mask the shifted number key. Only
 /// fall back for a clear-cue binding, and let an existing logical binding take precedence.
-fn clear_hot_key(prefs: &app::Prefs, performance: bool, key: egui::Key, digit: egui::Key, mods: &egui::Modifiers) -> egui::Key {
-    if !mods.shift || HOT_CUE_DIGITS.contains(&key) || matches!(key, egui::Key::Num0 | egui::Key::Num9) {
+fn clear_hot_key(
+    prefs: &app::Prefs,
+    performance: bool,
+    key: egui::Key,
+    digit: egui::Key,
+    mods: &egui::Modifiers,
+) -> egui::Key {
+    if !mods.shift
+        || HOT_CUE_DIGITS.contains(&key)
+        || matches!(key, egui::Key::Num0 | egui::Key::Num9)
+    {
         return key;
     }
     let logical = app::Shortcut::from_event(key, mods);
-    let physical = app::Shortcut { key: digit, ..logical };
+    let physical = app::Shortcut {
+        key: digit,
+        ..logical
+    };
     // Shift can turn a keypad number into its navigation key (e.g. keypad 2 => Down).
     // The dedicated arrow keys have a different physical key. Honor explicit navigation bindings.
     use egui::Key::*;
-    let keypad_navigation = matches!((digit, key), (Num1, End) | (Num2, ArrowDown) | (Num3, PageDown) | (Num4, ArrowLeft) | (Num6, ArrowRight) | (Num7, Home) | (Num8, ArrowUp));
+    let keypad_navigation = matches!(
+        (digit, key),
+        (Num1, End)
+            | (Num2, ArrowDown)
+            | (Num3, PageDown)
+            | (Num4, ArrowLeft)
+            | (Num6, ArrowRight)
+            | (Num7, Home)
+            | (Num8, ArrowUp)
+    );
     let mut clear = false;
     for (action, _, _, _) in app::ACTIONS {
         if !performance && sampler_ext::is_sampler_action(action) {
             continue;
         }
         let binding = prefs.shortcut_for(action);
-        if binding.is_some_and(|sc| sc.key == key && sc.mods_match(mods, matches!(action, "jump_back" | "jump_fwd")))
-            && (!keypad_navigation || prefs.keymap.contains_key(action)) {
+        if binding.is_some_and(|sc| {
+            sc.key == key && sc.mods_match(mods, matches!(action, "jump_back" | "jump_fwd"))
+        }) && (!keypad_navigation || prefs.keymap.contains_key(action))
+        {
             return key;
         }
         if binding == Some(physical) {
@@ -1086,25 +1401,51 @@ fn clear_hot_key(prefs: &app::Prefs, performance: bool, key: egui::Key, digit: e
             clear = true;
         }
     }
-    if clear { digit } else { key }
+    if clear {
+        digit
+    } else {
+        key
+    }
 }
 
 /// egui reports repeats by logical key. Shift can change that key while a digit is held.
 /// Keep the original press through its repeat and release; raw input stays available to editors.
 fn shortcut_key_events(app: &App, ctx: &egui::Context) -> Vec<egui::Event> {
     #[derive(Clone, Copy, Default)]
-    enum DigitState { #[default] Unknown, Released, Held(egui::Key, egui::Modifiers) }
+    enum DigitState {
+        #[default]
+        Unknown,
+        Released,
+        Held(egui::Key, egui::Modifiers),
+    }
     type HeldDigits = [DigitState; 8];
     let id = egui::Id::new((ctx.viewport_id(), "held_hot_cue_digits"));
-    let mut events: Vec<_> = ctx.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { .. })).cloned().collect());
+    let mut events: Vec<_> = ctx.input(|i| {
+        i.events
+            .iter()
+            .filter(|e| matches!(e, egui::Event::Key { .. }))
+            .cloned()
+            .collect()
+    });
     if !ctx.input(|i| i.focused) {
         ctx.data_mut(|d| d.remove::<HeldDigits>(id));
     } else if !events.is_empty() {
         ctx.data_mut(|d| {
             let held = d.get_temp_mut_or_default::<HeldDigits>(id);
             for event in &mut events {
-                let egui::Event::Key { key, physical_key: Some(digit), modifiers, pressed, repeat } = event else { continue };
-                let Some(slot) = HOT_CUE_DIGITS.iter().position(|n| n == digit) else { continue };
+                let egui::Event::Key {
+                    key,
+                    physical_key: Some(digit),
+                    modifiers,
+                    pressed,
+                    repeat,
+                } = event
+                else {
+                    continue;
+                };
+                let Some(slot) = HOT_CUE_DIGITS.iter().position(|n| n == digit) else {
+                    continue;
+                };
                 if *pressed {
                     match held[slot] {
                         DigitState::Held(initial_key, initial_mods) => {
@@ -1114,12 +1455,22 @@ fn shortcut_key_events(app: &App, ctx: &egui::Context) -> Vec<egui::Event> {
                         state => {
                             // A known physical release starts a new press even if the old
                             // logical symbol is still down in egui. After focus loss, honor repeat.
-                            if matches!(state, DigitState::Released) { *repeat = false; }
-                            *key = clear_hot_key(&app.prefs, app.performance(), *key, *digit, modifiers);
+                            if matches!(state, DigitState::Released) {
+                                *repeat = false;
+                            }
+                            *key = clear_hot_key(
+                                &app.prefs,
+                                app.performance(),
+                                *key,
+                                *digit,
+                                modifiers,
+                            );
                             held[slot] = DigitState::Held(*key, *modifiers);
                         }
                     }
-                } else if let DigitState::Held(initial_key, initial_mods) = std::mem::replace(&mut held[slot], DigitState::Released) {
+                } else if let DigitState::Held(initial_key, initial_mods) =
+                    std::mem::replace(&mut held[slot], DigitState::Released)
+                {
                     (*key, *modifiers) = (initial_key, initial_mods);
                 }
             }
@@ -1134,7 +1485,11 @@ fn step_list_selection(app: &mut App, up: bool) {
     }
     if !app.list.is_empty() {
         let cur = app.anchor.unwrap_or(0);
-        let next = if up { cur.saturating_sub(1) } else { (cur + 1).min(app.list.len() - 1) };
+        let next = if up {
+            cur.saturating_sub(1)
+        } else {
+            (cur + 1).min(app.list.len() - 1)
+        };
         let next = if app.anchor.is_none() { 0 } else { next };
         app.set_anchor(next);
         app.selected.clear();
@@ -1148,12 +1503,23 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
         keycmd::frame(app, ctx);
     }
     let key_events = shortcut_key_events(app, ctx);
-    let was_released = |binding: Option<app::Shortcut>| binding.is_some_and(|sc| key_events.iter().any(|event| match event {
-        egui::Event::Key { key, physical_key, modifiers, pressed: false, .. } if *key == sc.key => {
-            !physical_key.is_some_and(|k| HOT_CUE_DIGITS.contains(&k)) || sc.mods_match(modifiers, false)
-        }
-        _ => false,
-    }));
+    let was_released = |binding: Option<app::Shortcut>| {
+        binding.is_some_and(|sc| {
+            key_events.iter().any(|event| match event {
+                egui::Event::Key {
+                    key,
+                    physical_key,
+                    modifiers,
+                    pressed: false,
+                    ..
+                } if *key == sc.key => {
+                    !physical_key.is_some_and(|k| HOT_CUE_DIGITS.contains(&k))
+                        || sc.mods_match(modifiers, false)
+                }
+                _ => false,
+            })
+        })
+    };
     // Previews never outlive what holds them: losing the window's focus ends them (key-up
     // events are not delivered then), and a hot-cue preview ends once neither a hot-cue key nor
     // a mouse button is held.
@@ -1165,13 +1531,21 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
             app.hot_cue_up();
         }
         // A Search key held when the window lost focus is never seen released.
-        if app.searching() != 0 && !ctx.input(|i| i.pointer.any_down()) && !app.midi.search_held(app.px.active) {
+        if app.searching() != 0
+            && !ctx.input(|i| i.pointer.any_down())
+            && !app.midi.search_held(app.px.active)
+        {
             app.search(0);
         }
         return;
     }
     if app.deck.hot_preview.is_some() {
-        let hot_held = (1..=8).any(|n| app.prefs.key_for(&format!("hot{n}")).map(|k| ctx.input(|i| i.key_down(k))).unwrap_or(false));
+        let hot_held = (1..=8).any(|n| {
+            app.prefs
+                .key_for(&format!("hot{n}"))
+                .map(|k| ctx.input(|i| i.key_down(k)))
+                .unwrap_or(false)
+        });
         if !hot_held && !ctx.input(|i| i.pointer.any_down()) && !keycmd::holding(app.px.active) {
             app.hot_cue_up();
         }
@@ -1182,11 +1556,13 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
     if ui_edit::is_edit(app) {
         if app.edit.modal.is_none() && !ctx.wants_keyboard_input() {
             if ctx.viewport_id() == DetachedLibrary::id() {
-                let (up, down, load) = ctx.input_mut(|i| (
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-                ));
+                let (up, down, load) = ctx.input_mut(|i| {
+                    (
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                    )
+                });
                 if up || down {
                     if app.dialogs.ext.focus_tree {
                         prefs_ext::tree_step(app, if up { -1 } else { 1 });
@@ -1206,7 +1582,12 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
     }
     // Library edit Undo/Redo (text fields keep their own undo while they are being edited).
     if !ctx.wants_keyboard_input() {
-        let (z, shift) = ctx.input(|i| (i.modifiers.command && i.key_pressed(egui::Key::Z), i.modifiers.shift));
+        let (z, shift) = ctx.input(|i| {
+            (
+                i.modifiers.command && i.key_pressed(egui::Key::Z),
+                i.modifiers.shift,
+            )
+        });
         if z {
             if shift {
                 app.redo_edit();
@@ -1230,15 +1611,35 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
         return;
     }
     use egui::Key;
-    let shortcuts: std::collections::HashMap<&str, app::Shortcut> = recordbox_actions().iter().filter(|a| keycmd::old_loop_runs(&app.prefs, a)).filter_map(|a| app.prefs.shortcut_for(a).map(|k| (*a, k))).collect();
+    let shortcuts: std::collections::HashMap<&str, app::Shortcut> = recordbox_actions()
+        .iter()
+        .filter(|a| keycmd::old_loop_runs(&app.prefs, a))
+        .filter_map(|a| app.prefs.shortcut_for(a).map(|k| (*a, k)))
+        .collect();
     // A press of the action's key with exactly its modifiers (beat jumps also take Shift).
     // The sampler deck's keys work in PERFORMANCE mode only, and there they come before
     // another action on the same key (they are rekordbox's Performance preset).
     let perf = app.performance();
-    let smp_keys: Vec<app::Shortcut> = if perf { shortcuts.iter().filter(|(a, _)| sampler_ext::is_sampler_action(a)).map(|(_, s)| *s).collect() } else { vec![] };
+    let smp_keys: Vec<app::Shortcut> = if perf {
+        shortcuts
+            .iter()
+            .filter(|(a, _)| sampler_ext::is_sampler_action(a))
+            .map(|(_, s)| *s)
+            .collect()
+    } else {
+        vec![]
+    };
     let hit = |a: &str, repeats: bool| {
-        let Some(sc) = shortcuts.get(a) else { return false };
-        if sampler_ext::is_sampler_action(a) { if !perf { return false; } } else if smp_keys.contains(sc) { return false; }
+        let Some(sc) = shortcuts.get(a) else {
+            return false;
+        };
+        if sampler_ext::is_sampler_action(a) {
+            if !perf {
+                return false;
+            }
+        } else if smp_keys.contains(sc) {
+            return false;
+        }
         let free_shift = a == "jump_back" || a == "jump_fwd";
         key_events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, repeat, modifiers, .. } if *key == sc.key && (repeats || !*repeat) && sc.mods_match(modifiers, free_shift)))
     };
@@ -1247,9 +1648,17 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
     let first = |a: &str| hit(a, false);
     let shift = ctx.input(|i| i.modifiers.shift);
     let cmd_a = ctx.input(|i| i.modifiers.command && i.key_pressed(Key::A));
-    let (up, down, enter, left, right) = (pressed("list_up"), pressed("list_down"), pressed("load"), pressed("jump_back"), pressed("jump_fwd"));
+    let (up, down, enter, left, right) = (
+        pressed("list_up"),
+        pressed("list_down"),
+        pressed("load"),
+        pressed("jump_back"),
+        pressed("jump_fwd"),
+    );
     // Delete also answers to Backspace when it is on its default key.
-    let del = pressed("remove") || (shortcuts.get("remove").map(|s| s.name()) == Some("Delete".into()) && ctx.input(|i| i.key_pressed(Key::Backspace) && i.modifiers.is_none()));
+    let del = pressed("remove")
+        || (shortcuts.get("remove").map(|s| s.name()) == Some("Delete".into())
+            && ctx.input(|i| i.key_pressed(Key::Backspace) && i.modifiers.is_none()));
     if first("play") {
         app.play_pause();
     }
@@ -1320,7 +1729,9 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
     } else if right {
         app.beat_jump(if shift { 1.0 } else { app.prefs.beat_jump });
     }
-    if up || down { step_list_selection(app, up); }
+    if up || down {
+        step_list_selection(app, up);
+    }
     if enter {
         if let Some(id) = app.anchor_id.filter(|id| app.list.contains(id)) {
             app.load_track(id);
@@ -1336,7 +1747,6 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
         }
     }
 }
-
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DeckOptions {
@@ -1373,22 +1783,40 @@ mod launch_tests {
         for _ in 0..3 {
             let _ = ctx.run(egui::RawInput::default(), |_| {});
         }
-        let raw = egui::RawInput { predicted_dt: 1.0 / 60.0, ..Default::default() };
+        let raw = egui::RawInput {
+            predicted_dt: 1.0 / 60.0,
+            ..Default::default()
+        };
         ctx.run(raw, request).viewport_output[&egui::ViewportId::ROOT].repaint_delay
     }
 
     #[test]
     fn the_recorder_keeps_its_36_ms_and_leaves_running_decks_to_the_frame_cap() {
-        use super::{request_rec_redraw, ui_rec::{RecFrames, HIDDEN_PERIOD_S, METER_PERIOD_S}};
+        use super::{
+            request_rec_redraw,
+            ui_rec::{RecFrames, HIDDEN_PERIOD_S, METER_PERIOD_S},
+        };
         use std::time::Duration;
-        let meter = RecFrames { busy: false, meter: true };
-        let busy = RecFrames { busy: true, meter: false };
+        let meter = RecFrames {
+            busy: false,
+            meter: true,
+        };
+        let busy = RecFrames {
+            busy: true,
+            meter: false,
+        };
         assert_eq!(repaint_delay_after(|_| {}), Duration::MAX);
         // Stopped transport: the meter's own 36 ms, not 36 ms less egui's predicted_dt (~20 ms).
         let idle = repaint_delay_after(|ctx| request_rec_redraw(ctx, meter, false, Some(false)));
-        assert!((idle.as_secs_f32() - METER_PERIOD_S).abs() < 0.001, "{idle:?}");
+        assert!(
+            (idle.as_secs_f32() - METER_PERIOD_S).abs() < 0.001,
+            "{idle:?}"
+        );
         let hidden = repaint_delay_after(|ctx| request_rec_redraw(ctx, busy, false, Some(true)));
-        assert!((hidden.as_secs_f32() - HIDDEN_PERIOD_S).abs() < 0.001, "{hidden:?}");
+        assert!(
+            (hidden.as_secs_f32() - HIDDEN_PERIOD_S).abs() < 0.001,
+            "{hidden:?}"
+        );
         // Running transport: no recorder frames ahead of the playback cap, shown or minimized.
         for minimized in [None, Some(false), Some(true)] {
             let delay = repaint_delay_after(|ctx| request_rec_redraw(ctx, meter, true, minimized));
@@ -1402,20 +1830,38 @@ mod launch_tests {
         let ctx = egui::Context::default();
         let original = egui::vec2(1440.0, 840.0);
         let mut raw = egui::RawInput::default();
-        raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().maximized = Some(true);
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .maximized = Some(true);
         let mut pending = None;
         let output = ctx.run(raw, |ctx| {
-            let window = DetachedLibrary { builder: Default::default(), docked_size: Some(original), deck_window_height: 312.0, pending_fullscreen: None };
+            let window = DetachedLibrary {
+                builder: Default::default(),
+                docked_size: Some(original),
+                deck_window_height: 312.0,
+                pending_fullscreen: None,
+            };
             pending = window.reattach(ctx);
         });
         assert_eq!(pending, Some(original));
-        assert!(output.viewport_output[&egui::ViewportId::ROOT].commands.iter().all(|cmd|
-            !matches!(cmd, egui::ViewportCommand::MinInnerSize(_) | egui::ViewportCommand::InnerSize(_))
-        ));
-        let output = ctx.run(Default::default(), |ctx| restore_docked_size(ctx, pending.take()));
+        assert!(output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .all(|cmd| !matches!(
+                cmd,
+                egui::ViewportCommand::MinInnerSize(_) | egui::ViewportCommand::InnerSize(_)
+            )));
+        let output = ctx.run(Default::default(), |ctx| {
+            restore_docked_size(ctx, pending.take())
+        });
         let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
-        assert!(commands.iter().any(|cmd| matches!(cmd, egui::ViewportCommand::MinInnerSize(size) if *size == MAIN_MIN_SIZE)));
-        assert!(commands.iter().any(|cmd| matches!(cmd, egui::ViewportCommand::InnerSize(size) if *size == original)));
+        assert!(commands.iter().any(
+            |cmd| matches!(cmd, egui::ViewportCommand::MinInnerSize(size) if *size == MAIN_MIN_SIZE)
+        ));
+        assert!(commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::ViewportCommand::InnerSize(size) if *size == original)));
     }
 
     #[test]
@@ -1437,18 +1883,30 @@ mod launch_tests {
     #[test]
     fn deck_switches_are_independent_and_session_only() {
         for (args, load, play) in [
-            (vec![], false, false), (vec!["--disable-load"], true, false),
-            (vec!["--disable-play"], false, true), (vec!["--disable-play", "--disable-load"], true, true)
+            (vec![], false, false),
+            (vec!["--disable-load"], true, false),
+            (vec!["--disable-play"], false, true),
+            (vec!["--disable-play", "--disable-load"], true, true),
         ] {
             let args: Vec<_> = args.into_iter().map(String::from).collect();
-            assert_eq!(DeckOptions::from_args(&args), DeckOptions { disable_load: load, disable_play: play });
+            assert_eq!(
+                DeckOptions::from_args(&args),
+                DeckOptions {
+                    disable_load: load,
+                    disable_play: play
+                }
+            );
         }
     }
 }
 
 fn create_session(
-    cc: &eframe::CreationContext<'_>, screenshot: Option<String>, deck_options: DeckOptions,
-    link_config: Option<pro_link_follow::Config>, graphics_note: Option<String>, renderer_start: renderer::Start,
+    cc: &eframe::CreationContext<'_>,
+    screenshot: Option<String>,
+    deck_options: DeckOptions,
+    link_config: Option<pro_link_follow::Config>,
+    graphics_note: Option<String>,
+    renderer_start: renderer::Start,
 ) -> Box<Gui> {
     let shot_mode = screenshot.is_some();
     let mut app = App::new(cc, screenshot, deck_options);
@@ -1456,7 +1914,9 @@ fn create_session(
         match pro_link_follow::Follower::start(config) {
             Ok(follower) => {
                 app.link_follow = Some(follower);
-                app.toast("LINK tempo is disarmed. To enable it, use Preferences > DJ System > Others.");
+                app.toast(
+                    "LINK tempo is disarmed. To enable it, use Preferences > DJ System > Others.",
+                );
             }
             Err(error) => app.toast_err(format!("PRO DJ LINK listener did not start: {error}")),
         }
@@ -1495,9 +1955,15 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
-    if midi_cover::cli() { return Ok(()); }
+    if midi_cover::cli() {
+        return Ok(());
+    }
     let args: Vec<String> = std::env::args().collect();
-    if args.iter().skip(1).any(|arg| arg == "--help" || arg == "-h") {
+    if args
+        .iter()
+        .skip(1)
+        .any(|arg| arg == "--help" || arg == "-h")
+    {
         println!("Usage: recordbox [--disable-load] [--disable-play] [--mp3-timeline legacy|rekordbox] [--screenshot FILE] [--stems-cpu] [--stems-status | --stems-device | --compare-stems FILE]\n\n  --disable-load  Disable loading tracks into decks for this session.\n  --disable-play  Disable audio playback and previews for this session.\n  --mp3-timeline legacy|rekordbox\n                  Select the MP3 sample clock for this session. Legacy opens your usual library.\n                  Rekordbox uses a separate collection and a different MP3 time origin.\n                  Audition imported cues and grids before export or write-back.\n  --screenshot    Save a picture of the window to FILE and exit.\n  --stems-cpu     Use CPU separation for this session.\n  --stems-status  Show build, system memory and local model status without starting inference.\n  --stems-device  Check the selected separation device and exit.\n  --compare-stems FILE  Compare GPU and CPU separation of one local track and exit.");
         println!("USB inspection: recordbox --inspect-onelibrary USB_ROOT [--playlist ID [--classic-playlist ID]]");
         println!("  --midi-coverage FILE  Report software support for MIDI inputs and outputs in one mapping CSV and exit.");
@@ -1505,7 +1971,9 @@ fn main() -> eframe::Result<()> {
         println!("  --midi-ports          List the available input and output port names.");
         println!("  --dvs-check FILE.wav  Check a stereo timecode recording without opening any audio devices.");
         println!("  --audio-devices       List the audio outputs recordbox can open and exit.");
-        println!("  --midi-probe PORT [SECONDS]    Listen to one named controller input (default 10 s).");
+        println!(
+            "  --midi-probe PORT [SECONDS]    Listen to one named controller input (default 10 s)."
+        );
         #[cfg(feature = "rmx-hid")]
         println!("  --rmx-hid             Use the original Hercules DJ Console Rmx over HID.\n  --rmx-hid-probe       Inspect original Rmx input for up to ten seconds and exit.\n  --rmx-hid-lights-probe  Cycle the ten documented Rmx lamps over HID and exit.");
         #[cfg(feature = "x1-usb")]
@@ -1513,7 +1981,9 @@ fn main() -> eframe::Result<()> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         println!("  --midi-virtual NAME [SECONDS]  Create a temporary virtual controller that sends a test note.");
         println!("  --link-follow IPv4:SOURCE:DECK  Listen for PRO DJ LINK tempo from player 1-6 or mixer.\n                               Arm the selected local deck in Preferences > DJ System > Others.");
-        println!("  --package-check       Say which download suits this computer, and why, then exit.");
+        println!(
+            "  --package-check       Say which download suits this computer, and why, then exit."
+        );
         #[cfg(target_os = "macos")]
         println!("  --stems-demo-check    Separate Demo Loop 1 offline using installed HTDemucs and a temporary cache.");
         return Ok(());
@@ -1529,7 +1999,12 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
-    if args.iter().skip(1).any(|arg| matches!(arg.as_str(), "--rmx-hid" | "--rmx-hid-probe" | "--rmx-hid-lights-probe")) {
+    if args.iter().skip(1).any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--rmx-hid" | "--rmx-hid-probe" | "--rmx-hid-lights-probe"
+        )
+    }) {
         #[cfg(not(feature = "rmx-hid"))]
         {
             eprintln!("This build has no Rmx HID support. Build with --features rmx-hid.");
@@ -1537,7 +2012,11 @@ fn main() -> eframe::Result<()> {
         }
         #[cfg(feature = "rmx-hid")]
         {
-            if args.iter().skip(1).any(|arg| arg == "--rmx-hid-lights-probe") {
+            if args
+                .iter()
+                .skip(1)
+                .any(|arg| arg == "--rmx-hid-lights-probe")
+            {
                 if args.len() != 2 {
                     eprintln!("Use --rmx-hid-lights-probe by itself.");
                     std::process::exit(2);
@@ -1562,10 +2041,16 @@ fn main() -> eframe::Result<()> {
             midi::rmx_hid::request();
         }
     }
-    if args.iter().skip(1).any(|arg| matches!(arg.as_str(), "--x1-usb" | "--x1-usb-probe")) {
+    if args
+        .iter()
+        .skip(1)
+        .any(|arg| matches!(arg.as_str(), "--x1-usb" | "--x1-usb-probe"))
+    {
         #[cfg(not(feature = "x1-usb"))]
         {
-            eprintln!("This build has no Traktor Kontrol X1 USB support. Build with --features x1-usb.");
+            eprintln!(
+                "This build has no Traktor Kontrol X1 USB support. Build with --features x1-usb."
+            );
             std::process::exit(2);
         }
         #[cfg(feature = "x1-usb")]
@@ -1606,14 +2091,21 @@ fn main() -> eframe::Result<()> {
     });
     timeline.initialize();
     if timeline == audio::Mp3Timeline::Rekordbox {
-        eprintln!("MP3 timeline: rekordbox. Separate collection: {}", db::data_dir_for_inspection().join("library.db").display());
+        eprintln!(
+            "MP3 timeline: rekordbox. Separate collection: {}",
+            db::data_dir_for_inspection().join("library.db").display()
+        );
     }
     if args.iter().any(|a| a == "--stems-cpu") {
         stems::force_cpu();
     }
     #[cfg(target_os = "macos")]
     if args.iter().any(|a| a == "--stems-demo-check") {
-        if args.iter().skip(1).any(|a| !matches!(a.as_str(), "--stems-demo-check" | "--stems-cpu")) {
+        if args
+            .iter()
+            .skip(1)
+            .any(|a| !matches!(a.as_str(), "--stems-demo-check" | "--stems-cpu"))
+        {
             eprintln!("Use --stems-demo-check alone or with --stems-cpu.");
             std::process::exit(2);
         }
@@ -1632,7 +2124,9 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     if let Some(i) = args.iter().position(|a| a == "--compare-stems") {
-        let result = args.get(i + 1).ok_or_else(|| anyhow::anyhow!("Supply a local audio file after --compare-stems"))
+        let result = args
+            .get(i + 1)
+            .ok_or_else(|| anyhow::anyhow!("Supply a local audio file after --compare-stems"))
             .and_then(|path| stems::compare_track(path));
         if let Err(error) = result {
             eprintln!("{error:#}");
@@ -1664,7 +2158,9 @@ fn main() -> eframe::Result<()> {
     applog::init(&data);
     applog::startup(&args[1..]);
     if let instance::Claim::Unavailable(error) = claim {
-        applog::warn(format!("could not lock the data folder against a second copy: {error}"));
+        applog::warn(format!(
+            "could not lock the data folder against a second copy: {error}"
+        ));
     }
     let deck_options = DeckOptions::from_args(&args[1..]);
     let link_config = match pro_link_follow::Config::from_args(&args[1..]) {
@@ -1674,7 +2170,10 @@ fn main() -> eframe::Result<()> {
             std::process::exit(2);
         }
     };
-    let screenshot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1).cloned());
+    let screenshot = args
+        .iter()
+        .position(|a| a == "--screenshot")
+        .and_then(|i| args.get(i + 1).cloned());
     let shot_mode = screenshot.is_some();
     // Fixed review captures only; do not change the desktop window or saved preferences.
     let inner_size = if shot_mode {
@@ -1686,7 +2185,10 @@ fn main() -> eframe::Result<()> {
     } else {
         [1512.0, 921.0]
     };
-    let mut viewport = egui::ViewportBuilder::default().with_title("recordbox").with_inner_size(inner_size).with_min_inner_size(MAIN_MIN_SIZE);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("recordbox")
+        .with_inner_size(inner_size)
+        .with_min_inner_size(MAIN_MIN_SIZE);
     // The recordbox mark as the window and Dock icon.
     if let Some(icon) = brand::app_icon(brand::system_dark()) {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
@@ -1700,7 +2202,8 @@ fn main() -> eframe::Result<()> {
     }
     let (first, graphics_note) = renderer::for_this_start(&data, &args[1..]);
     let t0 = std::time::Instant::now();
-    let gl_workaround = gl_debug::for_this_start(gl_debug::saved(&data), gl_debug::env_setting().as_deref());
+    let gl_workaround =
+        gl_debug::for_this_start(gl_debug::saved(&data), gl_debug::env_setting().as_deref());
     // From here an exit that does not close the window or return from main is reported by
     // the next start (#94).
     applog::session_started();
@@ -1713,7 +2216,10 @@ fn main() -> eframe::Result<()> {
         let data = data_for_windows.as_path();
         let graphics = renderer_start.renderer;
         let mut options = graphics.options(viewport.clone());
-        applog::info(format!("graphics: {} selected for this start", graphics.label()));
+        applog::info(format!(
+            "graphics: {} selected for this start",
+            graphics.label()
+        ));
         if shot_mode {
             options.event_loop_builder = Some(Box::new(|b| {
                 #[cfg(target_os = "macos")]
@@ -1727,48 +2233,79 @@ fn main() -> eframe::Result<()> {
         }
         let session = &mut session;
         let screenshot = screenshot.clone();
-        let note = if attempt.reopened { None } else { graphics_note.clone() };
-        eframe::run_native("recordbox", options, Box::new(move |cc| {
-            #[cfg(target_os = "linux")]
-            x11_fullscreen::install(cc);
-            log_gl_driver(cc);
-            if let Some(line) = gl_debug::install(cc, gl_workaround) {
-                eprintln!("{line}");
-                applog::info(line);
-            }
-            // NVIDIA's OpenGL driver keeps memory for every frame (#97). With no renderer ever
-            // chosen, the next start tries Direct3D 12; benchmarks and screenshots never decide.
-            let switching = !shot_mode && gl_debug::nvidia_opengl()
-                && renderer_start.arm_direct3d12_after_nvidia_opengl(data);
-            log_wgpu_adapter(cc, attempt);
-            // Each start and renderer swap has a new context. Join meshes where it saves
-            // buffer uploads: OpenGL by default except on AMD's driver, or as
-            // RECORDBOX_MESH_BATCHING says (#297).
-            let painter = frame_uploads::Painter::of(cc);
-            let joined = frame_uploads::install(&cc.egui_ctx, painter);
-            applog::info(format!("graphics: mesh joining {} ({painter:?})", if joined { "on" } else { "off" }));
-            #[cfg(windows)]
-            win_pointer::configure();
-            let replacing = session.is_some();
-            let gui = session.get_or_insert_with(|| create_session(cc, screenshot, deck_options, link_config, note, renderer_start));
-            if replacing {
-                gui.replace_display(&cc.egui_ctx, renderer_start);
-            } else if attempt.reopened {
-                gui.app.toast(format!("Display started with {} after a graphics error.", graphics.label()));
-            }
-            if switching {
-                gui.app.toast("NVIDIA's OpenGL driver keeps memory for every frame drawn on some PCs, so Recordbox will draw with Direct3D 12 from the next start. You can change this in Preferences → View → Graphics.");
-            }
-            if bench_on() {
-                eprintln!("bench: ready to draw {:.0} ms after launch", t0.elapsed().as_secs_f32() * 1000.0);
-            }
-            #[cfg(all(windows, target_pointer_width = "64"))]
-            win_close::install(cc);
-            #[cfg(unix)]
-            exit_request::install_signal_handlers(cc.egui_ctx.clone());
-            attempt.in_renderer = true;
-            Ok(Box::new(Window { gui, attempt, defer_exit }))
-        }))
+        let note = if attempt.reopened {
+            None
+        } else {
+            graphics_note.clone()
+        };
+        eframe::run_native(
+            "recordbox",
+            options,
+            Box::new(move |cc| {
+                #[cfg(target_os = "linux")]
+                x11_fullscreen::install(cc);
+                log_gl_driver(cc);
+                if let Some(line) = gl_debug::install(cc, gl_workaround) {
+                    eprintln!("{line}");
+                    applog::info(line);
+                }
+                // NVIDIA's OpenGL driver keeps memory for every frame (#97). With no renderer ever
+                // chosen, the next start tries Direct3D 12; benchmarks and screenshots never decide.
+                let switching = !shot_mode
+                    && gl_debug::nvidia_opengl()
+                    && renderer_start.arm_direct3d12_after_nvidia_opengl(data);
+                log_wgpu_adapter(cc, attempt);
+                // Each start and renderer swap has a new context. Join meshes where it saves
+                // buffer uploads: OpenGL by default except on AMD's driver, or as
+                // RECORDBOX_MESH_BATCHING says (#297).
+                let painter = frame_uploads::Painter::of(cc);
+                let joined = frame_uploads::install(&cc.egui_ctx, painter);
+                applog::info(format!(
+                    "graphics: mesh joining {} ({painter:?})",
+                    if joined { "on" } else { "off" }
+                ));
+                #[cfg(windows)]
+                win_pointer::configure();
+                let replacing = session.is_some();
+                let gui = session.get_or_insert_with(|| {
+                    create_session(
+                        cc,
+                        screenshot,
+                        deck_options,
+                        link_config,
+                        note,
+                        renderer_start,
+                    )
+                });
+                if replacing {
+                    gui.replace_display(&cc.egui_ctx, renderer_start);
+                } else if attempt.reopened {
+                    gui.app.toast(format!(
+                        "Display started with {} after a graphics error.",
+                        graphics.label()
+                    ));
+                }
+                if switching {
+                    gui.app.toast("NVIDIA's OpenGL driver keeps memory for every frame drawn on some PCs, so Recordbox will draw with Direct3D 12 from the next start. You can change this in Preferences → View → Graphics.");
+                }
+                if bench_on() {
+                    eprintln!(
+                        "bench: ready to draw {:.0} ms after launch",
+                        t0.elapsed().as_secs_f32() * 1000.0
+                    );
+                }
+                #[cfg(all(windows, target_pointer_width = "64"))]
+                win_close::install(cc);
+                #[cfg(unix)]
+                exit_request::install_signal_handlers(cc.egui_ctx.clone());
+                attempt.in_renderer = true;
+                Ok(Box::new(Window {
+                    gui,
+                    attempt,
+                    defer_exit,
+                }))
+            }),
+        )
     });
     if defer_exit {
         if let Some(gui) = session.as_deref_mut() {

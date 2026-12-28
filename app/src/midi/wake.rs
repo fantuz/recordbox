@@ -71,7 +71,9 @@ impl UiWake {
             .spawn(move || {
                 let root = ViewportId::ROOT;
                 while rx.recv().is_ok() {
-                    let Some(repaint) = display.lock().clone() else { continue };
+                    let Some(repaint) = display.lock().clone() else {
+                        continue;
+                    };
                     match state.repaint() {
                         None => continue, // The UI already started draining these events.
                         Some(Repaint::Now) => repaint.request_repaint_of(root),
@@ -183,8 +185,12 @@ mod tests {
         let replacement = Context::default();
         let (sent, received) = bounded(2);
         let old = sent.clone();
-        initial.set_request_repaint_callback(move |_| { let _ = old.try_send(false); });
-        replacement.set_request_repaint_callback(move |_| { let _ = sent.try_send(true); });
+        initial.set_request_repaint_callback(move |_| {
+            let _ = old.try_send(false);
+        });
+        replacement.set_request_repaint_callback(move |_| {
+            let _ = sent.try_send(true);
+        });
         let wake = UiWake::start(initial);
         wake.replace_display(&replacement);
         wake.request(Priority::Urgent);

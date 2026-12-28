@@ -30,22 +30,34 @@ pub struct ImportList {
 }
 
 /// Apply the already-planned hierarchy separately from committed track imports.
-fn save_import_lists(db: &Db, lists: &[ImportList], track_ids: &HashMap<u32, i64>) -> anyhow::Result<usize> {
+fn save_import_lists(
+    db: &Db,
+    lists: &[ImportList],
+    track_ids: &HashMap<u32, i64>,
+) -> anyhow::Result<usize> {
     if lists.is_empty() {
         return Ok(0);
     }
     crate::db::atomic_edit(&db.conn, || {
         let mut sibling_names: HashMap<i64, HashSet<String>> = HashMap::new();
         for node in db.playlists()? {
-            sibling_names.entry(node.parent).or_default().insert(node.name);
+            sibling_names
+                .entry(node.parent)
+                .or_default()
+                .insert(node.name);
         }
         let mut made = Vec::with_capacity(lists.len());
         let mut playlists = 0;
         for list in lists {
             let parent = match list.parent {
                 Some(index) => {
-                    anyhow::ensure!(lists.get(index).is_some_and(|p| p.folder), "Device playlist parent is not a folder");
-                    *made.get(index).ok_or_else(|| anyhow::anyhow!("Device playlist parent is missing or out of order"))?
+                    anyhow::ensure!(
+                        lists.get(index).is_some_and(|p| p.folder),
+                        "Device playlist parent is not a folder"
+                    );
+                    *made.get(index).ok_or_else(|| {
+                        anyhow::anyhow!("Device playlist parent is missing or out of order")
+                    })?
                 }
                 None => 0,
             };
@@ -56,10 +68,18 @@ fn save_import_lists(db: &Db, lists: &[ImportList], track_ids: &HashMap<u32, i64
                 name = format!("{} ({suffix})", list.name);
                 suffix += 1;
             }
-            let kind = if list.folder { NodeKind::Folder } else { NodeKind::Playlist };
+            let kind = if list.folder {
+                NodeKind::Folder
+            } else {
+                NodeKind::Playlist
+            };
             let id = db.create_node(parent, &name, kind, None)?;
             if !list.folder {
-                let tracks: Vec<_> = list.tracks.iter().filter_map(|t| track_ids.get(t).copied()).collect();
+                let tracks: Vec<_> = list
+                    .tracks
+                    .iter()
+                    .filter_map(|t| track_ids.get(t).copied())
+                    .collect();
                 db.set_playlist_tracks(id, &tracks)?;
                 playlists += 1;
             }
@@ -147,12 +167,22 @@ fn add_imported(db: &Db, it: ImportedTrack) -> anyhow::Result<(i64, bool)> {
     // My Tags categories and tags are created when the collection doesn't have them.
     for (category, tag) in &it.tags {
         let existing = db.mytags()?;
-        let category = if category.is_empty() { "Device" } else { category };
-        let category_id = match existing.iter().find(|t| t.parent == 0 && t.name == category) {
+        let category = if category.is_empty() {
+            "Device"
+        } else {
+            category
+        };
+        let category_id = match existing
+            .iter()
+            .find(|t| t.parent == 0 && t.name == category)
+        {
             Some(t) => t.id,
             None => db.add_mytag(0, category)?,
         };
-        let tag_id = match existing.iter().find(|t| t.parent == category_id && &t.name == tag) {
+        let tag_id = match existing
+            .iter()
+            .find(|t| t.parent == category_id && &t.name == tag)
+        {
             Some(t) => t.id,
             None => db.add_mytag(category_id, tag)?,
         };
@@ -175,7 +205,13 @@ pub struct PropertyState {
     pub colors: [String; 8],
     pub bg: u8,
     /// What the window opened with, to tell whether Apply has anything to write.
-    pub opened: (String, crate::export::settings::UsbSettings, usb::UsbBrowse, [String; 8], u8),
+    pub opened: (
+        String,
+        crate::export::settings::UsbSettings,
+        usb::UsbBrowse,
+        [String; 8],
+        u8,
+    ),
 }
 
 /// The Sync Manager window.
@@ -223,13 +259,52 @@ pub struct DeviceUi {
 /// under copies of its folders, so the device mirrors the library's structure. Returns the
 /// tree and every library ID in it.
 pub fn sync_tree(app: &App, cfg: &SyncConfig) -> (Vec<ExportNode>, HashSet<i64>) {
-    let ticked: HashSet<i64> = if cfg.all { app.nodes.iter().filter(|n| n.parent == 0).map(|n| n.id).collect() } else { cfg.playlists.iter().copied().filter(|id| app.node(*id).is_some()).collect() };
+    let ticked: HashSet<i64> = if cfg.all {
+        app.nodes
+            .iter()
+            .filter(|n| n.parent == 0)
+            .map(|n| n.id)
+            .collect()
+    } else {
+        cfg.playlists
+            .iter()
+            .copied()
+            .filter(|id| app.node(*id).is_some())
+            .collect()
+    };
     fn build(app: &App, id: i64) -> Option<ExportNode> {
         let n = app.node(id)?;
         Some(match n.kind {
-            NodeKind::Folder => ExportNode { id, name: n.name.clone(), folder: true, children: app.nodes.iter().filter(|c| c.parent == id).filter_map(|c| build(app, c.id)).collect(), tracks: vec![] },
-            NodeKind::Smart => ExportNode { id, name: n.name.clone(), folder: false, children: vec![], tracks: n.smart.as_ref().map(|r| app.smart_tracks(r)).unwrap_or_default() },
-            NodeKind::Playlist => ExportNode { id, name: n.name.clone(), folder: false, children: vec![], tracks: app.db.playlist_tracks(id).unwrap_or_default() },
+            NodeKind::Folder => ExportNode {
+                id,
+                name: n.name.clone(),
+                folder: true,
+                children: app
+                    .nodes
+                    .iter()
+                    .filter(|c| c.parent == id)
+                    .filter_map(|c| build(app, c.id))
+                    .collect(),
+                tracks: vec![],
+            },
+            NodeKind::Smart => ExportNode {
+                id,
+                name: n.name.clone(),
+                folder: false,
+                children: vec![],
+                tracks: n
+                    .smart
+                    .as_ref()
+                    .map(|r| app.smart_tracks(r))
+                    .unwrap_or_default(),
+            },
+            NodeKind::Playlist => ExportNode {
+                id,
+                name: n.name.clone(),
+                folder: false,
+                children: vec![],
+                tracks: app.db.playlist_tracks(id).unwrap_or_default(),
+            },
         })
     }
     fn insert(tree: &mut Vec<ExportNode>, path: &[(i64, String)], leaf: ExportNode) {
@@ -243,7 +318,13 @@ pub fn sync_tree(app: &App, cfg: &SyncConfig) -> (Vec<ExportNode>, HashSet<i64>)
                 let i = match tree.iter().position(|n| n.id == *id) {
                     Some(i) => i,
                     None => {
-                        tree.push(ExportNode { id: *id, name: name.clone(), folder: true, children: vec![], tracks: vec![] });
+                        tree.push(ExportNode {
+                            id: *id,
+                            name: name.clone(),
+                            folder: true,
+                            children: vec![],
+                            tracks: vec![],
+                        });
                         tree.len() - 1
                     }
                 };
@@ -253,7 +334,12 @@ pub fn sync_tree(app: &App, cfg: &SyncConfig) -> (Vec<ExportNode>, HashSet<i64>)
     }
     let mut tree = vec![];
     // Library order, so the device lists follow it.
-    let order: Vec<i64> = app.nodes.iter().map(|n| n.id).filter(|id| ticked.contains(id)).collect();
+    let order: Vec<i64> = app
+        .nodes
+        .iter()
+        .map(|n| n.id)
+        .filter(|id| ticked.contains(id))
+        .collect();
     for id in order {
         // Covered by a ticked folder above it?
         let mut ancestors = vec![];
@@ -288,12 +374,29 @@ pub fn sync_tree(app: &App, cfg: &SyncConfig) -> (Vec<ExportNode>, HashSet<i64>)
 /// Device lists a synchronisation removes: the ones Recordbox itself put there for a library
 /// playlist (per the drive's record) that is no longer part of the selection. Lists made by
 /// rekordbox, by a player or by another computer are never touched.
-pub fn sync_removals(record: &HashMap<i64, u32>, keep: &HashSet<i64>, lib: &usb::DeviceLibrary) -> Vec<u32> {
-    let mut gone: Vec<u32> = record.iter().filter(|(lib_id, dev)| !keep.contains(lib_id) && lib.nodes.iter().any(|n| n.id == **dev)).map(|(_, dev)| *dev).collect();
+pub fn sync_removals(
+    record: &HashMap<i64, u32>,
+    keep: &HashSet<i64>,
+    lib: &usb::DeviceLibrary,
+) -> Vec<u32> {
+    let mut gone: Vec<u32> = record
+        .iter()
+        .filter(|(lib_id, dev)| !keep.contains(lib_id) && lib.nodes.iter().any(|n| n.id == **dev))
+        .map(|(_, dev)| *dev)
+        .collect();
     // A folder that still holds something Recordbox did not put there stays (its own lists go).
     let recorded: HashSet<u32> = record.values().copied().collect();
-    fn foreign_inside(lib: &usb::DeviceLibrary, id: u32, recorded: &HashSet<u32>, gone: &[u32]) -> bool {
-        lib.nodes.iter().filter(|n| n.parent == id).any(|n| !recorded.contains(&n.id) || !gone.contains(&n.id) || foreign_inside(lib, n.id, recorded, gone))
+    fn foreign_inside(
+        lib: &usb::DeviceLibrary,
+        id: u32,
+        recorded: &HashSet<u32>,
+        gone: &[u32],
+    ) -> bool {
+        lib.nodes.iter().filter(|n| n.parent == id).any(|n| {
+            !recorded.contains(&n.id)
+                || !gone.contains(&n.id)
+                || foreign_inside(lib, n.id, recorded, gone)
+        })
     }
     let all = gone.clone();
     gone.retain(|id| !foreign_inside(lib, *id, &recorded, &all));
@@ -306,9 +409,18 @@ impl App {
     /// filesystem, the colour names for its colour table, and what a pending
     /// synchronisation asked for.
     pub fn export_options(&mut self, root: &str) -> usb::ExportRequest {
-        let fs = self.devices.iter().find(|d| d.root == root).map(|d| d.fs.clone()).unwrap_or_default();
+        let fs = self
+            .devices
+            .iter()
+            .find(|d| d.root == root)
+            .map(|d| d.fs.clone())
+            .unwrap_or_default();
         let color_names: Vec<String> = (1..=8u8).map(|i| self.prefs.color_name(i)).collect();
-        let mut req = usb::ExportRequest { fs, color_names: Some(color_names), ..Default::default() };
+        let mut req = usb::ExportRequest {
+            fs,
+            color_names: Some(color_names),
+            ..Default::default()
+        };
         if let Some((r, remove, delete, keep_cues)) = self.device_ui.pending.take() {
             if r == root {
                 req.remove_nodes = remove;
@@ -335,7 +447,11 @@ impl App {
         if std::env::var("PREPDECK_DATA").is_ok() {
             return crate::db::data_dir().join("Imported from Devices");
         }
-        dirs::audio_dir().or_else(|| dirs::home_dir().map(|h| h.join("Music"))).unwrap_or_else(crate::db::data_dir).join("Recordbox").join("Imported from Devices")
+        dirs::audio_dir()
+            .or_else(|| dirs::home_dir().map(|h| h.join("Music")))
+            .unwrap_or_else(crate::db::data_dir)
+            .join("Recordbox")
+            .join("Imported from Devices")
     }
 
     /// "Import To Collection" for device tracks, and "Import as a playlist" when `lists`
@@ -346,18 +462,27 @@ impl App {
         if self.device_ui.import.is_some() {
             return self.toast_err("An import from a device is already running.");
         }
-        let Some(dev) = self.devices.iter().find(|d| d.root == root) else { return self.toast_err("The device is no longer connected.") };
-        let Some(lib) = dev.lib.clone() else { return self.toast_err("This device has no library.") };
+        let Some(dev) = self.devices.iter().find(|d| d.root == root) else {
+            return self.toast_err("The device is no longer connected.");
+        };
+        let Some(lib) = dev.lib.clone() else {
+            return self.toast_err("This device has no library.");
+        };
         let device = dev.name.clone();
         let mut map = HashMap::new();
         let mut todo = vec![];
         let mut seen = HashSet::new();
         for id in ids {
-            let Some(dt) = lib.tracks.get(id) else { continue };
+            let Some(dt) = lib.tracks.get(id) else {
+                continue;
+            };
             if !seen.insert(*id) {
                 continue;
             }
-            match (!dt.source.is_empty()).then(|| self.db.track_by_path(&dt.source)).flatten() {
+            match (!dt.source.is_empty())
+                .then(|| self.db.track_by_path(&dt.source))
+                .flatten()
+            {
                 Some(tid) => {
                     map.insert(*id, tid);
                 }
@@ -365,11 +490,19 @@ impl App {
             }
         }
         let (tx, rx) = crossbeam_channel::bounded(2 * IMPORT_MESSAGES_PER_FRAME);
-        let (music, data, art) = (self.device_import_dir(), crate::db::data_dir(), crate::db::artwork_dir());
+        let (music, data, art) = (
+            self.device_import_dir(),
+            crate::db::data_dir(),
+            crate::db::artwork_dir(),
+        );
         let (rootp, ctx, total) = (PathBuf::from(root), self.ctx.clone(), todo.len());
         std::thread::spawn(move || {
             for id in todo {
-                let title = lib.tracks.get(&id).map(|t| t.title.clone()).unwrap_or_default();
+                let title = lib
+                    .tracks
+                    .get(&id)
+                    .map(|t| t.title.clone())
+                    .unwrap_or_default();
                 let msg = match device_import::import_track(&rootp, &lib, id, &music, &data, &art) {
                     Ok(t) => ImportMsg::Track(Box::new(t)),
                     Err(e) => ImportMsg::Skipped(format!("{title} ({e})")),
@@ -382,12 +515,23 @@ impl App {
             let _ = tx.send(ImportMsg::Done);
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         });
-        self.device_ui.import = Some(DeviceImport { rx, device, total, done: 0, added: vec![], map, lists, skipped: vec![] });
+        self.device_ui.import = Some(DeviceImport {
+            rx,
+            device,
+            total,
+            done: 0,
+            added: vec![],
+            map,
+            lists,
+            skipped: vec![],
+        });
     }
 
     /// Progress of device jobs; called every frame.
     pub fn poll_device_jobs(&mut self) {
-        let Some(mut job) = self.device_ui.import.take() else { return };
+        let Some(mut job) = self.device_ui.import.take() else {
+            return;
+        };
         let interrupted = match job.drain(&self.db) {
             ImportProgress::Pending => {
                 if !job.rx.is_empty() {
@@ -404,27 +548,50 @@ impl App {
         };
         self.reload_tracks();
         self.reload_tags();
-        let lists = crate::db::logged(save_import_lists(&self.db, &job.lists, &job.map), "save_device_import_playlists");
+        let lists = crate::db::logged(
+            save_import_lists(&self.db, &job.lists, &job.map),
+            "save_device_import_playlists",
+        );
         if lists.is_some() && !job.lists.is_empty() {
             self.reload_playlists();
         }
         if self.prefs.auto_analysis {
-            let todo: Vec<i64> = job.added.iter().copied().filter(|id| self.track(*id).map(|t| t.analyzed == 0).unwrap_or(false)).collect();
+            let todo: Vec<i64> = job
+                .added
+                .iter()
+                .copied()
+                .filter(|id| self.track(*id).map(|t| t.analyzed == 0).unwrap_or(false))
+                .collect();
             self.analyze(&todo, false);
         }
         self.list_dirty = true;
-        let mut msg = format!("{} track(s) added to the collection from {}", job.added.len(), job.device);
+        let mut msg = format!(
+            "{} track(s) added to the collection from {}",
+            job.added.len(),
+            job.device
+        );
         let already = job.map.len().saturating_sub(job.added.len());
         if already > 0 {
             msg.push_str(&format!("; {already} were already in it"));
         }
         match lists {
             Some(n) if n > 0 => msg.push_str(&format!("; {n} playlist(s) created")),
-            None => msg.push_str(". No imported playlists or folders were saved; imported tracks were kept"),
+            None => msg.push_str(
+                ". No imported playlists or folders were saved; imported tracks were kept",
+            ),
             _ => {}
         }
         if !job.skipped.is_empty() {
-            msg.push_str(&format!(". {} could not be imported: {}", job.skipped.len(), job.skipped.iter().take(4).cloned().collect::<Vec<_>>().join("; ")));
+            msg.push_str(&format!(
+                ". {} could not be imported: {}",
+                job.skipped.len(),
+                job.skipped
+                    .iter()
+                    .take(4)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
         }
         if interrupted {
             msg.push_str(". The device import stopped unexpectedly");
@@ -438,12 +605,26 @@ impl App {
 
     /// The import plan of a device playlist or folder: itself and everything under it.
     pub fn device_lists(lib: &usb::DeviceLibrary, node: u32) -> (Vec<ImportList>, Vec<u32>) {
-        fn walk(lib: &usb::DeviceLibrary, id: u32, parent: Option<usize>, out: &mut Vec<ImportList>, tracks: &mut Vec<u32>) {
-            let Some(n) = lib.nodes.iter().find(|n| n.id == id) else { return };
-            out.push(ImportList { name: n.name.clone(), folder: n.folder, parent, tracks: n.entries.clone() });
+        fn walk(
+            lib: &usb::DeviceLibrary,
+            id: u32,
+            parent: Option<usize>,
+            out: &mut Vec<ImportList>,
+            tracks: &mut Vec<u32>,
+        ) {
+            let Some(n) = lib.nodes.iter().find(|n| n.id == id) else {
+                return;
+            };
+            out.push(ImportList {
+                name: n.name.clone(),
+                folder: n.folder,
+                parent,
+                tracks: n.entries.clone(),
+            });
             tracks.extend(n.entries.iter().copied());
             let me = out.len() - 1;
-            let mut kids: Vec<&usb::DevNode> = lib.nodes.iter().filter(|c| c.parent == id).collect();
+            let mut kids: Vec<&usb::DevNode> =
+                lib.nodes.iter().filter(|c| c.parent == id).collect();
             kids.sort_by_key(|c| c.seq);
             for c in kids {
                 walk(lib, c.id, Some(me), out, tracks);
@@ -500,18 +681,39 @@ impl App {
         let mut n = 0;
         let mut error = None;
         for (root, id) in copied {
-            let Some(device) = self.devices.iter().find(|d| d.root == *root && d.write_blocker.is_none()) else { continue };
+            let Some(device) = self
+                .devices
+                .iter()
+                .find(|d| d.root == *root && d.write_blocker.is_none())
+            else {
+                continue;
+            };
             let Some(lib) = &device.lib else { continue };
-            let Some(history) = lib.histories.iter().find(|h| h.id == *id) else { continue };
-            match device_history::delete_verified(&self.db, Path::new(root), &device.name, lib, history) {
+            let Some(history) = lib.histories.iter().find(|h| h.id == *id) else {
+                continue;
+            };
+            match device_history::delete_verified(
+                &self.db,
+                Path::new(root),
+                &device.name,
+                lib,
+                history,
+            ) {
                 Ok(true) => n += 1,
                 Ok(false) => {}
-                Err(e) => { error.get_or_insert(e); }
+                Err(e) => {
+                    error.get_or_insert(e);
+                }
             }
         }
-        if let Some(e) = error { self.toast_err(format!("Could not remove a verified device history: {e}")); }
+        if let Some(e) = error {
+            self.toast_err(format!("Could not remove a verified device history: {e}"));
+        }
         if n > 0 {
-            self.toast(format!("{n} imported play histor{} deleted from the device.", if n == 1 { "y was" } else { "ies were" }));
+            self.toast(format!(
+                "{n} imported play histor{} deleted from the device.",
+                if n == 1 { "y was" } else { "ies were" }
+            ));
         }
         n
     }
@@ -521,7 +723,14 @@ impl App {
         if let Some(id) = self.db.setting("library_id") {
             return id;
         }
-        let id = format!("{:016x}{:08x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0), std::process::id());
+        let id = format!(
+            "{:016x}{:08x}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0),
+            std::process::id()
+        );
         self.db.set_setting("library_id", &id);
         id
     }
@@ -535,7 +744,9 @@ impl App {
         if self.export_job.is_some() {
             return self.toast_err("An export is already running.");
         }
-        let Some(dev) = self.devices.iter().find(|d| d.root == root) else { return self.toast_err("The device is no longer connected.") };
+        let Some(dev) = self.devices.iter().find(|d| d.root == root) else {
+            return self.toast_err("The device is no longer connected.");
+        };
         if let Some(reason) = dev.write_blocker.as_deref() {
             return self.toast_err(reason.to_owned());
         }
@@ -543,14 +754,22 @@ impl App {
         let (tree, keep) = sync_tree(self, cfg);
         let remove = sync_removals(&usb::read_node_record(Path::new(root)), &keep, &lib);
         if tree.is_empty() && remove.is_empty() {
-            return self.toast("Nothing to synchronize: no playlists are selected for this device.");
+            return self
+                .toast("Nothing to synchronize: no playlists are selected for this device.");
         }
         let mut saved = cfg.clone();
         saved.library = self.library_id();
         if let Err(e) = device_import::write_sync(Path::new(root), &saved) {
-            return self.toast_err(format!("Could not save the synchronization settings on the device: {e}"));
+            return self.toast_err(format!(
+                "Could not save the synchronization settings on the device: {e}"
+            ));
         }
-        self.device_ui.pending = Some((root.to_string(), remove, self.prefs.delete_device_tracks, !cfg.cues));
+        self.device_ui.pending = Some((
+            root.to_string(),
+            remove,
+            self.prefs.delete_device_tracks,
+            !cfg.cues,
+        ));
         self.dialogs.export_open = true;
         self.dialogs.export_root = Some(root.to_string());
         self.start_export_nodes(root, tree, &[]);
@@ -560,8 +779,20 @@ impl App {
     /// from a file still in the collection is exported again (details, grid, cues, analysis),
     /// without touching the device's playlists.
     pub fn update_device_collection(&mut self, root: &str) {
-        let Some(lib) = self.devices.iter().find(|d| d.root == root).and_then(|d| d.lib.clone()) else { return self.toast_err("This device has no library to update.") };
-        let ids: Vec<i64> = lib.tracks.values().filter(|t| !t.source.is_empty()).filter_map(|t| self.db.track_by_path(&t.source)).collect();
+        let Some(lib) = self
+            .devices
+            .iter()
+            .find(|d| d.root == root)
+            .and_then(|d| d.lib.clone())
+        else {
+            return self.toast_err("This device has no library to update.");
+        };
+        let ids: Vec<i64> = lib
+            .tracks
+            .values()
+            .filter(|t| !t.source.is_empty())
+            .filter_map(|t| self.db.track_by_path(&t.source))
+            .collect();
         if ids.is_empty() {
             return self.toast("None of this device's tracks were exported from your collection.");
         }
@@ -579,20 +810,49 @@ impl App {
         }
         self.prefs.usb_settings = s;
         self.save_prefs();
-        self.toast(format!("My Settings imported from the device ({}).", found.join(", ")));
+        self.toast(format!(
+            "My Settings imported from the device ({}).",
+            found.join(", ")
+        ));
     }
 
     /// Open the Property window for a device.
     pub fn open_device_property(&mut self, root: &str) {
-        let Some(dev) = self.devices.iter().find(|d| d.root == root) else { return };
+        let Some(dev) = self.devices.iter().find(|d| d.root == root) else {
+            return;
+        };
         let lib = dev.lib.clone().unwrap_or_default();
-        let (settings, _) = device_import::read_my_settings(Path::new(root), &self.prefs.usb_settings);
+        let (settings, _) =
+            device_import::read_my_settings(Path::new(root), &self.prefs.usb_settings);
         // The drive's own category/sort tables; a drive without a library starts from Preferences.
-        let browse = if dev.lib.is_some() { device_browse(Path::new(root)).unwrap_or_else(|| self.prefs.usb_browse.clone()) } else { self.prefs.usb_browse.clone() };
-        let colors: [String; 8] = if lib.color_names.len() == 8 { std::array::from_fn(|i| lib.color_names[i].clone()) } else { std::array::from_fn(|i| self.prefs.color_name(i as u8 + 1)) };
+        let browse = if dev.lib.is_some() {
+            device_browse(Path::new(root)).unwrap_or_else(|| self.prefs.usb_browse.clone())
+        } else {
+            self.prefs.usb_browse.clone()
+        };
+        let colors: [String; 8] = if lib.color_names.len() == 8 {
+            std::array::from_fn(|i| lib.color_names[i].clone())
+        } else {
+            std::array::from_fn(|i| self.prefs.color_name(i as u8 + 1))
+        };
         let bg = device_import::read_props(Path::new(root)).bg_color;
         let name = lib.device_name.clone();
-        self.device_ui.property = Some(PropertyState { root: root.to_string(), tab: 0, opened: (name.clone(), settings.clone(), browse.clone(), colors.clone(), bg), name, settings, browse, colors, bg });
+        self.device_ui.property = Some(PropertyState {
+            root: root.to_string(),
+            tab: 0,
+            opened: (
+                name.clone(),
+                settings.clone(),
+                browse.clone(),
+                colors.clone(),
+                bg,
+            ),
+            name,
+            settings,
+            browse,
+            colors,
+            bg,
+        });
     }
 
     /// "Apply" in the Property window: the device's label, colour names and category/sort
@@ -602,16 +862,34 @@ impl App {
             return false;
         }
         let root = PathBuf::from(&st.root);
-        let files = if st.settings == st.opened.1 && matches!(usb::check_export_target(&root), Ok(usb::DeviceLayout::Mixed)) {
+        let files = if st.settings == st.opened.1
+            && matches!(
+                usb::check_export_target(&root),
+                Ok(usb::DeviceLayout::Mixed)
+            ) {
             vec![]
         } else {
-            st.settings.files().into_iter().map(|(n, b)| (root.join("PIONEER").join(n), b)).collect()
+            st.settings
+                .files()
+                .into_iter()
+                .map(|(n, b)| (root.join("PIONEER").join(n), b))
+                .collect()
         };
         let (name, browse, colors) = (st.name.clone(), st.browse.clone(), st.colors.clone());
         let r = usb::change_device_with(&root, |lib| {
             lib.device_name = name.trim().chars().take(63).collect();
             lib.browse = Some(browse);
-            lib.color_names = colors.iter().enumerate().map(|(i, c)| if c.trim().is_empty() { COLOR_NAMES[i + 1].to_string() } else { c.trim().to_string() }).collect();
+            lib.color_names = colors
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    if c.trim().is_empty() {
+                        COLOR_NAMES[i + 1].to_string()
+                    } else {
+                        c.trim().to_string()
+                    }
+                })
+                .collect();
             Ok((vec![], files))
         });
         match r.and_then(|_| device_import::write_props(&root, &DeviceProps { bg_color: st.bg })) {
@@ -634,11 +912,20 @@ impl App {
             let Some(n) = app.node(id) else { return };
             let tracks = match n.kind {
                 NodeKind::Folder => {
-                    let kids: Vec<i64> = app.nodes.iter().filter(|c| c.parent == id).map(|c| c.id).collect();
+                    let kids: Vec<i64> = app
+                        .nodes
+                        .iter()
+                        .filter(|c| c.parent == id)
+                        .map(|c| c.id)
+                        .collect();
                     kids.into_iter().for_each(|k| walk(app, k, out, seen));
                     vec![]
                 }
-                NodeKind::Smart => n.smart.as_ref().map(|r| app.smart_tracks(r)).unwrap_or_default(),
+                NodeKind::Smart => n
+                    .smart
+                    .as_ref()
+                    .map(|r| app.smart_tracks(r))
+                    .unwrap_or_default(),
                 NodeKind::Playlist => app.db.playlist_tracks(id).unwrap_or_default(),
             };
             for t in tracks {
@@ -658,8 +945,22 @@ impl App {
     /// device's free space. The export itself checks again with the files' real sizes.
     pub fn export_space(&self, root: &str, tracks: &[i64]) -> (u64, Option<u64>) {
         let dev = self.devices.iter().find(|d| d.root == root);
-        let on_device: HashSet<&str> = dev.and_then(|d| d.lib.as_ref()).map(|l| l.tracks.values().filter(|t| !t.source.is_empty()).map(|t| t.source.as_str()).collect()).unwrap_or_default();
-        let need: u64 = tracks.iter().filter_map(|id| self.track(*id)).filter(|t| !t.missing && !on_device.contains(t.path.as_str())).map(|t| t.file_size).sum();
+        let on_device: HashSet<&str> = dev
+            .and_then(|d| d.lib.as_ref())
+            .map(|l| {
+                l.tracks
+                    .values()
+                    .filter(|t| !t.source.is_empty())
+                    .map(|t| t.source.as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let need: u64 = tracks
+            .iter()
+            .filter_map(|id| self.track(*id))
+            .filter(|t| !t.missing && !on_device.contains(t.path.as_str()))
+            .map(|t| t.file_size)
+            .sum();
         (need, usb::free_space(Path::new(root)))
     }
 
@@ -677,7 +978,11 @@ impl App {
         if let Some(free) = free {
             // The same margin the export keeps for the databases and analysis files.
             if need + 50_000_000 > free {
-                self.toast_err(format!("Not enough space available on the device ({:.1} MB needed, {:.1} MB free).", (need + 50_000_000) as f64 / 1e6, free as f64 / 1e6));
+                self.toast_err(format!(
+                    "Not enough space available on the device ({:.1} MB needed, {:.1} MB free).",
+                    (need + 50_000_000) as f64 / 1e6,
+                    free as f64 / 1e6
+                ));
                 return false;
             }
         }
@@ -692,13 +997,24 @@ impl App {
     /// Automatic synchronisation: a newly connected device whose Sync Manager has it switched
     /// on (for this library) is offered once per connection.
     pub fn offer_auto_sync(&mut self) {
-        let roots: HashSet<String> = self.devices.iter().filter(|d| d.write_blocker.is_none()).map(|d| d.root.clone()).collect();
+        let roots: HashSet<String> = self
+            .devices
+            .iter()
+            .filter(|d| d.write_blocker.is_none())
+            .map(|d| d.root.clone())
+            .collect();
         self.device_ui.auto_offered.retain(|r| roots.contains(r));
-        self.device_ui.bg = roots.iter().map(|r| (r.clone(), device_import::read_props(Path::new(r)).bg_color)).collect();
+        self.device_ui.bg = roots
+            .iter()
+            .map(|r| (r.clone(), device_import::read_props(Path::new(r)).bg_color))
+            .collect();
         if !roots.contains(&self.device_ui.sel_root) {
             self.device_ui.sel.clear();
         }
-        if self.screenshot.is_some() || self.export_job.is_some() || self.device_ui.auto_prompt.is_some() {
+        if self.screenshot.is_some()
+            || self.export_job.is_some()
+            || self.device_ui.auto_prompt.is_some()
+        {
             return;
         }
         let mine = self.library_id();
@@ -707,7 +1023,10 @@ impl App {
                 continue;
             }
             self.device_ui.auto_offered.insert(r.clone());
-            if device_import::read_sync(Path::new(&r)).map(|c| c.auto && c.library == mine).unwrap_or(false) {
+            if device_import::read_sync(Path::new(&r))
+                .map(|c| c.auto && c.library == mine)
+                .unwrap_or(false)
+            {
                 self.device_ui.auto_prompt = Some(r);
                 break;
             }
@@ -722,7 +1041,10 @@ pub fn device_browse(root: &Path) -> Option<usb::UsbBrowse> {
     for (h, o) in db.rows(17) {
         let r = db.row_bytes(h, o);
         if r.len() >= 8 && r[5] != 1 {
-            cats.push((u16::from_le_bytes([r[6], r[7]]), u16::from_le_bytes([r[0], r[1]])));
+            cats.push((
+                u16::from_le_bytes([r[6], r[7]]),
+                u16::from_le_bytes([r[0], r[1]]),
+            ));
         }
     }
     let mut sorts: Vec<(u8, u16)> = vec![];
@@ -737,7 +1059,13 @@ pub fn device_browse(root: &Path) -> Option<usb::UsbBrowse> {
     }
     cats.sort();
     sorts.sort();
-    Some(usb::UsbBrowse { categories: cats.into_iter().map(|c| c.1).collect(), sorts: sorts.into_iter().map(|c| c.1).collect() }.normalized())
+    Some(
+        usb::UsbBrowse {
+            categories: cats.into_iter().map(|c| c.1).collect(),
+            sorts: sorts.into_iter().map(|c| c.1).collect(),
+        }
+        .normalized(),
+    )
 }
 
 // ------------------------------------------------------------------------------------------
@@ -758,7 +1086,19 @@ pub fn device_track_menu(app: &mut App, ui: &mut Ui, root: &str, ids: &[u32]) {
     } else {
         "Remove from device playlists and histories, and delete unused media."
     };
-    if ui.add_enabled(blocker.is_none(), egui::Button::new(if ids.len() == 1 { "Delete Track" } else { "Delete Tracks" })).on_disabled_hover_text(blocker.unwrap_or_default()).on_hover_text(hint).clicked() {
+    if ui
+        .add_enabled(
+            blocker.is_none(),
+            egui::Button::new(if ids.len() == 1 {
+                "Delete Track"
+            } else {
+                "Delete Tracks"
+            }),
+        )
+        .on_disabled_hover_text(blocker.unwrap_or_default())
+        .on_hover_text(hint)
+        .clicked()
+    {
         app.device_ui.confirm_delete = Some((root.to_string(), ids.to_vec()));
         ui.close_menu();
     }
@@ -766,8 +1106,16 @@ pub fn device_track_menu(app: &mut App, ui: &mut Ui, root: &str, ids: &[u32]) {
 
 /// Context menu of a device playlist or folder.
 pub fn device_node_menu(app: &mut App, ui: &mut Ui, root: &str, node: &usb::DevNode) {
-    let lib = app.devices.iter().find(|d| d.root == root).and_then(|d| d.lib.clone());
-    if ui.button("Import To Collection").on_hover_text("Copy this list's tracks from the device into your collection.").clicked() {
+    let lib = app
+        .devices
+        .iter()
+        .find(|d| d.root == root)
+        .and_then(|d| d.lib.clone());
+    if ui
+        .button("Import To Collection")
+        .on_hover_text("Copy this list's tracks from the device into your collection.")
+        .clicked()
+    {
         if let Some(lib) = &lib {
             let (_, tracks) = App::device_lists(lib, node.id);
             app.import_from_device(root, &tracks, vec![]);
@@ -794,8 +1142,23 @@ pub fn device_node_menu(app: &mut App, ui: &mut Ui, root: &str, node: &usb::DevN
         }
     }
     ui.separator();
-    let blocker = app.devices.iter().find(|d| d.root == root).and_then(|d| d.write_blocker.as_deref());
-    if ui.add_enabled(blocker.is_none(), egui::Button::new(if node.folder { "Delete Folder" } else { "Delete Playlist" })).on_disabled_hover_text(blocker.unwrap_or_default()).clicked() {
+    let blocker = app
+        .devices
+        .iter()
+        .find(|d| d.root == root)
+        .and_then(|d| d.write_blocker.as_deref());
+    if ui
+        .add_enabled(
+            blocker.is_none(),
+            egui::Button::new(if node.folder {
+                "Delete Folder"
+            } else {
+                "Delete Playlist"
+            }),
+        )
+        .on_disabled_hover_text(blocker.unwrap_or_default())
+        .clicked()
+    {
         app.dialogs.device_remove = Some((root.to_string(), node.id, node.name.clone()));
         ui.close_menu();
     }
@@ -803,7 +1166,10 @@ pub fn device_node_menu(app: &mut App, ui: &mut Ui, root: &str, node: &usb::DevN
 
 fn device_entry(root: &str, t: &usb::DevTrack) -> crate::playlist_files::Entry {
     crate::playlist_files::Entry {
-        path: Path::new(root).join(t.file_path.trim_start_matches('/')).to_string_lossy().to_string(),
+        path: Path::new(root)
+            .join(t.file_path.trim_start_matches('/'))
+            .to_string_lossy()
+            .to_string(),
         title: t.title.clone(),
         artist: t.artist.clone(),
         album: t.album.clone(),
@@ -818,17 +1184,33 @@ fn device_entry(root: &str, t: &usb::DevTrack) -> crate::playlist_files::Entry {
 
 /// Items of a device row's context menu that belong to this file (the rest is in ui_browser).
 pub fn device_row_menu(app: &mut App, ui: &mut Ui, root: &str) {
-    let Some(dev) = app.devices.iter().find(|d| d.root == root) else { return };
+    let Some(dev) = app.devices.iter().find(|d| d.root == root) else {
+        return;
+    };
     let blocker = dev.write_blocker.clone();
     let mixed = dev.layout == Some(usb::DeviceLayout::Mixed);
     let known = dev.layout.is_some();
     let one_library = mixed || dev.layout == Some(usb::DeviceLayout::OneLibrary);
-    let catalog_blocker = blocker.clone().or_else(|| dev.lib.is_none().then(|| "This action needs a classic Device Library.".to_string()));
-    if one_library && app.device_ui.one_inspector.button(ui, root) { ui.close_menu(); }
-    if app.link_tool.device_integrity_button(ui, Path::new(root), app.export_job.is_some()) {
+    let catalog_blocker = blocker.clone().or_else(|| {
+        dev.lib
+            .is_none()
+            .then(|| "This action needs a classic Device Library.".to_string())
+    });
+    if one_library && app.device_ui.one_inspector.button(ui, root) {
         ui.close_menu();
     }
-    if ui.add_enabled(blocker.is_none(), egui::Button::new("Sync Manager")).on_disabled_hover_text(blocker.as_deref().unwrap_or_default()).on_hover_text("Synchronize playlists with a device").clicked() {
+    if app
+        .link_tool
+        .device_integrity_button(ui, Path::new(root), app.export_job.is_some())
+    {
+        ui.close_menu();
+    }
+    if ui
+        .add_enabled(blocker.is_none(), egui::Button::new("Sync Manager"))
+        .on_disabled_hover_text(blocker.as_deref().unwrap_or_default())
+        .on_hover_text("Synchronize playlists with a device")
+        .clicked()
+    {
         open_sync_manager(app, root);
         ui.close_menu();
     }
@@ -838,17 +1220,35 @@ pub fn device_row_menu(app: &mut App, ui: &mut Ui, root: &str) {
     }
     ui.separator();
     let has = known && device_import::has_my_settings(Path::new(root));
-    if ui.add_enabled(has, egui::Button::new("Import My Settings")).on_disabled_hover_text("My Settings file is not available.").clicked() {
+    if ui
+        .add_enabled(has, egui::Button::new("Import My Settings"))
+        .on_disabled_hover_text("My Settings file is not available.")
+        .clicked()
+    {
         app.import_my_settings(root);
         ui.close_menu();
     }
-    let delete_blocker = blocker.as_deref().or(mixed.then_some("Player settings on this drive are shared with OneLibrary.")).or((!has).then_some("My Settings file is not available."));
-    if ui.add_enabled(delete_blocker.is_none(), egui::Button::new("Delete My Settings")).on_disabled_hover_text(delete_blocker.unwrap_or_default()).clicked() {
+    let delete_blocker = blocker
+        .as_deref()
+        .or(mixed.then_some("Player settings on this drive are shared with OneLibrary."))
+        .or((!has).then_some("My Settings file is not available."));
+    if ui
+        .add_enabled(
+            delete_blocker.is_none(),
+            egui::Button::new("Delete My Settings"),
+        )
+        .on_disabled_hover_text(delete_blocker.unwrap_or_default())
+        .clicked()
+    {
         app.device_ui.confirm_delete_settings = Some(root.to_string());
         ui.close_menu();
     }
     ui.separator();
-    if ui.add_enabled(blocker.is_none(), egui::Button::new("Property")).on_disabled_hover_text(blocker.as_deref().unwrap_or_default()).clicked() {
+    if ui
+        .add_enabled(blocker.is_none(), egui::Button::new("Property"))
+        .on_disabled_hover_text(blocker.as_deref().unwrap_or_default())
+        .clicked()
+    {
         app.open_device_property(root);
         ui.close_menu();
     }
@@ -857,7 +1257,12 @@ pub fn device_row_menu(app: &mut App, ui: &mut Ui, root: &str) {
 pub fn open_sync_manager(app: &mut App, root: &str) {
     let cfg = device_import::read_sync(Path::new(root)).unwrap_or_default();
     let other_computer = !cfg.library.is_empty() && cfg.library != app.library_id();
-    app.device_ui.sync = Some(SyncState { root: root.to_string(), saved: cfg.clone(), cfg, other_computer });
+    app.device_ui.sync = Some(SyncState {
+        root: root.to_string(),
+        saved: cfg.clone(),
+        cfg,
+        other_computer,
+    });
 }
 
 // ------------------------------------------------------------------------------------------
@@ -877,15 +1282,24 @@ pub fn windows(app: &mut App, ctx: &Context) {
 }
 
 fn import_progress(app: &mut App, ctx: &Context) {
-    let Some(job) = &app.device_ui.import else { return };
+    let Some(job) = &app.device_ui.import else {
+        return;
+    };
     if job.total == 0 {
         return;
     }
     let (done, total, device) = (job.done, job.total, job.device.clone());
-    egui::Window::new("Import To Collection").collapsible(false).resizable(true).scroll([true, true]).show(ctx, |ui| {
-        ui.label(format!("Copying tracks from {device}"));
-        ui.add(egui::ProgressBar::new(done as f32 / total as f32).text(format!("{done} / {total}  ({} remaining)", total - done)));
-    });
+    egui::Window::new("Import To Collection")
+        .collapsible(false)
+        .resizable(true)
+        .scroll([true, true])
+        .show(ctx, |ui| {
+            ui.label(format!("Copying tracks from {device}"));
+            ui.add(
+                egui::ProgressBar::new(done as f32 / total as f32)
+                    .text(format!("{done} / {total}  ({} remaining)", total - done)),
+            );
+        });
     // The worker wakes the root for each result. An occasional poll also catches a worker
     // that exits before sending its final message.
     ctx.request_repaint_after_for(Duration::from_millis(250), egui::ViewportId::ROOT);
@@ -914,50 +1328,78 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
         });
     }
     if let Some(root) = app.device_ui.confirm_delete_settings.clone() {
-        egui::Window::new("Delete My Settings").collapsible(false).resizable(true).scroll([true, true]).show(ctx, |ui| {
-            ui.label("Do you want to delete My Settings file in the device?");
-            ui.horizontal(|ui| {
-                if ui.button("Yes").clicked() {
-                    app.device_ui.confirm_delete_settings = None;
-                    if !app.device_busy() {
-                        match device_import::delete_my_settings(Path::new(&root)) {
-                            Ok(n) => app.toast(format!("{n} My Settings file(s) deleted from the device.")),
-                            Err(e) => app.toast_err(format!("Could not delete My Settings: {e}")),
+        egui::Window::new("Delete My Settings")
+            .collapsible(false)
+            .resizable(true)
+            .scroll([true, true])
+            .show(ctx, |ui| {
+                ui.label("Do you want to delete My Settings file in the device?");
+                ui.horizontal(|ui| {
+                    if ui.button("Yes").clicked() {
+                        app.device_ui.confirm_delete_settings = None;
+                        if !app.device_busy() {
+                            match device_import::delete_my_settings(Path::new(&root)) {
+                                Ok(n) => app.toast(format!(
+                                    "{n} My Settings file(s) deleted from the device."
+                                )),
+                                Err(e) => {
+                                    app.toast_err(format!("Could not delete My Settings: {e}"))
+                                }
+                            }
                         }
                     }
-                }
-                if ui.button("No").clicked() {
-                    app.device_ui.confirm_delete_settings = None;
-                }
+                    if ui.button("No").clicked() {
+                        app.device_ui.confirm_delete_settings = None;
+                    }
+                });
             });
-        });
     }
     if let Some(root) = app.device_ui.auto_prompt.clone() {
-        let name = app.devices.iter().find(|d| d.root == root).map(|d| d.name.clone()).unwrap_or_default();
-        egui::Window::new("Synchronization").collapsible(false).resizable(true).scroll([true, true]).show(ctx, |ui| {
-            ui.label(RichText::new(name).strong());
-            ui.label("The selected lists are synchronized automatically \nat each connection.");
-            ui.label("Do you want to synchronize the modifications now?");
-            ui.horizontal(|ui| {
-                if ui.button("Yes").clicked() {
-                    app.device_ui.auto_prompt = None;
-                    if let Some(cfg) = device_import::read_sync(Path::new(&root)) {
-                        app.synchronize_device(&root, &cfg);
+        let name = app
+            .devices
+            .iter()
+            .find(|d| d.root == root)
+            .map(|d| d.name.clone())
+            .unwrap_or_default();
+        egui::Window::new("Synchronization")
+            .collapsible(false)
+            .resizable(true)
+            .scroll([true, true])
+            .show(ctx, |ui| {
+                ui.label(RichText::new(name).strong());
+                ui.label("The selected lists are synchronized automatically \nat each connection.");
+                ui.label("Do you want to synchronize the modifications now?");
+                ui.horizontal(|ui| {
+                    if ui.button("Yes").clicked() {
+                        app.device_ui.auto_prompt = None;
+                        if let Some(cfg) = device_import::read_sync(Path::new(&root)) {
+                            app.synchronize_device(&root, &cfg);
+                        }
                     }
-                }
-                if ui.button("No").clicked() {
-                    app.device_ui.auto_prompt = None;
-                }
+                    if ui.button("No").clicked() {
+                        app.device_ui.auto_prompt = None;
+                    }
+                });
             });
-        });
     }
 }
 
 const PROPERTY_TABS: [&str; 5] = ["General", "Category", "Sort", "Column", "My Settings"];
 
 fn property_window(app: &mut App, ctx: &Context) {
-    let Some(mut st) = app.device_ui.property.take() else { return };
-    let Some(dev) = app.devices.iter().find(|d| d.root == st.root).map(|d| (d.name.clone(), d.fs.clone(), d.layout, d.write_blocker.clone())) else { return };
+    let Some(mut st) = app.device_ui.property.take() else {
+        return;
+    };
+    let Some(dev) = app.devices.iter().find(|d| d.root == st.root).map(|d| {
+        (
+            d.name.clone(),
+            d.fs.clone(),
+            d.layout,
+            d.write_blocker.clone(),
+        )
+    }) else {
+        return;
+    };
     let mut open = true;
     let mut close = false;
     egui::Window::new("Property").id(egui::Id::new("device_property")).open(&mut open).collapsible(false).default_size([640.0, 560.0]).show(ctx, |ui| {
@@ -1023,8 +1465,12 @@ fn property_window(app: &mut App, ctx: &Context) {
 }
 
 fn sync_window(app: &mut App, ctx: &Context) {
-    let Some(mut st) = app.device_ui.sync.take() else { return };
-    let Some(device) = app.devices.iter().find(|d| d.root == st.root) else { return };
+    let Some(mut st) = app.device_ui.sync.take() else {
+        return;
+    };
+    let Some(device) = app.devices.iter().find(|d| d.root == st.root) else {
+        return;
+    };
     let name = device.name.clone();
     let format = device.catalog_label();
     let blocker = device.write_blocker.clone();
@@ -1158,22 +1604,47 @@ mod tests {
 
     fn nested_device_lists() -> Vec<ImportList> {
         vec![
-            ImportList { name: "Sets".into(), folder: true, parent: None, tracks: vec![] },
-            ImportList { name: "Friday".into(), folder: true, parent: Some(0), tracks: vec![] },
-            ImportList { name: "Warm Up".into(), folder: false, parent: Some(1), tracks: vec![21, 99, 20, 21] },
+            ImportList {
+                name: "Sets".into(),
+                folder: true,
+                parent: None,
+                tracks: vec![],
+            },
+            ImportList {
+                name: "Friday".into(),
+                folder: true,
+                parent: Some(0),
+                tracks: vec![],
+            },
+            ImportList {
+                name: "Warm Up".into(),
+                folder: false,
+                parent: Some(1),
+                tracks: vec![21, 99, 20, 21],
+            },
         ]
     }
 
     #[test]
-    fn device_playlist_import_keeps_nesting_and_order_and_disambiguates_names() -> anyhow::Result<()> {
+    fn device_playlist_import_keeps_nesting_and_order_and_disambiguates_names() -> anyhow::Result<()>
+    {
         let dir = tempfile::tempdir()?;
         let db = Db::open(&dir.path().join("library.db"))?;
         db.create_node(0, "Sets", NodeKind::Folder, None)?;
-        let a = db.insert_track(&Track { path: "/a.wav".into(), ..Default::default() })?;
-        let b = db.insert_track(&Track { path: "/b.wav".into(), ..Default::default() })?;
+        let a = db.insert_track(&Track {
+            path: "/a.wav".into(),
+            ..Default::default()
+        })?;
+        let b = db.insert_track(&Track {
+            path: "/b.wav".into(),
+            ..Default::default()
+        })?;
         let mut lists = nested_device_lists();
         lists.push(lists[2].clone());
-        assert_eq!(save_import_lists(&db, &lists, &HashMap::from([(20, a), (21, b)]))?, 2);
+        assert_eq!(
+            save_import_lists(&db, &lists, &HashMap::from([(20, a), (21, b)]))?,
+            2
+        );
         let nodes = db.playlists()?;
         let node = |name: &str| nodes.iter().find(|node| node.name == name).unwrap();
         assert_eq!(node("Sets (2)").parent, 0);
@@ -1190,7 +1661,10 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let db = Db::open(&dir.path().join("library.db"))?;
         let existing = db.create_node(0, "Existing", NodeKind::Playlist, None)?;
-        let track = db.insert_track(&Track { path: "/a.wav".into(), ..Default::default() })?;
+        let track = db.insert_track(&Track {
+            path: "/a.wav".into(),
+            ..Default::default()
+        })?;
         db.set_playlist_tracks(existing, &[track])?;
         let mut lists = nested_device_lists();
         for sql in [
@@ -1201,7 +1675,13 @@ mod tests {
         ] {
             db.conn.execute_batch(sql)?;
             assert!(save_import_lists(&db, &lists, &HashMap::from([(21, track)])).is_err());
-            assert_eq!(db.playlists()?.iter().map(|node| node.id).collect::<Vec<_>>(), [existing]);
+            assert_eq!(
+                db.playlists()?
+                    .iter()
+                    .map(|node| node.id)
+                    .collect::<Vec<_>>(),
+                [existing]
+            );
             assert_eq!(db.playlist_tracks(existing)?, [track]);
             assert_eq!(db.track_by_path("/a.wav"), Some(track));
             assert!(db.conn.is_autocommit());
@@ -1259,7 +1739,10 @@ mod tests {
         let base = dir.path().join("ANLZ0000");
         let imported = || ImportedTrack {
             dev_id: 7,
-            track: Track { path: path.clone(), ..Default::default() },
+            track: Track {
+                path: path.clone(),
+                ..Default::default()
+            },
             cues: vec![],
             grid: None,
             anlz_base: Some(base.clone()),
@@ -1286,13 +1769,29 @@ mod tests {
 
     #[test]
     fn sync_removes_only_lists_recordbox_put_on_the_device() {
-        let node = |id: u32, parent: u32, name: &str, folder: bool| usb::DevNode { id, parent, name: name.into(), folder, seq: 0, entries: vec![] };
+        let node = |id: u32, parent: u32, name: &str, folder: bool| usb::DevNode {
+            id,
+            parent,
+            name: name.into(),
+            folder,
+            seq: 0,
+            entries: vec![],
+        };
         let lib = usb::DeviceLibrary {
-            nodes: vec![node(1, 0, "Gigs", true), node(2, 1, "Friday", false), node(3, 1, "Made on a player", false), node(4, 0, "Old", false), node(5, 0, "rekordbox list", false), node(6, 0, "Empty folder", true), node(7, 6, "Inside", false)],
+            nodes: vec![
+                node(1, 0, "Gigs", true),
+                node(2, 1, "Friday", false),
+                node(3, 1, "Made on a player", false),
+                node(4, 0, "Old", false),
+                node(5, 0, "rekordbox list", false),
+                node(6, 0, "Empty folder", true),
+                node(7, 6, "Inside", false),
+            ],
             ..Default::default()
         };
         // Library IDs 10 (Gigs), 11 (Friday), 12 (Old), 13/14 (Empty folder / Inside) were exported by Recordbox.
-        let record: HashMap<i64, u32> = [(10, 1), (11, 2), (12, 4), (13, 6), (14, 7), (99, 42)].into();
+        let record: HashMap<i64, u32> =
+            [(10, 1), (11, 2), (12, 4), (13, 6), (14, 7), (99, 42)].into();
         // Everything still ticked: nothing goes.
         let all: HashSet<i64> = [10, 11, 12, 13, 14].into();
         assert!(sync_removals(&record, &all, &lib).is_empty());
@@ -1330,14 +1829,28 @@ impl ScreenshotDevice {
         if let Some(parent) = parent {
             let parent = parent.canonicalize()?;
             if !parent.is_dir() {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "expected an existing device folder"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "expected an existing device folder",
+                ));
             }
-            if browse && !matches!(usb::inspect_target(&parent), Ok((usb::DeviceLayout::Empty, None))) {
+            if browse
+                && !matches!(
+                    usb::inspect_target(&parent),
+                    Ok((usb::DeviceLayout::Empty, None))
+                )
+            {
                 return Ok(Self::Existing(parent));
             }
-            return tempfile::Builder::new().prefix("recordbox-shot-").tempdir_in(parent).map(Self::Scratch);
+            return tempfile::Builder::new()
+                .prefix("recordbox-shot-")
+                .tempdir_in(parent)
+                .map(Self::Scratch);
         }
-        tempfile::Builder::new().prefix("recordbox-shot-").tempdir().map(Self::Scratch)
+        tempfile::Builder::new()
+            .prefix("recordbox-shot-")
+            .tempdir()
+            .map(Self::Scratch)
     }
 }
 
@@ -1346,7 +1859,11 @@ impl App {
         let parent = std::env::var_os("PREPDECK_SHOT_DEVICE").filter(|root| !root.is_empty());
         match ScreenshotDevice::prepare(parent.as_deref().map(Path::new), browse) {
             Ok(device) => {
-                if let Some(i) = self.screenshot_devices.iter().position(|d| d.path() == device.path()) {
+                if let Some(i) = self
+                    .screenshot_devices
+                    .iter()
+                    .position(|d| d.path() == device.path())
+                {
                     return self.screenshot_devices.get(i);
                 }
                 self.screenshot_devices.push(device);
@@ -1387,23 +1904,77 @@ fn screenshot_exports_use_private_devices_and_preserve_existing_catalogs() -> st
 /// PREPDECK_SHOT_DEVICE can point to a catalog to display. Sample exports for the
 /// screenshot always use a new subfolder there or in the system temporary directory.
 pub fn shot_setup(app: &mut App, what: &str) {
-    let Some(device) = app.screenshot_device(what != "devicereport") else { return };
+    let Some(device) = app.screenshot_device(what != "devicereport") else {
+        return;
+    };
     let scratch = matches!(device, ScreenshotDevice::Scratch(_));
     let root = device.path().to_path_buf();
     let r = root.to_string_lossy().to_string();
     let mut report = None;
     if scratch {
-        let ids: Vec<i64> = app.tracks.iter().filter(|t| !t.missing && usb::player_supported(&t.file_type)).take(6).map(|t| t.id).collect();
+        let ids: Vec<i64> = app
+            .tracks
+            .iter()
+            .filter(|t| !t.missing && usb::player_supported(&t.file_type))
+            .take(6)
+            .map(|t| t.id)
+            .collect();
         let mut tracks = HashMap::new();
         for id in &ids {
             if let Some(t) = app.track(*id).cloned() {
-                tracks.insert(*id, usb::ExportTrack { cues: app.db.cues(*id).unwrap_or_default(), grid: app.db.grid(*id), wave: app.db.wave(*id), track: t, tags: vec![], rb_anlz: None, grid_same: false, vocal: None, phrases: None });
+                tracks.insert(
+                    *id,
+                    usb::ExportTrack {
+                        cues: app.db.cues(*id).unwrap_or_default(),
+                        grid: app.db.grid(*id),
+                        wave: app.db.wave(*id),
+                        track: t,
+                        tags: vec![],
+                        rb_anlz: None,
+                        grid_same: false,
+                        vocal: None,
+                        phrases: None,
+                    },
+                );
             }
         }
         let half = ids.len() / 2;
-        let nodes = vec![ExportNode { id: 0, name: "Friday".into(), folder: true, children: vec![ExportNode { id: 0, name: "Warm Up".into(), folder: false, children: vec![], tracks: ids[..half].to_vec() }, ExportNode { id: 0, name: "Peak Time".into(), folder: false, children: vec![], tracks: ids[half..].to_vec() }], tracks: vec![] }];
-        let skipped = if what == "devicereport" { vec!["Example Track (file not found)".to_string()] } else { vec![] };
-        let req = usb::ExportRequest { root: root.clone(), nodes, tracks, skipped, analysis: app.analysis_settings(), fs: "folder".into(), ..Default::default() };
+        let nodes = vec![ExportNode {
+            id: 0,
+            name: "Friday".into(),
+            folder: true,
+            children: vec![
+                ExportNode {
+                    id: 0,
+                    name: "Warm Up".into(),
+                    folder: false,
+                    children: vec![],
+                    tracks: ids[..half].to_vec(),
+                },
+                ExportNode {
+                    id: 0,
+                    name: "Peak Time".into(),
+                    folder: false,
+                    children: vec![],
+                    tracks: ids[half..].to_vec(),
+                },
+            ],
+            tracks: vec![],
+        }];
+        let skipped = if what == "devicereport" {
+            vec!["Example Track (file not found)".to_string()]
+        } else {
+            vec![]
+        };
+        let req = usb::ExportRequest {
+            root: root.clone(),
+            nodes,
+            tracks,
+            skipped,
+            analysis: app.analysis_settings(),
+            fs: "folder".into(),
+            ..Default::default()
+        };
         let got = std::sync::Mutex::new(None);
         let res = usb::run_export(
             req,
@@ -1421,10 +1992,18 @@ pub fn shot_setup(app: &mut App, what: &str) {
     }
     app.scan_devices();
     app.side = SideMode::Devices;
-    app.view = View::Device { root: r.clone(), node: None };
+    app.view = View::Device {
+        root: r.clone(),
+        node: None,
+    };
     match what {
         "devicelist" => {
-            if let Some(lib) = app.devices.iter().find(|d| d.root == r).and_then(|d| d.lib.as_ref()) {
+            if let Some(lib) = app
+                .devices
+                .iter()
+                .find(|d| d.root == r)
+                .and_then(|d| d.lib.as_ref())
+            {
                 app.device_ui.sel = lib.tracks.keys().copied().take(2).collect();
                 app.device_ui.sel_root = r.clone();
             }
@@ -1432,7 +2011,10 @@ pub fn shot_setup(app: &mut App, what: &str) {
         "deviceprop" => {
             app.open_device_property(&r);
             if let Some(p) = app.device_ui.property.as_mut() {
-                p.tab = std::env::var("PREPDECK_SHOT_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(0);
+                p.tab = std::env::var("PREPDECK_SHOT_TAB")
+                    .ok()
+                    .and_then(|t| t.parse().ok())
+                    .unwrap_or(0);
                 if p.name.is_empty() {
                     p.name = "ADAM USB 1".into();
                 }
@@ -1440,17 +2022,32 @@ pub fn shot_setup(app: &mut App, what: &str) {
         }
         "devicesync" => {
             if app.nodes.is_empty() {
-                let f = app.db.create_node(0, "Friday Set", NodeKind::Folder, None).unwrap_or(0);
-                let p = app.db.create_node(f, "Warm Up", NodeKind::Playlist, None).unwrap_or(0);
+                let f = app
+                    .db
+                    .create_node(0, "Friday Set", NodeKind::Folder, None)
+                    .unwrap_or(0);
+                let p = app
+                    .db
+                    .create_node(f, "Warm Up", NodeKind::Playlist, None)
+                    .unwrap_or(0);
                 let ids: Vec<i64> = app.tracks.iter().take(5).map(|t| t.id).collect();
                 crate::db::logged(app.db.set_playlist_tracks(p, &ids), "set_playlist_tracks");
-                crate::db::logged(app.db.create_node(0, "Closing", NodeKind::Playlist, None), "create_node");
+                crate::db::logged(
+                    app.db.create_node(0, "Closing", NodeKind::Playlist, None),
+                    "create_node",
+                );
                 app.reload_playlists();
             }
             open_sync_manager(app, &r);
             if let Some(s) = app.device_ui.sync.as_mut() {
                 if s.cfg.playlists.is_empty() {
-                    s.cfg.playlists = app.nodes.iter().filter(|n| n.kind != NodeKind::Folder).take(1).map(|n| n.id).collect();
+                    s.cfg.playlists = app
+                        .nodes
+                        .iter()
+                        .filter(|n| n.kind != NodeKind::Folder)
+                        .take(1)
+                        .map(|n| n.id)
+                        .collect();
                 }
             }
         }
@@ -1461,12 +2058,23 @@ pub fn shot_setup(app: &mut App, what: &str) {
         }
         "hotcuebank" => {
             app.side = SideMode::Playlists;
-            let mut banks = crate::export::hotcue_bank::Banks::from_json(&app.db.setting("hot_cue_banks").unwrap_or_default());
+            let mut banks = crate::export::hotcue_bank::Banks::from_json(
+                &app.db.setting("hot_cue_banks").unwrap_or_default(),
+            );
             if banks.0.is_empty() {
                 banks.create();
             }
             let id = banks.0[0].id;
-            let with_cues = app.tracks.iter().find(|t| app.db.cues(t.id).map(|c| c.iter().any(|c| c.kind == CueKind::Hot)).unwrap_or(false)).cloned();
+            let with_cues = app
+                .tracks
+                .iter()
+                .find(|t| {
+                    app.db
+                        .cues(t.id)
+                        .map(|c| c.iter().any(|c| c.kind == CueKind::Hot))
+                        .unwrap_or(false)
+                })
+                .cloned();
             if let Some(t) = with_cues {
                 let cues = app.db.cues(t.id).unwrap_or_default();
                 banks.fill_from_track(id, &t, &cues);

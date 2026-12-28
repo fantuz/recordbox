@@ -11,7 +11,14 @@ fn run(kind: Kind, level: f32, knob: [f32; 2], btn: [bool; 2], x: &mut [f32]) {
     p.assign = [true, false, false, false, false, false];
     p.bpm = [120.0; 6];
     p.single = true;
-    p.one = SlotParams { on: true, level, value: 1.0, knob, btn, ..SlotParams::new(kind) };
+    p.one = SlotParams {
+        on: true,
+        level,
+        value: 1.0,
+        knob,
+        btn,
+        ..SlotParams::new(kind)
+    };
     rack.units[0].params = p;
     rack.units[0].prepare(&p.assign);
     rack.prepare_rev();
@@ -26,12 +33,24 @@ fn rms(x: &[f32]) -> f32 {
 
 /// A stereo tone at `hz` for `secs` of `n` frames (silence after).
 fn tone(hz: f32, secs: f32, n: usize) -> Vec<f32> {
-    (0..n).flat_map(|i| { let v = if (i as f32) < secs * 48000.0 { 0.5 * (i as f32 * std::f32::consts::TAU * hz / 48000.0).sin() } else { 0.0 }; [v, v] }).collect()
+    (0..n)
+        .flat_map(|i| {
+            let v = if (i as f32) < secs * 48000.0 {
+                0.5 * (i as f32 * std::f32::consts::TAU * hz / 48000.0).sin()
+            } else {
+                0.0
+            };
+            [v, v]
+        })
+        .collect()
 }
 
 /// The largest left / right difference over `x`'s frames from `from`.
 fn side_diff(x: &[f32], from: usize) -> f32 {
-    x.chunks(2).skip(from).map(|f| (f[0] - f[1]).abs()).fold(0.0, f32::max)
+    x.chunks(2)
+        .skip(from)
+        .map(|f| (f[0] - f[1]).abs())
+        .fold(0.0, f32::max)
 }
 
 /// PAN's buttons (`SingleBeatFxPan::updateParameter` 0x102a4f0a8): button 1 takes the middle
@@ -40,19 +59,33 @@ fn side_diff(x: &[f32], from: usize) -> f32 {
 #[test]
 fn pan_buttons_take_the_bands_rekordbox_takes() {
     let n = 48000 * 3;
-    let (mut a, mut b, mut c) = (tone(1000.0, 3.0, n), tone(1000.0, 3.0, n), tone(1000.0, 3.0, n));
+    let (mut a, mut b, mut c) = (
+        tone(1000.0, 3.0, n),
+        tone(1000.0, 3.0, n),
+        tone(1000.0, 3.0, n),
+    );
     run(Kind::Pan, 1.0, [0.5, 0.5], [true, false], &mut a);
     run(Kind::Pan, 1.0, [0.5, 0.5], [false, true], &mut b);
     run(Kind::Pan, 1.0, [0.5, 0.5], [false, false], &mut c);
-    let (da, db, dc) = (side_diff(&a, 48000), side_diff(&b, 48000), side_diff(&c, 48000));
+    let (da, db, dc) = (
+        side_diff(&a, 48000),
+        side_diff(&b, 48000),
+        side_diff(&c, 48000),
+    );
     assert!(da < 0.01, "button 1: the middle band is not panned ({da})");
-    assert!(db > 0.2 && dc > 0.2, "button 2 / none: the middle band is panned ({db}, {dc})");
+    assert!(
+        db > 0.2 && dc > 0.2,
+        "button 2 / none: the middle band is panned ({db}, {dc})"
+    );
     // (A 60 Hz tone is the other way round.)
     let (mut a, mut b) = (tone(60.0, 3.0, n), tone(60.0, 3.0, n));
     run(Kind::Pan, 1.0, [0.5, 0.5], [true, false], &mut a);
     run(Kind::Pan, 1.0, [0.5, 0.5], [false, true], &mut b);
     let (da, db) = (side_diff(&a, 48000), side_diff(&b, 48000));
-    assert!(da > 0.2 && db < 0.01, "60 Hz: panned with button 1 ({da}), live with button 2 ({db})");
+    assert!(
+        da > 0.2 && db < 0.01,
+        "60 Hz: panned with button 1 ({da}), live with button 2 ({db})"
+    );
 }
 
 /// TRANS's LOW CUT (`SingleBeatFxTrans::updateParameter` 0x102a51ac0, band 2 out of the gate,
@@ -63,7 +96,12 @@ fn trans_low_cut_passes_the_lows_past_the_gate() {
     let (mut a, mut b) = (tone(60.0, 3.0, n), tone(60.0, 3.0, n));
     run(Kind::Trans, 1.0, [0.5, 0.5], [true, false], &mut a);
     run(Kind::Trans, 1.0, [0.5, 0.5], [false, false], &mut b);
-    let win = |x: &[f32]| -> f32 { x[48000 * 2..].chunks(2 * 480).map(rms).fold(f32::MAX, f32::min) };
+    let win = |x: &[f32]| -> f32 {
+        x[48000 * 2..]
+            .chunks(2 * 480)
+            .map(rms)
+            .fold(f32::MAX, f32::min)
+    };
     let (wa, wb) = (win(&a), win(&b));
     assert!(wa > 0.3, "LOW CUT: the lows are never shut ({wa})");
     assert!(wb < 0.05, "no cut: the gate shuts the lows ({wb})");
@@ -82,7 +120,10 @@ fn roll_low_cut_takes_the_lows_live() {
         let tail = 48000 * 2 * 2..n * 2;
         let (ra, rb) = (rms(&a[tail.clone()]), rms(&b[tail]));
         assert!(rb > 0.05, "{kind:?} no cut: the lows roll ({rb})");
-        assert!(ra < 0.01 * rb.max(1e-6) + 1e-3, "{kind:?} LOW CUT: the lows are live, so silent ({ra})");
+        assert!(
+            ra < 0.01 * rb.max(1e-6) + 1e-3,
+            "{kind:?} LOW CUT: the lows are live, so silent ({ra})"
+        );
     }
 }
 
@@ -98,7 +139,10 @@ fn helix_hi_cut_takes_the_highs_live() {
     let tail = 48000 * 2 * 2..n * 2;
     let (ra, rb) = (rms(&a[tail.clone()]), rms(&b[tail]));
     assert!(rb > 0.05, "no cut: the helix holds the highs ({rb})");
-    assert!(ra < 0.02 * rb, "HI CUT: the highs are live, so silent ({ra} vs {rb})");
+    assert!(
+        ra < 0.02 * rb,
+        "HI CUT: the highs are live, so silent ({ra} vs {rb})"
+    );
 }
 
 /// VINYL BRAKE's BPF (`BeatFxVinylBrake::processEffectConcrete` 0x102a55028): the core is given
@@ -115,7 +159,10 @@ fn vinyl_brake_bpf_brakes_the_middle_band_s_history() {
     let w = 48000 * 2 * 6 / 5..48000 * 2 * 9 / 5;
     let (ra, rb) = (rms(&a[w.clone()]), rms(&b[w]));
     assert!(rb > 0.05, "no BPF: the brake plays the tone back ({rb})");
-    assert!(ra < 0.05 * rb, "BPF: the brake's history is the middle band ({ra} vs {rb})");
+    assert!(
+        ra < 0.05 * rb,
+        "BPF: the brake's history is the middle band ({ra} vs {rb})"
+    );
 }
 
 /// STRETCH's shift (`StretchCore::updatePitchSpeed` 0x102a4780c): REPITCH 0, else 1 / speed - 1
@@ -129,7 +176,15 @@ fn stretch_repitch_is_rekordbox_s() {
     assert!((stretch_shift(stretch_speed(0.75), false) - (1.0 / 0.375 - 1.0)).abs() < 1e-6);
     assert!((stretch_shift(stretch_speed(0.25), false) - (1.0 / 0.75 - 1.0)).abs() < 1e-6);
     let n = 48000 * 2;
-    let crossings = |x: &[f32]| x.chunks(2).skip(48000).collect::<Vec<_>>().windows(2).filter(|w| w[0][0] < 0.0 && w[1][0] >= 0.0).count() as f32 / ((n - 48000) as f32 / 48000.0);
+    let crossings = |x: &[f32]| {
+        x.chunks(2)
+            .skip(48000)
+            .collect::<Vec<_>>()
+            .windows(2)
+            .filter(|w| w[0][0] < 0.0 && w[1][0] >= 0.0)
+            .count() as f32
+            / ((n - 48000) as f32 / 48000.0)
+    };
     let (mut a, mut b) = (tone(1000.0, 2.0, n), tone(1000.0, 2.0, n));
     // (Beat value 1 at 120 BPM x LEVEL 1: a turn of 0.5 s.)
     run(Kind::Stretch, 1.0, [0.5, 0.5], [true, false], &mut a);
@@ -145,7 +200,16 @@ fn stretch_repitch_is_rekordbox_s() {
 #[test]
 fn master_beat_fx_runs_before_the_master_cfx() {
     let n = 48000;
-    let x: Vec<f32> = (0..n).flat_map(|i| { let v = if i % 12000 < 200 { 0.6 * (i as f32 * 0.05).sin() } else { 0.0 }; [v, v] }).collect();
+    let x: Vec<f32> = (0..n)
+        .flat_map(|i| {
+            let v = if i % 12000 < 200 {
+                0.6 * (i as f32 * 0.05).sin()
+            } else {
+                0.0
+            };
+            [v, v]
+        })
+        .collect();
     let rack_run = |cfx: bool, x: &mut [f32]| {
         let mut rack = Rack::new();
         rack.enabled = true;
@@ -153,7 +217,14 @@ fn master_beat_fx_runs_before_the_master_cfx() {
         p.assign = [false, false, false, false, true, false];
         p.bpm = [120.0; 6];
         p.single = true;
-        p.one = SlotParams { on: true, level: 0.8, value: 0.5, knob: [0.5, 0.5], btn: [false, false], ..SlotParams::new(Kind::Echo) };
+        p.one = SlotParams {
+            on: true,
+            level: 0.8,
+            value: 0.5,
+            knob: [0.5, 0.5],
+            btn: [false, false],
+            ..SlotParams::new(Kind::Echo)
+        };
         rack.units[0].params = p;
         rack.units[0].prepare(&p.assign);
         rack.prepare_rev();
@@ -172,7 +243,10 @@ fn master_beat_fx_runs_before_the_master_cfx() {
     for c in want.chunks_mut(512 * 2) {
         cfx.process(2, 0.9, 0.5, c, 48000);
     }
-    let diff = both.iter().zip(&want).fold(0.0f32, |a, (p, q)| a.max((p - q).abs()));
+    let diff = both
+        .iter()
+        .zip(&want)
+        .fold(0.0f32, |a, (p, q)| a.max((p - q).abs()));
     assert!(rms(&want) > 0.01 && diff < 1e-6, "ECHO then CRUSH ({diff})");
     // (The other order would sound otherwise: CRUSH, then the ECHO of it.)
     let mut other = x.clone();
@@ -181,6 +255,9 @@ fn master_beat_fx_runs_before_the_master_cfx() {
         cfx.process(2, 0.9, 0.5, c, 48000);
     }
     rack_run(false, &mut other);
-    let d2 = both.iter().zip(&other).fold(0.0f32, |a, (p, q)| a.max((p - q).abs()));
+    let d2 = both
+        .iter()
+        .zip(&other)
+        .fold(0.0f32, |a, (p, q)| a.max((p - q).abs()));
     assert!(d2 > 1e-3, "the order shows ({d2})");
 }

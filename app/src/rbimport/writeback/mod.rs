@@ -1,11 +1,11 @@
 //! Reviewed native edits. Evidence is recorded only where a local field and a
 //! specific native record agreed during a desktop import.
-pub(crate) mod cues;
-pub(crate) mod cue_xml;
-mod embedding;
-pub(super) mod grid;
 #[cfg(test)]
 mod cue_timing_tests;
+pub(crate) mod cue_xml;
+pub(crate) mod cues;
+mod embedding;
+pub(super) mod grid;
 #[cfg(test)]
 mod integration_tests;
 #[cfg(test)]
@@ -105,7 +105,9 @@ impl Edit {
             Self::Key(n) if *n < 0 => "Unset".into(),
             Self::Key(n) => key_name(*n, false),
             Self::Cues(c) => c.summary(),
-            Self::Grid(g) if g.has_listed_beats() => format!("{} individually timed beats", g.anchors.len()),
+            Self::Grid(g) if g.has_listed_beats() => {
+                format!("{} individually timed beats", g.anchors.len())
+            }
             Self::Grid(g) => match g.anchors.first() {
                 Some(a) => format!(
                     "{:.3} s, beat {}, {:.2} BPM ({} anchors)",
@@ -765,7 +767,11 @@ fn checked_current(
                 && pitch(&baseline.proof).ok() == Some(current_key);
             Current {
                 value: Edit::Key(current_key),
-                proof: if equivalent { baseline.proof.clone() } else { current_id.clone() },
+                proof: if equivalent {
+                    baseline.proof.clone()
+                } else {
+                    current_id.clone()
+                },
                 guard: serde_json::to_string(&(&current_id, &new_id))?,
                 write: Mutation::Column("KeyID", Value::Text(new_id)),
                 companion: None,
@@ -800,19 +806,34 @@ fn checked_current(
                 !owners.sync.recorded || !patch.creates_rows(),
                 cues::text::SYNCED_NEW_ROWS
             );
-            let mut registered_embedding = registration::check_inventory(c, &baseline.id, &share, &analysis)?;
-            if registered_embedding.is_some() && owners.shared_analysis.contains(
-                &analysis.replace('\\', "/").trim_start_matches('/').to_ascii_lowercase()
-            ) {
+            let mut registered_embedding =
+                registration::check_inventory(c, &baseline.id, &share, &analysis)?;
+            if registered_embedding.is_some()
+                && owners.shared_analysis.contains(
+                    &analysis
+                        .replace('\\', "/")
+                        .trim_start_matches('/')
+                        .to_ascii_lowercase(),
+                )
+            {
                 registered_embedding = None;
             }
-            cues::check_sidecars(&share, &analysis, &baseline.id, registered_embedding, &patch)?;
+            cues::check_sidecars(
+                &share,
+                &analysis,
+                &baseline.id,
+                registered_embedding,
+                &patch,
+            )?;
             let timing = patch.changes_timing();
             if timing {
                 cue_timing_allowed(r, &now, &share, &analysis, local_grid)?;
                 // A cue past the end of the track as rekordbox records it: the XML route
                 // refuses the same cue, so direct write-back holds it too.
-                let length = r.as_ref().column_index("Length").ok()
+                let length = r
+                    .as_ref()
+                    .column_index("Length")
+                    .ok()
                     .and_then(|_| r.get::<_, Option<i64>>("Length").ok().flatten())
                     .filter(|&seconds| seconds > 0);
                 if let Some(length) = length {
@@ -937,10 +958,18 @@ fn cue_timing_allowed(
 }
 
 pub(crate) fn preview(local_db_path: &Path, source_dir: &Path) -> Result<Plan> {
-    preview_with_timings(local_db_path, source_dir, crate::db::desktop_timings::enabled())
+    preview_with_timings(
+        local_db_path,
+        source_dir,
+        crate::db::desktop_timings::enabled(),
+    )
 }
 
-fn preview_with_timings(local_db_path: &Path, source_dir: &Path, collect_timings: bool) -> Result<Plan> {
+fn preview_with_timings(
+    local_db_path: &Path,
+    source_dir: &Path,
+    collect_timings: bool,
+) -> Result<Plan> {
     use crate::db::desktop_timings::{Operation, SnapshotTimings};
     use std::time::Instant;
     let whole_read = Instant::now();
@@ -959,7 +988,12 @@ fn preview_with_timings(local_db_path: &Path, source_dir: &Path, collect_timings
     if let Some(t) = timings.as_mut() {
         t.copy = started.elapsed();
     }
-    let remote = super::open_checked_snapshot(&snap.path().join("master.db"), true, false, timings.as_mut())?;
+    let remote = super::open_checked_snapshot(
+        &snap.path().join("master.db"),
+        true,
+        false,
+        timings.as_mut(),
+    )?;
     let started = Instant::now();
     let source = Source::read(&remote, source_dir)?;
     read_counter(&remote)?;
@@ -1081,11 +1115,21 @@ fn preview_with_timings(local_db_path: &Path, source_dir: &Path, collect_timings
     }
     local_read.commit()?;
     // The preflight can hold every write. It is read again under the writer lock.
-    let ids: Vec<&str> = plan.rows.iter().map(|row| row.baseline.id.as_str()).collect::<HashSet<_>>().into_iter().collect();
+    let ids: Vec<&str> = plan
+        .rows
+        .iter()
+        .map(|row| row.baseline.id.as_str())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
     plan.preflight = preflight::Preflight::read(&remote, &ids);
     // Owner labels are advisory. Twins and sync state hold writes through the checks above.
     if !plan.rows.is_empty() {
-        let wanted = plan.rows.iter().map(|row| row.baseline.id.as_str()).collect();
+        let wanted = plan
+            .rows
+            .iter()
+            .map(|row| row.baseline.id.as_str())
+            .collect();
         if let Ok(owners) = super::audit::owners(&remote, &plan.sync, &wanted) {
             for row in &mut plan.rows {
                 if let Some(owner) = owners.get(&row.baseline.id) {
@@ -1096,8 +1140,13 @@ fn preview_with_timings(local_db_path: &Path, source_dir: &Path, collect_timings
     }
     if let Some(mut t) = timings {
         t.extract = started.elapsed();
-        t.record(Some(local_db_path), &source_dir.join("master.db"), Operation::WriteReview,
-            plan.tracked, whole_read.elapsed());
+        t.record(
+            Some(local_db_path),
+            &source_dir.join("master.db"),
+            Operation::WriteReview,
+            plan.tracked,
+            whole_read.elapsed(),
+        );
     }
     Ok(plan)
 }
@@ -1205,7 +1254,9 @@ fn apply_with_timings(
     // the local writer is already busy. This is admission only, not a lock
     // held during preparation; the commit path still rechecks all reviewed edits.
     begin_local_apply(&db.conn)?;
-    db.conn.execute_batch("ROLLBACK").context("Releasing the local write-back admission probe")?;
+    db.conn
+        .execute_batch("ROLLBACK")
+        .context("Releasing the local write-back admission probe")?;
     let recovery = if retain_backup {
         storage::RecoveryCopy::Keep
     } else if rows.iter().any(|r| r.field == Field::Grid) {
@@ -1220,136 +1271,150 @@ fn apply_with_timings(
     let preflight = |remote: &Connection| {
         preflight::Preflight::read(remote, &selected_ids).enforce(&plan.preflight, linked_confirmed)
     };
-    let (proofs, recovery_files, native_commit) = storage::apply_with_policy(source_dir, &backup_root(local_db_path)?, recovery, preflight, |remote| {
-        location::verify(source_dir)?;
-        ensure!(
-            Source::read(remote, source_dir)? == plan.source,
-            "Target database changed since review"
-        );
-        let mut usn = read_counter(remote)?;
-        let first_usn = usn;
-        // Validate the entire selection before updating anything. Two approved
-        // fields on the same track can legitimately change its row revision.
-        let owners = Owners::read(remote)?;
-        let mut patch_bytes = 0usize;
-        let mut validated = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let now = checked_current(remote, &owners, &plan.source, &row.baseline, &row.desired,
-                row.local_grid.as_ref())?;
+    let (proofs, recovery_files, native_commit) = storage::apply_with_policy(
+        source_dir,
+        &backup_root(local_db_path)?,
+        recovery,
+        preflight,
+        |remote| {
+            location::verify(source_dir)?;
             ensure!(
-                at_baseline(&now.value, &now.proof, &row.baseline)
-                    && now.guard == row.guard
-                    && now.companion == row.companion
-                    && now.timing == row.timing,
-                "Native {} changed since review for {}",
-                row.field.label(),
-                row.track
+                Source::read(remote, source_dir)? == plan.source,
+                "Target database changed since review"
             );
-            ensure!(
-                !now.stale_since_sync || sync_retired,
-                preflight::text::CHANGED_SINCE_SYNC
-            );
-            if let Mutation::Grid(files, _) = &now.write {
-                for file in files {
-                    patch_bytes = patch_bytes.saturating_add(file.contents.len());
-                }
+            let mut usn = read_counter(remote)?;
+            let first_usn = usn;
+            // Validate the entire selection before updating anything. Two approved
+            // fields on the same track can legitimately change its row revision.
+            let owners = Owners::read(remote)?;
+            let mut patch_bytes = 0usize;
+            let mut validated = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let now = checked_current(
+                    remote,
+                    &owners,
+                    &plan.source,
+                    &row.baseline,
+                    &row.desired,
+                    row.local_grid.as_ref(),
+                )?;
                 ensure!(
-                    patch_bytes <= 256 * 1024 * 1024,
-                    "Selected grid edits exceed 256 MiB; apply fewer tracks at a time"
-                );
-            }
-            validated.push(now.write);
-        }
-        // The native patches and any required recovery copy have been prepared.
-        // Hold the local writer slot only for final validation and commit. Individual
-        // lookups use (track_id,field), even in a collection with millions of records.
-        begin_local_apply(&db.conn)?;
-        let source_json = serde_json::to_string(&plan.source)?;
-        let mut check=db.conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM native_edit_baseline WHERE
-            track_id=?1 AND field=?2 AND source=?3 AND native_id=?4 AND uuid=?5 AND path=?6 AND value=?7 AND proof=?8)")?;
-        for row in &rows {
-            let base = &row.baseline;
-            let t = db
-                .track_at_path(&base.path)?
-                .context("Local track was removed since review")?;
-            let same: bool = check.query_row(
-                params![
-                    row.local_id,
+                    at_baseline(&now.value, &now.proof, &row.baseline)
+                        && now.guard == row.guard
+                        && now.companion == row.companion
+                        && now.timing == row.timing,
+                    "Native {} changed since review for {}",
                     row.field.label(),
-                    source_json,
-                    base.id,
-                    base.uuid,
-                    base.path,
-                    base.stored_value,
-                    base.proof
-                ],
-                |r| r.get(0),
-            )?;
-            ensure!(
-                same && t.id == row.local_id && local_edit(&db, &t, row.field)? == row.desired,
-                "Local edit or import baseline changed; review again"
-            );
-            if row.timing {
-                let grid = db.grid_checked(t.id)?;
+                    row.track
+                );
                 ensure!(
+                    !now.stale_since_sync || sync_retired,
+                    preflight::text::CHANGED_SINCE_SYNC
+                );
+                if let Mutation::Grid(files, _) = &now.write {
+                    for file in files {
+                        patch_bytes = patch_bytes.saturating_add(file.contents.len());
+                    }
+                    ensure!(
+                        patch_bytes <= 256 * 1024 * 1024,
+                        "Selected grid edits exceed 256 MiB; apply fewer tracks at a time"
+                    );
+                }
+                validated.push(now.write);
+            }
+            // The native patches and any required recovery copy have been prepared.
+            // Hold the local writer slot only for final validation and commit. Individual
+            // lookups use (track_id,field), even in a collection with millions of records.
+            begin_local_apply(&db.conn)?;
+            let source_json = serde_json::to_string(&plan.source)?;
+            let mut check=db.conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM native_edit_baseline WHERE
+            track_id=?1 AND field=?2 AND source=?3 AND native_id=?4 AND uuid=?5 AND path=?6 AND value=?7 AND proof=?8)")?;
+            for row in &rows {
+                let base = &row.baseline;
+                let t = db
+                    .track_at_path(&base.path)?
+                    .context("Local track was removed since review")?;
+                let same: bool = check.query_row(
+                    params![
+                        row.local_id,
+                        row.field.label(),
+                        source_json,
+                        base.id,
+                        base.uuid,
+                        base.path,
+                        base.stored_value,
+                        base.proof
+                    ],
+                    |r| r.get(0),
+                )?;
+                ensure!(
+                    same && t.id == row.local_id && local_edit(&db, &t, row.field)? == row.desired,
+                    "Local edit or import baseline changed; review again"
+                );
+                if row.timing {
+                    let grid = db.grid_checked(t.id)?;
+                    ensure!(
                     match (&grid, &row.local_grid) {
                         (Some(now), Some(reviewed)) => crate::app::grids_match(now, reviewed),
                         _ => false,
                     },
                     "The local beat grid changed since review; compare again before writing cue positions"
                 );
+                }
             }
-        }
-        let started = Instant::now();
-        let stamp = chrono::Utc::now()
-            .format("%Y-%m-%d %H:%M:%S%.3f +00:00")
-            .to_string();
-        let mut files = vec![];
-        let mut proofs = vec![];
-        for (row, mutation) in rows.iter().zip(validated) {
-            let base = &row.baseline;
-            let proof = match mutation {
-                Mutation::Cues(current, patch) => {
-                    cues::apply(remote, &base.id, &current, &patch, &mut usn, &stamp)?;
-                    cues::read(remote, &base.id)?.identity().to_owned()
-                }
-                Mutation::Column(col, value) => {
-                    let proof = super::text(value.clone());
-                    update_column(remote, base, col, value, &mut usn, &stamp)?;
-                    proof
-                }
-                Mutation::ObserveOnly => bail!("Field became ineligible after review"),
-                Mutation::Grid(changes, revision) => {
-                    let dat = changes
-                        .iter()
-                        .find(|f| f.relative_path.extension().is_some_and(|e| e == "DAT"))
-                        .context("Grid edit produced no DAT correction")?;
-                    let analysis: String = remote.query_row(
-                        "SELECT AnalysisDataPath FROM djmdContent WHERE ID=?",
-                        [&base.id],
-                        |r| r.get(0),
-                    )?;
-                    let proof = grid_proof(&analysis, &Sha256::digest(&dat.contents).into());
-                    registration::update(remote, &base.id, source_dir, &changes, &mut usn, &stamp)?;
-                    files.extend(changes);
-                    update_column(
-                        remote,
-                        base,
-                        "AnalysisUpdated",
-                        Value::Text(revision),
-                        &mut usn,
-                        &stamp,
-                    )?;
-                    proof
-                }
-            };
-            proofs.push(proof);
-        }
-        let changed=remote.execute("UPDATE agentRegistry SET int_1=?1,updated_at=?2 WHERE registry_id='localUpdateCount' AND int_1=?3",params![usn,stamp,first_usn])?;
-        ensure!(changed == 1, "Native registry changed during the update");
-        native_mutations = started.elapsed();
-        Ok((proofs, files))
-    })?;
+            let started = Instant::now();
+            let stamp = chrono::Utc::now()
+                .format("%Y-%m-%d %H:%M:%S%.3f +00:00")
+                .to_string();
+            let mut files = vec![];
+            let mut proofs = vec![];
+            for (row, mutation) in rows.iter().zip(validated) {
+                let base = &row.baseline;
+                let proof = match mutation {
+                    Mutation::Cues(current, patch) => {
+                        cues::apply(remote, &base.id, &current, &patch, &mut usn, &stamp)?;
+                        cues::read(remote, &base.id)?.identity().to_owned()
+                    }
+                    Mutation::Column(col, value) => {
+                        let proof = super::text(value.clone());
+                        update_column(remote, base, col, value, &mut usn, &stamp)?;
+                        proof
+                    }
+                    Mutation::ObserveOnly => bail!("Field became ineligible after review"),
+                    Mutation::Grid(changes, revision) => {
+                        let dat = changes
+                            .iter()
+                            .find(|f| f.relative_path.extension().is_some_and(|e| e == "DAT"))
+                            .context("Grid edit produced no DAT correction")?;
+                        let analysis: String = remote.query_row(
+                            "SELECT AnalysisDataPath FROM djmdContent WHERE ID=?",
+                            [&base.id],
+                            |r| r.get(0),
+                        )?;
+                        let proof = grid_proof(&analysis, &Sha256::digest(&dat.contents).into());
+                        registration::update(
+                            remote, &base.id, source_dir, &changes, &mut usn, &stamp,
+                        )?;
+                        files.extend(changes);
+                        update_column(
+                            remote,
+                            base,
+                            "AnalysisUpdated",
+                            Value::Text(revision),
+                            &mut usn,
+                            &stamp,
+                        )?;
+                        proof
+                    }
+                };
+                proofs.push(proof);
+            }
+            let changed=remote.execute("UPDATE agentRegistry SET int_1=?1,updated_at=?2 WHERE registry_id='localUpdateCount' AND int_1=?3",params![usn,stamp,first_usn])?;
+            ensure!(changed == 1, "Native registry changed during the update");
+            native_mutations = started.elapsed();
+            Ok((proofs, files))
+        },
+    )?;
     let guarded_apply = guarded_apply.elapsed();
     let local_acknowledge = Instant::now();
     // Native commit precedes acknowledging new baselines. An interruption here
@@ -1371,15 +1436,28 @@ fn apply_with_timings(
         Ok(())
     };
     acknowledge().with_context(|| {
-        let recovery = recovery_files.backup.as_ref().or(recovery_files.remaining_staging.as_ref()).map(|p| format!(" Recovery files at {}.", p.display())).unwrap_or_default();
+        let recovery = recovery_files
+            .backup
+            .as_ref()
+            .or(recovery_files.remaining_staging.as_ref())
+            .map(|p| format!(" Recovery files at {}.", p.display()))
+            .unwrap_or_default();
         format!("Native changes committed.{recovery} Import again to refresh local baselines.")
     })?;
     if collect_timings {
         crate::db::desktop_timings::WriteTimings {
-            guarded_apply, native_mutations, native_commit,
+            guarded_apply,
+            native_mutations,
+            native_commit,
             local_acknowledge: local_acknowledge.elapsed(),
             retained_backup: recovery_files.backup.is_some(),
-        }.record(local_db_path, &source_dir.join("master.db"), rows.len(), whole_write.elapsed());
+        }
+        .record(
+            local_db_path,
+            &source_dir.join("master.db"),
+            rows.len(),
+            whole_write.elapsed(),
+        );
     }
     Ok(Receipt {
         applied: rows.len(),

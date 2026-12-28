@@ -32,7 +32,12 @@ pub fn fillin_cut_ana(pos: &[i32], p1: usize, lowpeak: &[f64], blk: &[f64]) -> (
     if v17 - (pos[p1 - 1] as i64) < 16 {
         return (0, 0);
     }
-    let v16 = [sr(lowpeak, v17 - 17, v17 - 14) * 0.25, sr(lowpeak, v17 - 13, v17 - 10) * 0.25, sr(lowpeak, v17 - 9, v17 - 6) * 0.25, sr(lowpeak, v17 - 5, v17 - 2) * 0.25];
+    let v16 = [
+        sr(lowpeak, v17 - 17, v17 - 14) * 0.25,
+        sr(lowpeak, v17 - 13, v17 - 10) * 0.25,
+        sr(lowpeak, v17 - 9, v17 - 6) * 0.25,
+        sr(lowpeak, v17 - 5, v17 - 2) * 0.25,
+    ];
     let v18 = (v17 - 1) as i32;
     let go17;
     if v16[1] < v16[0] * 0.5 {
@@ -75,12 +80,17 @@ pub fn fillin_cut_ana(pos: &[i32], p1: usize, lowpeak: &[f64], blk: &[f64]) -> (
         if v42 < v39 * 0.66000000000000003 {
             let v43 = s(&v14, -9, -6);
             v39 = x(&v14, -6);
-            if v42 < v43 * 0.16500000000000001 && x(&v14, -4) * v44 < v44 * 0.80000000000000004 * v39 {
+            if v42 < v43 * 0.16500000000000001
+                && x(&v14, -4) * v44 < v44 * 0.80000000000000004 * v39
+            {
                 found = Some(v22 - 4);
                 break 'chk;
             }
         }
-        if v44 > v39 + v39 && v44 > s(&v14, -9, -6) * 0.5 && x(&v14, -4) * x(&v14, -5) > x(&v14, -5) * (x(&v14, -6) + x(&v14, -6)) {
+        if v44 > v39 + v39
+            && v44 > s(&v14, -9, -6) * 0.5
+            && x(&v14, -4) * x(&v14, -5) > x(&v14, -5) * (x(&v14, -6) + x(&v14, -6))
+        {
             found = Some(v22 - 4);
             break 'chk;
         }
@@ -95,7 +105,10 @@ pub fn fillin_cut_ana(pos: &[i32], p1: usize, lowpeak: &[f64], blk: &[f64]) -> (
                 break 'chk;
             }
         }
-        if !(v49 <= v47 + v47 || v49 <= s(&v14, -8, -5) * 0.5 || x(&v14, -3) * v49 <= v49 * (x(&v14, -5) + x(&v14, -5))) {
+        if !(v49 <= v47 + v47
+            || v49 <= s(&v14, -8, -5) * 0.5
+            || x(&v14, -3) * v49 <= v49 * (x(&v14, -5) + x(&v14, -5)))
+        {
             found = Some(v22 - 3);
             break 'chk;
         }
@@ -105,12 +118,17 @@ pub fn fillin_cut_ana(pos: &[i32], p1: usize, lowpeak: &[f64], blk: &[f64]) -> (
         let v49 = x(&v14, -4);
         if v53 < v49 * 0.66000000000000003 {
             let v54 = s(&v14, -7, -4);
-            if v53 < v54 * 0.16500000000000001 && x(&v14, -2) * v55 < v55 * 0.80000000000000004 * v49 {
+            if v53 < v54 * 0.16500000000000001
+                && x(&v14, -2) * v55 < v55 * 0.80000000000000004 * v49
+            {
                 found = Some(v22 - 2);
                 break 'chk;
             }
         }
-        if v55 > v49 + v49 && v55 > s(&v14, -7, -4) * 0.5 && x(&v14, -2) * x(&v14, -3) > x(&v14, -3) * (x(&v14, -4) + x(&v14, -4)) {
+        if v55 > v49 + v49
+            && v55 > s(&v14, -7, -4) * 0.5
+            && x(&v14, -2) * x(&v14, -3) > x(&v14, -3) * (x(&v14, -4) + x(&v14, -4))
+        {
             found = Some(v22 - 2);
             break 'chk;
         }
@@ -119,12 +137,17 @@ pub fn fillin_cut_ana(pos: &[i32], p1: usize, lowpeak: &[f64], blk: &[f64]) -> (
         let v57 = x(&v14, -3);
         if v56 < v57 * 0.66000000000000003 {
             let v59 = s(&v14, -6, -3);
-            if v56 < v59 * 0.16500000000000001 && x(&v14, -1) * v56 < v56 * 0.80000000000000004 * v57 {
+            if v56 < v59 * 0.16500000000000001
+                && x(&v14, -1) * v56 < v56 * 0.80000000000000004 * v57
+            {
                 found = Some(v22 - 1);
                 break 'chk;
             }
         }
-        if v56 <= v57 + v57 || v56 <= s(&v14, -6, -3) * 0.5 || x(&v14, -1) * v56 <= v56 * (x(&v14, -3) + x(&v14, -3)) {
+        if v56 <= v57 + v57
+            || v56 <= s(&v14, -6, -3) * 0.5
+            || x(&v14, -1) * v56 <= v56 * (x(&v14, -3) + x(&v14, -3))
+        {
             found = None;
             break 'chk;
         }
@@ -145,7 +168,9 @@ pub fn fillin_snare_ana_ex(pos: &[i32], hp: &[f64], p2: i32, p3: usize) -> i32 {
         let v47 = v13 - 4;
         let v16 = if v47 <= 1 { 1 } else { v47 };
         for v15 in 0..v16 as usize {
-            let w: Vec<f64> = (0..16).map(|i| at(hp, (32 * v15 + 16 + i) as i64)).collect();
+            let w: Vec<f64> = (0..16)
+                .map(|i| at(hp, (32 * v15 + 16 + i) as i64))
+                .collect();
             let (vals, locs, _, _) = findpeaks(&w);
             let v20 = vals.len();
             let mut v34 = 0usize;
@@ -175,7 +200,10 @@ pub fn fillin_snare_ana_ex(pos: &[i32], hp: &[f64], p2: i32, p3: usize) -> i32 {
                     v59.push(vals.get(v53[v26 - 1] as usize).copied().unwrap_or(0.0));
                     let v35 = v59.iter().copied().fold(f64::NEG_INFINITY, f64::max);
                     v34 = if v35 >= 0.10000000000000001 { v26 } else { 0 };
-                    if v34 != 0 && v35 < 0.34999999999999998 && (1..v34).any(|k| v52[k - 1] != v52[k]) {
+                    if v34 != 0
+                        && v35 < 0.34999999999999998
+                        && (1..v34).any(|k| v52[k - 1] != v52[k])
+                    {
                         v34 = 0;
                     }
                 }
@@ -188,7 +216,13 @@ pub fn fillin_snare_ana_ex(pos: &[i32], hp: &[f64], p2: i32, p3: usize) -> i32 {
     let v41 = pos[p3];
     let v42 = v41 - pos[0];
     let v43 = v42 / 4;
-    let g = |i: i32| if i < 0 { 0 } else { v48.get(i as usize).copied().unwrap_or(0) };
+    let g = |i: i32| {
+        if i < 0 {
+            0
+        } else {
+            v48.get(i as usize).copied().unwrap_or(0)
+        }
+    };
     if v48.len() >= 4 && v42 >= 8 && g(v43 - 1) >= 2 && g(v43 - 2) <= 1 {
         return v41 - 2;
     }
@@ -200,11 +234,19 @@ pub fn beat4_ana(pos: &[i32], p1: usize, lowpeak: &[f64], q: &[f64]) -> i32 {
     let mut p4 = 0;
     let v14 = pos[p1 - 1];
     let v15 = pos[p1];
-    let v16 = if v15 - 2 - (v14 - 1) < 0 { 0.0 } else { sum_range(lowpeak, v14 - 1, v15 - 2) / (v15 - 2 - (v14 - 1) + 1) as f64 };
+    let v16 = if v15 - 2 - (v14 - 1) < 0 {
+        0.0
+    } else {
+        sum_range(lowpeak, v14 - 1, v15 - 2) / (v15 - 2 - (v14 - 1) + 1) as f64
+    };
     let v17 = 4 * v14;
     let v18 = 4 * v15 - 4 * v14;
     let v19 = v18 - 1;
-    let v22 = if v19 < 49 || pos.len() - 1 == p1 { v19 } else { v18 - 33 };
+    let v22 = if v19 < 49 || pos.len() - 1 == p1 {
+        v19
+    } else {
+        v18 - 33
+    };
     let v23 = (v22 / 4).max(0) as usize;
     if v22 < 4 {
         return 0;
@@ -269,7 +311,8 @@ pub fn beat4_ana(pos: &[i32], p1: usize, lowpeak: &[f64], q: &[f64]) -> i32 {
             }
         }
         v42.truncate(v41.max(0));
-        if v41 >= 3 && sum_range(&v42, 2, v41 as i32 - 1) / (v41 as f64 - 2.0) < 1.1200000000000001 {
+        if v41 >= 3 && sum_range(&v42, 2, v41 as i32 - 1) / (v41 as f64 - 2.0) < 1.1200000000000001
+        {
             p4 = 1;
         }
     }
@@ -281,7 +324,16 @@ pub fn beat4_ana(pos: &[i32], p1: usize, lowpeak: &[f64], q: &[f64]) -> i32 {
 
 /// `IntroFeatureAna`: marks the intro 110 (fill) and +1 (steady 4-beat) → (kinds, v199[0], p8, p9).
 #[allow(clippy::too_many_arguments)]
-pub fn intro_feature_ana(pos: &[i32], kinds: &mut [i32], lowpeak: &[f64], q: &[f64], blk: &[f64], v199: &mut [i32], hp: &[f64], p7: i32) -> (i32, i32) {
+pub fn intro_feature_ana(
+    pos: &[i32],
+    kinds: &mut [i32],
+    lowpeak: &[f64],
+    q: &[f64],
+    blk: &[f64],
+    v199: &mut [i32],
+    hp: &[f64],
+    p7: i32,
+) -> (i32, i32) {
     let n = kinds.len();
     let (mut p8, mut p9) = (0, 0);
     if n <= 1 {

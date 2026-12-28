@@ -8,10 +8,13 @@
 //! 0x1004973cc, `drawLinearSlider` 0x10049701c, `PreferenceToggleAndColorBoxLookAndFeel::
 //! drawToggleButton` 0x10049b314) and its face and sizes (`prefs_font.rs`).
 
+pub use crate::prefs_font::{pref, pref_bold, Just};
 use crate::theme::*;
 use eframe::egui;
-use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
-pub use crate::prefs_font::{pref, pref_bold, Just};
+use egui::{
+    pos2, vec2, Align2, Color32, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui,
+    Vec2,
+};
 
 /// Height of a switch, radio button or check box row in rekordbox's layouts, and the size of
 /// the control and of its caption's font in it (0.85 of the row).
@@ -75,7 +78,11 @@ pub fn apply_style(ui: &mut Ui) {
 
 /// The look of a dialog window: #1E1E1E, hairline outline, 16 pt margin.
 pub fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
-    egui::Frame::window(&ctx.style()).fill(BG2.c()).stroke(Stroke::new(1.0_f32, gy(0x3A3A3A))).inner_margin(16.0).corner_radius(4.0)
+    egui::Frame::window(&ctx.style())
+        .fill(BG2.c())
+        .stroke(Stroke::new(1.0_f32, gy(0x3A3A3A)))
+        .inner_margin(16.0)
+        .corner_radius(4.0)
 }
 
 // ------------------------------------------------------------------ layout flow
@@ -101,7 +108,10 @@ fn flow_id() -> egui::Id {
 }
 
 fn flow(ui: &Ui) -> Flow {
-    ui.ctx().data(|d| d.get_temp(flow_id())).unwrap_or(Flow { prev: Kind::Title, indent: 52.0 })
+    ui.ctx().data(|d| d.get_temp(flow_id())).unwrap_or(Flow {
+        prev: Kind::Title,
+        indent: 52.0,
+    })
 }
 
 fn set_flow(ui: &Ui, f: Flow) {
@@ -141,7 +151,11 @@ pub fn row_at<R>(ui: &mut Ui, kind: Kind, h: f32, x: f32, add: impl FnOnce(&mut 
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let inner = Rect::from_min_max(pos2(rect.min.x + x, rect.min.y), rect.max);
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
     child.spacing_mut().item_spacing = Vec2::ZERO;
     add(&mut child)
 }
@@ -193,12 +207,36 @@ pub fn card_x(ui: &mut Ui, title: &str, shift: Vec2, tip: Option<&str>, add: imp
         ui.set_width(w);
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         ui.add_space(20.0);
-        set_flow(ui, Flow { prev: Kind::Title, indent: 52.0 });
+        set_flow(
+            ui,
+            Flow {
+                prev: Kind::Title,
+                indent: 52.0,
+            },
+        );
         let (r, _) = ui.allocate_exact_size(vec2(w, 23.0), Sense::hover());
         // (A juce::Label at 20, 20, 580 x 22 with Font(20, bold): its text starts 5 pt in and 1 pt down.)
-        crate::prefs_font::draw(ui, Rect::from_min_size(pos2(r.min.x + 25.0 + shift.x, r.min.y + 1.0 + shift.y), vec2(570.0, 20.0)), title, 20.0, true, WHITE.c(), Just::TopLeft);
+        crate::prefs_font::draw(
+            ui,
+            Rect::from_min_size(
+                pos2(r.min.x + 25.0 + shift.x, r.min.y + 1.0 + shift.y),
+                vec2(570.0, 20.0),
+            ),
+            title,
+            20.0,
+            true,
+            WHITE.c(),
+            Just::TopLeft,
+        );
         if let Some(tip) = tip {
-            help_in(ui, Rect::from_min_size(pos2(r.min.x + help_x(ui, title, 20.0), r.min.y - 1.0 + 4.2), vec2(14.0, 11.6)), tip);
+            help_in(
+                ui,
+                Rect::from_min_size(
+                    pos2(r.min.x + help_x(ui, title, 20.0), r.min.y - 1.0 + 4.2),
+                    vec2(14.0, 11.6),
+                ),
+                tip,
+            );
         }
         add(ui);
         ui.add_space(20.0);
@@ -215,9 +253,27 @@ pub fn sub_help(ui: &mut Ui, text: &str, tip: Option<&str>) {
     row_at(ui, Kind::Sub, 20.0, 57.0, |ui| {
         let r = ui.max_rect();
         // (A juce::Label 52 pt in, 20 pt tall, Font(18, bold).)
-        crate::prefs_font::draw(ui, Rect::from_min_size(pos2(r.min.x, r.min.y + 1.0), vec2(540.0, 18.0)), text, 18.0, true, WHITE.c(), Just::TopLeft);
+        crate::prefs_font::draw(
+            ui,
+            Rect::from_min_size(pos2(r.min.x, r.min.y + 1.0), vec2(540.0, 18.0)),
+            text,
+            18.0,
+            true,
+            WHITE.c(),
+            Just::TopLeft,
+        );
         if let Some(tip) = tip {
-            help_in(ui, Rect::from_min_size(pos2(r.min.x - 57.0 + 32.0 + help_x(ui, text, 18.0), r.min.y + 4.2), vec2(14.0, 11.6)), tip);
+            help_in(
+                ui,
+                Rect::from_min_size(
+                    pos2(
+                        r.min.x - 57.0 + 32.0 + help_x(ui, text, 18.0),
+                        r.min.y + 4.2,
+                    ),
+                    vec2(14.0, 11.6),
+                ),
+                tip,
+            );
         }
     });
     indent(ui, 84.0);
@@ -232,7 +288,14 @@ pub fn separator(ui: &mut Ui) {
 pub fn separator_col(ui: &mut Ui, col: Color32) {
     gap(ui, Kind::Sep);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(Rect::from_min_max(pos2(r.min.x + 20.0, r.min.y), pos2((r.min.x + 608.0).min(r.max.x - 16.0), r.max.y)), 0.0, col);
+    ui.painter().rect_filled(
+        Rect::from_min_max(
+            pos2(r.min.x + 20.0, r.min.y),
+            pos2((r.min.x + 608.0).min(r.max.x - 16.0), r.max.y),
+        ),
+        0.0,
+        col,
+    );
     indent(ui, 52.0);
 }
 
@@ -255,7 +318,13 @@ pub fn line(ui: &mut Ui, s: &str) {
 /// Text laid out with `tracking` pt added between letters. The original's text engine kerns
 /// and spaces each kind of label a little differently; the kit's fonts are not kerned, so
 /// each kind carries the average difference measured against the reference.
-pub fn galley(ui: &Ui, s: &str, font: FontId, color: Color32, tracking: f32) -> std::sync::Arc<egui::Galley> {
+pub fn galley(
+    ui: &Ui,
+    s: &str,
+    font: FontId,
+    color: Color32,
+    tracking: f32,
+) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple(s.to_string(), font, color, f32::INFINITY);
     for sec in &mut job.sections {
         sec.format.extra_letter_spacing = tracking;
@@ -264,14 +333,28 @@ pub fn galley(ui: &Ui, s: &str, font: FontId, color: Color32, tracking: f32) -> 
 }
 
 /// Paint tracked text anchored at `pos`; returns its rectangle.
-pub fn paint_text(ui: &Ui, pos: egui::Pos2, align: Align2, s: &str, font: FontId, color: Color32, tracking: f32) -> Rect {
+pub fn paint_text(
+    ui: &Ui,
+    pos: egui::Pos2,
+    align: Align2,
+    s: &str,
+    font: FontId,
+    color: Color32,
+    tracking: f32,
+) -> Rect {
     let g = galley(ui, s, font, color, tracking);
     let r = align.anchor_size(pos, g.size());
     ui.painter().galley(r.min, g, color);
     r
 }
 
-fn label_galley(ui: &Ui, s: &str, size: f32, color: Color32, _tracking: f32) -> std::sync::Arc<egui::Galley> {
+fn label_galley(
+    ui: &Ui,
+    s: &str,
+    size: f32,
+    color: Color32,
+    _tracking: f32,
+) -> std::sync::Arc<egui::Galley> {
     // Captions are Font(0.85 x row height): 16.15 in the usual 19 pt row (`size` 14).
     crate::prefs_font::galley(ui, s, CTL * size / 14.0, false, color)
 }
@@ -279,27 +362,69 @@ fn label_galley(ui: &Ui, s: &str, size: f32, color: Color32, _tracking: f32) -> 
 /// A colour at JUCE's `setOpacity` for a control that is switched off (0.3 for switches,
 /// 0.5 for radio buttons and check boxes).
 fn faded(c: Color32, enabled: bool, opacity: f32) -> Color32 {
-    if enabled { c } else { c.gamma_multiply(opacity) }
+    if enabled {
+        c
+    } else {
+        c.gamma_multiply(opacity)
+    }
 }
 
 /// The pill switch at `min`, in a row `h` pt tall: a track 2t x t (t = 0.85 h) with fully
 /// round ends, and a white knob 0.8 t across, 0.1 t in from the left end or 1.1 t when on.
-pub fn paint_pill(p: &egui::Painter, min: egui::Pos2, h: f32, on: bool, enabled: bool, hovered: bool) {
+pub fn paint_pill(
+    p: &egui::Painter,
+    min: egui::Pos2,
+    h: f32,
+    on: bool,
+    enabled: bool,
+    hovered: bool,
+) {
     paint_pill_t(p, min, h, on as u8 as f32, enabled, hovered as u8 as f32);
 }
 
 /// `paint_pill` with the on state and the hover as amounts (0..1, from `ui_feel`): the knob
 /// slides and the track's colour and hover light fade. At 0 and 1 it draws exactly what
 /// `paint_pill` draws.
-pub fn paint_pill_t(p: &egui::Painter, min: egui::Pos2, h: f32, on: f32, enabled: bool, hovered: f32) {
+pub fn paint_pill_t(
+    p: &egui::Painter,
+    min: egui::Pos2,
+    h: f32,
+    on: f32,
+    enabled: bool,
+    hovered: f32,
+) {
     let t = 0.85 * h;
     let track = Rect::from_min_size(min, vec2(2.0 * t, t));
-    let col = if on >= 1.0 { PBLUE } else if on <= 0.0 { GREY.c() } else { crate::motion::mix(GREY.c(), PBLUE, on) };
+    let col = if on >= 1.0 {
+        PBLUE
+    } else if on <= 0.0 {
+        GREY.c()
+    } else {
+        crate::motion::mix(GREY.c(), PBLUE, on)
+    };
     p.rect_filled(track, t / 2.0, faded(col, enabled, 0.3));
-    let kx = if on >= 1.0 { 1.1 * t } else if on <= 0.0 { 0.1 * t } else { (0.1 + on) * t };
-    p.circle_filled(pos2(min.x + kx + 0.4 * t, min.y + 0.5 * t), 0.4 * t, faded(ON_ACCENT.c(), enabled, 0.3));
+    let kx = if on >= 1.0 {
+        1.1 * t
+    } else if on <= 0.0 {
+        0.1 * t
+    } else {
+        (0.1 + on) * t
+    };
+    p.circle_filled(
+        pos2(min.x + kx + 0.4 * t, min.y + 0.5 * t),
+        0.4 * t,
+        faded(ON_ACCENT.c(), enabled, 0.3),
+    );
     if enabled && hovered > 0.0 {
-        p.rect_filled(track, t / 2.0, Color32::from_white_alpha(if hovered >= 1.0 { 26 } else { (26.0 * hovered).round() as u8 }));
+        p.rect_filled(
+            track,
+            t / 2.0,
+            Color32::from_white_alpha(if hovered >= 1.0 {
+                26
+            } else {
+                (26.0 * hovered).round() as u8
+            }),
+        );
     }
 }
 
@@ -314,11 +439,25 @@ pub fn paint_radio_at(p: &egui::Painter, min: egui::Pos2, h: f32, on: bool, enab
 pub fn paint_radio_t(p: &egui::Painter, min: egui::Pos2, h: f32, on: f32, enabled: bool) {
     let t = 0.85 * h;
     let c = pos2(min.x + t / 2.0, min.y + t / 2.0);
-    let col = if on >= 1.0 { PBLUE } else if on <= 0.0 { GREY.c() } else { crate::motion::mix(GREY.c(), PBLUE, on) };
+    let col = if on >= 1.0 {
+        PBLUE
+    } else if on <= 0.0 {
+        GREY.c()
+    } else {
+        crate::motion::mix(GREY.c(), PBLUE, on)
+    };
     p.circle_filled(c, t / 2.0, faded(col, enabled, 0.5));
     if on > 0.0 {
-        let r = if on >= 1.0 { 0.2125 * h } else { 0.2125 * h * (0.4 + 0.6 * on) };
-        p.circle_filled(pos2(min.x + 0.425 * h, min.y + 0.425 * h), r, faded(ON_ACCENT.c(), enabled, 0.5));
+        let r = if on >= 1.0 {
+            0.2125 * h
+        } else {
+            0.2125 * h * (0.4 + 0.6 * on)
+        };
+        p.circle_filled(
+            pos2(min.x + 0.425 * h, min.y + 0.425 * h),
+            r,
+            faded(ON_ACCENT.c(), enabled, 0.5),
+        );
     }
 }
 
@@ -329,20 +468,45 @@ pub fn paint_check_at(p: &egui::Painter, min: egui::Pos2, t: f32, on: bool, enab
     if on {
         p.rect_filled(r, 0.0, faded(PBLUE, enabled, 0.5));
     }
-    p.rect_stroke(r, 0.0, Stroke::new(1.0_f32, faded(GREY.c(), enabled, 0.5)), StrokeKind::Middle);
+    p.rect_stroke(
+        r,
+        0.0,
+        Stroke::new(1.0_f32, faded(GREY.c(), enabled, 0.5)),
+        StrokeKind::Middle,
+    );
     if on {
         // rekordbox's tick, measured on View > Layout (in 32nds of the box): thicker than
         // the box's own lines and reaching just above its top right corner.
         let at = |x: f32, y: f32| pos2(min.x + x * t / 32.0, min.y + y * t / 32.0);
         let c = faded(WHITE.c(), enabled, 0.5);
-        p.add(egui::Shape::convex_polygon(vec![at(3.0, 12.5), at(7.5, 9.5), at(13.5, 17.0), at(14.5, 24.5)], c, Stroke::NONE));
-        p.add(egui::Shape::convex_polygon(vec![at(13.5, 17.0), at(26.0, -0.5), at(32.0, 1.5), at(14.5, 24.5)], c, Stroke::NONE));
+        p.add(egui::Shape::convex_polygon(
+            vec![at(3.0, 12.5), at(7.5, 9.5), at(13.5, 17.0), at(14.5, 24.5)],
+            c,
+            Stroke::NONE,
+        ));
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                at(13.5, 17.0),
+                at(26.0, -0.5),
+                at(32.0, 1.5),
+                at(14.5, 24.5),
+            ],
+            c,
+            Stroke::NONE,
+        ));
     }
 }
 
 /// The switch alone: 32 x 16 pt pill, 12.5 pt white knob.
 pub fn paint_toggle(p: &egui::Painter, r: Rect, on: bool, enabled: bool) {
-    paint_pill(p, pos2(r.min.x, r.center().y - CTL / 2.0), ROW_H, on, enabled, false);
+    paint_pill(
+        p,
+        pos2(r.min.x, r.center().y - CTL / 2.0),
+        ROW_H,
+        on,
+        enabled,
+        false,
+    );
 }
 
 /// Switch with its label, inside a row. Returns true when it was switched.
@@ -354,14 +518,29 @@ pub fn toggle_raw(ui: &mut Ui, on: &mut bool, label: &str) -> bool {
     if crate::motion::on() {
         // (The new state, so the knob starts sliding on the click's own frame.)
         let to = *on != resp.clicked();
-        paint_pill_t(ui.painter(), pos2(r.min.x, r.center().y - CTL / 2.0), ROW_H, crate::ui_feel::on_amt(resp.id, to), en, crate::ui_feel::hover(&resp));
+        paint_pill_t(
+            ui.painter(),
+            pos2(r.min.x, r.center().y - CTL / 2.0),
+            ROW_H,
+            crate::ui_feel::on_amt(resp.id, to),
+            en,
+            crate::ui_feel::hover(&resp),
+        );
     } else {
-        paint_pill(ui.painter(), pos2(r.min.x, r.center().y - CTL / 2.0), ROW_H, *on, en, resp.hovered());
+        paint_pill(
+            ui.painter(),
+            pos2(r.min.x, r.center().y - CTL / 2.0),
+            ROW_H,
+            *on,
+            en,
+            resp.hovered(),
+        );
     }
     if en {
         crate::ui_prefs_item::kit_control("switch", label, r);
     }
-    ui.painter().galley(pos2(r.min.x + 37.0, r.center().y - gh / 2.0), g, WHITE.c());
+    ui.painter()
+        .galley(pos2(r.min.x + 37.0, r.center().y - gh / 2.0), g, WHITE.c());
     if resp.clicked() {
         *on = !*on;
     }
@@ -386,8 +565,16 @@ pub fn toggle_off_raw(ui: &mut Ui, label: &str, why: &str) -> bool {
     let g = label_galley(ui, label, 14.0, WHITE.c(), -0.21);
     let gh = caption_h(&g);
     let (r, resp) = ui.allocate_exact_size(vec2(37.0 + g.size().x, gh.max(16.0)), Sense::click());
-    paint_pill(ui.painter(), pos2(r.min.x, r.center().y - CTL / 2.0), ROW_H, false, true, false);
-    ui.painter().galley(pos2(r.min.x + 37.0, r.center().y - gh / 2.0), g, WHITE.c());
+    paint_pill(
+        ui.painter(),
+        pos2(r.min.x, r.center().y - CTL / 2.0),
+        ROW_H,
+        false,
+        true,
+        false,
+    );
+    ui.painter()
+        .galley(pos2(r.min.x + 37.0, r.center().y - gh / 2.0), g, WHITE.c());
     resp.on_hover_text(why).clicked()
 }
 
@@ -402,9 +589,18 @@ pub fn toggle_locked(ui: &mut Ui, on: bool, label: &str, why: &str) -> bool {
     row(ui, 16.0, |ui| {
         let g = label_galley(ui, label, 14.0, WHITE.c(), -0.21);
         let gh = caption_h(&g);
-        let (r, resp) = ui.allocate_exact_size(vec2(37.0 + g.size().x, gh.max(16.0)), Sense::click());
-        paint_pill(ui.painter(), pos2(r.min.x, r.center().y - CTL / 2.0), ROW_H, on, true, false);
-        ui.painter().galley(pos2(r.min.x + 37.0, r.center().y - gh / 2.0), g, WHITE.c());
+        let (r, resp) =
+            ui.allocate_exact_size(vec2(37.0 + g.size().x, gh.max(16.0)), Sense::click());
+        paint_pill(
+            ui.painter(),
+            pos2(r.min.x, r.center().y - CTL / 2.0),
+            ROW_H,
+            on,
+            true,
+            false,
+        );
+        ui.painter()
+            .galley(pos2(r.min.x + 37.0, r.center().y - gh / 2.0), g, WHITE.c());
         resp.on_hover_text(why).clicked()
     })
 }
@@ -415,8 +611,15 @@ pub fn checkbox_off_raw(ui: &mut Ui, label: &str, why: &str) -> Response {
     let g = label_galley(ui, label, 14.0, faded(WHITE.c(), false, 0.5), 0.1);
     let gh = caption_h(&g);
     let (r, resp) = ui.allocate_exact_size(vec2(21.0 + g.size().x, gh.max(16.0)), Sense::hover());
-    paint_check_at(ui.painter(), pos2(r.min.x, r.center().y - CTL / 2.0), CTL, false, false);
-    ui.painter().galley(pos2(r.min.x + 21.0, r.center().y - gh / 2.0), g, WHITE.c());
+    paint_check_at(
+        ui.painter(),
+        pos2(r.min.x, r.center().y - CTL / 2.0),
+        CTL,
+        false,
+        false,
+    );
+    ui.painter()
+        .galley(pos2(r.min.x + 21.0, r.center().y - gh / 2.0), g, WHITE.c());
     resp.on_hover_text(why)
 }
 
@@ -429,7 +632,9 @@ pub fn checkbox_off(ui: &mut Ui, label: &str, why: &str) {
 /// A radio button that cannot be chosen: greyed, with the reason on hover.
 pub fn radio_off(ui: &mut Ui, on: bool, label: &str, why: &str) {
     row(ui, 16.0, |ui| {
-        ui.add_enabled_ui(false, |ui| radio_raw(ui, on, label)).inner.on_disabled_hover_text(why);
+        ui.add_enabled_ui(false, |ui| radio_raw(ui, on, label))
+            .inner
+            .on_disabled_hover_text(why);
     });
 }
 
@@ -449,7 +654,13 @@ pub fn slider(ui: &mut Ui, t: &mut f32) -> Response {
         }
         let en = ui.is_enabled();
         crate::ui_feel::grab_cursor(&resp);
-        paint_slider_t(ui.painter(), r, r.min.x + t.clamp(0.0, 1.0) * (w - handle_w), en, crate::ui_feel::hot(&resp));
+        paint_slider_t(
+            ui.painter(),
+            r,
+            r.min.x + t.clamp(0.0, 1.0) * (w - handle_w),
+            en,
+            crate::ui_feel::hot(&resp),
+        );
         resp
     })
 }
@@ -464,13 +675,38 @@ pub fn paint_slider(p: &egui::Painter, track: Rect, x: f32, enabled: bool, hot: 
 /// `paint_slider` with the handle's light as an amount (0..1, eased by `ui_feel::hot`).
 pub fn paint_slider_t(p: &egui::Painter, track: Rect, x: f32, enabled: bool, hot: f32) {
     let h = track.height();
-    p.rect_filled(Rect::from_min_size(pos2(track.min.x, track.min.y + (0.4 * h).round()), vec2(track.width(), (0.2 * h).round())), 0.0, faded(gy(0x0F0F0F), enabled, 0.3));
-    let a = if !enabled { 0.35 } else if hot >= 1.0 { 1.0 } else if hot <= 0.0 { 0.9 } else { 0.9 + 0.1 * hot };
-    p.rect_filled(Rect::from_min_size(pos2(x, track.min.y), vec2(5.0, h)), 0.0, WHITE.gamma_multiply(a));
+    p.rect_filled(
+        Rect::from_min_size(
+            pos2(track.min.x, track.min.y + (0.4 * h).round()),
+            vec2(track.width(), (0.2 * h).round()),
+        ),
+        0.0,
+        faded(gy(0x0F0F0F), enabled, 0.3),
+    );
+    let a = if !enabled {
+        0.35
+    } else if hot >= 1.0 {
+        1.0
+    } else if hot <= 0.0 {
+        0.9
+    } else {
+        0.9 + 0.1 * hot
+    };
+    p.rect_filled(
+        Rect::from_min_size(pos2(x, track.min.y), vec2(5.0, h)),
+        0.0,
+        WHITE.gamma_multiply(a),
+    );
 }
 
 pub fn paint_radio(p: &egui::Painter, c: egui::Pos2, on: bool, enabled: bool) {
-    paint_radio_at(p, pos2(c.x - CTL / 2.0, c.y - CTL / 2.0), ROW_H, on, enabled);
+    paint_radio_at(
+        p,
+        pos2(c.x - CTL / 2.0, c.y - CTL / 2.0),
+        ROW_H,
+        on,
+        enabled,
+    );
 }
 
 /// 16 pt radio button with its label 21 pt from its left edge. True when clicked.
@@ -479,12 +715,23 @@ pub fn radio_raw(ui: &mut Ui, on: bool, label: &str) -> Response {
     let g = label_galley(ui, label, 14.0, faded(WHITE.c(), en, 0.5), -0.05);
     let gh = caption_h(&g);
     let (r, resp) = ui.allocate_exact_size(vec2(21.0 + g.size().x, gh.max(16.0)), Sense::click());
-    let to = if crate::motion::on() { on || (en && resp.clicked()) } else { on };
-    paint_radio_t(ui.painter(), pos2(r.min.x, r.center().y - CTL / 2.0), ROW_H, crate::ui_feel::on_amt(resp.id, to), en);
+    let to = if crate::motion::on() {
+        on || (en && resp.clicked())
+    } else {
+        on
+    };
+    paint_radio_t(
+        ui.painter(),
+        pos2(r.min.x, r.center().y - CTL / 2.0),
+        ROW_H,
+        crate::ui_feel::on_amt(resp.id, to),
+        en,
+    );
     if en {
         crate::ui_prefs_item::kit_control("radio", label, r);
     }
-    ui.painter().galley(pos2(r.min.x + 21.0, r.center().y - gh / 2.0), g, WHITE.c());
+    ui.painter()
+        .galley(pos2(r.min.x + 21.0, r.center().y - gh / 2.0), g, WHITE.c());
     resp
 }
 
@@ -500,11 +747,29 @@ pub fn paint_check_t(p: &egui::Painter, min: egui::Pos2, t: f32, on: f32, enable
     }
     let r = Rect::from_min_size(min, vec2(t, t));
     p.rect_filled(r, 0.0, crate::motion::fade(faded(PBLUE, enabled, 0.5), on));
-    p.rect_stroke(r, 0.0, Stroke::new(1.0_f32, faded(GREY.c(), enabled, 0.5)), StrokeKind::Middle);
+    p.rect_stroke(
+        r,
+        0.0,
+        Stroke::new(1.0_f32, faded(GREY.c(), enabled, 0.5)),
+        StrokeKind::Middle,
+    );
     let at = |x: f32, y: f32| pos2(min.x + x * t / 32.0, min.y + y * t / 32.0);
     let c = crate::motion::fade(faded(WHITE.c(), enabled, 0.5), on);
-    p.add(egui::Shape::convex_polygon(vec![at(3.0, 12.5), at(7.5, 9.5), at(13.5, 17.0), at(14.5, 24.5)], c, Stroke::NONE));
-    p.add(egui::Shape::convex_polygon(vec![at(13.5, 17.0), at(26.0, -0.5), at(32.0, 1.5), at(14.5, 24.5)], c, Stroke::NONE));
+    p.add(egui::Shape::convex_polygon(
+        vec![at(3.0, 12.5), at(7.5, 9.5), at(13.5, 17.0), at(14.5, 24.5)],
+        c,
+        Stroke::NONE,
+    ));
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            at(13.5, 17.0),
+            at(26.0, -0.5),
+            at(32.0, 1.5),
+            at(14.5, 24.5),
+        ],
+        c,
+        Stroke::NONE,
+    ));
 }
 
 pub fn paint_checkbox(p: &egui::Painter, r: Rect, on: bool, enabled: bool) {
@@ -516,17 +781,28 @@ pub fn checkbox_raw(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     let en = ui.is_enabled();
     let g = label_galley(ui, label, 14.0, faded(WHITE.c(), en, 0.5), 0.1);
     let gh = caption_h(&g);
-    let w = if label.is_empty() { CTL } else { 21.0 + g.size().x };
+    let w = if label.is_empty() {
+        CTL
+    } else {
+        21.0 + g.size().x
+    };
     let (r, mut resp) = ui.allocate_exact_size(vec2(w, gh.max(16.0)), Sense::click());
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
-    paint_check_t(ui.painter(), pos2(r.min.x, r.center().y - CTL / 2.0), CTL, crate::ui_feel::on_amt(resp.id, *on), en);
+    paint_check_t(
+        ui.painter(),
+        pos2(r.min.x, r.center().y - CTL / 2.0),
+        CTL,
+        crate::ui_feel::on_amt(resp.id, *on),
+        en,
+    );
     if en {
         crate::ui_prefs_item::kit_control("check", label, r);
     }
-    ui.painter().galley(pos2(r.min.x + 21.0, r.center().y - gh / 2.0), g, WHITE.c());
+    ui.painter()
+        .galley(pos2(r.min.x + 21.0, r.center().y - gh / 2.0), g, WHITE.c());
     resp
 }
 
@@ -545,12 +821,36 @@ pub fn help_x(ui: &Ui, title: &str, h: f32) -> f32 {
 /// of its 20 pt button); its text is shown on hover. The image is rekordbox's own when it is
 /// installed; otherwise the same box is drawn.
 pub fn help_in(ui: &mut Ui, r: Rect, tip: &str) -> Response {
-    let resp = ui.interact(r.expand(3.0), ui.id().with(("help", r.min.x as i32, r.min.y as i32)), Sense::hover());
+    let resp = ui.interact(
+        r.expand(3.0),
+        ui.id().with(("help", r.min.x as i32, r.min.y as i32)),
+        Sense::hover(),
+    );
     if let Some((tex, _)) = crate::prefs_font::skin(ui.ctx(), "p3005_hint.png") {
-        crate::prefs_font::paint_skin(ui.painter(), &tex, r, if resp.hovered() { WHITE.c() } else { Color32::from_white_alpha(255) });
+        crate::prefs_font::paint_skin(
+            ui.painter(),
+            &tex,
+            r,
+            if resp.hovered() {
+                WHITE.c()
+            } else {
+                Color32::from_white_alpha(255)
+            },
+        );
     } else {
-        ui.painter().rect_stroke(r, 1.0, Stroke::new(0.6_f32, gy(0x646464)), StrokeKind::Inside);
-        ui.painter().text(pos2(r.center().x, r.center().y + 0.25), Align2::CENTER_CENTER, "?", inter_bold(9.0), gy(0x8C8C8C));
+        ui.painter().rect_stroke(
+            r,
+            1.0,
+            Stroke::new(0.6_f32, gy(0x646464)),
+            StrokeKind::Inside,
+        );
+        ui.painter().text(
+            pos2(r.center().x, r.center().y + 0.25),
+            Align2::CENTER_CENTER,
+            "?",
+            inter_bold(9.0),
+            gy(0x8C8C8C),
+        );
     }
     resp.on_hover_text(tip)
 }
@@ -562,13 +862,29 @@ pub fn help(ui: &mut Ui, space: f32, tip: &str) {
     help_in(ui, r.translate(vec2(0.0, 1.0)), tip);
 }
 
-pub fn chevron(ui: &Ui, rect: Rect, _v: &egui::style::WidgetVisuals, _open: bool, _ab: egui::AboveOrBelow) {
-    let c = if ui.is_enabled() { ARROW.c() } else { gy(0x4A4A4A) };
+pub fn chevron(
+    ui: &Ui,
+    rect: Rect,
+    _v: &egui::style::WidgetVisuals,
+    _open: bool,
+    _ab: egui::AboveOrBelow,
+) {
+    let c = if ui.is_enabled() {
+        ARROW.c()
+    } else {
+        gy(0x4A4A4A)
+    };
     chevron_col(ui, rect, c)
 }
 
 /// The arrow of a dropdown that is shown greyed.
-pub fn chevron_dim(ui: &Ui, rect: Rect, _v: &egui::style::WidgetVisuals, _open: bool, _ab: egui::AboveOrBelow) {
+pub fn chevron_dim(
+    ui: &Ui,
+    rect: Rect,
+    _v: &egui::style::WidgetVisuals,
+    _open: bool,
+    _ab: egui::AboveOrBelow,
+) {
     chevron_col(ui, rect, gy(0x2E2E2E))
 }
 
@@ -577,14 +893,33 @@ fn chevron_col(ui: &Ui, rect: Rect, c: Color32) {
     // (w - 10, m + 3), (w - 3, m - 2), 2 pt wide.
     let w = rect.max.x + ui.spacing().button_padding.x;
     let m = rect.center().y.floor();
-    ui.painter().add(egui::Shape::line(vec![pos2(w - 17.0, m - 2.0), pos2(w - 10.0, m + 3.0), pos2(w - 3.0, m - 2.0)], Stroke::new(2.0_f32, c)));
+    ui.painter().add(egui::Shape::line(
+        vec![
+            pos2(w - 17.0, m - 2.0),
+            pos2(w - 10.0, m + 3.0),
+            pos2(w - 3.0, m - 2.0),
+        ],
+        Stroke::new(2.0_f32, c),
+    ));
 }
 
 /// Dropdown: black field with 3 pt corners, bold value, grey arrow. `size` is the value's
 /// font size (14 in most places, 12 on the DJ System pages).
-pub fn combo(id: impl std::hash::Hash, width: f32, value: impl Into<String>, size: f32) -> egui::ComboBox {
+pub fn combo(
+    id: impl std::hash::Hash,
+    width: f32,
+    value: impl Into<String>,
+    size: f32,
+) -> egui::ComboBox {
     // (The value is Font(16, bold) in a 22 pt field; `size` 12 is the DJ System pages' smaller one.)
-    egui::ComboBox::from_id_salt(id).width(width).selected_text(RichText::new(value).font(pref_bold(size * 16.0 / 14.0)).color(WHITE)).icon(chevron)
+    egui::ComboBox::from_id_salt(id)
+        .width(width)
+        .selected_text(
+            RichText::new(value)
+                .font(pref_bold(size * 16.0 / 14.0))
+                .color(WHITE),
+        )
+        .icon(chevron)
 }
 
 /// A row holding one dropdown `h` pt tall (22, or 19 on the DJ System pages).
@@ -601,7 +936,15 @@ pub fn labeled<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R
     row_at(ui, Kind::Ctl, 22.0, 90.0, |ui| {
         let en = ui.is_enabled();
         let (r, _) = ui.allocate_exact_size(vec2(119.0, 22.0), Sense::hover());
-        crate::prefs_font::draw(ui, r, label, 16.0, false, if en { WHITE.c() } else { OFF.c() }, Just::Left);
+        crate::prefs_font::draw(
+            ui,
+            r,
+            label,
+            16.0,
+            false,
+            if en { WHITE.c() } else { OFF.c() },
+            Just::Left,
+        );
         add(ui)
     })
 }
@@ -632,8 +975,27 @@ pub fn step_slider(ui: &mut Ui, v: &mut u32, max: u32, lo: &str, hi: &str) -> bo
     ui.add_space(1.0);
     let w = track_w.min(r.width() - 114.0);
     // (Labels 84 .. 334 and 338 .. 588 pt, Font(14), top left and top right.)
-    crate::prefs_font::draw(ui, Rect::from_min_size(pos2(r.min.x + 89.0, r.min.y - 1.0), vec2(240.0, 14.0)), lo, 14.0, false, WHITE.c(), Just::TopLeft);
-    crate::prefs_font::draw(ui, Rect::from_min_max(pos2(r.min.x + 343.0, r.min.y - 1.0), pos2(r.min.x + 94.0 + w + 9.0, r.min.y + 13.0)), hi, 14.0, false, WHITE.c(), Just::TopRight);
+    crate::prefs_font::draw(
+        ui,
+        Rect::from_min_size(pos2(r.min.x + 89.0, r.min.y - 1.0), vec2(240.0, 14.0)),
+        lo,
+        14.0,
+        false,
+        WHITE.c(),
+        Just::TopLeft,
+    );
+    crate::prefs_font::draw(
+        ui,
+        Rect::from_min_max(
+            pos2(r.min.x + 343.0, r.min.y - 1.0),
+            pos2(r.min.x + 94.0 + w + 9.0, r.min.y + 13.0),
+        ),
+        hi,
+        14.0,
+        false,
+        WHITE.c(),
+        Just::TopRight,
+    );
     // The next row keeps 16 pt of distance, as after a separator.
     let mut f = flow(ui);
     f.prev = Kind::Sep;
@@ -663,12 +1025,26 @@ pub fn paint_button_t(p: &egui::Painter, r: Rect, hovered: f32, down: f32) {
     p.rect_filled(r, 2.5, gy(0x000000));
     let i = r.shrink(0.75);
     let m = crate::motion::mix;
-    let (top, bot) = (m(gy(0x242427), gy(0x2E2E32), hovered), m(gy(0x1A1A1C), gy(0x232326), hovered));
+    let (top, bot) = (
+        m(gy(0x242427), gy(0x2E2E32), hovered),
+        m(gy(0x1A1A1C), gy(0x232326), hovered),
+    );
     let (top, bot) = (m(top, gy(0x161618), down), m(bot, gy(0x1C1C1E), down));
     gradient(p, i, top, bot);
     if down < 1.0 {
         let c = gy(0x323335);
-        p.rect_filled(Rect::from_min_max(pos2(i.min.x + 0.5, i.min.y), pos2(i.max.x - 0.5, i.min.y + 0.5)), 0.0, if down <= 0.0 { c } else { crate::motion::fade(c, 1.0 - down) });
+        p.rect_filled(
+            Rect::from_min_max(
+                pos2(i.min.x + 0.5, i.min.y),
+                pos2(i.max.x - 0.5, i.min.y + 0.5),
+            ),
+            0.0,
+            if down <= 0.0 {
+                c
+            } else {
+                crate::motion::fade(c, 1.0 - down)
+            },
+        );
     }
 }
 
@@ -681,7 +1057,12 @@ pub struct Btn {
 }
 
 pub fn btn(text: impl Into<String>) -> Btn {
-    Btn { text: text.into(), min: vec2(0.0, 22.0), exact: None, size: 13.0 }
+    Btn {
+        text: text.into(),
+        min: vec2(0.0, 22.0),
+        exact: None,
+        size: 13.0,
+    }
 }
 
 impl Btn {
@@ -708,16 +1089,39 @@ impl Btn {
 impl egui::Widget for Btn {
     fn ui(self, ui: &mut Ui) -> Response {
         let en = ui.is_enabled();
-        let g = ui.painter().layout_no_wrap(self.text, inter(self.size), if en { WHITE.c() } else { OFF.c() });
-        let size = self.exact.unwrap_or(vec2((g.size().x + 24.0).max(self.min.x), self.min.y));
+        let g = ui.painter().layout_no_wrap(
+            self.text,
+            inter(self.size),
+            if en { WHITE.c() } else { OFF.c() },
+        );
+        let size = self
+            .exact
+            .unwrap_or(vec2((g.size().x + 24.0).max(self.min.x), self.min.y));
         let (r, resp) = ui.allocate_exact_size(size, Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, en, g.text()));
         if crate::motion::on() {
-            paint_button_t(ui.painter(), r, crate::ui_feel::hover_if(&resp, en), crate::ui_feel::press_if(&resp, en));
+            paint_button_t(
+                ui.painter(),
+                r,
+                crate::ui_feel::hover_if(&resp, en),
+                crate::ui_feel::press_if(&resp, en),
+            );
         } else {
-            paint_button(ui.painter(), r, en && resp.hovered(), en && resp.is_pointer_button_down_on());
+            paint_button(
+                ui.painter(),
+                r,
+                en && resp.hovered(),
+                en && resp.is_pointer_button_down_on(),
+            );
         }
-        ui.painter().galley(pos2(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0), g, WHITE.c());
+        ui.painter().galley(
+            pos2(
+                r.center().x - g.size().x / 2.0,
+                r.center().y - g.size().y / 2.0,
+            ),
+            g,
+            WHITE.c(),
+        );
         resp
     }
 }
@@ -754,7 +1158,13 @@ pub fn message_note(ui: &mut Ui, s: &str) {
 /// A dialog window in the kit's look: bold 13 pt title, #1E1E1E panel, not collapsible.
 /// Call `apply_style(ui)` first thing inside it.
 pub fn dialog<'a>(ctx: &egui::Context, title: impl Into<String>) -> egui::Window<'a> {
-    egui::Window::new(RichText::new(title).font(inter_bold(13.0)).color(Tc(hex(0xB3B3B4), hex(0x000000)))).collapsible(false).frame(dialog_frame(ctx))
+    egui::Window::new(
+        RichText::new(title)
+            .font(inter_bold(13.0))
+            .color(Tc(hex(0xB3B3B4), hex(0x000000))),
+    )
+    .collapsible(false)
+    .frame(dialog_frame(ctx))
 }
 
 /// A dropdown with the kit's arrow and the regular face for its value.
@@ -773,7 +1183,13 @@ impl egui::Widget for Check<'_> {
             resp.mark_changed();
         }
         let rr = Rect::from_center_size(r.center(), vec2(14.0, 14.0));
-        paint_check_t(ui.painter(), rr.min, rr.width(), crate::ui_feel::on_amt(resp.id, *self.0), ui.is_enabled());
+        paint_check_t(
+            ui.painter(),
+            rr.min,
+            rr.width(),
+            crate::ui_feel::on_amt(resp.id, *self.0),
+            ui.is_enabled(),
+        );
         resp
     }
 }
@@ -804,7 +1220,13 @@ impl Bars {
     }
     /// A one-point-wide column centred on `x` between two heights (in either order).
     pub fn column(&mut self, x: f32, y0: f32, y1: f32, c: egui::Color32) {
-        self.rect(egui::Rect::from_min_max(egui::pos2(x - 0.5, y0.min(y1)), egui::pos2(x + 0.5, y0.max(y1))), c);
+        self.rect(
+            egui::Rect::from_min_max(
+                egui::pos2(x - 0.5, y0.min(y1)),
+                egui::pos2(x + 0.5, y0.max(y1)),
+            ),
+            c,
+        );
     }
     pub fn into_mesh(self) -> egui::Mesh {
         self.mesh
@@ -823,7 +1245,10 @@ mod bars_tests {
     #[test]
     fn reserved_bars_have_the_same_deterministic_mesh() {
         let fill = |mut bars: Bars| {
-            bars.rect(Rect::from_min_max(pos2(1.0, 2.0), pos2(5.0, 8.0)), Color32::from_rgb(1, 2, 3));
+            bars.rect(
+                Rect::from_min_max(pos2(1.0, 2.0), pos2(5.0, 8.0)),
+                Color32::from_rgb(1, 2, 3),
+            );
             bars.column(9.5, 12.0, 4.0, Color32::from_rgb(4, 5, 6));
             bars.into_mesh()
         };
@@ -840,8 +1265,15 @@ mod bars_tests {
 /// arrives together with the release) and a press and release that both arrive in one frame,
 /// which egui reports as neither a click nor a drag when the pointer moved in between.
 pub(crate) fn slider_pos(ui: &Ui, resp: &egui::Response, hit: Rect) -> Option<egui::Pos2> {
-    if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.is_pointer_button_down_on() || resp.clicked() || resp.drag_stopped()) {
-        ui.data_mut(|d| d.insert_temp(resp.id.with("slider_down"), resp.is_pointer_button_down_on()));
+    if let Some(p) = resp.interact_pointer_pos().filter(|_| {
+        resp.dragged() || resp.is_pointer_button_down_on() || resp.clicked() || resp.drag_stopped()
+    }) {
+        ui.data_mut(|d| {
+            d.insert_temp(
+                resp.id.with("slider_down"),
+                resp.is_pointer_button_down_on(),
+            )
+        });
         return Some(p);
     }
     // The button was held on the fader in the frame before: a release now ends that drag,
@@ -853,7 +1285,13 @@ pub(crate) fn slider_pos(ui: &Ui, resp: &egui::Response, hit: Rect) -> Option<eg
     let done = ui.input(|i| {
         let (mut from, mut out) = (was_down.then_some(None), None);
         for e in &i.events {
-            if let egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } = e {
+            if let egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                ..
+            } = e
+            {
                 if *pressed {
                     from = hit.contains(*pos).then_some(Some(*pos));
                 } else if let Some(f) = from.take() {
@@ -866,7 +1304,10 @@ pub(crate) fn slider_pos(ui: &Ui, resp: &egui::Response, hit: Rect) -> Option<eg
     let (from, to) = done?;
     // A press made in this same frame must not have gone through a menu or window lying
     // over the fader.
-    from.map_or(true, |f| ui.ctx().layer_id_at(f).map_or(true, |l| l == resp.layer_id)).then_some(to)
+    from.map_or(true, |f| {
+        ui.ctx().layer_id_at(f).map_or(true, |l| l == resp.layer_id)
+    })
+    .then_some(to)
 }
 
 #[cfg(test)]
@@ -878,7 +1319,11 @@ mod slider_tests {
     /// the value it would be set to.
     fn frame(ctx: &egui::Context, events: Vec<Event>) -> Option<f32> {
         let mut out = None;
-        let raw = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 100.0))), events, ..Default::default() };
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 100.0))),
+            events,
+            ..Default::default()
+        };
         let _ = ctx.run(raw, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let hit = Rect::from_min_max(pos2(94.0, 30.0), pos2(206.0, 54.0));
@@ -889,7 +1334,12 @@ mod slider_tests {
         out
     }
     fn button(x: f32, pressed: bool) -> Event {
-        Event::PointerButton { pos: pos2(x, 42.0), button: PointerButton::Primary, pressed, modifiers: Default::default() }
+        Event::PointerButton {
+            pos: pos2(x, 42.0),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }
     }
     fn moved(x: f32) -> Event {
         Event::PointerMoved(pos2(x, 42.0))
@@ -906,16 +1356,50 @@ mod slider_tests {
         assert_eq!(frame(&ctx, vec![button(180.0, false)]), Some(0.8));
         assert_eq!(frame(&ctx, vec![]), None);
         // A click whose press and release arrive together.
-        assert_eq!(frame(&ctx, vec![moved(125.0), button(125.0, true), button(125.0, false)]), Some(0.25));
+        assert_eq!(
+            frame(
+                &ctx,
+                vec![moved(125.0), button(125.0, true), button(125.0, false)]
+            ),
+            Some(0.25)
+        );
         frame(&ctx, vec![]);
         // A drag whose last move arrives with the release.
-        assert_eq!(frame(&ctx, vec![moved(150.0), button(150.0, true)]), Some(0.5));
-        assert_eq!(frame(&ctx, vec![moved(110.0), button(110.0, false)]), Some(0.1));
+        assert_eq!(
+            frame(&ctx, vec![moved(150.0), button(150.0, true)]),
+            Some(0.5)
+        );
+        assert_eq!(
+            frame(&ctx, vec![moved(110.0), button(110.0, false)]),
+            Some(0.1)
+        );
         frame(&ctx, vec![]);
         // A whole drag in one frame.
-        assert_eq!(frame(&ctx, vec![moved(150.0), button(150.0, true), moved(190.0), button(190.0, false)]), Some(0.9));
+        assert_eq!(
+            frame(
+                &ctx,
+                vec![
+                    moved(150.0),
+                    button(150.0, true),
+                    moved(190.0),
+                    button(190.0, false)
+                ]
+            ),
+            Some(0.9)
+        );
         frame(&ctx, vec![]);
         // A press outside the fader does nothing, wherever it is released.
-        assert_eq!(frame(&ctx, vec![moved(300.0), button(300.0, true), moved(150.0), button(150.0, false)]), None);
+        assert_eq!(
+            frame(
+                &ctx,
+                vec![
+                    moved(300.0),
+                    button(300.0, true),
+                    moved(150.0),
+                    button(150.0, false)
+                ]
+            ),
+            None
+        );
     }
 }

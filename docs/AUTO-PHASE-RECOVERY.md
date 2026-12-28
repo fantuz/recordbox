@@ -221,14 +221,13 @@ label fails the check. At least one edited Auto case must gain displaced
 matches at 50 ms with the model applied on both sides. Review the per-case
 results before claiming recovery on either reported rhythm.
 
-Three additional 64-second windows starting at 8, 88 and 168 seconds
-come from [a radio broadcast circa 1932](https://commons.wikimedia.org/wiki/File%3AI_Got_The_Ritz_From_The_One_I_Love.ogg)
-by Gus Arnheim & His Orchestra with Loyce Whiteman and Harry Barris.
-The file is listed as public domain on Wikimedia Commons. The test checks
-its SHA-256 before decoding. This is an archived broadcast new to this
-comparison. There are no reference beat labels. Every radio and control
-grid and every Dynamic grid must match the baseline exactly, including
-bar positions and tempo metadata.
+For a local check, pass `--radio /path/to/recording.ogg` and make `ffmpeg`
+available. The script checks the SHA-256 of the pinned broadcast before
+decoding three unlabelled 64-second windows starting at 8, 88 and 168
+seconds. CI uses the generated programs. Every control grid, Dynamic grid
+and supplied broadcast grid must match the baseline exactly, including
+bar positions and tempo metadata. The pinned recording is by Gus Arnheim
+& His Orchestra with Loyce Whiteman and Harry Barris. [Recording and provenance](https://commons.wikimedia.org/wiki/File%3AI_Got_The_Ritz_From_The_One_I_Love.ogg)
 
 The temporary CPU probes use [madmom models](https://github.com/CPJKU/madmom_models)
 from the Department of Computational Perception, Johannes Kepler University

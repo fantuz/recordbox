@@ -1,5 +1,5 @@
 //! Read-only file-rating proposals. A proposal is not a library edit until reviewed.
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{bail, ensure, Context, Result};
 use lofty::{
     config::ParseOptions,
     file::{AudioFile, FileType},
@@ -11,7 +11,7 @@ use lofty::{
     ogg::{OpusFile, VorbisComments, VorbisFile},
     probe::Probe,
 };
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{params, Connection, TransactionBehavior};
 use std::{
     collections::HashSet,
     fs::{File, Metadata},
@@ -402,16 +402,14 @@ pub(crate) mod tests {
                 );
             }
         }
-        assert!(
-            [
-                decimal("2.0"),
-                decimal("-1"),
-                decimal("1000"),
-                decimal("5 stars")
-            ]
-            .iter()
-            .all(Option::is_none)
-        );
+        assert!([
+            decimal("2.0"),
+            decimal("-1"),
+            decimal("1000"),
+            decimal("5 stars")
+        ]
+        .iter()
+        .all(Option::is_none));
         let mut tag = Id3v2Tag::new();
         tag.insert(frame("external@example.net", 255));
         assert_eq!(popm(Some(&tag)), Reading::OtherOwner);
@@ -493,19 +491,15 @@ pub(crate) mod tests {
             (4, 204, true)
         );
         write_popm(&wav, 102)?;
-        assert!(
-            validate(vec![p])
-                .unwrap_err()
-                .to_string()
-                .contains("changed")
-        );
+        assert!(validate(vec![p])
+            .unwrap_err()
+            .to_string()
+            .contains("changed"));
         write_popm(&wav, 0)?;
-        assert!(
-            proposal(&wav, 1, 2)
-                .unwrap_err()
-                .to_string()
-                .contains("cannot clear")
-        );
+        assert!(proposal(&wav, 1, 2)
+            .unwrap_err()
+            .to_string()
+            .contains("cannot clear"));
         Ok(())
     }
 

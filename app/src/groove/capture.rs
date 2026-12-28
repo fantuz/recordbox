@@ -1,8 +1,11 @@
 //! Recordbox's capture-only adapter. It selects already decoded audio; it
 //! neither records the master bus nor waits for stem separation to publish.
 use crate::audio::{Decoded, PlayState};
-use crate::stems::{Live, Stems, htdemucs::SAMPLE_RATE};
-use std::{ops::Range, sync::{Arc, Weak}};
+use crate::stems::{htdemucs::SAMPLE_RATE, Live, Stems};
+use std::{
+    ops::Range,
+    sync::{Arc, Weak},
+};
 
 /// Deck identity and source time sampled at the MIDI press, not at the later UI poll.
 #[derive(Clone)]
@@ -16,7 +19,11 @@ impl Edge {
     pub(crate) fn read(deck: usize, state: &PlayState) -> Option<Self> {
         let audio = state.audio.as_ref()?;
         let seconds = anchor(state.pos, audio.sr, state.loop_range)?;
-        Some(Self { deck: u8::try_from(deck).ok()?, seconds, audio: Arc::downgrade(audio) })
+        Some(Self {
+            deck: u8::try_from(deck).ok()?,
+            seconds,
+            audio: Arc::downgrade(audio),
+        })
     }
 
     pub(super) fn matches(&self, audio: &Arc<Decoded>) -> bool {
@@ -25,14 +32,20 @@ impl Edge {
 }
 
 pub(super) fn anchor(pos: f64, rate: u32, loop_range: Option<(f64, f64)>) -> Option<f64> {
-    if rate == 0 { return None; }
-    let start = loop_range.filter(|(start, end)| start.is_finite() && end.is_finite() && *start >= 0.0 && end > start)
+    if rate == 0 {
+        return None;
+    }
+    let start = loop_range
+        .filter(|(start, end)| start.is_finite() && end.is_finite() && *start >= 0.0 && end > start)
         .map_or(pos / f64::from(rate), |(start, _)| start);
     (start.is_finite() && start >= 0.0).then_some(start)
 }
 
 pub(super) fn length_step(lengths: &[u32; 4], current: u32, step: i32) -> u32 {
-    let i = lengths.iter().position(|&length| length == current).unwrap_or(0) as i32;
+    let i = lengths
+        .iter()
+        .position(|&length| length == current)
+        .unwrap_or(0) as i32;
     lengths[(i + step.rem_euclid(4)).rem_euclid(4) as usize]
 }
 
@@ -44,20 +57,33 @@ pub(crate) fn target(armed: Option<u8>, dest: u8, cross_deck: bool) -> bool {
 // than silently truncate the selection or allocate an unbounded audio copy.
 const MAX_FRAMES: usize = 64 * 1024 * 1024 / (2 * size_of::<f32>());
 
-fn frame_range(start: f64, end: f64, rate: u32, total: usize) -> Result<Range<usize>, &'static str> {
+fn frame_range(
+    start: f64,
+    end: f64,
+    rate: u32,
+    total: usize,
+) -> Result<Range<usize>, &'static str> {
     if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start || rate == 0 {
         return Err("The selected capture range is invalid.");
     }
     let frames = |seconds: f64| (seconds * f64::from(rate)).round() as usize;
     let span = frames(start).min(total)..frames(end).min(total);
-    if span.len() < 2 { return Err("There is not enough audio in this capture range."); }
-    if span.len() > MAX_FRAMES { return Err("The capture range is too large. Select fewer beats or check the beat grid."); }
+    if span.len() < 2 {
+        return Err("There is not enough audio in this capture range.");
+    }
+    if span.len() > MAX_FRAMES {
+        return Err("The capture range is too large. Select fewer beats or check the beat grid.");
+    }
     Ok(span)
 }
 
 pub(super) fn extract(
-    audio: &Decoded, drums: bool, completed: Option<&Stems>, live: Option<&Live>,
-    start: f64, end: f64,
+    audio: &Decoded,
+    drums: bool,
+    completed: Option<&Stems>,
+    live: Option<&Live>,
+    start: f64,
+    end: f64,
 ) -> Result<(u32, Vec<f32>), &'static str> {
     let oom = "There is not enough memory for this capture.";
     let mut out = Vec::new();
@@ -69,8 +95,14 @@ pub(super) fn extract(
     }
     if let Some(stems) = completed {
         let span = frame_range(start, end, SAMPLE_RATE, stems.len)?;
-        let left = stems.data.get(span.clone()).ok_or("The drums stem is incomplete.")?;
-        let right = stems.data.get(stems.len + span.start..stems.len + span.end).ok_or("The drums stem is incomplete.")?;
+        let left = stems
+            .data
+            .get(span.clone())
+            .ok_or("The drums stem is incomplete.")?;
+        let right = stems
+            .data
+            .get(stems.len + span.start..stems.len + span.end)
+            .ok_or("The drums stem is incomplete.")?;
         out.try_reserve_exact(span.len() * 2).map_err(|_| oom)?;
         out.extend(left.iter().zip(right).flat_map(|(&l, &r)| [l, r]));
     } else if let Some(live) = live {
@@ -113,14 +145,21 @@ mod tests {
         planes[..total].fill(0.25);
         planes[total..2 * total].fill(-0.5);
         let live = Live::test_prefix(total, &planes, 16_384);
-        let audio = Decoded { sr: SAMPLE_RATE, samples: vec![0.125; total * 2], raw_frames: total, damaged: 0, truncated: false };
+        let audio = Decoded {
+            sr: SAMPLE_RATE,
+            samples: vec![0.125; total * 2],
+            raw_frames: total,
+            damaged: 0,
+            truncated: false,
+        };
         let sec = |n: i32| f64::from(n) / f64::from(SAMPLE_RATE);
         let (rate, drums) = extract(&audio, true, None, Some(&live), sec(8190), sec(8195)).unwrap();
         assert_eq!(rate, SAMPLE_RATE);
         assert_eq!(drums, [0.25, -0.5].repeat(5));
         let err = extract(&audio, true, None, Some(&live), sec(16_380), sec(16_390)).unwrap_err();
         assert!(err.contains("not ready"));
-        let (_, original) = extract(&audio, false, None, Some(&live), sec(16_380), sec(16_390)).unwrap();
+        let (_, original) =
+            extract(&audio, false, None, Some(&live), sec(16_380), sec(16_390)).unwrap();
         assert_eq!(original, [0.125; 20]);
         assert!(frame_range(0.0, (MAX_FRAMES + 1) as f64, 1, MAX_FRAMES + 2).is_err());
     }

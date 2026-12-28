@@ -47,7 +47,9 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
 /// Native exports use generic function names at these known OPUS addresses.
 pub(super) fn native_alias(e: &Entry) -> Option<&'static str> {
     let n = u16::from(e.deck.checked_sub(1)?);
-    if n > 3 { return None; }
+    if n > 3 {
+        return None;
+    }
     let base = e.code.checked_sub(n << 8)?;
     match (e.name.as_str(), base, e.kind) {
         ("DeckState", 0x9003, Kind::Button) => Some("OpusDeckSelect"),
@@ -75,14 +77,21 @@ pub(super) fn shifted(act: Act) -> Option<&'static str> {
 
 impl Action {
     pub(super) fn accepts(self, class: InClass) -> bool {
-        class == match self {
-            Self::LoopSelect | Self::FxTime(_) => InClass::Rel,
-            Self::Needle => InClass::Abs,
-            _ => InClass::Press,
-        }
+        class
+            == match self {
+                Self::LoopSelect | Self::FxTime(_) => InClass::Rel,
+                Self::Needle => InClass::Abs,
+                _ => InClass::Press,
+            }
     }
 
-    pub(super) fn route(self, hub: &Hub, route: &mut Routing, dev: &Arc<Device>, ev: &mut Event) -> bool {
+    pub(super) fn route(
+        self,
+        hub: &Hub,
+        route: &mut Routing,
+        dev: &Arc<Device>,
+        ev: &mut Event,
+    ) -> bool {
         match (self, ev.val) {
             (Self::DeckSelect, Val::On(true, _)) if (1..=4).contains(&ev.deck) => {
                 // Layers are 1/3 on the left and 2/4 on the right.
@@ -90,19 +99,30 @@ impl Action {
                 dev.opus_layers[n % 2].store(ev.deck, Relaxed);
                 hub.release_controller_deck(route, dev, ((ev.deck - 1) ^ 2) + 1);
             }
-            (Self::ControlMode, Val::On(false, _)) => hub.release_controller_deck(route, dev, ev.deck),
+            (Self::ControlMode, Val::On(false, _)) => {
+                hub.release_controller_deck(route, dev, ev.deck)
+            }
             (Self::Needle, value) => {
                 let byte = match value {
                     Val::Raw(v) => v,
                     // The exported factory row is a Value scaled to 0..16383.
-                    Val::Abs { .. } => ((value.position14().unwrap_or(0) * 127 + 8191) / 16383) as u8,
+                    Val::Abs { .. } => {
+                        ((value.position14().unwrap_or(0) * 127 + 8191) / 16383) as u8
+                    }
                     _ => return false,
                 };
-                if !(1..=127).contains(&byte) { return false; } // finger-up or malformed data
-                let Some(n) = hub.deck_ix(ev.deck) else { return false };
+                if !(1..=127).contains(&byte) {
+                    return false;
+                } // finger-up or malformed data
+                let Some(n) = hub.deck_ix(ev.deck) else {
+                    return false;
+                };
                 ev.deck = n as u8 + 1;
                 let step = (u16::from(byte - 1) * 400 + 63) / 126;
-                ev.val = Val::Needle { step, held: route.jog_held(ev.deck) };
+                ev.val = Val::Needle {
+                    step,
+                    held: route.jog_held(ev.deck),
+                };
             }
             _ => {}
         }
@@ -110,7 +130,10 @@ impl Action {
     }
 
     pub(super) fn apply(self, app: &mut App, n: u8, val: Val) {
-        if matches!((self, val), (Self::LoopSelect, Val::Rel(_)) | (Self::JumpSize(_), Val::On(true, _))) {
+        if matches!(
+            (self, val),
+            (Self::LoopSelect, Val::Rel(_)) | (Self::JumpSize(_), Val::On(true, _))
+        ) {
             // Each untouched deck starts at the size showing before this physical
             // selector first moves; its next layer must not inherit that movement.
             for size in &mut app.px.parked_loop {
@@ -118,26 +141,55 @@ impl Action {
             }
         }
         match (self, val) {
-            (Self::LoopSelect, Val::Rel(steps)) => app.with_deck(n, |a| a.select_loop_steps(steps, true)),
-            (Self::JumpSize(steps), Val::On(true, _)) => app.with_deck(n, |a| a.select_loop_steps(steps, false)),
+            (Self::LoopSelect, Val::Rel(steps)) => {
+                app.with_deck(n, |a| a.select_loop_steps(steps, true))
+            }
+            (Self::JumpSize(steps), Val::On(true, _)) => {
+                app.with_deck(n, |a| a.select_loop_steps(steps, false))
+            }
             (Self::LoopToggle, Val::On(true, _)) => app.with_deck(n, |a| {
-                if a.loop_active().is_some() { a.loop_exit(); } else { a.auto_loop(a.prefs.loop_beats); }
+                if a.loop_active().is_some() {
+                    a.loop_exit();
+                } else {
+                    a.auto_loop(a.prefs.loop_beats);
+                }
             }),
             (Self::LoopRetrigger, Val::On(true, _)) => app.with_deck(n, |a| {
-                if let Some((start, _)) = a.loop_active() { a.seek(start); }
+                if let Some((start, _)) = a.loop_active() {
+                    a.seek(start);
+                }
             }),
-            (Self::Jump(dir), Val::On(true, _)) => app.with_deck(n, |a| a.loop_jump(a.prefs.loop_beats * f64::from(dir))),
+            (Self::Jump(dir), Val::On(true, _)) => {
+                app.with_deck(n, |a| a.loop_jump(a.prefs.loop_beats * f64::from(dir)))
+            }
             (Self::FxTime(u), Val::Rel(steps)) if steps != 0 => {
                 let unit = &app.px.fx[usize::from(u)];
-                let target = unit.params.assign.iter().position(|&on| on).unwrap_or(crate::fx::MASTER);
-                let bpm = if !unit.auto { unit.tap_bpm } else if target == crate::fx::SAMPLER {
+                let target = unit
+                    .params
+                    .assign
+                    .iter()
+                    .position(|&on| on)
+                    .unwrap_or(crate::fx::MASTER);
+                let bpm = if !unit.auto {
+                    unit.tap_bpm
+                } else if target == crate::fx::SAMPLER {
                     app.prefs.sampler.bpm.clamp(40.0, 499.0)
                 } else {
-                    let deck = if target == crate::fx::MASTER { app.px.master } else { target as u8 };
-                    app.with_deck(deck.min(3), |a| if a.deck.track.is_some() { a.effective_bpm() as f32 } else { 120.0 })
+                    let deck = if target == crate::fx::MASTER {
+                        app.px.master
+                    } else {
+                        target as u8
+                    };
+                    app.with_deck(deck.min(3), |a| {
+                        if a.deck.track.is_some() {
+                            a.effective_bpm() as f32
+                        } else {
+                            120.0
+                        }
+                    })
                 };
                 adjust_time(&mut app.px.fx[usize::from(u)], steps, bpm);
-            },
+            }
             (Self::DeckSelect, Val::On(true, _)) => app.activate_deck(n),
             (Self::Needle, Val::Needle { step, held }) => {
                 let lock = app.prefs.midi.needle_lock;
@@ -146,18 +198,34 @@ impl Action {
             (Self::MemoryCall(dir), Val::On(true, _)) => app.with_deck(n, |a| {
                 let previous = a.deck.cue_point;
                 a.memory_jump(dir);
-                a.midi.opus_called_memory[n as usize] = (previous != a.deck.cue_point).then(|| {
-                    a.deck.cues.iter().find(|cue| cue.kind == CueKind::Memory && (cue.start - a.deck.cue_point).abs() < 0.001)
-                        .map(|cue| (cue.track_id, cue.id))
-                }).flatten();
+                a.midi.opus_called_memory[n as usize] = (previous != a.deck.cue_point)
+                    .then(|| {
+                        a.deck
+                            .cues
+                            .iter()
+                            .find(|cue| {
+                                cue.kind == CueKind::Memory
+                                    && (cue.start - a.deck.cue_point).abs() < 0.001
+                            })
+                            .map(|cue| (cue.track_id, cue.id))
+                    })
+                    .flatten();
             }),
             (Self::Memory, Val::On(true, _)) => app.with_deck(n, |a| {
                 let called = a.midi.opus_called_memory[n as usize].take();
-                let cue = a.deck.cues.iter().find(|cue| called == Some((cue.track_id, cue.id))
-                    && (cue.start - a.deck.cue_point).abs() < 0.001
-                    && ((!a.playing() && (a.pos() - cue.start).abs() < 0.005)
-                        || cue.end.is_some_and(|end| a.loop_active() == Some((cue.start, end)))));
-                if let Some(id) = cue.map(|c| c.id) { a.delete_cue(id); } else { a.memory_set(); }
+                let cue = a.deck.cues.iter().find(|cue| {
+                    called == Some((cue.track_id, cue.id))
+                        && (cue.start - a.deck.cue_point).abs() < 0.001
+                        && ((!a.playing() && (a.pos() - cue.start).abs() < 0.005)
+                            || cue
+                                .end
+                                .is_some_and(|end| a.loop_active() == Some((cue.start, end))))
+                });
+                if let Some(id) = cue.map(|c| c.id) {
+                    a.delete_cue(id);
+                } else {
+                    a.memory_set();
+                }
             }),
             _ => {}
         }
@@ -179,11 +247,19 @@ pub(super) fn time_range(kind: crate::fx::Kind) -> Option<(f32, f32)> {
 fn adjust_time(fx: &mut crate::ui_fx::FxUi, steps: i32, bpm: f32) {
     use crate::fx::Kind::*;
     let params = &mut fx.params;
-    let sp = if params.single { &mut params.one } else { &mut params.slots[0] };
+    let sp = if params.single {
+        &mut params.one
+    } else {
+        &mut params.slots[0]
+    };
     let (min, max) = match sp.kind {
         Reverb => {
             // Single mode exposes the same room-size parameter on its first knob.
-            let room = if params.single { crate::fx::reverb_room(sp.knob[0]) as f32 } else { sp.value };
+            let room = if params.single {
+                crate::fx::reverb_room(sp.knob[0]) as f32
+            } else {
+                sp.value
+            };
             sp.value = (room + steps as f32).clamp(1.0, 100.0);
             if params.single {
                 sp.knob[0] = match sp.value as i32 {
@@ -198,9 +274,15 @@ fn adjust_time(fx: &mut crate::ui_fx::FxUi, steps: i32, bpm: f32) {
         }
         Pitch => {
             let knob = sp.knob[0];
-            let pitch = if params.single && (knob - 0.5).abs() > 0.02 { (knob - 0.5) * 200.0 } else { sp.value };
+            let pitch = if params.single && (knob - 0.5).abs() > 0.02 {
+                (knob - 0.5) * 200.0
+            } else {
+                sp.value
+            };
             sp.value = (pitch.round() + steps as f32).clamp(-50.0, 100.0);
-            if params.single { sp.knob[0] = 0.5; }
+            if params.single {
+                sp.knob[0] = 0.5;
+            }
             return;
         }
         other => match time_range(other) {
@@ -209,7 +291,11 @@ fn adjust_time(fx: &mut crate::ui_fx::FxUi, steps: i32, bpm: f32) {
         },
     };
     let from = sp.time_ms.unwrap_or_else(|| {
-        let bpm = if bpm.is_finite() && bpm > 0.0 { bpm.clamp(20.0, 1000.0) } else { 120.0 };
+        let bpm = if bpm.is_finite() && bpm > 0.0 {
+            bpm.clamp(20.0, 1000.0)
+        } else {
+            120.0
+        };
         (60000.0 / bpm * sp.value.abs()).round()
     });
     sp.time_ms = Some((from + steps as f32).clamp(min, max));

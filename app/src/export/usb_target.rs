@@ -208,9 +208,15 @@ pub(crate) fn inspect_onelibrary_files(root: &Path) -> Result<(PathBuf, Option<P
         bail!("Select a drive containing exactly one OneLibrary exportLibrary.db");
     };
     if let Some(classic) = &catalogs.main {
-        ensure!(classic.parent() == modern.parent(), "The catalogs are in different export folders");
+        ensure!(
+            classic.parent() == modern.parent(),
+            "The catalogs are in different export folders"
+        );
     }
-    let filename = modern.file_name().context("Invalid OneLibrary filename")?.to_string_lossy();
+    let filename = modern
+        .file_name()
+        .context("Invalid OneLibrary filename")?
+        .to_string_lossy();
     let sidecars = ["-wal", "-shm", "-journal"].map(|ext| format!("{filename}{ext}"));
     let folder = modern.parent().context("Invalid OneLibrary folder")?;
     for entry in fs::read_dir(folder)? {
@@ -220,7 +226,10 @@ pub(crate) fn inspect_onelibrary_files(root: &Path) -> Result<(PathBuf, Option<P
     }
     if let Some(recordbox) = entries(root, &[".Recordbox"])?.get(".Recordbox") {
         if let Some(journal) = entries(recordbox, &["journal"])?.get("journal") {
-            ensure!(entries(journal, &["journal.log"])?.is_empty(), "A recordbox USB export is active or needs recovery");
+            ensure!(
+                entries(journal, &["journal.log"])?.is_empty(),
+                "A recordbox USB export is active or needs recovery"
+            );
         }
     }
     Ok((modern.to_owned(), catalogs.main))

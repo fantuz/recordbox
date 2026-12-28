@@ -96,9 +96,11 @@ pub(crate) fn apply_preferences(prefs: &crate::app::Prefs) {
     // Tests lock memory only through `memory_pin::pin_within` under `memory_pin::TEST_SERIAL`:
     // an App another test opens must not start locking (or unlocking) decks behind them.
     if cfg!(not(test)) {
-        crate::memory_pin::set_enabled(prefs.keep_tracks_in_memory.unwrap_or_else(|| {
-            crate::memory_pin::on_by_default(installed_memory())
-        }));
+        crate::memory_pin::set_enabled(
+            prefs
+                .keep_tracks_in_memory
+                .unwrap_or_else(|| crate::memory_pin::on_by_default(installed_memory())),
+        );
     }
 }
 
@@ -207,7 +209,10 @@ pub(crate) fn last_sample() -> (Option<u64>, Option<u64>) {
     use std::sync::atomic::Ordering::Relaxed;
     let process = PROCESS_SAMPLE.load(Relaxed);
     let available = AVAILABLE_SAMPLE.load(Relaxed);
-    ((process != 0).then_some(process), (available != u64::MAX).then_some(available))
+    (
+        (process != 0).then_some(process),
+        (available != u64::MAX).then_some(available),
+    )
 }
 
 /// The memory panel (Preferences > Audio > Memory): Recordbox's memory, the budget and the
@@ -259,10 +264,18 @@ impl Usage {
             (self.loading, "Loading"),
         ]
         .into_iter()
-        .filter_map(|(bytes, name)| bytes.filter(|&b| b > 0).map(|b| (b, format!("{name} {}", size(b)))))
+        .filter_map(|(bytes, name)| {
+            bytes
+                .filter(|&b| b > 0)
+                .map(|b| (b, format!("{name} {}", size(b))))
+        })
         .collect();
         consumers.sort_by(|a, b| b.0.cmp(&a.0));
-        let mut largest = consumers.into_iter().map(|(_, text)| text).collect::<Vec<_>>().join(" · ");
+        let mut largest = consumers
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>()
+            .join(" · ");
         if largest.is_empty() {
             largest = "nothing loaded".into();
         }
@@ -271,7 +284,10 @@ impl Usage {
         }
         lines.push(format!("Largest · {largest}"));
         if self.pinned > 0 {
-            lines.push(format!("Kept in memory · {} of deck audio", size(self.pinned)));
+            lines.push(format!(
+                "Kept in memory · {} of deck audio",
+                size(self.pinned)
+            ));
         }
         lines
     }
@@ -385,7 +401,9 @@ impl Ledger {
 
     /// As `outstanding`, for the interface: `None` rather than wait while a load is admitted.
     pub(crate) fn try_outstanding(&self) -> Option<u64> {
-        self.promises.try_lock().map(|promises| Self::still_needed(&promises))
+        self.promises
+            .try_lock()
+            .map(|promises| Self::still_needed(&promises))
     }
 
     fn still_needed(promises: &[std::sync::Arc<Promise>]) -> u64 {
@@ -827,7 +845,11 @@ mod tests {
             )
             .unwrap();
         assert!(ledger
-            .admit(Load::Deck, deck_estimate_within(420.0, 44_100, ceiling), Some(3 * GIB))
+            .admit(
+                Load::Deck,
+                deck_estimate_within(420.0, 44_100, ceiling),
+                Some(3 * GIB)
+            )
             .is_ok());
         drop(long);
         assert!(deck_estimate_within(420.0, 44_100, ceiling) < ceiling);
@@ -835,21 +857,49 @@ mod tests {
         assert_eq!(deck_estimate_within(3.0 * 3600.0, 96_000, 3 * GIB), 3 * GIB);
         let two_hours = deck_estimate_within(2.0 * 3600.0, 44_100, 3 * GIB);
         assert!(two_hours > 2 * GIB && two_hours < 3 * GIB, "{two_hours}");
-        assert_eq!(deck_estimate_within(f64::NAN, 44_100, 3 * GIB), DECK_UNKNOWN);
+        assert_eq!(
+            deck_estimate_within(f64::NAN, 44_100, 3 * GIB),
+            DECK_UNKNOWN
+        );
     }
 
     #[test]
     fn the_deck_limit_setting_is_whole_gib_up_to_4_gib_or_a_quarter_of_memory() {
         const GB16: u64 = 15 * GIB + GIB / 2; // what a "16 GB" machine reports
         assert_eq!(allowed_deck_ceiling(4 * GIB, Some(32 * GIB)), 4 * GIB);
-        assert_eq!(allowed_deck_ceiling(64 * GIB, Some(256 * GIB)), MAX_DECK_CEILING);
-        assert_eq!(allowed_deck_ceiling(4 * GIB, Some(GB16)), 3 * GIB, "a quarter of 15.5 GiB");
-        assert_eq!(allowed_deck_ceiling(2 * GIB, Some(7 * GIB)), GIB, "an 8 GB machine keeps 1 GiB");
-        assert_eq!(allowed_deck_ceiling(0, Some(32 * GIB)), DEFAULT_DECK_CEILING, "never below the default");
-        assert_eq!(allowed_deck_ceiling(3 * GIB, None), DEFAULT_DECK_CEILING, "unknown memory keeps the default");
+        assert_eq!(
+            allowed_deck_ceiling(64 * GIB, Some(256 * GIB)),
+            MAX_DECK_CEILING
+        );
+        assert_eq!(
+            allowed_deck_ceiling(4 * GIB, Some(GB16)),
+            3 * GIB,
+            "a quarter of 15.5 GiB"
+        );
+        assert_eq!(
+            allowed_deck_ceiling(2 * GIB, Some(7 * GIB)),
+            GIB,
+            "an 8 GB machine keeps 1 GiB"
+        );
+        assert_eq!(
+            allowed_deck_ceiling(0, Some(32 * GIB)),
+            DEFAULT_DECK_CEILING,
+            "never below the default"
+        );
+        assert_eq!(
+            allowed_deck_ceiling(3 * GIB, None),
+            DEFAULT_DECK_CEILING,
+            "unknown memory keeps the default"
+        );
         assert_eq!(allowed_deck_ceiling(2 * GIB + 1, Some(32 * GIB)), 2 * GIB);
-        assert_eq!(deck_ceiling_choices(Some(32 * GIB)), vec![GIB, 2 * GIB, 3 * GIB, 4 * GIB]);
-        assert_eq!(deck_ceiling_choices(Some(GB16)), vec![GIB, 2 * GIB, 3 * GIB]);
+        assert_eq!(
+            deck_ceiling_choices(Some(32 * GIB)),
+            vec![GIB, 2 * GIB, 3 * GIB, 4 * GIB]
+        );
+        assert_eq!(
+            deck_ceiling_choices(Some(GB16)),
+            vec![GIB, 2 * GIB, 3 * GIB]
+        );
         assert_eq!(deck_ceiling_choices(Some(8 * GIB)), vec![GIB, 2 * GIB]);
         assert_eq!(deck_ceiling_choices(None), vec![GIB]);
         // Nothing in the tests sets the preference: loads use the default.
@@ -934,18 +984,35 @@ mod tests {
         };
         let lines = usage.lines();
         assert_eq!(lines[0], format!("Recordbox · 1500 MiB ({PROCESS_FIGURE})"));
-        assert_eq!(lines[1], "Budget · 6626 MiB expected for four decks with STEMS, target 7168 MiB");
-        assert_eq!(lines[2], "Available now · 4590 MiB · loads keep 512 MiB free");
+        assert_eq!(
+            lines[1],
+            "Budget · 6626 MiB expected for four decks with STEMS, target 7168 MiB"
+        );
+        assert_eq!(
+            lines[2],
+            "Available now · 4590 MiB · loads keep 512 MiB free"
+        );
         assert_eq!(
             lines[3],
             "Largest · STEMS 1616 MiB · Decks 440 MiB · Beat FX at most 352 MiB · Analysis 300 MiB",
             "largest first; nothing loading is left out"
         );
         assert_eq!(lines[4], "Kept in memory · 440 MiB of deck audio");
-        let empty = Usage { busy: true, ..Usage::default() }.lines();
+        let empty = Usage {
+            busy: true,
+            ..Usage::default()
+        }
+        .lines();
         assert!(empty[0].contains("not measured yet"), "{empty:?}");
-        assert_eq!(empty.len(), 3, "no available figure, no kept line: {empty:?}");
-        assert_eq!(empty[2], "Largest · nothing loaded (a busy deck is not counted)");
+        assert_eq!(
+            empty.len(),
+            3,
+            "no available figure, no kept line: {empty:?}"
+        );
+        assert_eq!(
+            empty[2],
+            "Largest · nothing loaded (a busy deck is not counted)"
+        );
     }
 
     #[test]

@@ -195,7 +195,10 @@ fn resampling_tables_fit_one_shared_budget_line() {
     let line = crate::memory_budget::RESAMPLING_TABLES;
     let bytes = u64::try_from(retained).unwrap();
     assert_eq!(tables.levels.len(), LEVELS);
-    assert!(bytes <= line && bytes > line - crate::memory_budget::MIB, "table heap {bytes}, budget {line}");
+    assert!(
+        bytes <= line && bytes > line - crate::memory_budget::MIB,
+        "table heap {bytes}, budget {line}"
+    );
 }
 
 /// Build the kernel tables now, off the audio thread. `read` never builds them.

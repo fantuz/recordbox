@@ -36,7 +36,9 @@ pub struct EchoCore {
 impl EchoCore {
     /// The constructor (`EchoCore(rate, block, 1, 4000)`), at 48 kHz until `setup`.
     #[cfg(test)]
-    pub fn new() -> Box<EchoCore> { Self::try_new_at(48_000).expect("FX storage") }
+    pub fn new() -> Box<EchoCore> {
+        Self::try_new_at(48_000).expect("FX storage")
+    }
 
     pub fn try_new_at(rate: usize) -> Option<Box<EchoCore>> {
         let mut e = Box::new(EchoCore {
@@ -181,7 +183,9 @@ pub struct PitchEchoCore {
 
 impl PitchEchoCore {
     #[cfg(test)]
-    pub fn new() -> Box<PitchEchoCore> { Self::try_new_at(48_000).expect("FX storage") }
+    pub fn new() -> Box<PitchEchoCore> {
+        Self::try_new_at(48_000).expect("FX storage")
+    }
 
     pub fn try_new_at(rate: usize) -> Option<Box<PitchEchoCore>> {
         let mut e = Box::new(PitchEchoCore {
@@ -229,7 +233,8 @@ impl PitchEchoCore {
         // UP/DOWN ECHO derive pitch from LEVEL. Preserve their established
         // modulation and glide only the independent PITCH ECHO control.
         if pitch_knob {
-            self.ps.set_live_shift(crate::fx_core::percent_shift(pct.trunc()));
+            self.ps
+                .set_live_shift(crate::fx_core::percent_shift(pct.trunc()));
         } else {
             self.ps.set_percent(pct.trunc());
         }
@@ -279,7 +284,12 @@ impl PitchEchoCore {
             if self.left <= 0 {
                 self.left = self.line[0].max_block();
             }
-            let n = (self.line[0].max_block().min(self.line[1].max_block()).min(self.left).max(1) as usize).min(PIECE_CAP);
+            let n = (self.line[0]
+                .max_block()
+                .min(self.line[1].max_block())
+                .min(self.left)
+                .max(1) as usize)
+                .min(PIECE_CAP);
             let [a, b] = &mut self.piece;
             self.line[0].read(&mut a[..n]);
             self.line[1].read(&mut b[..n]);
@@ -342,17 +352,26 @@ pub struct MtCore {
 // when both sets of eight stereo taps are read during a live time change.
 #[inline]
 fn mt_index(write: usize, size: usize, delay: usize) -> usize {
-    if write >= delay { write - delay } else { size - (delay - write) }
+    if write >= delay {
+        write - delay
+    } else {
+        size - (delay - write)
+    }
 }
 
 impl MtCore {
     #[cfg(test)]
-    pub fn new() -> Box<MtCore> { Self::try_new_at(48_000).expect("FX storage") }
+    pub fn new() -> Box<MtCore> {
+        Self::try_new_at(48_000).expect("FX storage")
+    }
 
     pub fn try_new_at(rate: usize) -> Option<Box<MtCore>> {
         let mut m = Box::new(MtCore {
             rate: 0.0,
-            ring: [crate::fx::try_fx_buffer(4 * rate + 8192)?, crate::fx::try_fx_buffer(4 * rate + 8192)?],
+            ring: [
+                crate::fx::try_fx_buffer(4 * rate + 8192)?,
+                crate::fx::try_fx_buffer(4 * rate + 8192)?,
+            ],
             valid: 0,
             size: 4 * rate + 8192,
             w: 0,
@@ -379,7 +398,10 @@ impl MtCore {
     }
 
     fn side_ms(&self, c: usize) -> i32 {
-        (self.base + (((self.base as f32 + self.base as f32) * self.swing[c]) as i32)).clamp(10, crate::fx_rev::max_line_ms(self.rate, self.size - 4096) as i32)
+        (self.base + (((self.base as f32 + self.base as f32) * self.swing[c]) as i32)).clamp(
+            10,
+            crate::fx_rev::max_line_ms(self.rate, self.size - 4096) as i32,
+        )
     }
 
     /// Made at `rate` (the rings cleared, the taps at 0, the output at 1).
@@ -422,7 +444,15 @@ impl MtCore {
     }
 
     /// `updateParameter` at the start of a call of `len` frames.
-    pub(crate) fn call_mode(&mut self, len: usize, base_ms: i32, swing: [f32; 2], gain: [f32; 8], level: f32, live: bool) {
+    pub(crate) fn call_mode(
+        &mut self,
+        len: usize,
+        base_ms: i32,
+        swing: [f32; 2],
+        gain: [f32; 8],
+        level: f32,
+        live: bool,
+    ) {
         self.base = base_ms.clamp(10, 4000);
         self.swing = swing;
         self.gain = gain;
@@ -496,12 +526,19 @@ impl MtCore {
                 // Wait for the last audible tap on the longer side. The 8/8
                 // tap is normally off, and waiting for it can stall TIME for
                 // a full second. Include both ends of any moving gain.
-                let last = self.taps.iter().rposition(|tap| tap.cur != 0.0 || tap.target != 0.0);
+                let last = self
+                    .taps
+                    .iter()
+                    .rposition(|tap| tap.cur != 0.0 || tap.target != 0.0);
                 let needed = last.map_or(0, |j| self.delay(times[0].max(times[1]), j));
                 if self.valid >= needed {
                     let mut mix = GainSm::new(0.0);
                     mix.set(1.0, self.rate, 3.3);
-                    self.retime = Some(MtRetime { times, delays: self.delays(times), mix });
+                    self.retime = Some(MtRetime {
+                        times,
+                        delays: self.delays(times),
+                        mix,
+                    });
                     self.requested = None;
                 }
             }
@@ -545,7 +582,9 @@ impl MtCore {
         self.ring[1][self.w] = finite_feedback(r);
         self.valid = (self.valid + 1).min(self.size);
         self.w += 1;
-        if self.w == self.size { self.w = 0; }
+        if self.w == self.size {
+            self.w = 0;
+        }
         self.piece -= 1;
         if self.piece == 0 {
             self.finished_smoothing();
@@ -565,7 +604,11 @@ pub fn rb_butter(fc: f64, rate: f64, hp: bool) -> [f64; 5] {
     let d = 1.0 / (v8 + 4.0 + v9);
     let a1 = (v8 + v8 - 8.0) * d;
     let a2 = d * (v8 + 4.0 - v9);
-    if hp { [4.0 * d, -8.0 * d, 4.0 * d, a1, a2] } else { [d * v8, (d + d) * v8, d * v8, a1, a2] }
+    if hp {
+        [4.0 * d, -8.0 * d, 4.0 * d, a1, a2]
+    } else {
+        [d * v8, (d + d) * v8, d * v8, a1, a2]
+    }
 }
 
 /// One `Filter::filter2` section (transposed direct form II in doubles; the output is a float).
@@ -597,7 +640,12 @@ pub struct GainSm {
 
 impl GainSm {
     pub fn new(v: f32) -> GainSm {
-        GainSm { cur: v, target: v, step: 0.0, left: 0 }
+        GainSm {
+            cur: v,
+            target: v,
+            step: 0.0,
+            left: 0,
+        }
     }
 
     pub fn set(&mut self, t: f32, rate: f32, ms: f32) {
@@ -613,7 +661,11 @@ impl GainSm {
     pub fn next(&mut self) -> f32 {
         if self.left > 0 {
             self.left -= 1;
-            self.cur = if self.left == 0 { self.target } else { self.cur + self.step };
+            self.cur = if self.left == 0 {
+                self.target
+            } else {
+                self.cur + self.step
+            };
         }
         self.cur
     }
@@ -635,7 +687,13 @@ pub struct Bands3 {
 
 impl Bands3 {
     pub fn new() -> Bands3 {
-        Bands3 { rate: 0.0, c: [[0.0; 5]; 4], s: [[Sec::default(); 8]; 2], fx: [GainSm::new(1.0); 3], thru: [GainSm::new(0.0); 3] }
+        Bands3 {
+            rate: 0.0,
+            c: [[0.0; 5]; 4],
+            s: [[Sec::default(); 8]; 2],
+            fx: [GainSm::new(1.0); 3],
+            thru: [GainSm::new(0.0); 3],
+        }
     }
 
     /// Made at `rate` (the constructor): sections cleared, gains at 1 and 0.
@@ -643,7 +701,12 @@ impl Bands3 {
         let r = rate as f64;
         *self = Bands3::new();
         self.rate = rate;
-        self.c = [rb_butter(4649.0, r, true), rb_butter(284.0, r, true), rb_butter(4649.0, r, false), rb_butter(284.0, r, false)];
+        self.c = [
+            rb_butter(4649.0, r, true),
+            rb_butter(284.0, r, true),
+            rb_butter(4649.0, r, false),
+            rb_butter(284.0, r, false),
+        ];
     }
 
     pub fn rate(&self) -> f32 {
@@ -692,7 +755,11 @@ impl Bands3 {
     /// `let (fx, thru) = b.next([l, r])`: run the effect on `fx` and add `thru` to its output
     /// (the wet side), as `crate::fx::Slot` does for single DELAY / REV DELAY / MT DELAY.
     pub fn set_cuts(&mut self, low_cut: bool, hi_cut: bool) {
-        self.set_gains([if hi_cut { 0.0 } else { 1.0 }, 1.0, if low_cut { 0.0 } else { 1.0 }]);
+        self.set_gains([
+            if hi_cut { 0.0 } else { 1.0 },
+            1.0,
+            if low_cut { 0.0 } else { 1.0 },
+        ]);
     }
 }
 
@@ -723,7 +790,19 @@ pub struct DelayPan {
 
 impl DelayPan {
     pub fn new(rate: f32) -> DelayPan {
-        let mut d = DelayPan { trans: crate::fx_lfo::TransFx::new(rate, crate::fx_lfo::Wave::SQUARE), rate, restart: false, flip: false, set_bt: false, bt_ms: 100.0, period: 10.0, amp: 0.0, flag: true, pan: Sf::new(rate), thru: Sf::new(rate) };
+        let mut d = DelayPan {
+            trans: crate::fx_lfo::TransFx::new(rate, crate::fx_lfo::Wave::SQUARE),
+            rate,
+            restart: false,
+            flip: false,
+            set_bt: false,
+            bt_ms: 100.0,
+            period: 10.0,
+            amp: 0.0,
+            flag: true,
+            pan: Sf::new(rate),
+            thru: Sf::new(rate),
+        };
         d.setup(rate);
         d
     }
@@ -738,7 +817,16 @@ impl DelayPan {
         for l in t.lfo.iter_mut() {
             l.set_smoothing_time(30.0);
         }
-        t.par = crate::fx_lfo::TransPar { dry: 0.0, wet: 1.0, duty: [0.5; 2], min5: false, amp: [0.0; 2], head: [0.0; 2], free: [false; 2], free_ms: [0.0; 2] };
+        t.par = crate::fx_lfo::TransPar {
+            dry: 0.0,
+            wet: 1.0,
+            duty: [0.5; 2],
+            min5: false,
+            amp: [0.0; 2],
+            head: [0.0; 2],
+            free: [false; 2],
+            free_ms: [0.0; 2],
+        };
         self.trans = t;
         self.rate = rate;
         self.restart = false;
@@ -873,7 +961,8 @@ mod tests {
                     };
                     let expected = clean.next(input[0], input[1]);
                     if i % delay == 0 && (3..=5).contains(&(i / delay)) {
-                        input[bad_side] = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY][i / delay - 3];
+                        input[bad_side] =
+                            [f32::NAN, f32::INFINITY, f32::NEG_INFINITY][i / delay - 3];
                     }
                     let actual = mixed.next(input[0], input[1]);
                     assert_eq!(actual, expected, "{rate} Hz, side {bad_side}, frame {i}");
@@ -957,17 +1046,43 @@ mod tests {
             let x = if i < 480 { 1.0 } else { 0.0 };
             out[i] = e.next(x, 0.0).0;
         }
-        assert!(out[..481].iter().all(|v| v.abs() < 1e-9), "nothing before 480 frames (and the gate's first step is 0)");
-        assert!(out[481] > 0.0 && out[481] < 0.02, "the gate opens from frame 480: {}", out[481]);
-        assert!((out[700] - 1.0).abs() < 1e-5, "first repeat whole once the gate is open: {}", out[700]);
-        assert!((out[1180] - 0.5).abs() < 1e-5, "second repeat at the feedback: {}", out[1180]);
+        assert!(
+            out[..481].iter().all(|v| v.abs() < 1e-9),
+            "nothing before 480 frames (and the gate's first step is 0)"
+        );
+        assert!(
+            out[481] > 0.0 && out[481] < 0.02,
+            "the gate opens from frame 480: {}",
+            out[481]
+        );
+        assert!(
+            (out[700] - 1.0).abs() < 1e-5,
+            "first repeat whole once the gate is open: {}",
+            out[700]
+        );
+        assert!(
+            (out[1180] - 0.5).abs() < 1e-5,
+            "second repeat at the feedback: {}",
+            out[1180]
+        );
         // Feedback made at 0: a core made and reset at once is already at its target.
         let mut f = EchoCore::new();
         f.setup(rate);
         f.set([10.0, 10.0], [0.5, 0.5]);
-        assert!((f.fb[0].target - 0.5).abs() < 1e-6 && f.fb[0].cur.abs() < 1e-6, "feedback glides from 0");
-        let steps = (0..400).take_while(|_| { f.fb[0].take(); f.fb[0].on }).count();
-        assert!((150..=170).contains(&steps), "feedback glide {steps} frames (3.3333 ms = 160)");
+        assert!(
+            (f.fb[0].target - 0.5).abs() < 1e-6 && f.fb[0].cur.abs() < 1e-6,
+            "feedback glides from 0"
+        );
+        let steps = (0..400)
+            .take_while(|_| {
+                f.fb[0].take();
+                f.fb[0].on
+            })
+            .count();
+        assert!(
+            (150..=170).contains(&steps),
+            "feedback glide {steps} frames (3.3333 ms = 160)"
+        );
     }
 
     #[test]
@@ -981,8 +1096,15 @@ mod tests {
             let ((), allocations) = crate::rt_guard::forbid_alloc(|| {
                 // Opposing 1 ms knob steps, some closer together than one fade.
                 // Unequal stereo signals identify a stale tap or a channel swap.
-                for (time, len) in [(10.0, rate / 10), (11.0, 73), (12.0, 97),
-                    (13.0, 255), (12.0, 81), (11.0, 102), (10.0, rate / 50)] {
+                for (time, len) in [
+                    (10.0, rate / 10),
+                    (11.0, 73),
+                    (12.0, 97),
+                    (13.0, 255),
+                    (12.0, 81),
+                    (11.0, 102),
+                    (10.0, rate / 50),
+                ] {
                     for start in (0..len).step_by(block) {
                         let n = block.min(len - start);
                         e.set_live([time, 20.0 - time], [0.0; 2]);
@@ -990,7 +1112,9 @@ mod tests {
                         for _ in 0..n {
                             let x = 0.875 + (at % 97) as f32 / 1024.0;
                             let y = e.next(x, -0.5 * x);
-                            if at >= rate / 10 { out.push(y); }
+                            if at >= rate / 10 {
+                                out.push(y);
+                            }
                             at += 1;
                         }
                     }
@@ -999,13 +1123,19 @@ mod tests {
             assert_eq!(allocations, 0);
             let floor = 0.875 * 10_f32.powf(-3.0 / 20.0);
             assert!(out.iter().all(|&(l, r)| l >= floor && -r >= floor * 0.5));
-            assert!(e.line.iter().all(|line| !line.has_live_taps() && line.ms == 10.0));
+            assert!(e
+                .line
+                .iter()
+                .all(|line| !line.has_live_taps() && line.ms == 10.0));
             out
         }
         for rate in [44_100, 48_000, 96_000, 192_000] {
             let reference = render(rate, 17);
             for block in [64, 257, 511] {
-                assert!(render(rate, block) == reference, "rate {rate} block {block}");
+                assert!(
+                    render(rate, block) == reference,
+                    "rate {rate} block {block}"
+                );
             }
         }
     }
@@ -1026,7 +1156,11 @@ mod tests {
                 p.next(0.5, -0.25);
             }
         }
-        assert!(e.line.iter().chain(&p.line).all(|line| line.has_live_taps()));
+        assert!(e
+            .line
+            .iter()
+            .chain(&p.line)
+            .all(|line| line.has_live_taps()));
         e.set([10.0; 2], [0.0; 2]);
         p.set(10.0, 0.0, 0.0);
         e.call(2048);
@@ -1035,7 +1169,11 @@ mod tests {
             assert_eq!(e.next(0.5, -0.25), (0.5, -0.25));
             p.next(0.5, -0.25);
         }
-        assert!(e.line.iter().chain(&p.line).all(|line| !line.has_live_taps() && line.ms == 10.0));
+        assert!(e
+            .line
+            .iter()
+            .chain(&p.line)
+            .all(|line| !line.has_live_taps() && line.ms == 10.0));
     }
 
     #[test]
@@ -1056,8 +1194,16 @@ mod tests {
                     let end = (start + block).min(hi);
                     e.call(end - start);
                     for i in start..end {
-                        let l = if i == at - old || i == at + fade - old { 0.75 } else { 0.0 };
-                        let r = if i == at - new || i == at + fade - new { -0.625 } else { 0.0 };
+                        let l = if i == at - old || i == at + fade - old {
+                            0.75
+                        } else {
+                            0.0
+                        };
+                        let r = if i == at - new || i == at + fade - new {
+                            -0.625
+                        } else {
+                            0.0
+                        };
                         rendered.push(e.next(l, r));
                     }
                 }
@@ -1134,7 +1280,8 @@ mod tests {
             ((num.0 * num.0 + num.1 * num.1) / (den.0 * den.0 + den.1 * den.1)).sqrt()
         };
         let hp = rb_butter(4649.0, rate, true);
-        let f3 = 2.0 * (std::f64::consts::PI * 4649.0 / 48000.0).atan() / std::f64::consts::TAU * 48000.0;
+        let f3 = 2.0 * (std::f64::consts::PI * 4649.0 / 48000.0).atan() / std::f64::consts::TAU
+            * 48000.0;
         assert!((f3 - 4513.0).abs() < 1.0, "{f3}");
         assert!((mag(&hp, f3) - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6);
         let mut b = Bands3::new();
@@ -1148,10 +1295,19 @@ mod tests {
                 e_out += (fx[0] * fx[0]) as f64;
             }
         }
-        assert!((e_out / e_in - 1.0).abs() < 0.01, "bands sum flat at 1 kHz: {}", e_out / e_in);
+        assert!(
+            (e_out / e_in - 1.0).abs() < 0.01,
+            "bands sum flat at 1 kHz: {}",
+            e_out / e_in
+        );
         // LOW CUT: band 2 out, its gain falling over 3.3 ms (158 frames at 48 kHz).
         b.set_gains([1.0, 1.0, 0.0]);
-        let n = (0..400).take_while(|_| { b.next([0.0, 0.0]); b.fx[2].cur > 0.0 }).count();
+        let n = (0..400)
+            .take_while(|_| {
+                b.next([0.0, 0.0]);
+                b.fx[2].cur > 0.0
+            })
+            .count();
         assert_eq!(n + 1, 158);
     }
 
@@ -1169,18 +1325,31 @@ mod tests {
                     e.set(100.0, 0.85, pct);
                     e.call(960);
                 }
-                let x = if i < 4800 { (i as f32 * 0.05).sin() } else { 0.0 };
+                let x = if i < 4800 {
+                    (i as f32 * 0.05).sin()
+                } else {
+                    0.0
+                };
                 *o = e.next(x, x).0;
             }
             out
         };
         let (a, b, c, z) = (run(3.0), run(3.9), run(4.0), run(0.0));
-        assert!(z[..4801].iter().all(|v| v.abs() < 1e-9), "nothing before 4800 frames (100 ms) and the gate's first step");
+        assert!(
+            z[..4801].iter().all(|v| v.abs() < 1e-9),
+            "nothing before 4800 frames (100 ms) and the gate's first step"
+        );
         let first = z.iter().position(|v| v.abs() > 1e-3).unwrap();
         // (The shifter's own start: it reads 30 ms behind until its first splice.)
-        assert!((4801..12000).contains(&first), "the repeat after 100 ms: {first}");
+        assert!(
+            (4801..12000).contains(&first),
+            "the repeat after 100 ms: {first}"
+        );
         assert_eq!(a, b, "3.9 % plays as 3 %");
-        assert!(a.iter().zip(&c).any(|(x, y)| (x - y).abs() > 1e-4), "4 % differs");
+        assert!(
+            a.iter().zip(&c).any(|(x, y)| (x - y).abs() > 1e-4),
+            "4 % differs"
+        );
     }
 
     #[test]
@@ -1260,7 +1429,9 @@ mod tests {
     #[test]
     fn enabling_a_later_tap_mid_fade_cannot_replay_a_previous_selection() {
         let mut m = MtCore::new();
-        for ring in &mut m.ring { ring.fill(0.75); }
+        for ring in &mut m.ring {
+            ring.fill(0.75);
+        }
         m.setup(48_000.0);
         let mut taps = crate::fx::mt_taps(0.5, false, 0.0);
         m.reset(40, [0.0; 2], taps, 1.0);
@@ -1290,7 +1461,13 @@ mod tests {
                 let ((), allocations) = crate::rt_guard::forbid_alloc(|| {
                     // The first increase needs more history. Later requests
                     // arrive before the preceding crossfade has finished.
-                    for (ms, frames) in [(40, rate / 16), (120, rate / 6), (32, 49), (96, 57), (64, rate / 16)] {
+                    for (ms, frames) in [
+                        (40, rate / 16),
+                        (120, rate / 6),
+                        (32, 49),
+                        (96, 57),
+                        (64, rate / 16),
+                    ] {
                         for start in (0..frames).step_by(block) {
                             let n = block.min(frames - start);
                             m.call_mode(n, ms, [0.0, 0.125], gains, 1.0, true);
@@ -1298,7 +1475,11 @@ mod tests {
                                 let x = 0.88 + 0.12 * (out.len() as f32 * 0.01).sin();
                                 let y = m.next(x, -x);
                                 if out.len() >= rate / 16 {
-                                    assert!(y.0 > 0.75 && y.1 < -0.75, "dip at {}: {y:?}", out.len());
+                                    assert!(
+                                        y.0 > 0.75 && y.1 < -0.75,
+                                        "dip at {}: {y:?}",
+                                        out.len()
+                                    );
                                 }
                                 out.push(y);
                             }
@@ -1327,7 +1508,13 @@ mod tests {
             m.call(960, if b < 40 { 500 } else { 400 }, [0.0, 0.0], g, 1.0);
             for i in 0..960 {
                 let t = b * 960 + i;
-                let x = if t == 100 { 1.0 } else if t >= 20000 { 1.0 } else { 0.0 };
+                let x = if t == 100 {
+                    1.0
+                } else if t >= 20000 {
+                    1.0
+                } else {
+                    0.0
+                };
                 out.push(m.next(x, x).0);
             }
         }
@@ -1385,9 +1572,21 @@ mod tests {
             }
         }
         let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
-        assert!(near(out[3000].0, amp) && near(out[3000].1, 0.0), "{:?}", out[3000]);
-        assert!(near(out[9000].0, 0.0) && near(out[9000].1, amp), "{:?}", out[9000]);
-        assert!(near(out[15000].0, amp) && near(out[15000].1, 0.0), "{:?}", out[15000]);
+        assert!(
+            near(out[3000].0, amp) && near(out[3000].1, 0.0),
+            "{:?}",
+            out[3000]
+        );
+        assert!(
+            near(out[9000].0, 0.0) && near(out[9000].1, amp),
+            "{:?}",
+            out[9000]
+        );
+        assert!(
+            near(out[15000].0, amp) && near(out[15000].1, 0.0),
+            "{:?}",
+            out[15000]
+        );
         // (The edges are smoothed over 30 ms ending on the jump.)
         assert!(out[5800].0 < amp && out[5800].0 > 0.0, "{:?}", out[5800]);
         let mut d = DelayPan::new(48000.0);

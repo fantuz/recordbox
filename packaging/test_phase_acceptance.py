@@ -1,10 +1,19 @@
 """Tests of the phase comparison metrics independent of any optional model."""
+from pathlib import Path
+import tempfile
 import unittest
 
 import phase_acceptance as phase
 
 
 class Comparison(unittest.TestCase):
+    def test_rejects_a_different_local_recording_before_decoding(self):
+        with tempfile.TemporaryDirectory() as work:
+            radio = Path(work) / "radio.ogg"
+            radio.write_bytes(b"not the pinned recording")
+            with self.assertRaisesRegex(ValueError, "fixture digest"):
+                list(phase.broadcast(radio))
+
     def test_ordered_count_never_credits_duplicates_or_hides_bar_errors(self):
         labels = [(0, 1), (500_000, 2), (1_000_000, 3)]
         rows = [(0, 1, 12000), (200, 1, 12000), (505_001, 4, 12000)]

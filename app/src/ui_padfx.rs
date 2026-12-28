@@ -23,7 +23,7 @@
 //! a second press ending a latched RELEASE FX pad, and the menu the edit mode opens.
 
 use crate::app::*;
-use crate::fx::{self, Kind, PadSet, SlotParams};
+use crate::fx::{Kind, PadSet, SlotParams};
 use crate::theme::*;
 use crate::ui_player::{lighten, press_fired};
 use eframe::egui;
@@ -36,10 +36,55 @@ const PANEL: egui::Color32 = hex(0x1E1E1E);
 pub const PAD_FX: u8 = 101;
 
 /// rekordbox's `PfxFxTypeName` (0..40). CHORUS and NOISE LFO exist in the enum only.
-pub const NAMES: [&str; 41] = ["DELAY", "ECHO", "SPIRAL", "REVERB", "TRANS", "FILTER LFO", "FLANGER", "PHASER", "ROBOT", "SLIP ROLL", "ROLL", "REV ROLL", "MT DELAY", "UP ECHO", "DOWN ECHO", "REV DELAY", "PAN", "CHORUS", "NOISE LFO", "CRUSH", "SPACE", "DUB ECHO", "PITCH", "HPF", "LPF", "SWEEP", "NOISE", "GATE COMP", "SLIP LOOP", "V.BRAKE", "ECHO", "BACKSPIN", "BPF ECHO", "NOISE", "SPIRAL UP", "REVERB UP", "HPF ECHO", "LPF ECHO", "CRUSH ECHO", "SPIRAL DOWN", "REVERB DOWN"];
+pub const NAMES: [&str; 41] = [
+    "DELAY",
+    "ECHO",
+    "SPIRAL",
+    "REVERB",
+    "TRANS",
+    "FILTER LFO",
+    "FLANGER",
+    "PHASER",
+    "ROBOT",
+    "SLIP ROLL",
+    "ROLL",
+    "REV ROLL",
+    "MT DELAY",
+    "UP ECHO",
+    "DOWN ECHO",
+    "REV DELAY",
+    "PAN",
+    "CHORUS",
+    "NOISE LFO",
+    "CRUSH",
+    "SPACE",
+    "DUB ECHO",
+    "PITCH",
+    "HPF",
+    "LPF",
+    "SWEEP",
+    "NOISE",
+    "GATE COMP",
+    "SLIP LOOP",
+    "V.BRAKE",
+    "ECHO",
+    "BACKSPIN",
+    "BPF ECHO",
+    "NOISE",
+    "SPIRAL UP",
+    "REVERB UP",
+    "HPF ECHO",
+    "LPF ECHO",
+    "CRUSH ECHO",
+    "SPIRAL DOWN",
+    "REVERB DOWN",
+];
 
 /// Controller pad colour code of each effect (rekordbox's defaults for its "PAD FX color").
-const COLOR_CODE: [u8; 41] = [5, 5, 22, 22, 9, 14, 14, 14, 56, 9, 9, 9, 5, 5, 5, 5, 56, 22, 14, 56, 22, 5, 56, 14, 14, 14, 56, 9, 9, 1, 1, 1, 5, 56, 22, 22, 5, 5, 5, 22, 22];
+const COLOR_CODE: [u8; 41] = [
+    5, 5, 22, 22, 9, 14, 14, 14, 56, 9, 9, 9, 5, 5, 5, 5, 56, 22, 14, 56, 22, 5, 56, 14, 14, 14,
+    56, 9, 9, 1, 1, 1, 5, 56, 22, 22, 5, 5, 5, 22, 22,
+];
 
 pub const SLIP_LOOP: u8 = 28;
 
@@ -62,7 +107,9 @@ pub fn color_key(fx: u8) -> String {
 /// Yellow, Green, Aqua, Blue, Purple, Teal, the page's dot colours), else rekordbox's default
 /// controller colour code for the effect.
 pub fn pad_fx_color(chosen: &std::collections::BTreeMap<String, u8>, fx: u8) -> egui::Color32 {
-    const DOTS: [u32; 9] = [0xFF5AA5, 0xF03C3C, 0xFF8C19, 0xF8E330, 0x24E01F, 0x00DFFE, 0x56B2FB, 0xB133FF, 0x28A092];
+    const DOTS: [u32; 9] = [
+        0xFF5AA5, 0xF03C3C, 0xFF8C19, 0xF8E330, 0x24E01F, 0x00DFFE, 0x56B2FB, 0xB133FF, 0x28A092,
+    ];
     match chosen.get(&color_key(fx)) {
         Some(&c) => hex(DOTS[(c.clamp(1, 9) - 1) as usize]),
         None => crate::sampler_ext::pad_color(COLOR_CODE[fx.min(40) as usize]),
@@ -82,7 +129,15 @@ pub fn group(fx: u8) -> u8 {
 
 /// The menu's sections, in rekordbox's order (its Beat FX list leaves out CHORUS and NOISE
 /// LFO and ends with SLIP LOOP).
-pub const SECTIONS: [(&str, &[u8]); 4] = [("BEAT FX", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 28]), ("SOUND COLOR FX", &[19, 20, 21, 22, 23, 24, 25, 26, 27]), ("SCENE FX", &[32, 33, 34, 35, 36, 37, 38, 39, 40]), ("RELEASE FX", &[29, 30, 31])];
+pub const SECTIONS: [(&str, &[u8]); 4] = [
+    (
+        "BEAT FX",
+        &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 28],
+    ),
+    ("SOUND COLOR FX", &[19, 20, 21, 22, 23, 24, 25, 26, 27]),
+    ("SCENE FX", &[32, 33, 34, 35, 36, 37, 38, 39, 40]),
+    ("RELEASE FX", &[29, 30, 31]),
+];
 
 /// The parameters a pad can have (rekordbox's editable types).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -124,7 +179,19 @@ pub fn params_of(fx: u8) -> [Option<Param>; 2] {
 }
 
 /// The beats a pad steps through: 1/16 .. 32 (numerator, denominator).
-pub const BEATS: [(u8, u8); 11] = [(1, 16), (1, 8), (1, 4), (1, 2), (3, 4), (1, 1), (2, 1), (4, 1), (8, 1), (16, 1), (32, 1)];
+pub const BEATS: [(u8, u8); 11] = [
+    (1, 16),
+    (1, 8),
+    (1, 4),
+    (1, 2),
+    (3, 4),
+    (1, 1),
+    (2, 1),
+    (4, 1),
+    (8, 1),
+    (16, 1),
+    (32, 1),
+];
 
 /// The values a parameter steps through.
 pub fn values(p: Param) -> Vec<i16> {
@@ -169,7 +236,16 @@ impl Pad {
             30 => (1, 2),
             _ => (1, 1),
         };
-        Pad { fx: fx.min(40), num, den, room: 50, pitch: 0, color: 50, ld: 50, hold: 1 }
+        Pad {
+            fx: fx.min(40),
+            num,
+            den,
+            room: 50,
+            pitch: 0,
+            color: 50,
+            ld: 50,
+            hold: 1,
+        }
     }
 
     fn from_preset(t: (u8, u8, u8, i16, i16)) -> Pad {
@@ -195,7 +271,10 @@ impl Pad {
 
     pub fn get(&self, p: Param) -> i16 {
         match p {
-            Param::Beat => BEATS.iter().position(|b| *b == (self.num, self.den)).unwrap_or(5) as i16,
+            Param::Beat => BEATS
+                .iter()
+                .position(|b| *b == (self.num, self.den))
+                .unwrap_or(5) as i16,
             Param::RoomSize => self.room,
             Param::PitchShift => self.pitch,
             Param::Color => self.color,
@@ -227,8 +306,19 @@ impl Pad {
     /// What the deck's PAD FX unit is asked for while this pad runs.
     pub fn engine(&self) -> PadSet {
         let ld = self.ld.clamp(0, 100) as f32 / 100.0;
-        let slot = |kind: Kind, value: f32| PadSet { beat: Some(SlotParams { on: true, level: ld, value, ..SlotParams::new(kind) }), ..PadSet::NONE };
-        let color = |kind: u8, c: f32, p: f32| PadSet { color: Some((kind, c, p)), ..PadSet::NONE };
+        let slot = |kind: Kind, value: f32| PadSet {
+            beat: Some(SlotParams {
+                on: true,
+                level: ld,
+                value,
+                ..SlotParams::new(kind)
+            }),
+            ..PadSet::NONE
+        };
+        let color = |kind: u8, c: f32, p: f32| PadSet {
+            color: Some((kind, c, p)),
+            ..PadSet::NONE
+        };
         let c = 0.5 + self.color.clamp(-100, 100) as f32 / 200.0;
         let b = self.beats();
         match self.fx {
@@ -259,9 +349,18 @@ impl Pad {
             25 => color(7, c, 0.5),
             26 => color(3, c, ld),
             27 => color(8, c, 0.5),
-            29 => PadSet { release: Some((0, b)), ..PadSet::NONE },
-            30 => PadSet { release: Some((1, b)), ..PadSet::NONE },
-            31 => PadSet { release: Some((2, b)), ..PadSet::NONE },
+            29 => PadSet {
+                release: Some((0, b)),
+                ..PadSet::NONE
+            },
+            30 => PadSet {
+                release: Some((1, b)),
+                ..PadSet::NONE
+            },
+            31 => PadSet {
+                release: Some((2, b)),
+                ..PadSet::NONE
+            },
             32 => slot(Kind::BpfEcho, 0.0),
             33 => slot(Kind::Noise, 0.0),
             34 => slot(Kind::SpiralUp, 0.0),
@@ -279,9 +378,92 @@ impl Pad {
 /// rekordbox's default presets as (effect, beat numerator, denominator, room size / pitch /
 /// colour, level/depth or -1): the standard one (PAD FX1 then PAD FX2), the beginner one
 /// (rekordbox uses it with a DDJ-WeGO4) and the combination one (16 pads).
-const STANDARD: [(u8, u8, u8, i16, i16); 32] = [(10, 1, 2, 0, 50), (25, 0, 0, 80, -1), (6, 16, 1, 0, 70), (29, 3, 4, 0, -1), (1, 1, 4, 0, 30), (1, 1, 2, 0, 30), (3, 0, 0, 50, 30), (30, 1, 2, 0, -1), (4, 1, 2, 0, 50), (19, 0, 0, 40, -1), (5, 4, 1, 0, 100), (31, 4, 1, 0, -1), (12, 1, 8, 0, 30), (21, 0, 0, 30, -1), (20, 0, 0, 30, -1), (30, 1, 1, 0, -1), (28, 1, 16, 0, -1), (28, 1, 8, 0, -1), (28, 1, 4, 0, -1), (28, 1, 2, 0, -1), (11, 1, 16, 0, 50), (11, 1, 8, 0, 50), (11, 1, 4, 0, 50), (11, 1, 2, 0, 50), (4, 1, 16, 0, 50), (4, 1, 8, 0, 50), (4, 1, 4, 0, 50), (4, 1, 2, 0, 50), (12, 1, 16, 0, 50), (12, 1, 8, 0, 50), (12, 1, 4, 0, 50), (12, 1, 2, 0, 50)];
-const BEGINNER: [(u8, u8, u8, i16, i16); 32] = [(28, 1, 8, 0, -1), (28, 1, 4, 0, -1), (28, 1, 2, 0, -1), (28, 1, 1, 0, -1), (3, 0, 0, 50, 50), (1, 3, 4, 0, 40), (6, 16, 1, 0, 70), (29, 3, 4, 0, -1), (4, 1, 2, 0, 50), (19, 0, 0, 40, -1), (5, 4, 1, 0, 100), (31, 4, 1, 0, -1), (12, 1, 8, 0, 30), (21, 0, 0, 30, -1), (20, 0, 0, 30, -1), (30, 1, 1, 0, -1), (4, 1, 8, 0, 50), (4, 1, 4, 0, 50), (4, 1, 2, 0, 50), (4, 1, 1, 0, 50), (2, 1, 1, 0, 50), (12, 1, 4, 0, 25), (15, 1, 1, 0, 100), (31, 1, 1, 0, -1), (4, 1, 16, 0, 50), (4, 1, 8, 0, 50), (4, 1, 4, 0, 50), (4, 1, 2, 0, 50), (12, 1, 16, 0, 50), (12, 1, 8, 0, 50), (12, 1, 4, 0, 50), (12, 1, 2, 0, 50)];
-const COMBINATION: [(u8, u8, u8, i16, i16); 16] = [(29, 3, 4, 0, -1), (31, 4, 1, 0, -1), (30, 1, 2, 0, -1), (30, 1, 1, 0, -1), (21, 0, 0, 30, -1), (3, 0, 0, 50, 30), (25, 0, 0, 80, -1), (1, 1, 4, 0, 30), (10, 1, 2, 0, 50), (6, 1, 16, 0, 70), (1, 1, 2, 0, 30), (1, 1, 2, 0, 30), (1, 1, 2, 0, 30), (1, 1, 2, 0, 30), (1, 1, 2, 0, 30), (1, 1, 2, 0, 30)];
+const STANDARD: [(u8, u8, u8, i16, i16); 32] = [
+    (10, 1, 2, 0, 50),
+    (25, 0, 0, 80, -1),
+    (6, 16, 1, 0, 70),
+    (29, 3, 4, 0, -1),
+    (1, 1, 4, 0, 30),
+    (1, 1, 2, 0, 30),
+    (3, 0, 0, 50, 30),
+    (30, 1, 2, 0, -1),
+    (4, 1, 2, 0, 50),
+    (19, 0, 0, 40, -1),
+    (5, 4, 1, 0, 100),
+    (31, 4, 1, 0, -1),
+    (12, 1, 8, 0, 30),
+    (21, 0, 0, 30, -1),
+    (20, 0, 0, 30, -1),
+    (30, 1, 1, 0, -1),
+    (28, 1, 16, 0, -1),
+    (28, 1, 8, 0, -1),
+    (28, 1, 4, 0, -1),
+    (28, 1, 2, 0, -1),
+    (11, 1, 16, 0, 50),
+    (11, 1, 8, 0, 50),
+    (11, 1, 4, 0, 50),
+    (11, 1, 2, 0, 50),
+    (4, 1, 16, 0, 50),
+    (4, 1, 8, 0, 50),
+    (4, 1, 4, 0, 50),
+    (4, 1, 2, 0, 50),
+    (12, 1, 16, 0, 50),
+    (12, 1, 8, 0, 50),
+    (12, 1, 4, 0, 50),
+    (12, 1, 2, 0, 50),
+];
+const BEGINNER: [(u8, u8, u8, i16, i16); 32] = [
+    (28, 1, 8, 0, -1),
+    (28, 1, 4, 0, -1),
+    (28, 1, 2, 0, -1),
+    (28, 1, 1, 0, -1),
+    (3, 0, 0, 50, 50),
+    (1, 3, 4, 0, 40),
+    (6, 16, 1, 0, 70),
+    (29, 3, 4, 0, -1),
+    (4, 1, 2, 0, 50),
+    (19, 0, 0, 40, -1),
+    (5, 4, 1, 0, 100),
+    (31, 4, 1, 0, -1),
+    (12, 1, 8, 0, 30),
+    (21, 0, 0, 30, -1),
+    (20, 0, 0, 30, -1),
+    (30, 1, 1, 0, -1),
+    (4, 1, 8, 0, 50),
+    (4, 1, 4, 0, 50),
+    (4, 1, 2, 0, 50),
+    (4, 1, 1, 0, 50),
+    (2, 1, 1, 0, 50),
+    (12, 1, 4, 0, 25),
+    (15, 1, 1, 0, 100),
+    (31, 1, 1, 0, -1),
+    (4, 1, 16, 0, 50),
+    (4, 1, 8, 0, 50),
+    (4, 1, 4, 0, 50),
+    (4, 1, 2, 0, 50),
+    (12, 1, 16, 0, 50),
+    (12, 1, 8, 0, 50),
+    (12, 1, 4, 0, 50),
+    (12, 1, 2, 0, 50),
+];
+const COMBINATION: [(u8, u8, u8, i16, i16); 16] = [
+    (29, 3, 4, 0, -1),
+    (31, 4, 1, 0, -1),
+    (30, 1, 2, 0, -1),
+    (30, 1, 1, 0, -1),
+    (21, 0, 0, 30, -1),
+    (3, 0, 0, 50, 30),
+    (25, 0, 0, 80, -1),
+    (1, 1, 4, 0, 30),
+    (10, 1, 2, 0, 50),
+    (6, 1, 16, 0, 70),
+    (1, 1, 2, 0, 30),
+    (1, 1, 2, 0, 30),
+    (1, 1, 2, 0, 30),
+    (1, 1, 2, 0, 30),
+    (1, 1, 2, 0, 30),
+    (1, 1, 2, 0, 30),
+];
 
 /// A preset's pads: 0 standard, 1 beginner, 2 combination.
 pub fn preset(which: u8) -> Vec<Pad> {
@@ -308,8 +490,16 @@ pub fn beat_shiftable(fx: u8) -> bool {
 /// in the list goes to its first entry.
 pub fn shift_beat(cur: (u8, u8), down: bool) -> (u8, u8) {
     let n = BEATS.len() as i32;
-    let i = BEATS.iter().position(|b| *b == cur).map(|i| i as i32).unwrap_or(-1);
-    let to = if down { i.max(1) - 1 } else { (i + 1).min(n - 1) };
+    let i = BEATS
+        .iter()
+        .position(|b| *b == cur)
+        .map(|i| i as i32)
+        .unwrap_or(-1);
+    let to = if down {
+        i.max(1) - 1
+    } else {
+        (i + 1).min(n - 1)
+    };
     BEATS[to as usize]
 }
 
@@ -323,16 +513,25 @@ pub struct PadFxPrefs {
 
 impl Default for PadFxPrefs {
     fn default() -> Self {
-        PadFxPrefs { decks: std::array::from_fn(|_| preset(0)), bank: [0; 4] }
+        PadFxPrefs {
+            decks: std::array::from_fn(|_| preset(0)),
+            bank: [0; 4],
+        }
     }
 }
 
 impl PadFxPrefs {
     pub fn pad(&self, deck: usize, idx: usize) -> Pad {
         if idx >= 32 {
-            return COMBINATION.get(idx - 32).map(|t| Pad::from_preset(*t)).unwrap_or_default();
+            return COMBINATION
+                .get(idx - 32)
+                .map(|t| Pad::from_preset(*t))
+                .unwrap_or_default();
         }
-        self.decks[deck.min(3)].get(idx).copied().unwrap_or_default()
+        self.decks[deck.min(3)]
+            .get(idx)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// A deck's 48 pads as they play now: the two banks, the combination pads, and the
@@ -422,7 +621,12 @@ impl DeckPads {
         // (Its own beat comes back.)
         self.shift.retain(|s| s.0 != idx);
         // Another held pad of the same effect takes over with its own parameters.
-        let heir = self.held.iter().rev().copied().find(|h| fx_of(*h) == pad.fx);
+        let heir = self
+            .held
+            .iter()
+            .rev()
+            .copied()
+            .find(|h| fx_of(*h) == pad.fx);
         if self.beat == Some(idx) {
             self.beat = heir;
         }
@@ -455,8 +659,17 @@ impl DeckPads {
 
     /// What the deck's unit is asked for now.
     pub fn engine(&self, pads: &[Pad]) -> PadSet {
-        let of = |i: Option<u8>| i.and_then(|i| pads.get(i as usize)).map(|p| p.engine()).unwrap_or(PadSet::NONE);
-        PadSet { beat: of(self.beat).beat, color: of(self.color).color, release: of(self.release).release, ..PadSet::NONE }
+        let of = |i: Option<u8>| {
+            i.and_then(|i| pads.get(i as usize))
+                .map(|p| p.engine())
+                .unwrap_or(PadSet::NONE)
+        };
+        PadSet {
+            beat: of(self.beat).beat,
+            color: of(self.color).color,
+            release: of(self.release).release,
+            ..PadSet::NONE
+        }
     }
 
     /// `onBeatShift`: every held pad that has a beat steps it once (`pads`: as they play now).
@@ -464,7 +677,9 @@ impl DeckPads {
     pub fn beat_shift(&mut self, pads: &[Pad], down: bool) -> Option<DeckAsk> {
         let mut ask = None;
         for &idx in &self.held {
-            let Some(p) = pads.get(idx as usize) else { continue };
+            let Some(p) = pads.get(idx as usize) else {
+                continue;
+            };
             if !beat_shiftable(p.fx) {
                 continue;
             }
@@ -481,7 +696,10 @@ impl DeckPads {
     }
 
     pub fn lit(&self, idx: u8) -> bool {
-        self.beat == Some(idx) || self.color == Some(idx) || self.release == Some(idx) || self.slip == Some(idx)
+        self.beat == Some(idx)
+            || self.color == Some(idx)
+            || self.release == Some(idx)
+            || self.slip == Some(idx)
     }
 }
 
@@ -499,7 +717,12 @@ pub struct PadFxState {
 
 impl Default for PadFxState {
     fn default() -> Self {
-        PadFxState { decks: Default::default(), slip_was: [None; 4], made: [false; 4], rects: [[Rect::NOTHING; 12]; 4] }
+        PadFxState {
+            decks: Default::default(),
+            slip_was: [None; 4],
+            made: [false; 4],
+            rects: [[Rect::NOTHING; 12]; 4],
+        }
     }
 }
 
@@ -517,7 +740,9 @@ impl PadFxState {
     pub fn sets(&self, prefs: &PadFxPrefs) -> [PadSet; 4] {
         std::array::from_fn(|d| {
             let deck = &self.decks[d];
-            if deck.beat.is_none() && deck.color.is_none() && deck.release.is_none() { return PadSet::NONE; }
+            if deck.beat.is_none() && deck.color.is_none() && deck.release.is_none() {
+                return PadSet::NONE;
+            }
             deck.engine(&prefs.all(d, &deck.shift))
         })
     }
@@ -575,13 +800,21 @@ pub fn pad_down(app: &mut App, n: usize, idx: u8) {
 /// Beat Up / Beat Down on deck `n` (a controller's Parameter1Right / Left of PAD FX): the held
 /// pads' beats step.
 pub fn beat_shift(app: &mut App, n: usize, down: bool) {
-    let pads = app.prefs.fx.padfx.all(n.min(3), &app.px.fxx.pad.decks[n.min(3)].shift);
+    let pads = app
+        .prefs
+        .fx
+        .padfx
+        .all(n.min(3), &app.px.fxx.pad.decks[n.min(3)].shift);
     let ask = app.px.fxx.pad.decks[n.min(3)].beat_shift(&pads, down);
     deck_ask(app, n, ask);
 }
 
 pub fn pad_up(app: &mut App, n: usize, idx: u8) {
-    let pads = app.prefs.fx.padfx.all(n.min(3), &app.px.fxx.pad.decks[n.min(3)].shift);
+    let pads = app
+        .prefs
+        .fx
+        .padfx
+        .all(n.min(3), &app.px.fxx.pad.decks[n.min(3)].shift);
     let ask = app.px.fxx.pad.decks[n.min(3)].release(&pads, idx);
     deck_ask(app, n, ask);
 }
@@ -615,33 +848,76 @@ pub fn pads(app: &mut App, ui: &mut Ui, n: u8, pad: &dyn Fn(usize, usize) -> Rec
         }
         let lit = app.px.fxx.pad.decks[d].lit(idx);
         let resp = ui.interact(pr, ui.id().with(("padfx", n, i)), Sense::click_and_drag());
-        p.rect_filled(pr, 0.0, if lit { gy(0x2C2C2C) } else { crate::ui_feel::hl(&resp, gy(0x161616), gy(0x1E1E1E)) });
+        p.rect_filled(
+            pr,
+            0.0,
+            if lit {
+                gy(0x2C2C2C)
+            } else {
+                crate::ui_feel::hl(&resp, gy(0x161616), gy(0x1E1E1E))
+            },
+        );
         if lit {
-            p.rect_stroke(pr, 0.0, Stroke::new(1.0_f32, BLUE), egui::StrokeKind::Inside);
+            p.rect_stroke(
+                pr,
+                0.0,
+                Stroke::new(1.0_f32, BLUE),
+                egui::StrokeKind::Inside,
+            );
         }
         // The effect's colour: an 8 x 8 square, 6 in from the left.
         let col = pad_fx_color(&app.prefs.rb.pad_fx_colors, info.fx);
-        p.rect_filled(Rect::from_min_size(pos2(pr.min.x + 6.0, (pr.center().y - 4.0).round()), vec2(8.0, 8.0)), 0.0, if lit { lighten(col) } else { col });
+        p.rect_filled(
+            Rect::from_min_size(
+                pos2(pr.min.x + 6.0, (pr.center().y - 4.0).round()),
+                vec2(8.0, 8.0),
+            ),
+            0.0,
+            if lit { lighten(col) } else { col },
+        );
         let text = gy(0xF4F4F4);
         let mut x = pr.min.x + 20.0;
         if group(info.fx) == 3 {
             // RELEASE FX pads: an "R" in a box.
             let b = Rect::from_min_size(pos2(x, (pr.center().y - 5.5).round()), vec2(11.0, 11.0));
             p.rect_filled(b, 0.0, text);
-            p.text(b.center(), Align2::CENTER_CENTER, "R", bold(8.5), gy(0x161616));
+            p.text(
+                b.center(),
+                Align2::CENTER_CENTER,
+                "R",
+                bold(8.5),
+                gy(0x161616),
+            );
             x += 14.0;
         }
         let [p1, p2] = params_of(info.fx);
         let value = match (p1, p2) {
-            (Some(Param::Beat), _) | (Some(Param::RoomSize), _) | (Some(Param::PitchShift), _) | (Some(Param::Color), _) => info.text(p1.unwrap()),
+            (Some(Param::Beat), _)
+            | (Some(Param::RoomSize), _)
+            | (Some(Param::PitchShift), _)
+            | (Some(Param::Color), _) => info.text(p1.unwrap()),
             (Some(other), _) => info.text(other),
             _ => String::new(),
         };
-        p.with_clip_rect(pr).text(pos2(x, pr.center().y), Align2::LEFT_CENTER, NAMES[info.fx.min(40) as usize], FontId::proportional(10.5), text);
-        p.text(pos2(pr.max.x - 6.0, pr.center().y), Align2::RIGHT_CENTER, value, FontId::proportional(10.5), if lit { hex(0x3C8CFF) } else { text });
+        p.with_clip_rect(pr).text(
+            pos2(x, pr.center().y),
+            Align2::LEFT_CENTER,
+            NAMES[info.fx.min(40) as usize],
+            FontId::proportional(10.5),
+            text,
+        );
+        p.text(
+            pos2(pr.max.x - 6.0, pr.center().y),
+            Align2::RIGHT_CENTER,
+            value,
+            FontId::proportional(10.5),
+            if lit { hex(0x3C8CFF) } else { text },
+        );
         if edit {
             // Edit mode: a click opens the pad's settings.
-            crate::ui_browser::dropdown(ui, &resp, &format!("padfxedit{n}{i}"), |ui| edit_menu(app, ui, d, idx));
+            crate::ui_browser::dropdown(ui, &resp, &format!("padfxedit{n}{i}"), |ui| {
+                edit_menu(app, ui, d, idx)
+            });
             continue;
         }
         if press_fired(ui, &resp) {
@@ -660,7 +936,11 @@ pub fn pads(app: &mut App, ui: &mut Ui, n: u8, pad: &dyn Fn(usize, usize) -> Rec
     let left = n % 2 == 0;
     let mut x = if left { strip.min.x } else { strip.max.x };
     let mut cell = |w: f32| {
-        let r = if left { Rect::from_min_size(pos2(x, strip.min.y), vec2(w, strip.height())) } else { Rect::from_min_size(pos2(x - w, strip.min.y), vec2(w, strip.height())) };
+        let r = if left {
+            Rect::from_min_size(pos2(x, strip.min.y), vec2(w, strip.height()))
+        } else {
+            Rect::from_min_size(pos2(x - w, strip.min.y), vec2(w, strip.height()))
+        };
         x += if left { w + 2.0 } else { -(w + 2.0) };
         r
     };
@@ -668,8 +948,22 @@ pub fn pads(app: &mut App, ui: &mut Ui, n: u8, pad: &dyn Fn(usize, usize) -> Rec
         let r = cell(30.0);
         app.px.fxx.pad.rects[d][8 + b] = r;
         let resp = ui.interact(r, ui.id().with(("padfxbank", n, b)), Sense::click());
-        p.rect_filled(r, 2.0, if bank == b { BLUE.c() } else { crate::ui_feel::hl(&resp, PANEL, lighten(BTN.c())) });
-        p.text(r.center(), Align2::CENTER_CENTER, format!("{}", b + 1), bold(9.5), WHITE.c());
+        p.rect_filled(
+            r,
+            2.0,
+            if bank == b {
+                BLUE.c()
+            } else {
+                crate::ui_feel::hl(&resp, PANEL, lighten(BTN.c()))
+            },
+        );
+        p.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            format!("{}", b + 1),
+            bold(9.5),
+            WHITE.c(),
+        );
         if resp.on_hover_text(format!("PAD FX{}", b + 1)).clicked() && bank != b {
             stop_deck(app, d);
             app.prefs.fx.padfx.bank[d] = b as u8;
@@ -679,13 +973,27 @@ pub fn pads(app: &mut App, ui: &mut Ui, n: u8, pad: &dyn Fn(usize, usize) -> Rec
     let r = cell(20.0);
     app.px.fxx.pad.rects[d][10] = r;
     let resp = ui.interact(r, ui.id().with(("padfxedit", n)), Sense::click());
-    p.rect_filled(r, 2.0, if edit { BLUE.c() } else { crate::ui_feel::hl(&resp, PANEL, lighten(BTN.c())) });
+    p.rect_filled(
+        r,
+        2.0,
+        if edit {
+            BLUE.c()
+        } else {
+            crate::ui_feel::hl(&resp, PANEL, lighten(BTN.c()))
+        },
+    );
     // (A small gear: a ring with six teeth.)
     let c = r.center();
     p.circle_stroke(c, 3.2, Stroke::new(1.6_f32, WHITE));
     for k in 0..6 {
         let a = k as f32 * std::f32::consts::TAU / 6.0;
-        p.line_segment([c + vec2(a.cos(), a.sin()) * 4.0, c + vec2(a.cos(), a.sin()) * 5.6], Stroke::new(1.6_f32, WHITE));
+        p.line_segment(
+            [
+                c + vec2(a.cos(), a.sin()) * 4.0,
+                c + vec2(a.cos(), a.sin()) * 5.6,
+            ],
+            Stroke::new(1.6_f32, WHITE),
+        );
     }
     if resp.on_hover_text("Edit the PAD FX pads").clicked() {
         stop_deck(app, d);
@@ -695,7 +1003,13 @@ pub fn pads(app: &mut App, ui: &mut Ui, n: u8, pad: &dyn Fn(usize, usize) -> Rec
     app.px.fxx.pad.rects[d][11] = r;
     let resp = ui.interact(r, ui.id().with(("padfxpage", n)), Sense::click());
     p.rect_filled(r, 2.0, crate::ui_feel::hl(&resp, PANEL, lighten(BTN.c())));
-    p.text(r.center(), Align2::CENTER_CENTER, if page == 0 { "1 - 8" } else { "9 - 16" }, FontId::proportional(9.0), DIM2.c());
+    p.text(
+        r.center(),
+        Align2::CENTER_CENTER,
+        if page == 0 { "1 - 8" } else { "9 - 16" },
+        FontId::proportional(9.0),
+        DIM2.c(),
+    );
     if resp.on_hover_text("Page").clicked() {
         app.deck.x.pad_page = 1 - page as u8;
     }
@@ -716,7 +1030,10 @@ fn edit_menu(app: &mut App, ui: &mut Ui, d: usize, idx: u8) {
     for (title, list) in SECTIONS {
         ui.menu_button(title, |ui| {
             for fx in list.iter() {
-                if ui.selectable_label(cur.fx == *fx, NAMES[*fx as usize]).clicked() {
+                if ui
+                    .selectable_label(cur.fx == *fx, NAMES[*fx as usize])
+                    .clicked()
+                {
                     next = Pad::of(*fx);
                     ui.close_menu();
                 }
@@ -728,14 +1045,17 @@ fn edit_menu(app: &mut App, ui: &mut Ui, d: usize, idx: u8) {
         ui.horizontal(|ui| {
             ui.label(q.caption());
             let mut t = cur;
-            egui::ComboBox::from_id_salt(("padfxparam", d, idx, q.caption())).width(64.0).selected_text(cur.text(q)).show_ui(ui, |ui| {
-                for v in values(q) {
-                    t.set(q, v);
-                    if ui.selectable_label(cur.get(q) == v, t.text(q)).clicked() {
-                        next.set(q, v);
+            egui::ComboBox::from_id_salt(("padfxparam", d, idx, q.caption()))
+                .width(64.0)
+                .selected_text(cur.text(q))
+                .show_ui(ui, |ui| {
+                    for v in values(q) {
+                        t.set(q, v);
+                        if ui.selectable_label(cur.get(q) == v, t.text(q)).clicked() {
+                            next.set(q, v);
+                        }
                     }
-                }
-            });
+                });
         });
     }
     if next != cur {
@@ -753,47 +1073,149 @@ mod tests {
         let std = preset(0);
         assert_eq!((std.len(), preset(1).len(), preset(2).len()), (32, 32, 16));
         // Standard PAD FX1: ROLL 1/2 at 50, SWEEP colour 80, FLANGER 16/1 at 70, V.BRAKE 3/4 ...
-        assert_eq!((NAMES[std[0].fx as usize], std[0].text(Param::Beat), std[0].ld), ("ROLL", "1/2".to_string(), 50));
+        assert_eq!(
+            (
+                NAMES[std[0].fx as usize],
+                std[0].text(Param::Beat),
+                std[0].ld
+            ),
+            ("ROLL", "1/2".to_string(), 50)
+        );
         assert_eq!((NAMES[std[1].fx as usize], std[1].color), ("SWEEP", 80));
-        assert_eq!((NAMES[std[2].fx as usize], std[2].text(Param::Beat), std[2].ld), ("FLANGER", "16/1".to_string(), 70));
-        assert_eq!((NAMES[std[3].fx as usize], std[3].text(Param::Beat), std[3].hold), ("V.BRAKE", "3/4".to_string(), 1));
-        assert_eq!((NAMES[std[6].fx as usize], std[6].room, std[6].ld), ("REVERB", 50, 30));
-        assert_eq!((NAMES[std[15].fx as usize], std[15].text(Param::Beat)), ("ECHO", "1/1".to_string()));
+        assert_eq!(
+            (
+                NAMES[std[2].fx as usize],
+                std[2].text(Param::Beat),
+                std[2].ld
+            ),
+            ("FLANGER", "16/1".to_string(), 70)
+        );
+        assert_eq!(
+            (
+                NAMES[std[3].fx as usize],
+                std[3].text(Param::Beat),
+                std[3].hold
+            ),
+            ("V.BRAKE", "3/4".to_string(), 1)
+        );
+        assert_eq!(
+            (NAMES[std[6].fx as usize], std[6].room, std[6].ld),
+            ("REVERB", 50, 30)
+        );
+        assert_eq!(
+            (NAMES[std[15].fx as usize], std[15].text(Param::Beat)),
+            ("ECHO", "1/1".to_string())
+        );
         // PAD FX2 starts with four SLIP LOOPs (1/16 .. 1/2) and ends with MT DELAY 1/2.
-        assert!(std[16..20].iter().all(|p| p.fx == SLIP_LOOP) && std[16].text(Param::Beat) == "1/16");
-        assert_eq!((NAMES[std[31].fx as usize], std[31].text(Param::Beat)), ("MT DELAY", "1/2".to_string()));
+        assert!(
+            std[16..20].iter().all(|p| p.fx == SLIP_LOOP) && std[16].text(Param::Beat) == "1/16"
+        );
+        assert_eq!(
+            (NAMES[std[31].fx as usize], std[31].text(Param::Beat)),
+            ("MT DELAY", "1/2".to_string())
+        );
         // Beginner starts with SLIP LOOP 1/8; combination with V.BRAKE 3/4, BACKSPIN 4/1.
-        assert_eq!((preset(1)[0].fx, preset(1)[0].text(Param::Beat)), (SLIP_LOOP, "1/8".to_string()));
-        assert_eq!((NAMES[preset(2)[1].fx as usize], preset(2)[1].text(Param::Beat)), ("BACKSPIN", "4/1".to_string()));
+        assert_eq!(
+            (preset(1)[0].fx, preset(1)[0].text(Param::Beat)),
+            (SLIP_LOOP, "1/8".to_string())
+        );
+        assert_eq!(
+            (
+                NAMES[preset(2)[1].fx as usize],
+                preset(2)[1].text(Param::Beat)
+            ),
+            ("BACKSPIN", "4/1".to_string())
+        );
         // Groups and parameters.
-        assert_eq!((group(16), group(19), group(27), group(28), group(31), group(32), group(40)), (0, 1, 1, 2, 3, 4, 4));
+        assert_eq!(
+            (
+                group(16),
+                group(19),
+                group(27),
+                group(28),
+                group(31),
+                group(32),
+                group(40)
+            ),
+            (0, 1, 1, 2, 3, 4, 4)
+        );
         assert_eq!(params_of(1), [Some(Param::Beat), Some(Param::LevelDepth)]);
-        assert_eq!(params_of(3), [Some(Param::RoomSize), Some(Param::LevelDepth)]);
-        assert_eq!(params_of(8), [Some(Param::PitchShift), Some(Param::LevelDepth)]);
+        assert_eq!(
+            params_of(3),
+            [Some(Param::RoomSize), Some(Param::LevelDepth)]
+        );
+        assert_eq!(
+            params_of(8),
+            [Some(Param::PitchShift), Some(Param::LevelDepth)]
+        );
         assert_eq!(params_of(25), [Some(Param::Color), None]);
         assert_eq!(params_of(26), [Some(Param::Color), Some(Param::LevelDepth)]);
         assert_eq!(params_of(30), [Some(Param::Beat), Some(Param::Hold)]);
         assert_eq!(params_of(37), [Some(Param::LevelDepth), None]);
-        assert_eq!(values(Param::RoomSize), vec![1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]);
-        assert_eq!(values(Param::Color), vec![-100, -80, -60, -40, -20, 0, 20, 40, 60, 80, 100]);
-        assert_eq!((values(Param::LevelDepth).len(), values(Param::Beat).len()), (11, 11));
+        assert_eq!(
+            values(Param::RoomSize),
+            vec![1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+        );
+        assert_eq!(
+            values(Param::Color),
+            vec![-100, -80, -60, -40, -20, 0, 20, 40, 60, 80, 100]
+        );
+        assert_eq!(
+            (values(Param::LevelDepth).len(), values(Param::Beat).len()),
+            (11, 11)
+        );
         // Factory settings of a newly chosen effect.
-        assert_eq!((Pad::of(6).text(Param::Beat), Pad::of(29).text(Param::Beat), Pad::of(30).text(Param::Beat), Pad::of(31).text(Param::Beat)), ("4/1".into(), "3/4".into(), "1/2".into(), "1/1".into()));
+        assert_eq!(
+            (
+                Pad::of(6).text(Param::Beat),
+                Pad::of(29).text(Param::Beat),
+                Pad::of(30).text(Param::Beat),
+                Pad::of(31).text(Param::Beat)
+            ),
+            ("4/1".into(), "3/4".into(), "1/2".into(), "1/1".into())
+        );
         // Every offered effect reaches the engine (SLIP LOOP is the deck's).
         for (_, list) in SECTIONS {
             for fx in list.iter() {
-                assert_eq!(Pad::of(*fx).engine().any(), *fx != SLIP_LOOP, "{}", NAMES[*fx as usize]);
+                assert_eq!(
+                    Pad::of(*fx).engine().any(),
+                    *fx != SLIP_LOOP,
+                    "{}",
+                    NAMES[*fx as usize]
+                );
             }
         }
-        let e = Pad { ld: 30, ..Pad::of(1) }.engine().beat.unwrap();
+        let e = Pad {
+            ld: 30,
+            ..Pad::of(1)
+        }
+        .engine()
+        .beat
+        .unwrap();
         assert!(e.on && e.kind == Kind::Echo && (e.level - 0.3).abs() < 1e-6 && e.value == 1.0);
-        assert_eq!(Pad { color: 80, ..Pad::of(25) }.engine().color, Some((7, 0.9, 0.5)));
+        assert_eq!(
+            Pad {
+                color: 80,
+                ..Pad::of(25)
+            }
+            .engine()
+            .color,
+            Some((7, 0.9, 0.5))
+        );
         assert_eq!(Pad::of(31).engine().release, Some((2, 1.0)));
     }
 
     #[test]
     fn an_unrendered_controller_pad_requests_only_its_own_effect_unit_and_keeps_its_tail() {
-        let pads = [Pad::of(SLIP_LOOP), Pad::of(1), Pad::of(25), Pad { hold: 0, ..Pad::of(30) }];
+        let pads = [
+            Pad::of(SLIP_LOOP),
+            Pad::of(1),
+            Pad::of(25),
+            Pad {
+                hold: 0,
+                ..Pad::of(30)
+            },
+        ];
         for (i, fx) in pads.iter().enumerate() {
             let mut state = PadFxState::default();
             assert_eq!(state.wanted(), [false; 4]);
@@ -810,7 +1232,26 @@ mod tests {
     fn hold_stack_and_latch_rules() {
         // Pads: 0 ECHO 1/4, 1 ECHO 1/2, 2 TRANS, 3 V.BRAKE (HOLD OFF), 4 ECHO release with
         // HOLD ON, 5 SLIP LOOP, 6 SWEEP.
-        let mut pads = vec![Pad { num: 1, den: 4, ..Pad::of(1) }, Pad { num: 1, den: 2, ..Pad::of(1) }, Pad::of(4), Pad::of(29), Pad { hold: 0, ..Pad::of(30) }, Pad::of(SLIP_LOOP), Pad::of(25)];
+        let mut pads = vec![
+            Pad {
+                num: 1,
+                den: 4,
+                ..Pad::of(1)
+            },
+            Pad {
+                num: 1,
+                den: 2,
+                ..Pad::of(1)
+            },
+            Pad::of(4),
+            Pad::of(29),
+            Pad {
+                hold: 0,
+                ..Pad::of(30)
+            },
+            Pad::of(SLIP_LOOP),
+            Pad::of(25),
+        ];
         pads.resize(32, Pad::of(0));
         let mut d = DeckPads::default();
         // Momentary: on while held.
@@ -824,7 +1265,10 @@ mod tests {
         d.press(&pads, 1);
         assert_eq!(d.engine(&pads).beat.unwrap().value, 0.5);
         d.release(&pads, 1);
-        assert_eq!((d.beat, d.engine(&pads).beat.unwrap().value), (Some(0), 0.25));
+        assert_eq!(
+            (d.beat, d.engine(&pads).beat.unwrap().value),
+            (Some(0), 0.25)
+        );
         d.release(&pads, 0);
         assert!(d.beat.is_none());
         // A held pad of another effect does not take over.
@@ -849,7 +1293,11 @@ mod tests {
         d.release(&pads, 4);
         assert_eq!(d.engine(&pads).release, Some((1, 0.5)));
         d.press(&pads, 3);
-        assert_eq!(d.engine(&pads).release, Some((0, 0.75)), "one release effect at a time");
+        assert_eq!(
+            d.engine(&pads).release,
+            Some((0, 0.75)),
+            "one release effect at a time"
+        );
         d.release(&pads, 3);
         d.press(&pads, 4);
         d.release(&pads, 4);
@@ -870,16 +1318,34 @@ mod tests {
     #[test]
     fn beat_shift_on_held_pads_and_combination_pads() {
         // rekordbox's list and steps: up to 32 at most, down to 1/16 at least.
-        assert_eq!((shift_beat((1, 2), false), shift_beat((1, 2), true), shift_beat((32, 1), false), shift_beat((1, 16), true), shift_beat((5, 7), false)), ((3, 4), (1, 4), (32, 1), (1, 16), (1, 16)));
+        assert_eq!(
+            (
+                shift_beat((1, 2), false),
+                shift_beat((1, 2), true),
+                shift_beat((32, 1), false),
+                shift_beat((1, 16), true),
+                shift_beat((5, 7), false)
+            ),
+            ((3, 4), (1, 4), (32, 1), (1, 16), (1, 16))
+        );
         // Which pads move: BEAT first or second, or one parameter or none (REVERB and ROBOT
         // do not, NOISE (colour + level) does not).
-        assert!(beat_shiftable(1) && beat_shiftable(28) && beat_shiftable(29) && beat_shiftable(19) && beat_shiftable(34));
+        assert!(
+            beat_shiftable(1)
+                && beat_shiftable(28)
+                && beat_shiftable(29)
+                && beat_shiftable(19)
+                && beat_shiftable(34)
+        );
         assert!(!beat_shiftable(3) && !beat_shiftable(8) && !beat_shiftable(26));
         let prefs = PadFxPrefs::default();
         let mut d = DeckPads::default();
         // Standard bank 1: pad 5 ECHO 1/2, pad 6 REVERB, pad 16 SLIP LOOP 1/16.
         let pads = prefs.all(0, &d.shift);
-        assert_eq!((pads[5].fx, pads[5].beats(), pads[6].fx, pads[16].fx), (1, 0.5, 3, SLIP_LOOP));
+        assert_eq!(
+            (pads[5].fx, pads[5].beats(), pads[6].fx, pads[16].fx),
+            (1, 0.5, 3, SLIP_LOOP)
+        );
         d.press(&pads, 6);
         d.press(&pads, 5);
         assert_eq!(d.beat_shift(&pads, false), None);
@@ -898,7 +1364,17 @@ mod tests {
         let mut p2 = PadFxPrefs::default();
         p2.decks[0][0] = Pad::of(7);
         let all = p2.all(0, &[]);
-        assert_eq!((all[32].fx, all[32].num, all[32].den, all[33].fx, all[37].fx, all[37].room), (29, 3, 4, 31, 3, 50));
+        assert_eq!(
+            (
+                all[32].fx,
+                all[32].num,
+                all[32].den,
+                all[33].fx,
+                all[37].fx,
+                all[37].room
+            ),
+            (29, 3, 4, 31, 3, 50)
+        );
         let mut c = DeckPads::default();
         c.press(&all, 37);
         assert_eq!(c.engine(&all).beat.unwrap().kind, Kind::Reverb);
@@ -908,17 +1384,28 @@ mod tests {
     fn pads_are_kept_between_sessions() {
         let mut p = PadFxPrefs::default();
         assert_eq!(p.decks[0], preset(0));
-        *p.pad_mut(1, 17) = Pad { ld: 80, ..Pad::of(37) };
+        *p.pad_mut(1, 17) = Pad {
+            ld: 80,
+            ..Pad::of(37)
+        };
         p.pad_mut(1, 0).set(Param::Beat, 10);
         p.bank[1] = 1;
         let json = serde_json::to_string(&p).unwrap();
         let back: PadFxPrefs = serde_json::from_str(&json).unwrap();
         assert_eq!(back, p);
-        assert_eq!((back.pad(1, 17).fx, back.pad(1, 17).ld, back.pad(1, 0).text(Param::Beat)), (37, 80, "32/1".to_string()));
+        assert_eq!(
+            (
+                back.pad(1, 17).fx,
+                back.pad(1, 17).ld,
+                back.pad(1, 0).text(Param::Beat)
+            ),
+            (37, 80, "32/1".to_string())
+        );
         // An older file without the part, or with a short list, still gives 32 pads.
         let old: PadFxPrefs = serde_json::from_str("{}").unwrap();
         assert_eq!(old, PadFxPrefs::default());
-        let mut short: PadFxPrefs = serde_json::from_str(r#"{"decks":[[{"fx":4}],[],[],[]]}"#).unwrap();
+        let mut short: PadFxPrefs =
+            serde_json::from_str(r#"{"decks":[[{"fx":4}],[],[],[]]}"#).unwrap();
         assert_eq!(short.pad(0, 0).fx, 4);
         assert_eq!(short.pad_mut(0, 20).fx, preset(0)[20].fx);
     }

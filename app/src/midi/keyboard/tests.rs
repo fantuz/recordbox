@@ -20,8 +20,13 @@ fn physical_keys_and_their_lamps_address_all_four_decks() {
             assert_eq!(row.deck, n + 1);
             assert!(input_acts(&row.name, row.kind));
             let out = map.outputs_at(code);
-            assert!(out.iter().any(|e| e.name == row.name && e.deck == n + 1 && output_acts(&e.name, e.kind)));
-            for (status, velocity, expected) in [(channel, 127, Val::On(true, 127)), (channel - 0x10, 64, Val::On(false, 0))] {
+            assert!(out
+                .iter()
+                .any(|e| e.name == row.name && e.deck == n + 1 && output_acts(&e.name, e.kind)));
+            for (status, velocity, expected) in [
+                (channel, 127, Val::On(true, 127)),
+                (channel - 0x10, 64, Val::On(false, 0)),
+            ] {
                 let event = map.handle(&[status, note, velocity], 0.0).unwrap();
                 assert_eq!(reg.get(event.tag).unwrap().act, Act::Keyboard(action));
                 assert_eq!((event.deck, event.val), (n + 1, expected));
@@ -30,7 +35,11 @@ fn physical_keys_and_their_lamps_address_all_four_decks() {
         check(0x90 + n, 0x69, Action::Mode);
         for slot in 0..8 {
             check(0x97 + 2 * n, 0x40 + slot, Action::Pad(slot));
-            let shifted = match slot { 6 => Action::Page(-1), 7 => Action::Page(1), _ => Action::Delete(slot) };
+            let shifted = match slot {
+                6 => Action::Page(-1),
+                7 => Action::Page(1),
+                _ => Action::Delete(slot),
+            };
             check(0x98 + 2 * n, 0x40 + slot, shifted);
         }
     }
@@ -45,12 +54,26 @@ fn notes_choose_retrigger_and_gate_the_selected_cue_at_the_audible_pitch() {
         let test = std::thread::current();
         let result = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test.name().unwrap(), "--nocapture"])
-            .env(CHILD, "1").env("PREPDECK_DATA", tmp.path()).output().unwrap();
+            .env(CHILD, "1")
+            .env("PREPDECK_DATA", tmp.path())
+            .output()
+            .unwrap();
         let out = String::from_utf8_lossy(&result.stdout);
-        assert!(result.status.success() && out.contains("1 passed"), "{out}\n{}", String::from_utf8_lossy(&result.stderr));
+        assert!(
+            result.status.success() && out.contains("1 passed"),
+            "{out}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
         return;
     }
-    let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
+    let mut app = App::open_library(
+        &Default::default(),
+        None,
+        crate::DeckOptions {
+            disable_play: true,
+            disable_load: true,
+        },
+    );
     app.prefs.app_mode = 1;
     app.prefs.perf_four = true;
     app.prefs.rb.gate_cue = true;
@@ -91,12 +114,27 @@ fn notes_choose_retrigger_and_gate_the_selected_cue_at_the_audible_pitch() {
 
     const RATE: u32 = 44_100;
     let frames = 4 * RATE as usize;
-    let samples = (0..frames).flat_map(|frame| {
-        let v = 0.35 * (std::f32::consts::TAU * 220.0 * frame as f32 / RATE as f32).sin();
-        [v, v]
-    }).collect();
-    let audio = Arc::new(Decoded { sr: RATE, samples, raw_frames: frames, damaged: 0, truncated: false });
-    let id = app.db.insert_track(&crate::model::Track { path: "grv6-keyboard-tone.wav".into(), duration: 4.0, ..Default::default() }).unwrap();
+    let samples = (0..frames)
+        .flat_map(|frame| {
+            let v = 0.35 * (std::f32::consts::TAU * 220.0 * frame as f32 / RATE as f32).sin();
+            [v, v]
+        })
+        .collect();
+    let audio = Arc::new(Decoded {
+        sr: RATE,
+        samples,
+        raw_frames: frames,
+        damaged: 0,
+        truncated: false,
+    });
+    let id = app
+        .db
+        .insert_track(&crate::model::Track {
+            path: "grv6-keyboard-tone.wav".into(),
+            duration: 4.0,
+            ..Default::default()
+        })
+        .unwrap();
     let deck = app.deck_of_mut(1);
     deck.track = Some(id);
     deck.duration = 4.0;
@@ -127,8 +165,16 @@ fn notes_choose_retrigger_and_gate_the_selected_cue_at_the_audible_pitch() {
         for samples in output.chunks_mut(1024) {
             render_deck(&mut engine, samples, 2, RATE);
         }
-        let left: Vec<_> = output.chunks_exact(2).skip((RATE / 2) as usize).map(|p| p[0]).collect();
-        let hz = 2.0 * left.windows(2).filter(|p| p[0] < 0.0 && p[1] >= 0.0).count() as f64;
+        let left: Vec<_> = output
+            .chunks_exact(2)
+            .skip((RATE / 2) as usize)
+            .map(|p| p[0])
+            .collect();
+        let hz = 2.0
+            * left
+                .windows(2)
+                .filter(|p| p[0] < 0.0 && p[1] >= 0.0)
+                .count() as f64;
         assert!((hz - 329.63).abs() < 4.0, "rendered {hz} Hz");
     }
     app.with_deck(1, |a| a.hot_cue_up()); // An idle pad UI frame must preserve the held note.
@@ -163,8 +209,13 @@ fn notes_choose_retrigger_and_gate_the_selected_cue_at_the_audible_pitch() {
 
     // The routing ledger owns a shared gate for duplicate physical pads.
     // Detaching one connection cannot release the same held pad on the other.
-    let peer = Device::mapped("Test GRV6 peer", "peer".into(),
-        MidiMap::load("Test GRV6 peer", Some(PROFILE), None).unwrap(), true, None);
+    let peer = Device::mapped(
+        "Test GRV6 peer",
+        "peer".into(),
+        MidiMap::load("Test GRV6 peer", Some(PROFILE), None).unwrap(),
+        true,
+        None,
+    );
     hub.devices.lock().push(peer.clone());
     edge(&mut app, PAD, 0x47, 127);
     hub.input_message(&peer, [PAD, 0x47, 127], 0.0, 0, 0);
@@ -183,8 +234,10 @@ fn notes_choose_retrigger_and_gate_the_selected_cue_at_the_audible_pitch() {
         a.switch_pad_mode_code(PadMode::Keyboard.code());
     });
     apply_pending(&mut app, &hub);
-    assert!(!app.deck_of(1).keyboard.midi_held() && !app.player.decks[1].lock().playing,
-        "an already-queued press from before the mode change belongs to the old bank");
+    assert!(
+        !app.deck_of(1).keyboard.midi_held() && !app.player.decks[1].lock().playing,
+        "an already-queued press from before the mode change belongs to the old bank"
+    );
     edge(&mut app, PAD, 0x47, 127);
     assert!(app.deck_of(1).keyboard.midi_held());
     app.with_deck(1, |a| assert!(a.set_pad_mode(PadMode::HotCue)));
@@ -199,8 +252,10 @@ fn notes_choose_retrigger_and_gate_the_selected_cue_at_the_audible_pitch() {
     edge(&mut app, PAD, 0x47, 127);
     assert!(app.deck_of(1).keyboard.midi_held());
     app.with_deck(1, |a| assert!(a.set_pad_mode(PadMode::HotCue)));
-    assert!(!app.deck_of(1).keyboard.midi_held() && app.player.decks[1].lock().playing,
-        "leaving the pad mode must not stop ordinary PLAY");
+    assert!(
+        !app.deck_of(1).keyboard.midi_held() && app.player.decks[1].lock().playing,
+        "leaving the pad mode must not stop ordinary PLAY"
+    );
 
     // The load failure restores the old deck, but a note-off during loading
     // must not resurrect the old note or its momentary preview.
@@ -212,9 +267,14 @@ fn notes_choose_retrigger_and_gate_the_selected_cue_at_the_audible_pitch() {
     assert!(app.deck_of(1).keyboard.midi_held());
     let invalid_path = crate::db::data_dir().join("not-a-wave.wav");
     std::fs::write(&invalid_path, b"not a wave file").unwrap();
-    let invalid_track = app.db.insert_track(&crate::model::Track {
-        path: invalid_path.to_string_lossy().into_owned(), duration: 1.0, ..Default::default()
-    }).unwrap();
+    let invalid_track = app
+        .db
+        .insert_track(&crate::model::Track {
+            path: invalid_path.to_string_lossy().into_owned(),
+            duration: 1.0,
+            ..Default::default()
+        })
+        .unwrap();
     app.reload_tracks();
     app.deck_options.disable_load = false;
     app.prefs.deck_load_lock = false;
@@ -224,7 +284,10 @@ fn notes_choose_retrigger_and_gate_the_selected_cue_at_the_audible_pitch() {
     app.with_deck(1, |a| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while a.deck.loading.is_some() {
-            assert!(std::time::Instant::now() < deadline, "invalid fixture never failed");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "invalid fixture never failed"
+            );
             a.poll_load();
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
@@ -240,5 +303,13 @@ fn notes_choose_retrigger_and_gate_the_selected_cue_at_the_audible_pitch() {
     let out = click(&mut app, SHIFT, 0x40);
     assert!(out.contains(&[SHIFT, 0x40, 0]));
     assert!(app.deck_of(1).keyboard_selecting());
-    assert_eq!(app.db.cues(id).unwrap().iter().map(|c| c.slot).collect::<Vec<_>>(), [1]);
+    assert_eq!(
+        app.db
+            .cues(id)
+            .unwrap()
+            .iter()
+            .map(|c| c.slot)
+            .collect::<Vec<_>>(),
+        [1]
+    );
 }

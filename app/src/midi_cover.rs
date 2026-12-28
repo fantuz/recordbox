@@ -10,7 +10,12 @@ use std::path::Path;
 pub fn cli() -> bool {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.iter().any(|arg| arg == "--midi-coverage-summary") {
-        if args.len() < 2 || args[0] != "--midi-coverage-summary" || args[1..].iter().any(|a| a.is_empty() || a.to_string_lossy().starts_with("--")) {
+        if args.len() < 2
+            || args[0] != "--midi-coverage-summary"
+            || args[1..]
+                .iter()
+                .any(|a| a.is_empty() || a.to_string_lossy().starts_with("--"))
+        {
             eprintln!("Usage: recordbox --midi-coverage-summary FILE [FILE ...]");
             std::process::exit(2);
         }
@@ -26,7 +31,10 @@ pub fn cli() -> bool {
             }
         }
         let mut stdout = io::BufWriter::new(io::stdout().lock());
-        if serde_json::to_writer_pretty(&mut stdout, &results).is_err() || writeln!(stdout).and_then(|_| stdout.flush()).is_err() || failed {
+        if serde_json::to_writer_pretty(&mut stdout, &results).is_err()
+            || writeln!(stdout).and_then(|_| stdout.flush()).is_err()
+            || failed
+        {
             std::process::exit(1);
         }
         return true;
@@ -113,14 +121,22 @@ fn unsupported_reason(device: &str, row: &Row, direction: &str) -> &'static str 
         ("setting", _) => "device parameter is not used",
         ("input", "GridAdjust" | "GridSlide") => "needs a held jog mode and an edit on release",
         ("input", "ShiftWeGO4") => "needs the WeGO4 shifted control layer",
-        ("input", "BrowseLineNumber" | "SortType" | "ScrollBarControl") => "needs a browser control with verified value meanings",
-        ("input", "TransitionFX" | "PhraseSync") if midi_csv::imported_model(device) == Some("DDJ-200")
-            && matches!(row.input[0], Some(0x9659 | 0x965a)) => "the DDJ-200 operating instructions list this control as unused with rekordbox dj",
+        ("input", "BrowseLineNumber" | "SortType" | "ScrollBarControl") => {
+            "needs a browser control with verified value meanings"
+        }
+        ("input", "TransitionFX" | "PhraseSync")
+            if midi_csv::imported_model(device) == Some("DDJ-200")
+                && matches!(row.input[0], Some(0x9659 | 0x965a)) =>
+        {
+            "the DDJ-200 operating instructions list this control as unused with rekordbox dj"
+        }
         ("output", "CaptureValidCondition" | "BrowseLineNumber") => {
             "needs verified feedback state and value encoding"
         }
         ("output", _) => "no feedback implementation for this function and row type on this device",
-        _ if registry().by_name(&row.name).is_some() => "function does not accept this input row type",
+        _ if registry().by_name(&row.name).is_some() => {
+            "function does not accept this input row type"
+        }
         _ => "no registered action for this function on this device",
     }
 }
@@ -137,7 +153,12 @@ fn write_coverage(
     write!(out, "  {direction} {state}")?;
     if state == "unsupported" {
         let reason = unsupported_reason(device, row, direction);
-        gaps.push(UnsupportedRow { line, name: row.name.clone(), direction, reason });
+        gaps.push(UnsupportedRow {
+            line,
+            name: row.name.clone(),
+            direction,
+            reason,
+        });
         write!(out, " ({reason})")?;
     }
     Ok(())
@@ -197,7 +218,15 @@ fn inspect_csv(file: &Path, csv: midi_csv::CsvFile, mut out: impl Write) -> io::
         )?;
         if row.kind == Kind::Parameter {
             let state = settings.classify(&row.name, input_acts(&row.name, row.kind));
-            write_coverage(&mut out, &mut unsupported_rows, "setting", state, &csv.device, i + 1, row)?;
+            write_coverage(
+                &mut out,
+                &mut unsupported_rows,
+                "setting",
+                state,
+                &csv.device,
+                i + 1,
+                row,
+            )?;
             writeln!(out)?;
             continue;
         }
@@ -205,17 +234,39 @@ fn inspect_csv(file: &Path, csv: midi_csv::CsvFile, mut out: impl Write) -> io::
         let has_output = row.output.iter().any(Option::is_some);
         if has_input {
             let state = inputs.classify(&row.name, mapped_input_acts(&csv.device, row));
-            write_coverage(&mut out, &mut unsupported_rows, "input", state, &csv.device, i + 1, row)?;
+            write_coverage(
+                &mut out,
+                &mut unsupported_rows,
+                "input",
+                state,
+                &csv.device,
+                i + 1,
+                row,
+            )?;
         }
         if has_output {
             let state = outputs.classify(&row.name, mapped_output_acts(&csv.device, row));
-            write_coverage(&mut out, &mut unsupported_rows, "output", state, &csv.device, i + 1, row)?;
-            if row.name == "DeckState" && midi_csv::imported_model(&csv.device) == Some("XDJ-AZ")
-                && row.output.iter().any(|code| *code == Some(0x9015)) {
-                write!(out, "  (XDJ-AZ controls its own deck-select lamp, per the E1 MIDI list)")?;
+            write_coverage(
+                &mut out,
+                &mut unsupported_rows,
+                "output",
+                state,
+                &csv.device,
+                i + 1,
+                row,
+            )?;
+            if row.name == "DeckState"
+                && midi_csv::imported_model(&csv.device) == Some("XDJ-AZ")
+                && row.output.iter().any(|code| *code == Some(0x9015))
+            {
+                write!(
+                    out,
+                    "  (XDJ-AZ controls its own deck-select lamp, per the E1 MIDI list)"
+                )?;
             }
         }
-        if crate::midi_csv::trial_profile(&csv.device) == Some(crate::midi_csv::TrialProfile::Grv6) {
+        if crate::midi_csv::trial_profile(&csv.device) == Some(crate::midi_csv::TrialProfile::Grv6)
+        {
             match row.name.as_str() {
                 "DrumRelease+Shift" => write!(out, "  (the published MIDI table assigns no action to this lever direction with Shift)")?,
                 "DemoModeSetting" | "AutoStandbySetting" => write!(out, "  (incoming hardware value in MIDI diagnostics; device preference writes unavailable)")?,
@@ -235,12 +286,41 @@ fn inspect_csv(file: &Path, csv: midi_csv::CsvFile, mut out: impl Write) -> io::
     inputs.write(&mut out, "Input rows")?;
     outputs.write(&mut out, "Output rows")?;
     settings.write(&mut out, "Device settings")?;
-    let reserved_indicators = csv.lines.iter().filter(|l| l.row.is_none() && midi_csv::reserved_indicator(&l.raw)).count();
-    if reserved_indicators > 0 { writeln!(out, "Reserved output slots without a function: {reserved_indicators}")?; }
-    let unnamed_controls = csv.lines.iter().filter(|l| l.row.is_none() && midi_csv::unnamed_control(&l.raw)).count();
-    if unnamed_controls > 0 { writeln!(out, "Controls without a name, not bound: {unnamed_controls}")?; }
+    let reserved_indicators = csv
+        .lines
+        .iter()
+        .filter(|l| l.row.is_none() && midi_csv::reserved_indicator(&l.raw))
+        .count();
+    if reserved_indicators > 0 {
+        writeln!(
+            out,
+            "Reserved output slots without a function: {reserved_indicators}"
+        )?;
+    }
+    let unnamed_controls = csv
+        .lines
+        .iter()
+        .filter(|l| l.row.is_none() && midi_csv::unnamed_control(&l.raw))
+        .count();
+    if unnamed_controls > 0 {
+        writeln!(
+            out,
+            "Controls without a name, not bound: {unnamed_controls}"
+        )?;
+    }
     out.flush()?;
-    Ok(Summary { file: file.into(), device: csv.device, rows, unassigned, reserved_indicators, unnamed_controls, inputs, outputs, settings, unsupported_rows })
+    Ok(Summary {
+        file: file.into(),
+        device: csv.device,
+        rows,
+        unassigned,
+        reserved_indicators,
+        unnamed_controls,
+        inputs,
+        outputs,
+        settings,
+        unsupported_rows,
+    })
 }
 
 #[cfg(test)]
@@ -256,11 +336,24 @@ mod tests {
         let bytes = format!("@file,1,DDJ-FLX6\r\n{reserved}\r\n");
         std::fs::write(&path, bytes.as_bytes()).unwrap();
         let summary = inspect(&path, io::sink()).unwrap();
-        assert_eq!((summary.reserved_indicators, summary.rows, summary.outputs.supported), (1, 0, 0));
+        assert_eq!(
+            (
+                summary.reserved_indicators,
+                summary.rows,
+                summary.outputs.supported
+            ),
+            (1, 0, 0)
+        );
         let map = midi_csv::parse_mapping(bytes.as_bytes()).unwrap();
         assert_eq!(map.to_bytes(), bytes.as_bytes());
-        for invalid in [reserved.replace("RO;", ""), reserved.replace("B420", "BAD!"), reserved.replacen("Indicator,", "Button,", 1)] {
-            let err = midi_csv::parse_mapping(format!("@file,1,DDJ-FLX6\n{invalid}").as_bytes()).err().unwrap();
+        for invalid in [
+            reserved.replace("RO;", ""),
+            reserved.replace("B420", "BAD!"),
+            reserved.replacen("Indicator,", "Button,", 1),
+        ] {
+            let err = midi_csv::parse_mapping(format!("@file,1,DDJ-FLX6\n{invalid}").as_bytes())
+                .err()
+                .unwrap();
             assert!(err.to_string().contains("line 2"));
         }
     }
@@ -269,11 +362,24 @@ mod tests {
     fn controls_without_a_name_are_counted_and_not_bound() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("controller.csv");
-        std::fs::write(&path, "@file,1,Test\r\n,Example,Button,9001,0,1,2,3,,,,,,,\r\n").unwrap();
+        std::fs::write(
+            &path,
+            "@file,1,Test\r\n,Example,Button,9001,0,1,2,3,,,,,,,\r\n",
+        )
+        .unwrap();
         let mut result = Vec::new();
         let summary = inspect(&path, &mut result).unwrap();
-        assert_eq!((summary.unnamed_controls, summary.rows, summary.inputs.supported), (1, 0, 0));
-        assert!(String::from_utf8(result).unwrap().contains("Controls without a name, not bound: 1"));
+        assert_eq!(
+            (
+                summary.unnamed_controls,
+                summary.rows,
+                summary.inputs.supported
+            ),
+            (1, 0, 0)
+        );
+        assert!(String::from_utf8(result)
+            .unwrap()
+            .contains("Controls without a name, not bound: 1"));
     }
 
     #[test]
@@ -342,14 +448,26 @@ mod tests {
         for profile in TrialProfile::ALL {
             let csv = midi_csv::parse_mapping(profile.csv()).unwrap();
             let summary = inspect_csv(Path::new(profile.model()), csv, io::sink()).unwrap();
-            for (direction, counts) in [("input", summary.inputs), ("output", summary.outputs), ("setting", summary.settings)] {
+            for (direction, counts) in [
+                ("input", summary.inputs),
+                ("output", summary.outputs),
+                ("setting", summary.settings),
+            ] {
                 assert_eq!(
                     counts.unsupported,
-                    summary.unsupported_rows.iter().filter(|row| row.direction == direction).count(),
-                    "{} {direction}", profile.model(),
+                    summary
+                        .unsupported_rows
+                        .iter()
+                        .filter(|row| row.direction == direction)
+                        .count(),
+                    "{} {direction}",
+                    profile.model(),
                 );
             }
-            assert!(summary.unsupported_rows.iter().all(|row| row.line > 1 && !row.name.is_empty() && !row.reason.is_empty()));
+            assert!(summary
+                .unsupported_rows
+                .iter()
+                .all(|row| row.line > 1 && !row.name.is_empty() && !row.reason.is_empty()));
         }
     }
 

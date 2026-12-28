@@ -24,7 +24,9 @@ impl Hub {
 pub(crate) fn check_folder_choice(folder: &Path, user_dir: &Path) -> io::Result<PathBuf> {
     let folder = folder.canonicalize()?;
     if !folder.is_dir() {
-        return Err(io::Error::other("Choose a folder containing .midi.csv files."));
+        return Err(io::Error::other(
+            "Choose a folder containing .midi.csv files.",
+        ));
     }
     let existing = user_dir
         .ancestors()
@@ -60,11 +62,13 @@ pub(crate) fn inspect_folder(path: &Path) -> io::Result<Vec<FolderEntry>> {
         if !filename[target.len()..].eq_ignore_ascii_case(".midi.csv") || !entry.path().is_file() {
             continue;
         }
-        let info = midi_csv::read_file(&entry.path()).and_then(|bytes| midi_csv::parse_mapping(&bytes));
+        let info =
+            midi_csv::read_file(&entry.path()).and_then(|bytes| midi_csv::parse_mapping(&bytes));
         let (usable, description) = match info {
-            Ok(csv) if midi_csv::factory_matches(target, &csv.device) => {
-                (true, format!("{} · {} mapping rows", csv.device, csv.rows().count()))
-            }
+            Ok(csv) if midi_csv::factory_matches(target, &csv.device) => (
+                true,
+                format!("{} · {} mapping rows", csv.device, csv.rows().count()),
+            ),
             Ok(csv) => (
                 false,
                 format!(
@@ -124,7 +128,11 @@ mod tests {
                 map.rejected
             );
             assert!(!map.outputs.is_empty(), "{model}");
-            assert!(hub.load_map_source(&format!("MIDIIN2 ({model})")).1.builtin.is_none());
+            assert!(hub
+                .load_map_source(&format!("MIDIIN2 ({model})"))
+                .1
+                .builtin
+                .is_none());
         }
         assert!(!hub.user_dir.exists());
     }
@@ -135,18 +143,34 @@ mod tests {
         let hub = isolated_hub(&temp.path().join("owned"));
         hub.set_auto_setup(&MidiPrefs::default());
         let mut count = 0;
-        for profile in midi_csv::TrialProfile::all().filter(|p| matches!(p, midi_csv::TrialProfile::Library(_))) {
+        for profile in midi_csv::TrialProfile::all()
+            .filter(|p| matches!(p, midi_csv::TrialProfile::Library(_)))
+        {
             count += 1;
             let model = profile.model();
-            assert!(profile.provenance().is_some_and(|(source, licence)| !source.is_empty() && !licence.is_empty()), "{model}");
+            assert!(
+                profile
+                    .provenance()
+                    .is_some_and(|(source, licence)| !source.is_empty() && !licence.is_empty()),
+                "{model}"
+            );
             for port in midi_csv::library_labels(profile) {
-                assert_eq!(midi_csv::trial_profile(port), Some(profile), "{model}: {port} selects another profile");
+                assert_eq!(
+                    midi_csv::trial_profile(port),
+                    Some(profile),
+                    "{model}: {port} selects another profile"
+                );
                 let wrapped = format!("MIDIIN ({port})");
-                midi_csv::validate_import(&wrapped, profile.csv()).unwrap_or_else(|e| panic!("{model}: {e}"));
+                midi_csv::validate_import(&wrapped, profile.csv())
+                    .unwrap_or_else(|e| panic!("{model}: {e}"));
                 let (map, source) = hub.load_map_source(&wrapped);
                 assert_eq!(source.builtin, Some(profile), "{model}");
-                assert!(map.rejected == 0 && map.live_inputs().count() >= 8, "{model} · {} rejected, {} inputs",
-                    map.rejected, map.live_inputs().count());
+                assert!(
+                    map.rejected == 0 && map.live_inputs().count() >= 8,
+                    "{model} · {} rejected, {} inputs",
+                    map.rejected,
+                    map.live_inputs().count()
+                );
             }
         }
         assert!(count >= 50, "only {count} library profiles");
@@ -163,11 +187,13 @@ mod tests {
         let plain_map = play_map(plain, "900a");
         let numbered_map = play_map(numbered, "900b");
         hub.write_override(plain, plain_map.as_bytes()).unwrap();
-        hub.write_override(numbered, numbered_map.as_bytes()).unwrap();
+        hub.write_override(numbered, numbered_map.as_bytes())
+            .unwrap();
 
         let saved = root.path().join("renamed-map.csv");
         let export = hub.load_map(numbered).0.save_text();
-        hub.export_file(numbered, &saved, export.as_bytes()).unwrap();
+        hub.export_file(numbered, &saved, export.as_bytes())
+            .unwrap();
         let disk = midi_csv::read_file(&saved).unwrap();
         assert!(disk.starts_with(b"@file,1,2- Hercules DJ Console Rmx MIDI\r\n"));
         second.write_override(numbered, &disk).unwrap();
@@ -176,8 +202,14 @@ mod tests {
         assert!(hub.write_override(plain, &disk).is_err());
         assert!(hub.export_file(plain, &saved, &disk).is_err());
         assert_eq!(fs::read(&saved).unwrap(), disk);
-        assert_eq!(fs::read(hub.user_file(plain)).unwrap(), plain_map.as_bytes());
-        assert_eq!(fs::read(hub.user_file(numbered)).unwrap(), numbered_map.as_bytes());
+        assert_eq!(
+            fs::read(hub.user_file(plain)).unwrap(),
+            plain_map.as_bytes()
+        );
+        assert_eq!(
+            fs::read(hub.user_file(numbered)).unwrap(),
+            numbered_map.as_bytes()
+        );
     }
 
     #[test]
@@ -198,18 +230,36 @@ mod tests {
             ..Default::default()
         };
         hub.set_auto_setup(&prefs);
-        assert_eq!(hub.load_map_source(model).1.factory, Some(folder.join(&name)));
+        assert_eq!(
+            hub.load_map_source(model).1.factory,
+            Some(folder.join(&name))
+        );
         let exported = hub.load_map(model).0.save_text();
-        assert!(hub.export_file(model, &folder.join(&name), exported.as_bytes()).is_err());
+        assert!(hub
+            .export_file(model, &folder.join(&name), exported.as_bytes())
+            .is_err());
         let learned = format!("@file,1,{model}\nCue,Cue,Button,,9046,,,,,,,,,Fast;,\n");
         hub.write_override(model, learned.as_bytes()).unwrap();
         let (map, source) = hub.load_map_source(model);
         assert!(source.user.is_some() && source.builtin.is_none());
-        assert_eq!(map.live_inputs().find(|v| v.e.code == 0x9046).unwrap().e.name, "Cue");
+        assert_eq!(
+            map.live_inputs()
+                .find(|v| v.e.code == 0x9046)
+                .unwrap()
+                .e
+                .name,
+            "Cue"
+        );
         fs::write(folder.join(&name), play_map("Other", "9047")).unwrap();
-        assert_eq!(hub.load_map_source(model).1.factory, Some(installed.join(&name)));
+        assert_eq!(
+            hub.load_map_source(model).1.factory,
+            Some(installed.join(&name))
+        );
         fs::remove_file(installed.join(&name)).unwrap();
-        assert_eq!(hub.load_map_source(model).1.builtin.map(|p| p.model()), Some(model));
+        assert_eq!(
+            hub.load_map_source(model).1.builtin.map(|p| p.model()),
+            Some(model)
+        );
         prefs.mapping_folder = None;
         prefs.auto_profile = false;
         hub.set_auto_setup(&prefs);
@@ -225,7 +275,11 @@ mod tests {
         let mut hub = isolated_hub(&root.join("owned"));
         Arc::get_mut(&mut hub).unwrap().factory_dirs = vec![root.into()];
         for model in ["DDJ-200", "DDJ-400", "DDJ-800", "DDJ-1000"] {
-            fs::write(root.join(midi_csv::mapping_name(model)), play_map(model, "9045")).unwrap();
+            fs::write(
+                root.join(midi_csv::mapping_name(model)),
+                play_map(model, "9045"),
+            )
+            .unwrap();
             let (map, source) = hub.load_map_source(model);
             let dev = super::super::Device::mapped(model, model.into(), map, true, Some(source));
             hub.set_profile_trial(&dev, true);

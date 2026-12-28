@@ -43,13 +43,30 @@ fn lock_item(ui: &mut Ui, name: &'static str, title: &str, lock: &mut bool, hint
 pub fn page_deck(app: &mut App, ui: &mut Ui) {
     let mut changed = false;
     let p = &mut app.prefs;
-    changed |= lock_item(ui, "ControllerEjectLoadLock", "Eject/Load Lock", &mut p.deck_load_lock, "Lock: a deck that is playing refuses a new track.");
-    changed |= lock_item(ui, "ControllerNeedleLock", "Needle Lock", &mut p.rb.needle_lock, "Lock: the full waveform does not move a deck that is playing.");
+    changed |= lock_item(
+        ui,
+        "ControllerEjectLoadLock",
+        "Eject/Load Lock",
+        &mut p.deck_load_lock,
+        "Lock: a deck that is playing refuses a new track.",
+    );
+    changed |= lock_item(
+        ui,
+        "ControllerNeedleLock",
+        "Needle Lock",
+        &mut p.rb.needle_lock,
+        "Lock: the full waveform does not move a deck that is playing.",
+    );
     changed |= lock_item(ui, "ControllerMemoryCueCallLock", "Memory Cue Call Lock", &mut p.rb.memory_cue_call_lock, "Lock: memory cues cannot be called while the deck plays (\"Memory Cue Call Lock. Not available during playback.\").");
     changed |= item(ui, "ControllerLoad", 118.0, |it| {
         it.title("Load");
         it.hint("On: a track loaded in PERFORMANCE stands at its first memory cue or hot cue, whichever comes first.");
-        it.check(52.0, 56.0, &mut p.rb.load_start_cue, "Playback starts at Memory/Hot Cue nearest to the beginning of the track");
+        it.check(
+            52.0,
+            56.0,
+            &mut p.rb.load_start_cue,
+            "Playback starts at Memory/Hot Cue nearest to the beginning of the track",
+        );
         it.hint("Loading the track that is already on the other deck takes over its position, tempo and play state.");
         it.check(52.0, 82.0, &mut p.instant_doubles, "Instant Doubles");
         it.changed
@@ -58,13 +75,31 @@ pub fn page_deck(app: &mut App, ui: &mut Ui) {
         it.title_tip("Auto Cue", "When Auto Cue is enabled, a cue point is set at the beginning of the track according to the Auto Cue Level. When a track is loaded, the track will pause at the beginning of the track.");
         it.sub(52.0, 56.0, "Auto Cue Level");
         it.hint("A deck with Auto Cue on cues a track it loads to its first sound at this level or louder (a track with a memory cue goes to that instead).");
-        let names = ["-36dB", "-42dB", "-48dB", "-54dB", "-60dB", "-66dB", "-72dB", "-78dB"];
+        let names = [
+            "-36dB", "-42dB", "-48dB", "-54dB", "-60dB", "-66dB", "-72dB", "-78dB",
+        ];
         let mut sel = (p.rb.auto_cue_level.clamp(1, 8) - 1) as usize;
         if it.choice(88.0, 90.0, 520.0, &mut sel, &names) {
             p.rb.auto_cue_level = sel as u8 + 1;
         }
-        for (i, (lx, lw, bx, y)) in [(88.0, 54.0, 150.0, 128.0), (377.0, 53.0, 439.0, 128.0), (88.0, 54.0, 150.0, 154.0), (377.0, 53.0, 439.0, 154.0)].into_iter().enumerate() {
-            it.text(lx, y, lw + 20.0, 18.0, &format!("Deck {}", i + 1), 16.0, Just::TopLeft);
+        for (i, (lx, lw, bx, y)) in [
+            (88.0, 54.0, 150.0, 128.0),
+            (377.0, 53.0, 439.0, 128.0),
+            (88.0, 54.0, 150.0, 154.0),
+            (377.0, 53.0, 439.0, 154.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            it.text(
+                lx,
+                y,
+                lw + 20.0,
+                18.0,
+                &format!("Deck {}", i + 1),
+                16.0,
+                Just::TopLeft,
+            );
             it.pill2(bx, y, &mut p.rb.auto_cue_deck[i], "Enable", "Disable");
         }
         it.changed
@@ -78,7 +113,15 @@ pub fn page_deck(app: &mut App, ui: &mut Ui) {
             if it.knob(x, 90.0, &mut t).changed() {
                 p.rb.brake[i] = (t * 255.0).round() as u8;
             }
-            it.text(x + 66.0, 106.0, 70.0, 18.0, if i == 0 { "Deck1,3" } else { "Deck2,4" }, 16.0, Just::Left);
+            it.text(
+                x + 66.0,
+                106.0,
+                70.0,
+                18.0,
+                if i == 0 { "Deck1,3" } else { "Deck2,4" },
+                16.0,
+                Just::Left,
+            );
         }
         it.sub(52.0, 156.0, "Release/Start");
         for (i, (x, y)) in [(88.0, 188.0), (270.0, 190.0)].into_iter().enumerate() {
@@ -86,7 +129,15 @@ pub fn page_deck(app: &mut App, ui: &mut Ui) {
             if it.knob(x, y, &mut t).changed() {
                 p.rb.start[i] = (t * 255.0).round() as u8;
             }
-            it.text(x + 66.0, 204.0, 70.0, 18.0, if i == 0 { "Deck1,3" } else { "Deck2,4" }, 16.0, Just::Left);
+            it.text(
+                x + 66.0,
+                204.0,
+                70.0,
+                18.0,
+                if i == 0 { "Deck1,3" } else { "Deck2,4" },
+                16.0,
+                Just::Left,
+            );
         }
         it.changed
     });
@@ -114,7 +165,15 @@ pub fn page_deck(app: &mut App, ui: &mut Ui) {
     changed |= item(ui, "ControllerAutoBeatLoop", 98.0, |it| {
         it.title_tip("AUTO BEAT LOOP", "You can select the length of Auto Beat Loop. When you press the button (or rotary encoder) on the connected hardware, the Auto Beat Loop will start with the selected length.");
         it.hint("The length a controller's or a key's Auto Beat Loop starts with.");
-        let names = ["Loop for specified beats", "1 Beat Loop", "2 Beat Loop", "4 Beat Loop", "8 Beat Loop", "16 Beat Loop", "32 Beat Loop"];
+        let names = [
+            "Loop for specified beats",
+            "1 Beat Loop",
+            "2 Beat Loop",
+            "4 Beat Loop",
+            "8 Beat Loop",
+            "16 Beat Loop",
+            "32 Beat Loop",
+        ];
         let mut sel = (p.rb.auto_beat_loop.clamp(1, 7) - 1) as usize;
         if it.choice(52.0, 56.0, 556.0, &mut sel, &names) {
             p.rb.auto_beat_loop = sel as u8 + 1;
@@ -138,7 +197,12 @@ pub fn sync_type_item(ui: &mut Ui, p: &mut Prefs) -> bool {
         if it.radio(88.0, 116.0, p.rb.beat_sync_type == 2, "BPM SYNC") {
             p.rb.beat_sync_type = 2;
         }
-        it.pill(88.0, 164.0, &mut p.rb.multi_bpm_sync, "Allow BEAT/BPM SYNC with double/half BPM.");
+        it.pill(
+            88.0,
+            164.0,
+            &mut p.rb.multi_bpm_sync,
+            "Allow BEAT/BPM SYNC with double/half BPM.",
+        );
         it.changed
     })
 }
@@ -147,8 +211,18 @@ pub fn sync_type_item(ui: &mut Ui, p: &mut Prefs) -> bool {
 pub fn hot_cue_item(ui: &mut Ui, p: &mut Prefs) -> bool {
     item(ui, "ControllerHotCue", 120.0, |it| {
         it.title_tip("HOT CUE", "For Hot Cues, the Smart Cue option and the Gate Cue option (during Pause) can be selected.\n\nSmart Cue:\nWhen you set a Hot Cue or start playback from a Hot Cue, that point is set as the new Cue point.\n\nGate Cue:\nPlayback starts from the Hot Cue position when the Hot Cue button is pressed.\nKeep pressing the Hot Cue button, the playback continues.\nWhen the Hot Cue button is released, the playback position will return to the Hot Cue position and the playback will pause.");
-        it.pill(52.0, 56.0, &mut p.rb.smart_cue, "Overwrite the current Cue with a Hot Cue (Smart Cue)");
-        it.pill(52.0, 84.0, &mut p.rb.gate_cue, "Gate playback during Pause (Gate Cue)");
+        it.pill(
+            52.0,
+            56.0,
+            &mut p.rb.smart_cue,
+            "Overwrite the current Cue with a Hot Cue (Smart Cue)",
+        );
+        it.pill(
+            52.0,
+            84.0,
+            &mut p.rb.gate_cue,
+            "Gate playback during Pause (Gate Cue)",
+        );
         it.changed
     })
 }
@@ -167,7 +241,10 @@ fn curve_glyph(it: &mut Item, x: f32, y: f32, kind: u8) {
     let mut pts = vec![egui::pos2(x0, y1)];
     for i in 0..=24 {
         let t = i as f32 / 24.0;
-        pts.push(egui::pos2(x0 + t * w, y1 - (f(t) * h).max(if kind == 0 { 1.5 } else { 0.0 })));
+        pts.push(egui::pos2(
+            x0 + t * w,
+            y1 - (f(t) * h).max(if kind == 0 { 1.5 } else { 0.0 }),
+        ));
     }
     pts.push(egui::pos2(x0 + w, y1));
     let mut m = egui::Mesh::default();
@@ -213,18 +290,40 @@ pub fn page_mixer(app: &mut App, ui: &mut Ui) {
     });
     changed |= item(ui, "ControllerChannelFaderCurve", 144.0, |it| {
         it.title("Channel Fader Curve");
-        for (i, name) in ["Exponential Curve", "Linear Curve", "Logarithmic Curve"].iter().enumerate() {
+        for (i, name) in ["Exponential Curve", "Linear Curve", "Logarithmic Curve"]
+            .iter()
+            .enumerate()
+        {
             let y = 56.0 + 26.0 * i as f32;
             // (An image radio button: the curve's picture 21 pt after the button, the caption
             // 50 pt after it and 2 pt lower than a plain radio button's.)
             let w = crate::prefs_font::width(it.ui, name, crate::ui_kit::CTL, false);
-            if it.sense(52.0, y, 50.0 + w, 19.0, "radio", name).clicked() && p.ch_fader_curve != i as u8 {
+            if it.sense(52.0, y, 50.0 + w, 19.0, "radio", name).clicked()
+                && p.ch_fader_curve != i as u8
+            {
                 p.ch_fader_curve = i as u8;
                 it.changed = true;
             }
             let o = it.painter().1;
-            crate::ui_kit::paint_radio_at(it.ui.painter(), egui::pos2(o.x + 52.0, o.y + y), 19.0, p.ch_fader_curve == i as u8, true);
-            crate::prefs_font::draw(it.ui, egui::Rect::from_min_size(egui::pos2(o.x + 102.0, o.y + y + 2.0), egui::vec2(400.0, 19.0)), name, crate::ui_kit::CTL, false, crate::theme::WHITE.c(), Just::TopLeft);
+            crate::ui_kit::paint_radio_at(
+                it.ui.painter(),
+                egui::pos2(o.x + 52.0, o.y + y),
+                19.0,
+                p.ch_fader_curve == i as u8,
+                true,
+            );
+            crate::prefs_font::draw(
+                it.ui,
+                egui::Rect::from_min_size(
+                    egui::pos2(o.x + 102.0, o.y + y + 2.0),
+                    egui::vec2(400.0, 19.0),
+                ),
+                name,
+                crate::ui_kit::CTL,
+                false,
+                crate::theme::WHITE.c(),
+                Just::TopLeft,
+            );
             curve_glyph(it, 73.0, y, i as u8);
         }
         it.changed
@@ -253,7 +352,9 @@ pub fn page_mixer(app: &mut App, ui: &mut Ui) {
         it.title_tip("Output Level", "Output level of decks can be adjusted.\nClipping is likely to occur if the level is too high when applying FX or mixing.\nClipping will enable the limiter to prevent distortion, but at the same time it will spoil the attack of a sound.");
         it.sub(52.0, 56.0, "Headroom");
         it.hint("How far the decks are turned down before the mix (`prefs.rb.headroom`).");
-        let names = ["NONE", "-3dB", "-6dB", "-9dB", "-12dB", "-15dB", "-18dB", "-21dB"];
+        let names = [
+            "NONE", "-3dB", "-6dB", "-9dB", "-12dB", "-15dB", "-18dB", "-21dB",
+        ];
         let mut sel = (p.rb.headroom.clamp(1, 8) - 1) as usize;
         if it.choice(88.0, 90.0, 500.0, &mut sel, &names) {
             p.rb.headroom = sel as u8 + 1;
@@ -271,7 +372,9 @@ pub fn page_mixer(app: &mut App, ui: &mut Ui) {
 pub fn page_sampler(app: &mut App, ui: &mut Ui) {
     let mut changed = false;
     heading(ui, "ControllerSamplerText", "SAMPLER");
-    let default_dir = crate::sampler_ext::capture_dir("").to_string_lossy().to_string();
+    let default_dir = crate::sampler_ext::capture_dir("")
+        .to_string_lossy()
+        .to_string();
     let p = &mut app.prefs;
     changed |= item(ui, "ControllerSlotNumber", 150.0, |it| {
         it.title("SLOT");
@@ -281,17 +384,29 @@ pub fn page_sampler(app: &mut App, ui: &mut Ui) {
         if it.radio(52.0, 82.0, !p.sampler.slots16, "8") {
             p.sampler.slots16 = false;
         }
-        it.pill(52.0, 114.0, &mut p.sampler.load_lock, "Do not overwrite the loaded Slot.");
+        it.pill(
+            52.0,
+            114.0,
+            &mut p.sampler.load_lock,
+            "Do not overwrite the loaded Slot.",
+        );
         it.changed
     });
     let mut browse = false;
     changed |= item(ui, "ControllerCapture", 236.0, |it| {
         it.title("Capture");
         it.sub(52.0, 56.0, "Location of Files");
-        let dir = if p.sampler.capture_dir.is_empty() { default_dir.clone() } else { p.sampler.capture_dir.clone() };
+        let dir = if p.sampler.capture_dir.is_empty() {
+            default_dir.clone()
+        } else {
+            p.sampler.capture_dir.clone()
+        };
         let mut reset = false;
         it.combo(88.0, 90.0, 410.0, &dir, |ui| {
-            if ui.selectable_label(p.sampler.capture_dir.is_empty(), default_dir.as_str()).clicked() {
+            if ui
+                .selectable_label(p.sampler.capture_dir.is_empty(), default_dir.as_str())
+                .clicked()
+            {
                 reset = true;
             }
         });
@@ -302,14 +417,28 @@ pub fn page_sampler(app: &mut App, ui: &mut Ui) {
         browse = it.button(508.0, 90.0, 100.0, 22.0, "Browse").clicked();
         it.sub(52.0, 128.0, "Location of a Bank for Slicer Capture");
         let mut sel = (p.sampler.slicer_bank.clamp(1, 4) - 1) as usize;
-        if it.choice(88.0, 162.0, 520.0, &mut sel, &["Bank1", "Bank2", "Bank3", "Bank4"]) {
+        if it.choice(
+            88.0,
+            162.0,
+            520.0,
+            &mut sel,
+            &["Bank1", "Bank2", "Bank3", "Bank4"],
+        ) {
             p.sampler.slicer_bank = sel as u8 + 1;
         }
-        it.pill(52.0, 200.0, &mut p.sampler.capture_empty, "Capture the loop in an empty slot");
+        it.pill(
+            52.0,
+            200.0,
+            &mut p.sampler.capture_empty,
+            "Capture the loop in an empty slot",
+        );
         it.changed
     });
     if browse {
-        if let Some(d) = rfd::FileDialog::new().set_title("Location of Files").pick_folder() {
+        if let Some(d) = rfd::FileDialog::new()
+            .set_title("Location of Files")
+            .pick_folder()
+        {
             p.sampler.capture_dir = d.to_string_lossy().to_string();
             changed = true;
         }
@@ -326,7 +455,12 @@ pub fn page_sampler(app: &mut App, ui: &mut Ui) {
     heading(ui, "ControllerSequnceText", "SEQUENCER");
     changed |= item(ui, "ControllerSequenceLoad", 92.0, |it| {
         it.title("Sequence Load");
-        it.pill(52.0, 56.0, &mut p.sampler.seq.load_autoplay, "Load the sequence and automatically play.");
+        it.pill(
+            52.0,
+            56.0,
+            &mut p.sampler.seq.load_autoplay,
+            "Load the sequence and automatically play.",
+        );
         it.changed
     });
     if changed {
@@ -358,12 +492,23 @@ pub fn page_others(app: &mut App, ui: &mut Ui) {
     changed |= item(ui, "ControllerQuantizeMode", 92.0, |it| {
         it.title_tip("Mode", "When this option is selected, HOT CUE and LOOP/SAMPLER(LOOP) point jumps before reaching the next beat.\nIf this option is not selected, the point jumps when it reaches the next beat.\nYou can select the beat length at [Type] > [QUANTIZE] > [HOT CUE] and [LOOP/SAMPLER(LOOP)].");
         it.hint("On: a hot cue or loop pressed less than half a beat after a beat acts at once; off: it waits for the next beat unless the beat passed less than 1/32 beat ago.");
-        it.pill(52.0, 56.0, &mut p.rb.quantize_jump_before, "Jump before reaching the next beat.");
+        it.pill(
+            52.0,
+            56.0,
+            &mut p.rb.quantize_jump_before,
+            "Jump before reaching the next beat.",
+        );
         it.changed
     });
-    let mut snap = QRow { on: p.quantize, beat: crate::prefs_rb::RbPrefs::quantize_id_of(p.quantize_div.max(1)) };
+    let mut snap = QRow {
+        on: p.quantize,
+        beat: crate::prefs_rb::RbPrefs::quantize_id_of(p.quantize_div.max(1)),
+    };
     let snap0 = snap;
-    let mut seq = QRow { on: p.sampler.seq.quantize_on, beat: p.sampler.seq.quantize.clamp(1, 6) };
+    let mut seq = QRow {
+        on: p.sampler.seq.quantize_on,
+        beat: p.sampler.seq.quantize.clamp(1, 6),
+    };
     let seq0 = seq;
     changed |= item(ui, "ControllerQuantize", 284.0, |it| {
         it.title("Type ");
@@ -393,7 +538,12 @@ pub fn page_others(app: &mut App, ui: &mut Ui) {
         changed |= item(ui, "ControllerQuantizeInOneGo", 118.0, |it| {
             it.title("Setting");
             it.hint("All Decks: a deck's Q switches every deck and the sampler.");
-            if it.radio(52.0, 56.0, !p.rb.quantize_in_one_go, "Each Deck / Sampler Deck") {
+            if it.radio(
+                52.0,
+                56.0,
+                !p.rb.quantize_in_one_go,
+                "Each Deck / Sampler Deck",
+            ) {
                 p.rb.quantize_in_one_go = false;
             }
             if it.radio(52.0, 82.0, p.rb.quantize_in_one_go, "All Decks") {
@@ -405,9 +555,19 @@ pub fn page_others(app: &mut App, ui: &mut Ui) {
     heading(ui, "ControllerAbletonLinkText", "Ableton Link");
     changed |= item(ui, "ControllerAbletonLink", 104.0, |it| {
         it.hint(format!("recordbox has no Ableton Link. {STORED}"));
-        it.pill(52.0, 20.0, &mut p.rb.link_start_stop, "Enable Start Stop Sync.");
+        it.pill(
+            52.0,
+            20.0,
+            &mut p.rb.link_start_stop,
+            "Enable Start Stop Sync.",
+        );
         it.sep(52.0);
-        it.pill(52.0, 68.0, &mut p.rb.link_show_window, "Show the Ableton Link subscreen when Ableton Link is enabled.");
+        it.pill(
+            52.0,
+            68.0,
+            &mut p.rb.link_show_window,
+            "Show the Ableton Link subscreen when Ableton Link is enabled.",
+        );
         it.changed
     });
     if changed {
@@ -420,7 +580,15 @@ pub fn page_others(app: &mut App, ui: &mut Ui) {
 pub fn page_pending(ui: &mut Ui, name: &'static str) {
     item(ui, "Pending", 98.0, |it| {
         it.title(name);
-        it.text(52.0, 56.0, 550.0, 18.0, "This page is not part of this build of recordbox yet.", 16.0, Just::Left);
+        it.text(
+            52.0,
+            56.0,
+            550.0,
+            18.0,
+            "This page is not part of this build of recordbox yet.",
+            16.0,
+            Just::Left,
+        );
     });
 }
 
@@ -436,7 +604,10 @@ fn dvs_recording_check(ui: &mut Ui) {
     ui.label("Check a stereo control vinyl or control CD recording. Live timecode cannot control Recordbox decks yet.");
     let running = pending.as_ref().is_some_and(|job| job.get().is_none());
     ui.horizontal_wrapped(|ui| {
-        if ui.add_enabled(!running, egui::Button::new("Check DVS recording…")).clicked() {
+        if ui
+            .add_enabled(!running, egui::Button::new("Check DVS recording…"))
+            .clicked()
+        {
             if let Some(path) = rfd::FileDialog::new()
                 .set_title("Choose a 16-bit stereo PCM WAV recording")
                 .add_filter("PCM WAV", &["wav"])
@@ -445,11 +616,16 @@ fn dvs_recording_check(ui: &mut Ui) {
                 let next: Check = Arc::new(OnceLock::new());
                 let state = next.clone();
                 let ctx = ui.ctx().clone();
-                if let Err(err) = std::thread::Builder::new().name("dvs-check".into()).spawn(move || {
-                    let report = crate::dvs_check::inspect(&path).map_err(|err| err.to_string());
-                    let _ = state.set(report);
-                    ctx.request_repaint();
-                }) {
+                if let Err(err) =
+                    std::thread::Builder::new()
+                        .name("dvs-check".into())
+                        .spawn(move || {
+                            let report =
+                                crate::dvs_check::inspect(&path).map_err(|err| err.to_string());
+                            let _ = state.set(report);
+                            ctx.request_repaint();
+                        })
+                {
                     let _ = next.set(Err(format!("Could not start the input check: {err}")));
                 }
                 pending = Some(next);
@@ -466,8 +642,12 @@ fn dvs_recording_check(ui: &mut Ui) {
     });
     if let Some(job) = &pending {
         match job.get() {
-            Some(Ok(text)) => { ui.label(text.as_str()); }
-            Some(Err(err)) => { ui.label(format!("DVS input check failed: {err}")); }
+            Some(Ok(text)) => {
+                ui.label(text.as_str());
+            }
+            Some(Err(err)) => {
+                ui.label(format!("DVS input check failed: {err}"));
+            }
             None => {}
         }
         ui.ctx().data_mut(|d| d.insert_temp(id, job.clone()));
@@ -489,20 +669,49 @@ pub fn page_dvs(app: &mut App, ui: &mut Ui) {
         it.changed
     });
     item(ui, "DVSControlSignalSetting", 530.0, |it| {
-        it.text_bold(20.0, 20.0, 580.0, 22.0, "Control Signal Setting", 18.0, Just::Left);
+        it.text_bold(
+            20.0,
+            20.0,
+            580.0,
+            22.0,
+            "Control Signal Setting",
+            18.0,
+            Just::Left,
+        );
         it.tip_by_label(20.0, 19.0, "Control Signal Setting", 18.0, "-AUTO\nSTEP1. Adjust input signals.\nStart the turntable and click [Start] of L/R and P/A Balance.\n\n-MANUAL\nSTEP1. Adjust input signals (L/R Balance, P/A Balance)\nSTEP2. Adjust threshold for reading of control signal.");
         it.en = false;
         it.hint(why);
         // The four signal scopes (one per deck): without an input they are empty frames.
-        for (i, (x, y)) in [(20.0, 56.0), (324.0, 56.0), (20.0, 288.0), (324.0, 288.0)].into_iter().enumerate() {
+        for (i, (x, y)) in [(20.0, 56.0), (324.0, 56.0), (20.0, 288.0), (324.0, 288.0)]
+            .into_iter()
+            .enumerate()
+        {
             let (pa, o) = it.painter();
-            let r = egui::Rect::from_min_size(egui::pos2(o.x + x, o.y + y), egui::vec2(294.0, 222.0));
+            let r =
+                egui::Rect::from_min_size(egui::pos2(o.x + x, o.y + y), egui::vec2(294.0, 222.0));
             pa.rect_filled(r, 0.0, crate::theme::gy(0x191919));
-            let scope = egui::Rect::from_min_size(egui::pos2(r.min.x + 12.0, r.min.y + 36.0), egui::vec2(120.0, 120.0));
+            let scope = egui::Rect::from_min_size(
+                egui::pos2(r.min.x + 12.0, r.min.y + 36.0),
+                egui::vec2(120.0, 120.0),
+            );
             pa.rect_filled(scope, 0.0, egui::Color32::BLACK);
-            pa.line_segment([scope.center_top(), scope.center_bottom()], egui::Stroke::new(1.0_f32, crate::theme::gy(0x323232)));
-            pa.line_segment([scope.left_center(), scope.right_center()], egui::Stroke::new(1.0_f32, crate::theme::gy(0x323232)));
-            it.text(x + 8.0, y + 8.0, 120.0, 18.0, &format!("DECK{}", i + 1), 16.0, Just::Left);
+            pa.line_segment(
+                [scope.center_top(), scope.center_bottom()],
+                egui::Stroke::new(1.0_f32, crate::theme::gy(0x323232)),
+            );
+            pa.line_segment(
+                [scope.left_center(), scope.right_center()],
+                egui::Stroke::new(1.0_f32, crate::theme::gy(0x323232)),
+            );
+            it.text(
+                x + 8.0,
+                y + 8.0,
+                120.0,
+                18.0,
+                &format!("DECK{}", i + 1),
+                16.0,
+                Just::Left,
+            );
         }
     });
     changed |= item(ui, "DVSWaveformDisplay", 142.0, |it| {
@@ -510,7 +719,13 @@ pub fn page_dvs(app: &mut App, ui: &mut Ui) {
         it.sub(52.0, 56.0, "When the tempo is changed");
         it.en = false;
         it.hint(why);
-        it.pill_h(88.0, 90.0, 38.0, &mut p.rb.dvs_fixed_bpm_scale, "The beat position intervals of the enlarged waveform \nare changed.");
+        it.pill_h(
+            88.0,
+            90.0,
+            38.0,
+            &mut p.rb.dvs_fixed_bpm_scale,
+            "The beat position intervals of the enlarged waveform \nare changed.",
+        );
         it.changed
     });
     changed |= item(ui, "DVSControlVinyl", 142.0, |it| {
@@ -528,25 +743,81 @@ pub fn page_dvs(app: &mut App, ui: &mut Ui) {
         it.child(20.0, 56.0, |it| {
             it.sub(32.0, 0.0, "Control Hardware");
             let mut sel = p.rb.dvs_hardware.min(2) as usize;
-            it.radios(64.0, 34.0, &mut sel, &["Turntables", "CDJs", "Customized Setting"]);
+            it.radios(
+                64.0,
+                34.0,
+                &mut sel,
+                &["Turntables", "CDJs", "Customized Setting"],
+            );
         });
         it.child(20.0, 190.0, |it| {
             it.sub(32.0, 0.0, "Audio Routing");
             // Two decks above the mixer channels they are wired to.
             for (i, x) in [64.0, 354.0].into_iter().enumerate() {
                 let (pa, o) = it.painter();
-                let r = egui::Rect::from_min_size(egui::pos2(o.x + x, o.y + 32.0 + 27.0), egui::vec2(150.0, 133.0));
-                pa.rect_stroke(r, 4.0, egui::Stroke::new(1.0_f32, crate::theme::gy(0x646464)), egui::StrokeKind::Inside);
-                pa.circle_stroke(r.center(), 44.0, egui::Stroke::new(1.0_f32, crate::theme::gy(0x646464)));
-                it.text(x + 33.0, 32.0, 84.0, 27.0, &format!("Deck {}", i + 1), 20.0, Just::Centre);
+                let r = egui::Rect::from_min_size(
+                    egui::pos2(o.x + x, o.y + 32.0 + 27.0),
+                    egui::vec2(150.0, 133.0),
+                );
+                pa.rect_stroke(
+                    r,
+                    4.0,
+                    egui::Stroke::new(1.0_f32, crate::theme::gy(0x646464)),
+                    egui::StrokeKind::Inside,
+                );
+                pa.circle_stroke(
+                    r.center(),
+                    44.0,
+                    egui::Stroke::new(1.0_f32, crate::theme::gy(0x646464)),
+                );
+                it.text(
+                    x + 33.0,
+                    32.0,
+                    84.0,
+                    27.0,
+                    &format!("Deck {}", i + 1),
+                    20.0,
+                    Just::Centre,
+                );
             }
-            for (i, x) in [74.0, 152.0, 230.0, 308.0, 386.0, 464.0].into_iter().enumerate() {
+            for (i, x) in [74.0, 152.0, 230.0, 308.0, 386.0, 464.0]
+                .into_iter()
+                .enumerate()
+            {
                 let (pa, o) = it.painter();
-                pa.circle_stroke(egui::pos2(o.x + x + 15.0, o.y + 256.0 + 15.0), 9.0, egui::Stroke::new(1.5_f32, crate::theme::gy(0x646464)));
-                it.text(x - 5.0, 256.0 + 30.0, 40.0, 30.0, &format!("{}", i + 1), 20.0, Just::Centre);
+                pa.circle_stroke(
+                    egui::pos2(o.x + x + 15.0, o.y + 256.0 + 15.0),
+                    9.0,
+                    egui::Stroke::new(1.5_f32, crate::theme::gy(0x646464)),
+                );
+                it.text(
+                    x - 5.0,
+                    256.0 + 30.0,
+                    40.0,
+                    30.0,
+                    &format!("{}", i + 1),
+                    20.0,
+                    Just::Centre,
+                );
             }
-            it.text(64.0, 322.0, 440.0, 22.0, "AUDIO IF CHANNEL", 20.0, Just::Centre);
-            it.text(32.0, 352.0, 556.0, 18.0, "Open [Preferences] > [Audio] and follow instructions below.", 14.0, Just::Left);
+            it.text(
+                64.0,
+                322.0,
+                440.0,
+                22.0,
+                "AUDIO IF CHANNEL",
+                20.0,
+                Just::Centre,
+            );
+            it.text(
+                32.0,
+                352.0,
+                556.0,
+                18.0,
+                "Open [Preferences] > [Audio] and follow instructions below.",
+                14.0,
+                Just::Left,
+            );
         });
         it.changed
     });

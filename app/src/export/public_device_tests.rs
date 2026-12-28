@@ -14,17 +14,25 @@ use std::path::{Path, PathBuf};
 fn public_dat_ext_pairs_survive_header_edits_and_catalogue_reload() -> Result<()> {
     use crate::model::Waveform;
 
-    let root = PathBuf::from(std::env::var_os("RECORDBOX_TEST_ORACLES").context("missing fixture root")?)
-        .join("data/complete_export/demo_tracks");
+    let root =
+        PathBuf::from(std::env::var_os("RECORDBOX_TEST_ORACLES").context("missing fixture root")?)
+            .join("data/complete_export/demo_tracks");
     let mut checked = 0;
     for (name, count, number) in [("P016/0000875E", 368, 1), ("P053/0001D21F", 257, 2)] {
         let path = format!("PIONEER/USBANLZ/{name}/ANLZ0000.DAT");
         let original = fs::read(root.join(&path))?;
         let mirror = fs::read(root.join(&path).with_extension("EXT"))?;
         let mut dat = original.clone();
-        let offset = dat.windows(4).position(|v| v == b"PQTZ").context("missing PQTZ")?;
+        let offset = dat
+            .windows(4)
+            .position(|v| v == b"PQTZ")
+            .context("missing PQTZ")?;
         let section = |bytes: &[u8], name: &str| {
-            anlz::section_list(bytes).into_iter().find(|(tag, _)| tag == name).unwrap().1
+            anlz::section_list(bytes)
+                .into_iter()
+                .find(|(tag, _)| tag == name)
+                .unwrap()
+                .1
         };
         let raw = section(&original, "PQTZ");
         let ext = section(&mirror, "PQT2");
@@ -36,12 +44,15 @@ fn public_dat_ext_pairs_survive_header_edits_and_catalogue_reload() -> Result<()
         assert_eq!(&raw[18..20], &[0, 0]);
         let media = format!("Contents/Loopmasters/UnknownAlbum/Demo Track {number}.mp3");
         let mut library = usb::DeviceLibrary::default();
-        library.tracks.insert(1, usb::DevTrack {
-            id: 1,
-            file_path: format!("/{media}"),
-            analyze_path: format!("/{path}"),
-            ..Default::default()
-        });
+        library.tracks.insert(
+            1,
+            usb::DevTrack {
+                id: 1,
+                file_path: format!("/{media}"),
+                analyze_path: format!("/{path}"),
+                ..Default::default()
+            },
+        );
         for shift in [0i16, 414, -166, 0] {
             let tmp = tempfile::tempdir()?;
             let device = tmp.path().join("device");
@@ -53,8 +64,12 @@ fn public_dat_ext_pairs_survive_header_edits_and_catalogue_reload() -> Result<()
             fs::write(&file, &dat)?;
             fs::write(file.with_extension("EXT"), &mirror)?;
             let item = super::device_import::import_track(
-                &device, &library, 1, &tmp.path().join("music"),
-                &tmp.path().join("data"), &tmp.path().join("art"),
+                &device,
+                &library,
+                1,
+                &tmp.path().join("music"),
+                &tmp.path().join("data"),
+                &tmp.path().join("art"),
             )?;
             let base = item.anlz_base.context("missing cached analysis")?;
             assert_eq!(fs::read(base.with_extension("DAT"))?, dat);
@@ -93,7 +108,10 @@ fn public_dat_ext_pairs_survive_header_edits_and_catalogue_reload() -> Result<()
             let exported = section(&fresh.dat, "PQTZ");
             assert_eq!(&exported[18..20], &[0, 0]);
             assert_eq!(anlz::pqtz_entries(&exported), expected);
-            assert_eq!(section(&fresh.ext, "PQT2"), anlz::pqt2(&expected, &fractions));
+            assert_eq!(
+                section(&fresh.ext, "PQT2"),
+                anlz::pqt2(&expected, &fractions)
+            );
             if shift == 0 {
                 assert_eq!(exported, raw);
                 assert_eq!(section(&fresh.ext, "PQT2"), ext);

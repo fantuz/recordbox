@@ -20,7 +20,10 @@ impl MatI {
         MatI { buf: vec![0; n], n }
     }
     pub fn from(v: &[i32]) -> MatI {
-        MatI { buf: v.to_vec(), n: v.len() }
+        MatI {
+            buf: v.to_vec(),
+            n: v.len(),
+        }
     }
     pub fn copy_from(&mut self, src: &[i32]) {
         if self.buf.len() < src.len() {
@@ -60,8 +63,20 @@ impl MatI {
 
 /// Stable descending sort; returns the 1-based original positions.
 pub fn sort_descend_idx(v: &mut [f64]) -> Vec<i32> {
-    let mut p: Vec<(f64, i32)> = v.iter().enumerate().map(|(i, x)| (*x, i as i32 + 1)).collect();
-    p.sort_by(|a, b| if a.0 > b.0 { std::cmp::Ordering::Less } else if b.0 > a.0 { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal });
+    let mut p: Vec<(f64, i32)> = v
+        .iter()
+        .enumerate()
+        .map(|(i, x)| (*x, i as i32 + 1))
+        .collect();
+    p.sort_by(|a, b| {
+        if a.0 > b.0 {
+            std::cmp::Ordering::Less
+        } else if b.0 > a.0 {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    });
     for (d, s) in v.iter_mut().zip(&p) {
         *d = s.0;
     }
@@ -69,7 +84,11 @@ pub fn sort_descend_idx(v: &mut [f64]) -> Vec<i32> {
 }
 
 pub fn isort_descend_idx(v: &mut [i32]) -> Vec<i32> {
-    let mut p: Vec<(i32, i32)> = v.iter().enumerate().map(|(i, x)| (*x, i as i32 + 1)).collect();
+    let mut p: Vec<(i32, i32)> = v
+        .iter()
+        .enumerate()
+        .map(|(i, x)| (*x, i as i32 + 1))
+        .collect();
     p.sort_by(|a, b| b.0.cmp(&a.0));
     for (d, s) in v.iter_mut().zip(&p) {
         *d = s.0;
@@ -185,7 +204,13 @@ fn top3(v795: &[f64], cap: usize) -> MatI {
 
 /// The common candidate test of both level passes. Returns Some(candidate) when one passes.
 #[allow(clippy::too_many_arguments)]
-fn level_pass(cands: &[i32], v725: &mut [f64], v794: &[f64], v795: &mut [f64], second: bool) -> i32 {
+fn level_pass(
+    cands: &[i32],
+    v725: &mut [f64],
+    v794: &[f64],
+    v795: &mut [f64],
+    second: bool,
+) -> i32 {
     let v330 = v794[1];
     let n764 = 27i32;
     let g = |x: &[f64], i: i32| x.get(i as usize).copied().unwrap_or(0.0);
@@ -203,7 +228,11 @@ fn level_pass(cands: &[i32], v725: &mut [f64], v794: &[f64], v795: &mut [f64], s
             continue;
         }
         let v336 = c - 1;
-        let (v337, v339) = if v330 >= 0.85 { (sum_range(v725, 0, c - 2) / v336 as f64, 1) } else { (sum_range(v725, 1, c - 2) / (c - 2) as f64, 2) };
+        let (v337, v339) = if v330 >= 0.85 {
+            (sum_range(v725, 0, c - 2) / v336 as f64, 1)
+        } else {
+            (sum_range(v725, 1, c - 2) / (c - 2) as f64, 2)
+        };
         let hi = v339.max(v336);
         let v342 = sum_absdiff(v337, v725, (v339 - 1) as usize, hi as usize);
         let mut v357 = v342 / (c - v339) as f64;
@@ -236,7 +265,11 @@ fn level_pass(cands: &[i32], v725: &mut [f64], v794: &[f64], v795: &mut [f64], s
             } else {
                 let v359 = if c <= 9 { 2 } else { 4 };
                 let v360 = c - v359 - 1;
-                let v362 = if c - 2 - v360 >= 0 { sum_range(v725, v360, c - 2) / (c - 2 - v360 + 1) as f64 } else { 0.0 };
+                let v362 = if c - 2 - v360 >= 0 {
+                    sum_range(v725, v360, c - 2) / (c - 2 - v360 + 1) as f64
+                } else {
+                    0.0
+                };
                 let mut v361 = 0.0;
                 if v360 < c - 1 {
                     for j in 0..v359 {
@@ -287,7 +320,11 @@ fn level_pass(cands: &[i32], v725: &mut [f64], v794: &[f64], v795: &mut [f64], s
             }
         }
         if to778 {
-            let mut v372 = if second { sum_range(v725, c - 3, c - 2) * 0.5 } else { sum_range(v725, c - 4, c - 2) * T3 };
+            let mut v372 = if second {
+                sum_range(v725, c - 3, c - 2) * 0.5
+            } else {
+                sum_range(v725, c - 4, c - 2) * T3
+            };
             if v372 == 0.0 {
                 v372 = 0.003;
             }
@@ -327,7 +364,13 @@ fn level_pass(cands: &[i32], v725: &mut [f64], v794: &[f64], v795: &mut [f64], s
 }
 
 /// `IntroEndJudge` → (candidates as beats, chosen intro end beat).
-pub fn intro_end_judge(p0: &[f64], p1: &mut [f64], p2: &mut [f64], p3: i32, p4: &[f64]) -> Option<(Vec<i32>, i32)> {
+pub fn intro_end_judge(
+    p0: &[f64],
+    p1: &mut [f64],
+    p2: &mut [f64],
+    p3: i32,
+    p4: &[f64],
+) -> Option<(Vec<i32>, i32)> {
     let cap = p0.len();
     let v19 = p3 - 1;
     let v20 = p0.len() as i32 - (p3 - 1);
@@ -437,18 +480,30 @@ pub fn intro_end_judge(p0: &[f64], p1: &mut [f64], p2: &mut [f64], p3: i32, p4: 
                 let v115 = if c <= 4 { v114 } else { 4 };
                 v111 = v115;
                 let s = (c - 1 - v115).max(0) as usize;
-                let mut w: Vec<f64> = (0..v115.max(0) as usize).map(|k| v22.get(s + k).copied().unwrap_or(0.0)).collect();
-                let mut v119 = if w.is_empty() { 0.0 } else { sum8(&w) / w.len() as f64 };
+                let mut w: Vec<f64> = (0..v115.max(0) as usize)
+                    .map(|k| v22.get(s + k).copied().unwrap_or(0.0))
+                    .collect();
+                let mut v119 = if w.is_empty() {
+                    0.0
+                } else {
+                    sum8(&w) / w.len() as f64
+                };
                 if v119 == 0.0 {
                     v119 = 0.003;
                 }
                 for x in w.iter_mut() {
                     *x = (*x - v119).abs();
                 }
-                v741[i] = if w.is_empty() { 0.0 } else { sum8(&w) / w.len() as f64 };
+                v741[i] = if w.is_empty() {
+                    0.0
+                } else {
+                    sum8(&w) / w.len() as f64
+                };
                 let v134 = g22(c - 1) / v119;
                 p0b[i] = v134;
-                if !(v85[i] > 0.14 || v86[i] > 0.16 || v741[i] > 0.04 || v134 < 3.0) && !(cnt != 0 && v65[cnt - 1] == c) {
+                if !(v85[i] > 0.14 || v86[i] > 0.16 || v741[i] > 0.04 || v134 < 3.0)
+                    && !(cnt != 0 && v65[cnt - 1] == c)
+                {
                     v65.push(c);
                     cnt += 1;
                 }
@@ -456,7 +511,12 @@ pub fn intro_end_judge(p0: &[f64], p1: &mut [f64], p2: &mut [f64], p3: i32, p4: 
         }
         if cnt < v716 {
             for (i, &c) in v61.iter().enumerate() {
-                if v85[i] <= 0.18 && v86[i] <= 0.3 && v741[i] <= 0.01 && p0b[i] >= 3.0 && !(cnt != 0 && v65[cnt - 1] == c) {
+                if v85[i] <= 0.18
+                    && v86[i] <= 0.3
+                    && v741[i] <= 0.01
+                    && p0b[i] >= 3.0
+                    && !(cnt != 0 && v65[cnt - 1] == c)
+                {
                     v65.push(c);
                     cnt += 1;
                 }
@@ -486,7 +546,11 @@ pub fn intro_end_judge(p0: &[f64], p1: &mut [f64], p2: &mut [f64], p3: i32, p4: 
     // vocal entry
     let mut v142 = vec![0f64; 112];
     let mx = max_val(p4);
-    let v145 = if mx == 0.0 { 333.33333333333331 } else { 1.0 / mx };
+    let v145 = if mx == 0.0 {
+        333.33333333333331
+    } else {
+        1.0 / mx
+    };
     for i in 0..112 {
         v142[i] = p4.get(i).copied().unwrap_or(0.0) * v145;
     }
@@ -502,7 +566,11 @@ pub fn intro_end_judge(p0: &[f64], p1: &mut [f64], p2: &mut [f64], p3: i32, p4: 
         if v142[k] >= 0.5 && v153 != 0.0 {
             let cnt = (1..8).filter(|j| v142[k + j] > 0.0).count() + 1;
             let s = sum_range(&v142, k as i32, k as i32 + 7) / cnt as f64;
-            let ok = if cnt < 5 { cnt == 4 && s >= 0.5 } else { s >= 0.4 };
+            let ok = if cnt < 5 {
+                cnt == 4 && s >= 0.5
+            } else {
+                s >= 0.4
+            };
             if ok {
                 v825.push(k as i32 + 1);
             }
@@ -562,7 +630,10 @@ pub fn intro_end_judge(p0: &[f64], p1: &mut [f64], p2: &mut [f64], p3: i32, p4: 
             v199 = v200 + 1;
             if v142[v200] > 0.0 {
                 let v212 = sum_range(&v142, v200 as i32, v200 as i32 + 11);
-                let v214 = 1 + (v142[v200 + 1] > 0.0) as i32 + (v142[v200 + 2] > 0.0) as i32 + (v142[v200 + 3] > 0.0) as i32;
+                let v214 = 1
+                    + (v142[v200 + 1] > 0.0) as i32
+                    + (v142[v200 + 2] > 0.0) as i32
+                    + (v142[v200 + 3] > 0.0) as i32;
                 if v214 >= 3 {
                     let c1 = (4..8).filter(|j| v142[v200 + j] > 0.0).count();
                     let c2 = (8..12).filter(|j| v142[v200 + j] > 0.0).count();
@@ -590,7 +661,10 @@ pub fn intro_end_judge(p0: &[f64], p1: &mut [f64], p2: &mut [f64], p3: i32, p4: 
                     let v232 = sum_range(&v142, v226 - 7, v226);
                     let v233 = v230 < 3 || v231 * 0.041666666666666664 < 0.1;
                     let v234 = !v233 && v227 / ((v226 - 7) as f64) < 0.04;
-                    if v234 && (v232 / v230 as f64 >= 0.65 || (b(v226 - 7) > 0.7 && b(v226 - 6) > 0.3 && b(v226 - 5) > 0.3)) {
+                    if v234
+                        && (v232 / v230 as f64 >= 0.65
+                            || (b(v226 - 7) > 0.7 && b(v226 - 6) > 0.3 && b(v226 - 5) > 0.3))
+                    {
                         hit = Some(v226);
                         break;
                     }
@@ -672,7 +746,9 @@ pub fn intro_end_judge(p0: &[f64], p1: &mut [f64], p2: &mut [f64], p3: i32, p4: 
         let v417 = v795[(b - 1) as usize];
         let mut v418 = true;
         if a >= 3 && b - a == 2 {
-            v418 = v417 / g(&v795, a - 1) <= 2.0 && g(&v795, b) + g(&v795, b - 2) + g(&v795, b + 1) >= g(&v795, a) + g(&v795, a - 2) + g(&v795, a + 1);
+            v418 = v417 / g(&v795, a - 1) <= 2.0
+                && g(&v795, b) + g(&v795, b - 2) + g(&v795, b + 1)
+                    >= g(&v795, a) + g(&v795, a - 2) + g(&v795, a + 1);
         }
         let mut order: Option<[i32; 3]> = None;
         let mut v422 = true;
@@ -680,7 +756,8 @@ pub fn intro_end_judge(p0: &[f64], p1: &mut [f64], p2: &mut [f64], p3: i32, p4: 
             if g(&v795, c - 1) / v417 > 2.0 {
                 order = Some(if !v418 { [c, b, a] } else { [a, c, b] });
             } else {
-                v422 = g(&v795, c) + g(&v795, c - 2) + g(&v795, c + 1) >= g(&v795, b) + g(&v795, b - 2) + g(&v795, b + 1);
+                v422 = g(&v795, c) + g(&v795, c - 2) + g(&v795, c + 1)
+                    >= g(&v795, b) + g(&v795, b - 2) + g(&v795, b + 1);
                 if !v418 && !v422 {
                     order = Some([c, b, a]);
                 }
@@ -817,7 +894,10 @@ pub fn intro_end_judge(p0: &[f64], p1: &mut [f64], p2: &mut [f64], p3: i32, p4: 
         v507[k] = (p1[k] - p1[k - 1]).abs();
     }
     let v517 = v787[2] - 1;
-    if v517 >= 0 && v242.get(v517 as usize).copied().unwrap_or(0.0) < 1.3 && v507.get(v517 as usize).copied().unwrap_or(0.0) < 0.09 {
+    if v517 >= 0
+        && v242.get(v517 as usize).copied().unwrap_or(0.0) < 1.3
+        && v507.get(v517 as usize).copied().unwrap_or(0.0) < 0.09
+    {
         v478[2] = 0.0;
         v787[2] = 0;
         v720[2] = 0;
@@ -847,20 +927,33 @@ pub fn intro_end_judge(p0: &[f64], p1: &mut [f64], p2: &mut [f64], p3: i32, p4: 
     }
     let _ = v720;
     let v520 = p3 - 4;
-    let out: Vec<i32> = v787.iter().map(|x| if *x != 0 { v520 + 4 * x } else { 0 }).collect();
+    let out: Vec<i32> = v787
+        .iter()
+        .map(|x| if *x != 0 { v520 + 4 * x } else { 0 })
+        .collect();
     let chosen = if v505 == 0 { p3 } else { v520 + 4 * v505 };
     Some((out, chosen))
 }
 
 /// `IntroEndJudge_main` → (candidates, intro end beat, found).
 #[allow(clippy::too_many_arguments)]
-pub fn intro_end_judge_main(lowpeak: &[f64], lowlevel_b: &[f64], midpeak_b: &[f64], bar: i32, utaumu: &[f64], secure: &[i32]) -> Option<(Vec<i32>, i32, i32)> {
+pub fn intro_end_judge_main(
+    lowpeak: &[f64],
+    lowlevel_b: &[f64],
+    midpeak_b: &[f64],
+    bar: i32,
+    utaumu: &[f64],
+    secure: &[i32],
+) -> Option<(Vec<i32>, i32, i32)> {
     let mut a = lowpeak.to_vec();
     let mut b = lowlevel_b.to_vec();
     let mut c = midpeak_b.to_vec();
     let mut d = utaumu.to_vec();
     let v23 = a.len() as i32 / 4;
-    let v25 = v23.min(b.len() as i32).min(c.len() as i32).min(d.len() as i32 / 4);
+    let v25 = v23
+        .min(b.len() as i32)
+        .min(c.len() as i32)
+        .min(d.len() as i32 / 4);
     let mut p6: Vec<i32>;
     let mut p6a = 0i32;
     let mut p8;
@@ -872,7 +965,12 @@ pub fn intro_end_judge_main(lowpeak: &[f64], lowlevel_b: &[f64], midpeak_b: &[f6
     } else {
         let n = v25 as usize;
         if v25 <= 27 {
-            let (a0, b0, c0, d0) = (a[..4 * n].to_vec(), b[..n].to_vec(), c[..n].to_vec(), d[..4 * n].to_vec());
+            let (a0, b0, c0, d0) = (
+                a[..4 * n].to_vec(),
+                b[..n].to_vec(),
+                c[..n].to_vec(),
+                d[..4 * n].to_vec(),
+            );
             a = a0.clone();
             b = b0.clone();
             c = c0.clone();
@@ -926,14 +1024,17 @@ pub fn intro_end_judge_main(lowpeak: &[f64], lowlevel_b: &[f64], midpeak_b: &[f6
         }
     }
     let mut p7 = p6a;
-    let v68: Vec<i32> = p6.iter().map(|x| {
-        let v34 = x - bar;
-        if v34 <= 3 {
-            v34 / 4
-        } else {
-            v34 / 4 + 1
-        }
-    }).collect();
+    let v68: Vec<i32> = p6
+        .iter()
+        .map(|x| {
+            let v34 = x - bar;
+            if v34 <= 3 {
+                v34 / 4
+            } else {
+                v34 / 4 + 1
+            }
+        })
+        .collect();
     if secure.is_empty() || secure[0] == 0 {
         return Some((p6, p7, p8));
     }

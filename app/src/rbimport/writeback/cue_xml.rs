@@ -84,7 +84,10 @@ fn targets(c: &Connection, rows: &[Row]) -> Result<HashMap<String, Vec<Candidate
 
 fn unique(matches: &[Candidate], expected: &str) -> Result<()> {
     if let Some(unknown) = matches.iter().find(|m| !m.active) {
-        bail!("Matching native entry ID {} has an unknown deletion flag", unknown.id);
+        bail!(
+            "Matching native entry ID {} has an unknown deletion flag",
+            unknown.id
+        );
     }
     match matches {
         [] => bail!("No active native entry matches"),

@@ -25,7 +25,8 @@ impl App {
             self.load_track_here(sample.track_id);
             return;
         }
-        if self.load_registered_sample(&sample.path) || crate::prefs_bridge::import_protected(self) {
+        if self.load_registered_sample(&sample.path) || crate::prefs_bridge::import_protected(self)
+        {
             return;
         }
         let path = Path::new(&sample.path);
@@ -42,8 +43,13 @@ impl App {
     pub(super) fn poll_sample_drops(&mut self) {
         for n in 0..4u8 {
             let index = usize::from(n);
-            let Some(pending) = self.mixx.lib.deck_drops[index].take() else { continue };
-            if !self.performance() || n >= self.deck_count() || !Arc::ptr_eq(&pending.deck, &self.deck_of(n).cancel_work) {
+            let Some(pending) = self.mixx.lib.deck_drops[index].take() else {
+                continue;
+            };
+            if !self.performance()
+                || n >= self.deck_count()
+                || !Arc::ptr_eq(&pending.deck, &self.deck_of(n).cancel_work)
+            {
                 continue;
             }
             match pending.result.try_recv() {
@@ -104,7 +110,10 @@ mod tests {
     fn finish_pending(app: &mut App) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while app.mixx.lib.deck_drops.iter().any(Option::is_some) {
-            assert!(Instant::now() < deadline, "sample tag reader never finished");
+            assert!(
+                Instant::now() < deadline,
+                "sample tag reader never finished"
+            );
             app.poll_sample_drops();
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -122,12 +131,23 @@ mod tests {
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&result.stdout);
-            assert!(result.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&result.stderr));
+            assert!(
+                result.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
             return;
         };
         assert_eq!(std::env::var_os("PREPDECK_DATA"), Some(dir.clone()));
         let ctx = egui::Context::default();
-        let mut app = App::open_library(&ctx, None, crate::DeckOptions { disable_play: true, disable_load: false });
+        let mut app = App::open_library(
+            &ctx,
+            None,
+            crate::DeckOptions {
+                disable_play: true,
+                disable_load: false,
+            },
+        );
         app.prefs.app_mode = 1;
         app.prefs.stems_auto_separate = false;
         app.prefs.hot_cue_auto_load_on_import = false;
@@ -135,13 +155,26 @@ mod tests {
             let path = Path::new(&dir).join(name);
             crate::demo::write_wav(&path, 44_100, &vec![0.1; 8820]).unwrap();
             Sample {
-                id: 1, path: path.to_string_lossy().into_owned(), name: name.into(),
-                mode: super::super::MODE_ONESHOT, bpm100: 0, duration: 0.1, track_id: 0, member: 0,
+                id: 1,
+                path: path.to_string_lossy().into_owned(),
+                name: name.into(),
+                mode: super::super::MODE_ONESHOT,
+                bpm100: 0,
+                duration: 0.1,
+                track_id: 0,
+                member: 0,
             }
         };
         let first = sample("first.wav");
         let mut known = sample("known.wav");
-        known.track_id = app.db.insert_track(&Track { path: known.path.clone(), analyzed: 1, ..Default::default() }).unwrap();
+        known.track_id = app
+            .db
+            .insert_track(&Track {
+                path: known.path.clone(),
+                analyzed: 1,
+                ..Default::default()
+            })
+            .unwrap();
         app.append_tracks(&[known.track_id]);
         let (_tx, rx) = crossbeam_channel::bounded(1);
         app.importing = Some(rx.clone());
@@ -149,7 +182,11 @@ mod tests {
         let rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(100.0, 80.0));
         app.px.sampler.deck_rects[1] = rect;
         let frame = |app: &mut App, events| {
-            let input = egui::RawInput { events, focused: true, ..Default::default() };
+            let input = egui::RawInput {
+                events,
+                focused: true,
+                ..Default::default()
+            };
             let _ = ctx.run(input, |ctx| {
                 drag_frame(app, ctx);
                 egui::CentralPanel::default().show(ctx, |ui| {
@@ -158,22 +195,34 @@ mod tests {
             });
         };
         let button = |pos, pressed| Event::PointerButton {
-            pos, button: PointerButton::Primary, pressed, modifiers: Default::default(),
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
         };
         let inside = rect.center();
         let outside = pos2(180.0, 180.0);
         start_drag(&mut app, vec![first.clone(), known.clone()]);
         assert!(app.drag.is_none());
-        frame(&mut app, vec![Event::PointerMoved(inside), button(inside, true)]);
+        frame(
+            &mut app,
+            vec![Event::PointerMoved(inside), button(inside, true)],
+        );
         assert!(app.mixx.lib.deck_drops[1].is_none());
         assert!(app.importing.as_ref().unwrap().same_channel(&rx));
-        frame(&mut app, vec![Event::PointerMoved(outside), button(outside, false)]);
+        frame(
+            &mut app,
+            vec![Event::PointerMoved(outside), button(outside, false)],
+        );
         frame(&mut app, vec![]);
         assert!(app.mixx.lib.drag.is_none() && app.mixx.lib.deck_drops[1].is_none());
         assert!(app.db.track_by_path(&first.path).is_none());
 
         start_drag(&mut app, vec![first.clone(), known.clone()]);
-        frame(&mut app, vec![Event::PointerMoved(inside), button(inside, true)]);
+        frame(
+            &mut app,
+            vec![Event::PointerMoved(inside), button(inside, true)],
+        );
         frame(&mut app, vec![button(inside, false)]);
         assert!(app.mixx.lib.deck_drops[1].is_some());
         finish_pending(&mut app);
@@ -188,7 +237,14 @@ mod tests {
         // Reuse a track registered by another importer while the reader was running.
         let raced = sample("raced.wav");
         app.drop_sample_here(&raced);
-        let existing = app.db.insert_track(&Track { path: raced.path.clone(), analyzed: 1, ..Default::default() }).unwrap();
+        let existing = app
+            .db
+            .insert_track(&Track {
+                path: raced.path.clone(),
+                analyzed: 1,
+                ..Default::default()
+            })
+            .unwrap();
         finish_pending(&mut app);
         assert_eq!(app.deck.track, Some(existing));
 

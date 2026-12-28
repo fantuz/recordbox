@@ -1,7 +1,12 @@
 use super::*;
 
 fn opus() -> Arc<Device> {
-    let map = MidiMap::load("OPUS-QUAD", Some(include_bytes!("profiles/OPUS-QUAD.csv")), None).unwrap();
+    let map = MidiMap::load(
+        "OPUS-QUAD",
+        Some(include_bytes!("profiles/OPUS-QUAD.csv")),
+        None,
+    )
+    .unwrap();
     Device::mapped("OPUS-QUAD", "opus-test".into(), map, true, None)
 }
 
@@ -20,9 +25,15 @@ fn transport_feedback_follows_held_preview_playback_and_track_end() {
         }
     };
     check(Led::Off, Led::Off);
-    let decoded = || Arc::new(crate::audio::Decoded {
-        sr: 1000, samples: vec![0.0; 2000], raw_frames: 1000, damaged: 0, truncated: false,
-    });
+    let decoded = || {
+        Arc::new(crate::audio::Decoded {
+            sr: 1000,
+            samples: vec![0.0; 2000],
+            raw_frames: 1000,
+            damaged: 0,
+            truncated: false,
+        })
+    };
     hub.decks[0].lock().audio = Some(decoded());
     check(Led::BlinkMs(1000), Led::On);
     assert!(hub.cue(0, true));
@@ -51,7 +62,10 @@ fn transport_feedback_follows_held_preview_playback_and_track_end() {
         }
     }
     assert_eq!(play_ticks, [(0, true), (10, false), (20, true)]);
-    assert_eq!(cue_ticks, [(0, true), (5, false), (10, true), (15, false), (20, true)]);
+    assert_eq!(
+        cue_ticks,
+        [(0, true), (5, false), (10, true), (15, false), (20, true)]
+    );
     hub.snap.lock().decks[0].ui_preview = true;
     hub.decks[0].lock().playing = true;
     check(Led::BlinkMs(1000), Led::On);
@@ -80,7 +94,11 @@ fn transport_feedback_never_waits_for_a_busy_deck() {
     hub.devices.lock().push(dev.clone());
     hub.snap.lock().count = 4;
     hub.decks[0].lock().audio = Some(Arc::new(crate::audio::Decoded {
-        sr: 1000, samples: vec![0.0; 2000], raw_frames: 1000, damaged: 0, truncated: false,
+        sr: 1000,
+        samples: vec![0.0; 2000],
+        raw_frames: 1000,
+        damaged: 0,
+        truncated: false,
     }));
     // The audio callback is rendering deck 1 (#60): feedback skips it instead of waiting.
     let held = hub.decks[0].lock();
@@ -91,28 +109,51 @@ fn transport_feedback_never_waits_for_a_busy_deck() {
         worker.engine_outputs();
         let _ = done_tx.send(());
     });
-    assert!(done_rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok(), "feedback waited for the deck lock");
+    assert!(
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .is_ok(),
+        "feedback waited for the deck lock"
+    );
     drop(held);
     hub.transport_leds(0);
-    assert_eq!(dev.leds.lock()[&(registry().tag("PlayPause"), 1)], Led::BlinkMs(1000));
+    assert_eq!(
+        dev.leds.lock()[&(registry().tag("PlayPause"), 1)],
+        Led::BlinkMs(1000)
+    );
     assert_eq!(dev.leds.lock()[&(registry().tag("Cue"), 1)], Led::On);
 }
 
 #[test]
 fn browser_packets_follow_filtered_rows_tree_and_folder_focus() {
-    const TEST: &str = "midi::browser_transport_tests::browser_packets_follow_filtered_rows_tree_and_folder_focus";
+    const TEST: &str =
+        "midi::browser_transport_tests::browser_packets_follow_filtered_rows_tree_and_folder_focus";
     const PROFILE: &str = "RECORDBOX_MIDI_BROWSER_TEST_PROFILE";
     if std::env::var_os(PROFILE).is_none() {
         let dir = tempfile::tempdir().unwrap();
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", TEST, "--nocapture"])
-            .env(PROFILE, dir.path()).env("PREPDECK_DATA", dir.path()).output().unwrap();
+            .env(PROFILE, dir.path())
+            .env("PREPDECK_DATA", dir.path())
+            .output()
+            .unwrap();
         let stdout = String::from_utf8_lossy(&child.stdout);
-        assert!(child.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&child.stderr));
+        assert!(
+            child.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
         return;
     }
     assert_eq!(std::env::var_os(PROFILE), std::env::var_os("PREPDECK_DATA"));
-    let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
+    let mut app = App::open_library(
+        &Default::default(),
+        None,
+        crate::DeckOptions {
+            disable_play: true,
+            disable_load: true,
+        },
+    );
     app.prefs.app_mode = 0;
     let (hub, rx) = Hub::new(app.player.decks.clone(), PathBuf::new(), false);
     let dev = opus();
@@ -124,14 +165,42 @@ fn browser_packets_follow_filtered_rows_tree_and_folder_focus() {
     let click = |app: &mut App, name| {
         let f = registry().by_name(name).unwrap();
         for down in [true, false] {
-            apply(app, &hub, "test", f, 0, Val::On(down, if down { 127 } else { 0 }), false, 0);
+            apply(
+                app,
+                &hub,
+                "test",
+                f,
+                0,
+                Val::On(down, if down { 127 } else { 0 }),
+                false,
+                0,
+            );
         }
     };
-    let parent = app.db.create_node(0, "Folder", NodeKind::Folder, None).unwrap();
-    let hidden = app.db.create_node(parent, crate::browser_ext::CUE_PLAYLIST_NAME, NodeKind::Playlist, None).unwrap();
-    app.prefs.tree_items.insert("CUE Analysis Playlist".into(), false);
-    let child = app.db.create_node(parent, "First", NodeKind::Playlist, None).unwrap();
-    let empty = app.db.create_node(parent, "Empty", NodeKind::Folder, None).unwrap();
+    let parent = app
+        .db
+        .create_node(0, "Folder", NodeKind::Folder, None)
+        .unwrap();
+    let hidden = app
+        .db
+        .create_node(
+            parent,
+            crate::browser_ext::CUE_PLAYLIST_NAME,
+            NodeKind::Playlist,
+            None,
+        )
+        .unwrap();
+    app.prefs
+        .tree_items
+        .insert("CUE Analysis Playlist".into(), false);
+    let child = app
+        .db
+        .create_node(parent, "First", NodeKind::Playlist, None)
+        .unwrap();
+    let empty = app
+        .db
+        .create_node(parent, "Empty", NodeKind::Folder, None)
+        .unwrap();
     app.reload_playlists();
     app.set_view(View::Playlist(parent));
     packet(&mut app, [0x90, 0x32, 127]); // OPUS-QUAD Back from the track list.
@@ -162,9 +231,13 @@ fn browser_packets_follow_filtered_rows_tree_and_folder_focus() {
     assert!(!app.dialogs.ext.focus_tree && !app.ext.tree_focus);
 
     for i in 0..48 {
-        app.db.insert_track(&Track {
-            path: format!("/test/song-{i}.mp3"), title: format!("MIDI-filter {i:02}"), ..Track::default()
-        }).unwrap();
+        app.db
+            .insert_track(&Track {
+                path: format!("/test/song-{i}.mp3"),
+                title: format!("MIDI-filter {i:02}"),
+                ..Track::default()
+            })
+            .unwrap();
     }
     app.reload_tracks();
     app.set_view(View::Collection);

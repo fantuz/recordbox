@@ -63,9 +63,18 @@ impl App {
         // Controller > Others > Quantize > Type: the beat values of SNAP, HOT CUE, LOOP and
         // REVERSE (`PlayerWaveView::updateQuantizeSettings` 0x100c8f10c hands each type's
         // status and beat to the engine).
-        d.quantize_units = [rb.snap.beat.clamp(2, 6), rb.q_hot_cue.beat.clamp(2, 6), rb.q_loop.beat.clamp(2, 6), rb.q_reverse.beat.clamp(2, 6)];
+        d.quantize_units = [
+            rb.snap.beat.clamp(2, 6),
+            rb.q_hot_cue.beat.clamp(2, 6),
+            rb.q_loop.beat.clamp(2, 6),
+            rb.q_reverse.beat.clamp(2, 6),
+        ];
         // ---- pads (pads.rs): PadModeLayoutType 1 Auto, 2 LIST Display, 3 PAD Display
-        p.pads.layout = if rb.pad_mode_custom { rb.pad_mode_layout.clamp(1, 2) + 1 } else { 1 };
+        p.pads.layout = if rb.pad_mode_custom {
+            rb.pad_mode_layout.clamp(1, 2) + 1
+        } else {
+            1
+        };
         p.pads.hot_cue_color = rb.hot_cue_color.clamp(1, 4);
         // ---- Groove Circuit (groove.rs)
         let g = &mut p.groove;
@@ -104,7 +113,11 @@ pub fn auto_beat_loop_beats(p: &Prefs) -> f64 {
 /// Auto Cue Level: the entry's id (1..8) as a level in dB (`UiPlayer::onAutoCueLevelSetting`
 /// 0x101aa44f4: -36 - 6 (id - 1); any other id is -60 dB).
 pub fn auto_cue_db(id: u8) -> f32 {
-    if (1..=8).contains(&id) { -36.0 - 6.0 * (id as f32 - 1.0) } else { -60.0 }
+    if (1..=8).contains(&id) {
+        -36.0 - 6.0 * (id as f32 - 1.0)
+    } else {
+        -60.0
+    }
 }
 
 /// The first sound of a track for Auto Cue (`AutoCueBehavior::execSearchAutoCuePoint`
@@ -114,13 +127,22 @@ pub fn auto_cue_db(id: u8) -> f32 {
 pub fn auto_cue_frame(samples: &[f32], sr: u32, db: f32) -> Option<usize> {
     let level = 10f32.powf(db * 0.05);
     let unit = ((sr as f64 * 0.006_666_666_67) as usize).max(1);
-    let f = samples.chunks_exact(2).position(|s| s[0].abs().max(s[1].abs()) >= level)?;
+    let f = samples
+        .chunks_exact(2)
+        .position(|s| s[0].abs().max(s[1].abs()) >= level)?;
     Some(f / unit * unit)
 }
 
 /// Deck `n` (0 = deck 1) has Auto Cue on (Preferences > Controller > Deck, PERFORMANCE).
 pub fn auto_cue_on(app: &App, n: u8) -> bool {
-    app.performance() && app.prefs.rb.auto_cue_deck.get(n as usize).copied().unwrap_or(false)
+    app.performance()
+        && app
+            .prefs
+            .rb
+            .auto_cue_deck
+            .get(n as usize)
+            .copied()
+            .unwrap_or(false)
 }
 
 /// The deck's AUTO CUE switch (a controller's button, or the key): Auto Cue of deck `n` on /
@@ -149,7 +171,11 @@ pub fn on_load(app: &mut App) {
 
 /// The first memory cue or hot cue of a track (loops by their start).
 pub fn load_start_point(cues: &[Cue]) -> Option<f64> {
-    let first = cues.iter().filter(|c| matches!(c.kind, CueKind::Memory | CueKind::Hot)).map(|c| c.start).fold(f64::NAN, f64::min);
+    let first = cues
+        .iter()
+        .filter(|c| matches!(c.kind, CueKind::Memory | CueKind::Hot))
+        .map(|c| c.start)
+        .fold(f64::NAN, f64::min);
     first.is_finite().then(|| first.max(0.0))
 }
 
@@ -162,7 +188,9 @@ pub fn after_load(app: &mut App, a: &crate::audio::Decoded) {
         return;
     }
     let has_memory = app.deck.cues.iter().any(|c| c.kind == CueKind::Memory);
-    if has_memory || (app.prefs.rb.load_start_cue && app.deck.cues.iter().any(|c| c.kind == CueKind::Hot)) {
+    if has_memory
+        || (app.prefs.rb.load_start_cue && app.deck.cues.iter().any(|c| c.kind == CueKind::Hot))
+    {
         return;
     }
     if let Some(f) = auto_cue_frame(&a.samples, a.sr, auto_cue_db(app.prefs.rb.auto_cue_level)) {
@@ -215,7 +243,11 @@ pub fn quantize_kind_for(rb: &crate::prefs_rb::RbPrefs, kind: QType) -> Option<Q
     if !on {
         return None;
     }
-    Some(if rb.quantize_jump_before { QType::Snap } else { kind })
+    Some(if rb.quantize_jump_before {
+        QType::Snap
+    } else {
+        kind
+    })
 }
 
 /// Loop In / Loop Out with Q on: in PERFORMANCE on the LOOP/SAMPLER(LOOP) row's beat value
@@ -244,7 +276,9 @@ pub fn reverse_quantized(app: &mut App, slip: bool) -> bool {
     if slip {
         return false;
     }
-    if !(app.performance() && app.prefs.quantize && app.playing() && app.deck.beats.len() >= 2) || quantize_kind(app, QType::Reverse).is_none() {
+    if !(app.performance() && app.prefs.quantize && app.playing() && app.deck.beats.len() >= 2)
+        || quantize_kind(app, QType::Reverse).is_none()
+    {
         return false;
     }
     let p = app.pos();
@@ -283,7 +317,10 @@ pub fn frame(app: &mut App) {
         if let Some((at, slip)) = app.wiring.reverse_at[ni] {
             let (p, playing) = {
                 let s = app.player.decks[ni].lock();
-                (s.audio.as_ref().map(|a| s.pos / a.sr as f64).unwrap_or(0.0), s.playing)
+                (
+                    s.audio.as_ref().map(|a| s.pos / a.sr as f64).unwrap_or(0.0),
+                    s.playing,
+                )
             };
             let back = app.deck_of(n).x.dk.reverse;
             // (A deck that stops before the beat turns at once.)
@@ -304,7 +341,11 @@ pub fn frame(app: &mut App) {
         // not while Automix has the deck)
         let (playing, at_end, loaded) = {
             let s = app.player.decks[ni].lock();
-            let end = s.audio.as_ref().map(|a| s.pos >= (a.frames() as f64 - 1.0).max(0.0)).unwrap_or(false);
+            let end = s
+                .audio
+                .as_ref()
+                .map(|a| s.pos >= (a.frames() as f64 - 1.0).max(0.0))
+                .unwrap_or(false);
             (s.playing, end, s.audio.is_some())
         };
         let automix = app.mixx.automix.engine.processing && ni < 2;
@@ -337,7 +378,11 @@ pub fn frame(app: &mut App) {
         if t != app.wiring.last_loaded[ni] {
             app.wiring.last_loaded[ni] = t;
             if let Some(id) = t {
-                if tag_list_removes_on_load(&app.prefs, app.view == View::TagList, app.ext.tag_set.contains(&id)) {
+                if tag_list_removes_on_load(
+                    &app.prefs,
+                    app.view == View::TagList,
+                    app.ext.tag_set.contains(&id),
+                ) {
                     app.tag_list_remove(&[id]);
                 }
             }
@@ -350,7 +395,10 @@ pub fn frame(app: &mut App) {
         app.wiring.auto_gain_seen = Some(on);
         for n in 0..count {
             let id = app.deck_of(n).track;
-            let g = id.and_then(|id| app.track(id)).map(|t| track_gain(app, t, on)).unwrap_or(1.0);
+            let g = id
+                .and_then(|id| app.track(id))
+                .map(|t| track_gain(app, t, on))
+                .unwrap_or(1.0);
             app.player.decks[n as usize].lock().gain = g;
         }
     }
@@ -367,7 +415,11 @@ pub fn track_gain(app: &App, t: &Track, on: bool) -> f32 {
     if !on {
         return 1.0;
     }
-    let mut g = if t.gain_db.is_finite() { 10f32.powf(t.gain_db / 20.0).min(4.0) } else { 1.0 };
+    let mut g = if t.gain_db.is_finite() {
+        10f32.powf(t.gain_db / 20.0).min(4.0)
+    } else {
+        1.0
+    };
     if app.prefs.auto_gain_peak_cap {
         if let Some(pk) = app.db.peak(t.id).filter(|p| *p > 0.0) {
             if g * pk >= 1.0 {
@@ -404,8 +456,22 @@ pub fn wave_order_for(rb: &crate::prefs_rb::RbPrefs, vertical: bool, count: u8) 
     if count < 4 {
         return [0, 1, 2, 3];
     }
-    let pick = if !rb.zoom_wave_custom { if vertical { 2 } else { 1 } } else if vertical { rb.zoom_wave_v } else { rb.zoom_wave_h };
-    if pick == 2 { [2, 0, 1, 3] } else { [0, 1, 2, 3] }
+    let pick = if !rb.zoom_wave_custom {
+        if vertical {
+            2
+        } else {
+            1
+        }
+    } else if vertical {
+        rb.zoom_wave_v
+    } else {
+        rb.zoom_wave_h
+    };
+    if pick == 2 {
+        [2, 0, 1, 3]
+    } else {
+        [0, 1, 2, 3]
+    }
 }
 
 /// View > Display Type > "Hide Title, Artist, and Artwork" (PERFORMANCE decks;
@@ -506,7 +572,11 @@ mod tests {
         // the cue is at 1000 taken down to a whole unit of 294 frames (44.1 kHz / 150).
         let mut s = vec![0.0f32; 4000 * 2];
         for f in 1000..4000 {
-            s[f * 2 + 1] = if f < 2000 { 10f32.powf(-50.0 / 20.0) } else { 0.5 };
+            s[f * 2 + 1] = if f < 2000 {
+                10f32.powf(-50.0 / 20.0)
+            } else {
+                0.5
+            };
         }
         assert_eq!(auto_cue_frame(&s, 44100, -60.0), Some(1000 / 294 * 294));
         // At -36 dB the -50 dB part is too quiet: the louder part at 2000.
@@ -532,28 +602,68 @@ mod tests {
         assert_eq!(quantize_kind_for(&rb, QType::Snap), Some(QType::Snap));
         // With the half-beat threshold a hot cue pressed 0.1 beat after a beat jumps at once
         // (the point it belongs to is behind it); with 1/32 it waits for the next point.
-        let beats: Vec<Beat> = (0..16).map(|i| Beat { time: i as f64 * 0.5, bpm: 120.0, beat: (i % 4 + 1) as u8, index: i }).collect();
+        let beats: Vec<Beat> = (0..16)
+            .map(|i| Beat {
+                time: i as f64 * 0.5,
+                bpm: 120.0,
+                beat: (i % 4 + 1) as u8,
+                index: i,
+            })
+            .collect();
         let t = 1.05;
-        assert!((crate::deck::quantize_point(&beats, t, QType::Snap, 1.0, false) - 1.0).abs() < 1e-9);
-        assert!((crate::deck::quantize_point(&beats, t, QType::HotCue, 1.0, false) - 1.5).abs() < 1e-9);
+        assert!(
+            (crate::deck::quantize_point(&beats, t, QType::Snap, 1.0, false) - 1.0).abs() < 1e-9
+        );
+        assert!(
+            (crate::deck::quantize_point(&beats, t, QType::HotCue, 1.0, false) - 1.5).abs() < 1e-9
+        );
         // The Preferences rows reach the deck's beat values.
         let mut p = Prefs::default();
         p.rb.q_hot_cue.beat = 2;
         p.rb.q_reverse.beat = 5;
         let d = &mut p.deck;
-        d.quantize_units = [p.rb.snap.beat.clamp(2, 6), p.rb.q_hot_cue.beat.clamp(2, 6), p.rb.q_loop.beat.clamp(2, 6), p.rb.q_reverse.beat.clamp(2, 6)];
+        d.quantize_units = [
+            p.rb.snap.beat.clamp(2, 6),
+            p.rb.q_hot_cue.beat.clamp(2, 6),
+            p.rb.q_loop.beat.clamp(2, 6),
+            p.rb.q_reverse.beat.clamp(2, 6),
+        ];
         assert_eq!(p.deck.quantize_units, [6, 2, 6, 5]);
     }
 
     #[test]
     fn load_start_and_wave_order() {
-        let c = |kind, start| Cue { id: 0, track_id: 1, kind, slot: 0, start, end: None, color: 0, comment: String::new(), active_loop: false };
-        assert_eq!(load_start_point(&[c(CueKind::Memory, 30.0), c(CueKind::Hot, 12.0), c(CueKind::Hot, 50.0)]), Some(12.0));
-        assert_eq!(load_start_point(&[c(CueKind::Memory, 3.0), c(CueKind::Hot, 12.0)]), Some(3.0));
+        let c = |kind, start| Cue {
+            id: 0,
+            track_id: 1,
+            kind,
+            slot: 0,
+            start,
+            end: None,
+            color: 0,
+            comment: String::new(),
+            active_loop: false,
+        };
+        assert_eq!(
+            load_start_point(&[
+                c(CueKind::Memory, 30.0),
+                c(CueKind::Hot, 12.0),
+                c(CueKind::Hot, 50.0)
+            ]),
+            Some(12.0)
+        );
+        assert_eq!(
+            load_start_point(&[c(CueKind::Memory, 3.0), c(CueKind::Hot, 12.0)]),
+            Some(3.0)
+        );
         assert_eq!(load_start_point(&[]), None);
         let mut rb = crate::prefs_rb::RbPrefs::default();
         assert_eq!(wave_order_for(&rb, false, 4), [0, 1, 2, 3]);
-        assert_eq!(wave_order_for(&rb, true, 4), [2, 0, 1, 3], "Auto: rekordbox's vertical order");
+        assert_eq!(
+            wave_order_for(&rb, true, 4),
+            [2, 0, 1, 3],
+            "Auto: rekordbox's vertical order"
+        );
         rb.zoom_wave_custom = true;
         rb.zoom_wave_h = 2;
         rb.zoom_wave_v = 1;
@@ -592,9 +702,15 @@ mod tests {
 
     #[test]
     fn xml_beatgrid_modes() {
-        let recs: Vec<(u16, u16, u32)> = (0..8).map(|i| ((i % 4 + 1) as u16, 12800, (i as f64 * 468.75) as u32)).collect();
+        let recs: Vec<(u16, u16, u32)> = (0..8)
+            .map(|i| ((i % 4 + 1) as u16, 12800, (i as f64 * 468.75) as u32))
+            .collect();
         assert!(crate::xmlexport::tempo_select(&recs, 0).is_empty(), "No");
-        assert_eq!(crate::xmlexport::tempo_select(&recs, 1), vec![0], "BPM change points: one for a steady grid");
+        assert_eq!(
+            crate::xmlexport::tempo_select(&recs, 1),
+            vec![0],
+            "BPM change points: one for a steady grid"
+        );
     }
 
     #[test]
@@ -607,7 +723,10 @@ mod tests {
         // Each on its own.
         p.rb.tag_list_on_load = true;
         assert!(tag_list_removes_on_load(&p, true, true));
-        assert!(!tag_list_removes_on_load(&p, false, true), "only a track loaded from the Tag List");
+        assert!(
+            !tag_list_removes_on_load(&p, false, true),
+            "only a track loaded from the Tag List"
+        );
         assert!(!tag_list_removes_on_load(&p, true, false));
         assert!(!tag_list_clears_on_exit(&p));
         p.rb.tag_list_on_load = false;
@@ -623,7 +742,14 @@ mod tests {
         let mut p = Prefs::default();
         p.loop_beats = 16.0;
         assert_eq!(auto_beat_loop_beats(&p), 16.0, "Loop for specified beats");
-        for (id, b) in [(2u8, 1.0), (3, 2.0), (4, 4.0), (5, 8.0), (6, 16.0), (7, 32.0)] {
+        for (id, b) in [
+            (2u8, 1.0),
+            (3, 2.0),
+            (4, 4.0),
+            (5, 8.0),
+            (6, 16.0),
+            (7, 32.0),
+        ] {
             p.rb.auto_beat_loop = id;
             assert_eq!(auto_beat_loop_beats(&p), b);
         }

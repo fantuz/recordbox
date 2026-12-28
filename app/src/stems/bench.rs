@@ -69,7 +69,11 @@ fn write_f32(path: &Path, v: &[f32]) {
 }
 
 fn read_f32(path: &Path) -> Vec<f32> {
-    std::fs::read(path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display())).chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    std::fs::read(path)
+        .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()))
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
 }
 
 /// One way the app runs a model, and what it returns.
@@ -85,14 +89,37 @@ enum Run {
 
 fn run(r: &Run, samples: &[f32], sr: u32) -> (Vec<f32>, usize) {
     match r {
-        Run::Full(id) => (separate(spec(id).unwrap(), samples, sr, &mut |_| true).unwrap().data, 4),
+        Run::Full(id) => (
+            separate(spec(id).unwrap(), samples, sr, &mut |_| true)
+                .unwrap()
+                .data,
+            4,
+        ),
         Run::One(s) => (separate_one(*s, samples, sr, &mut |_| true).unwrap(), 1),
         Run::HtOne(s) => {
             let (planar, len) = planar_44k(samples, sr);
             let g = graph(CATALOG[1].files[0], SeparationDevice::Selected).unwrap();
-            let y = htdemucs::separate(&g, &device(), &planar, len, &htdemucs::Options { overlap: ANALYSIS_OVERLAP, source: Some(*s) }, &mut |_, _| true).unwrap();
+            let y = htdemucs::separate(
+                &g,
+                &device(),
+                &planar,
+                len,
+                &htdemucs::Options {
+                    overlap: ANALYSIS_OVERLAP,
+                    source: Some(*s),
+                },
+                &mut |_, _| true,
+            )
+            .unwrap();
             htdemucs::release_scratch();
-            (y[..len].iter().zip(&y[len..]).map(|(a, b)| 0.5 * (a + b)).collect(), 1)
+            (
+                y[..len]
+                    .iter()
+                    .zip(&y[len..])
+                    .map(|(a, b)| 0.5 * (a + b))
+                    .collect(),
+                1,
+            )
         }
     }
 }
@@ -133,25 +160,57 @@ fn stems_match_reference() {
             let path = dir.join(format!("{case}.f32"));
             if make {
                 write_f32(&path, &y);
-                println!("{case}: reference written ({} values, {secs:.2} s)", y.len());
+                println!(
+                    "{case}: reference written ({} values, {secs:.2} s)",
+                    y.len()
+                );
                 continue;
             }
             let reference = read_f32(&path);
-            assert_eq!(reference.len(), y.len(), "{case}: length differs from the reference");
+            assert_eq!(
+                reference.len(),
+                y.len(),
+                "{case}: length differs from the reference"
+            );
             let per = y.len() / n_src;
-            let names: Vec<&str> = if n_src == 4 { htdemucs::SOURCES.to_vec() } else { vec![if matches!(r, Run::One(0)) { "drums" } else { "vocals" }] };
+            let names: Vec<&str> = if n_src == 4 {
+                htdemucs::SOURCES.to_vec()
+            } else {
+                vec![if matches!(r, Run::One(0)) {
+                    "drums"
+                } else {
+                    "vocals"
+                }]
+            };
             let mut line = format!("{case:<22} {secs:6.2} s ");
             for (k, name) in names.iter().enumerate() {
-                let snr = snr_db(&reference[k * per..(k + 1) * per], &y[k * per..(k + 1) * per]);
+                let snr = snr_db(
+                    &reference[k * per..(k + 1) * per],
+                    &y[k * per..(k + 1) * per],
+                );
                 worst = worst.min(snr);
                 stems += 1;
-                line += &if snr.is_infinite() { format!(" {name} identical") } else { format!(" {name} {snr:.1} dB") };
+                line += &if snr.is_infinite() {
+                    format!(" {name} identical")
+                } else {
+                    format!(" {name} {snr:.1} dB")
+                };
             }
             println!("{line}");
         }
     }
     if !make {
-        println!("REFERENCE CHECK: {stems} stems, lowest SNR {}", if worst.is_infinite() { "inf (all identical)".to_string() } else { format!("{worst:.1} dB") });
-        assert!(stems > 0 && worst >= 100.0, "a stem differs from the reference by more than rounding");
+        println!(
+            "REFERENCE CHECK: {stems} stems, lowest SNR {}",
+            if worst.is_infinite() {
+                "inf (all identical)".to_string()
+            } else {
+                format!("{worst:.1} dB")
+            }
+        );
+        assert!(
+            stems > 0 && worst >= 100.0,
+            "a stem differs from the reference by more than rounding"
+        );
     }
 }

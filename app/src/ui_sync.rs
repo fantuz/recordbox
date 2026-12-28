@@ -77,22 +77,35 @@ impl ImportSources {
     fn new(discovery: Discovery, default: Option<&Path>) -> Self {
         let selected = discovery.selected;
         let writeback_index = selected.filter(|&index| {
-            discovery.candidates.get(index).zip(default)
+            discovery
+                .candidates
+                .get(index)
+                .zip(default)
                 .is_some_and(|(source, dir)| is_standard_source(source, dir))
         });
-        Self { discovery, selected, writeback_index, ..Default::default() }
+        Self {
+            discovery,
+            selected,
+            writeback_index,
+            ..Default::default()
+        }
     }
 
     fn searching(ctx: &Context) -> Self {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let ctx = ctx.clone();
         let mut sources = Self::default();
-        match std::thread::Builder::new().name("rb-library-discovery".into()).spawn(move || {
-            let _ = tx.send(discovery::discover());
-            ctx.request_repaint();
-        }) {
+        match std::thread::Builder::new()
+            .name("rb-library-discovery".into())
+            .spawn(move || {
+                let _ = tx.send(discovery::discover());
+                ctx.request_repaint();
+            }) {
             Ok(_) => sources.scan = Some(rx),
-            Err(error) => sources.discovery.message = format!("Could not start library discovery. Choose master.db manually. {error}"),
+            Err(error) => {
+                sources.discovery.message =
+                    format!("Could not start library discovery. Choose master.db manually. {error}")
+            }
         }
         sources
     }
@@ -103,7 +116,8 @@ impl ImportSources {
             Ok(scan) => scan,
             Err(crossbeam_channel::TryRecvError::Empty) => return,
             Err(crossbeam_channel::TryRecvError::Disconnected) => Discovery {
-                message: "Library discovery stopped early. Choose master.db manually.".into(), ..Default::default()
+                message: "Library discovery stopped early. Choose master.db manually.".into(),
+                ..Default::default()
             },
         };
         let mut found = Self::new(scan, default);
@@ -126,7 +140,11 @@ impl ImportSources {
 
     fn select(&mut self, candidate: Candidate) {
         // A known library may have a separate analysis root recorded by rekordboxAgent.
-        let index = self.discovery.candidates.iter().position(|known| known.dir == candidate.dir)
+        let index = self
+            .discovery
+            .candidates
+            .iter()
+            .position(|known| known.dir == candidate.dir)
             .unwrap_or_else(|| {
                 self.discovery.candidates.push(candidate);
                 self.discovery.candidates.len() - 1
@@ -140,8 +158,10 @@ impl ImportSources {
             anyhow::ensure!(file.file_name().is_some_and(|n| n.eq_ignore_ascii_case("master.db")),
                 "Choose the AlphaTheta desktop database named master.db. The active recordbox collection is library.db.");
             let source = discovery::manual(file.to_owned())?;
-            anyhow::ensure!(file.canonicalize()? == source.dir.join("master.db").canonicalize()?,
-                "Choose the master.db that belongs to this collection.");
+            anyhow::ensure!(
+                file.canonicalize()? == source.dir.join("master.db").canonicalize()?,
+                "Choose the master.db that belongs to this collection."
+            );
             Ok(source)
         })();
         match chosen {
@@ -185,14 +205,23 @@ impl MediaFolders {
     }
 
     fn controls(&mut self, ui: &mut Ui) {
-        let mut changed = ui.checkbox(&mut self.enabled, "Map a music folder for this import").changed();
+        let mut changed = ui
+            .checkbox(&mut self.enabled, "Map a music folder for this import")
+            .changed();
         if self.enabled {
             ui.label("Use this when the music moved to another drive, Dropbox, or Google Drive. Choose the locally available copy of the same folder.");
             ui.label("Original music folder as recorded in AlphaTheta Rekordbox");
-            changed |= ui.add(egui::TextEdit::singleline(&mut self.recorded)
-                .hint_text(r"D:\Music or /Users/dj/Music")).changed();
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.recorded)
+                        .hint_text(r"D:\Music or /Users/dj/Music"),
+                )
+                .changed();
             if ui.add(btn("Choose local music folder…")).clicked() {
-                if let Some(path) = rfd::FileDialog::new().set_title("Choose the matching local music folder").pick_folder() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Choose the matching local music folder")
+                    .pick_folder()
+                {
                     self.local = Some(path);
                     changed = true;
                 }
@@ -215,14 +244,20 @@ impl MediaFolders {
 }
 
 fn is_standard_source(source: &Candidate, default: &Path) -> bool {
-    let Ok(default) = default.canonicalize() else { return false };
+    let Ok(default) = default.canonicalize() else {
+        return false;
+    };
     if !source.dir.canonicalize().is_ok_and(|dir| dir == default) {
         return false;
     }
     // The standard share may not exist yet on a library without analysis.
     let standard_share = default.join("share");
-    source.share == standard_share || source.share == source.dir.join("share")
-        || source.share.canonicalize().is_ok_and(|share| standard_share.canonicalize().is_ok_and(|s| s == share))
+    source.share == standard_share
+        || source.share == source.dir.join("share")
+        || source
+            .share
+            .canonicalize()
+            .is_ok_and(|share| standard_share.canonicalize().is_ok_and(|s| s == share))
 }
 
 fn verify_standard_source(default: &Path) -> anyhow::Result<()> {
@@ -261,13 +296,17 @@ impl Review {
     }
 
     pub(crate) fn locations(db: &Db, ctx: &Context) -> Self {
-        Self { direction: Some(Direction::Import), ..Self::new(db, ctx) }
+        Self {
+            direction: Some(Direction::Import),
+            ..Self::new(db, ctx)
+        }
     }
 
     fn check_recovery(desktop: Option<&Path>) -> Result<bool, String> {
         match desktop {
-            Some(dir) => writeback::pending(dir)
-                .map_err(|e| format!("Could not check the desktop library for an interrupted write-back. {e:#}")),
+            Some(dir) => writeback::pending(dir).map_err(|e| {
+                format!("Could not check the desktop library for an interrupted write-back. {e:#}")
+            }),
             None => Ok(false),
         }
     }
@@ -294,16 +333,19 @@ impl Review {
         work: impl FnOnce(&Path, &Path) -> anyhow::Result<ResultView> + Send + 'static,
     ) {
         let (Some(local), Some(desktop)) = (self.local.clone(), self.desktop.clone()) else {
-            self.outbound =
-                Outbound::Failed("Could not locate both libraries. Reopen library sync to check their paths.".into());
+            self.outbound = Outbound::Failed(
+                "Could not locate both libraries. Reopen library sync to check their paths.".into(),
+            );
             return;
         };
         let (tx, rx) = crossbeam_channel::bounded(1);
         let ctx = ctx.clone();
-        self.outbound = match std::thread::Builder::new().name("rb-writeback".into()).spawn(move || {
-            let _ = tx.send(work(&local, &desktop));
-            ctx.request_repaint();
-        }) {
+        self.outbound = match std::thread::Builder::new()
+            .name("rb-writeback".into())
+            .spawn(move || {
+                let _ = tx.send(work(&local, &desktop));
+                ctx.request_repaint();
+            }) {
             Ok(_) => Outbound::Working { label, writing, rx },
             Err(e) => Outbound::Failed(format!("Could not start the worker. {e}")),
         };
@@ -327,7 +369,9 @@ impl Review {
         self.outbound = match result {
             Ok(ResultView::CueXml(xml)) => Outbound::CueXml(xml),
             Ok(ResultView::SavedXml(path)) => Outbound::SavedXml(path),
-            Ok(ResultView::Locations(plan)) => Outbound::Locations(relocation::Selection::new(plan)),
+            Ok(ResultView::Locations(plan)) => {
+                Outbound::Locations(relocation::Selection::new(plan))
+            }
             Ok(ResultView::Preview { plan, page }) => Outbound::Preview {
                 page,
                 plan,
@@ -353,15 +397,32 @@ fn review_style(ui: &mut Ui) {
     let surface = visuals.window_fill();
     let light = egui::Rgba::from(surface).intensity() > 0.179;
     let (ink, hover, active, disabled_tint, warning) = if light {
-        (hex(0x17212B), hex(0xE2EEFA), hex(0xCEE2F5), hex(0xA0A8AD), hex(0xA32929))
+        (
+            hex(0x17212B),
+            hex(0xE2EEFA),
+            hex(0xCEE2F5),
+            hex(0xA0A8AD),
+            hex(0xA32929),
+        )
     } else {
-        (hex(0xF2F5FA), hex(0x2D3E50), hex(0x364F66), hex(0x505960), hex(0xFF9999))
+        (
+            hex(0xF2F5FA),
+            hex(0x2D3E50),
+            hex(0x364F66),
+            hex(0x505960),
+            hex(0xFF9999),
+        )
     };
     // egui mixes disabled widgets halfway towards this color. Keep locked choices legible.
     visuals.widgets.noninteractive.weak_bg_fill = disabled_tint;
     visuals.error_fg_color = warning;
     let w = &mut visuals.widgets;
-    for (v, fill) in [(&mut w.inactive, surface), (&mut w.hovered, hover), (&mut w.active, active), (&mut w.open, active)] {
+    for (v, fill) in [
+        (&mut w.inactive, surface),
+        (&mut w.hovered, hover),
+        (&mut w.active, active),
+        (&mut w.open, active),
+    ] {
         v.fg_stroke.color = ink;
         v.bg_fill = fill;
         v.weak_bg_fill = fill;
@@ -373,8 +434,16 @@ fn direction_choices(ui: &mut Ui, direction: &mut Option<Direction>, enabled: bo
     ui.add_enabled_ui(enabled, |ui| {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         ui.vertical(|ui| {
-            ui.radio_value(direction, Some(Direction::Import), "Import · AlphaTheta Rekordbox → recordbox");
-            ui.radio_value(direction, Some(Direction::WriteBack), "Write back · recordbox → AlphaTheta Rekordbox");
+            ui.radio_value(
+                direction,
+                Some(Direction::Import),
+                "Import · AlphaTheta Rekordbox → recordbox",
+            );
+            ui.radio_value(
+                direction,
+                Some(Direction::WriteBack),
+                "Write back · recordbox → AlphaTheta Rekordbox",
+            );
         });
     });
 }
@@ -384,11 +453,23 @@ pub fn show(app: &mut App, ctx: &Context) {
         return;
     };
     review.poll();
-    let (close, import) = review_window(ctx, review, app.prefs.rb.library_protection, app.prefs.auto_analysis,
-        app.rb_job.is_some(), app.rb_import_report.as_deref());
+    let (close, import) = review_window(
+        ctx,
+        review,
+        app.prefs.rb.library_protection,
+        app.prefs.auto_analysis,
+        app.rb_job.is_some(),
+        app.rb_import_report.as_deref(),
+    );
     let request = if import {
-        review.sources.source().cloned().map(|source| (source, review.media.mapping.clone()))
-    } else { None };
+        review
+            .sources
+            .source()
+            .cloned()
+            .map(|source| (source, review.media.mapping.clone()))
+    } else {
+        None
+    };
     if close {
         app.dialogs.library_sync_review = None;
     }
@@ -398,15 +479,22 @@ pub fn show(app: &mut App, ctx: &Context) {
     app.refresh_library_writer();
 }
 
-fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, auto_analysis: bool,
-    importing: bool, import_report: Option<&str>) -> (bool, bool) {
+fn review_window(
+    ctx: &Context,
+    review: &mut Review,
+    library_protected: bool,
+    auto_analysis: bool,
+    importing: bool,
+    import_report: Option<&str>,
+) -> (bool, bool) {
     let mut open = true;
     let mut close = false;
     let mut import = false;
     let working = importing || review.status().is_some();
     let write_back = review.direction == Some(Direction::WriteBack);
     let size = (ctx.screen_rect().size() - egui::vec2(32.0, 64.0))
-        .max(egui::Vec2::splat(1.0)).min(egui::vec2(1040.0, 660.0));
+        .max(egui::Vec2::splat(1.0))
+        .min(egui::vec2(1040.0, 660.0));
     let mut window = egui::Window::new("Review desktop library sync")
         .id(egui::Id::new("library_sync_review"))
         .collapsible(false)
@@ -570,8 +658,11 @@ fn review_details(review: &mut Review, ui: &mut Ui, library_protected: bool, imp
             }
             let selected = review.sources.source();
             let file = selected.map(|c| c.dir.join("master.db"));
-            library_paths(ui, ("Read from · AlphaTheta Rekordbox library", file.as_deref()),
-                ("Write to · active recordbox library", local));
+            library_paths(
+                ui,
+                ("Read from · AlphaTheta Rekordbox library", file.as_deref()),
+                ("Write to · active recordbox library", local),
+            );
             if let Some(source) = selected {
                 ui.label(format!("Source location · {}", source.origin));
                 if source.share != source.dir.join("share") {
@@ -582,25 +673,45 @@ fn review_details(review: &mut Review, ui: &mut Ui, library_protected: bool, imp
         Some(Direction::WriteBack) => {
             let standard = review.desktop.as_ref().map(|dir| dir.join("master.db"));
             if matches!(review.outbound, Outbound::Locations(_)) {
-                library_path(ui, "Review and write · installed AlphaTheta Rekordbox library", standard.as_deref());
+                library_path(
+                    ui,
+                    "Review and write · installed AlphaTheta Rekordbox library",
+                    standard.as_deref(),
+                );
             } else if matches!(review.outbound, Outbound::CueXml(_) | Outbound::SavedXml(_)) {
-                library_paths(ui, ("Read from · active recordbox library", local),
-                    ("Read from · installed AlphaTheta Rekordbox library", standard.as_deref()));
+                library_paths(
+                    ui,
+                    ("Read from · active recordbox library", local),
+                    (
+                        "Read from · installed AlphaTheta Rekordbox library",
+                        standard.as_deref(),
+                    ),
+                );
             } else {
-                library_paths(ui, ("Read from · active recordbox library", local),
-                    ("Write to · original AlphaTheta Rekordbox library", standard.as_deref()));
+                library_paths(
+                    ui,
+                    ("Read from · active recordbox library", local),
+                    (
+                        "Write to · original AlphaTheta Rekordbox library",
+                        standard.as_deref(),
+                    ),
+                );
             }
             if review.sources.scan.is_some() {
                 ui.label("Checking the installed desktop library…");
-            } else if !review.sources.writeback_available() && !matches!(review.recovery, Ok(true)) {
+            } else if !review.sources.writeback_available() && !matches!(review.recovery, Ok(true))
+            {
                 ui.colored_label(ui.visuals().error_fg_color,
                     "Write-back requires the verified standard desktop database and its standard analysis folder. Choose Import to review the detected sources.");
             }
         }
         None => {
             let import_db = review.sources.source().map(|c| c.dir.join("master.db"));
-            library_paths(ui, ("AlphaTheta Rekordbox library", import_db.as_deref()),
-                ("Active recordbox library", local));
+            library_paths(
+                ui,
+                ("AlphaTheta Rekordbox library", import_db.as_deref()),
+                ("Active recordbox library", local),
+            );
             if review.sources.scan.is_some() {
                 ui.label("Looking for AlphaTheta libraries…");
             } else if import_db.is_none() {
@@ -614,7 +725,12 @@ fn review_details(review: &mut Review, ui: &mut Ui, library_protected: bool, imp
             review.recovery = Review::check_recovery(review.desktop.as_deref());
         }
     }
-    if let Outbound::Preview { plan, retain_backup, .. } = &mut review.outbound {
+    if let Outbound::Preview {
+        plan,
+        retain_backup,
+        ..
+    } = &mut review.outbound
+    {
         if matches!(review.recovery, Ok(false)) && !plan.rows.is_empty() {
             ui.checkbox(retain_backup, "Keep a recovery backup before applying changes (recommended)")
                 .on_hover_text("Keeps a verified copy of the original desktop database and any affected analysis files in your recovery folder.");
@@ -622,7 +738,9 @@ fn review_details(review: &mut Review, ui: &mut Ui, library_protected: bool, imp
                 ui.colored_label(ui.visuals().error_fg_color, RichText::new(
                     "Backup disabled for this write-back. To undo completed changes, you will need your own backup."
                 ).strong());
-                ui.label("Beat-grid changes use temporary recovery files until the write-back finishes.");
+                ui.label(
+                    "Beat-grid changes use temporary recovery files until the write-back finishes.",
+                );
             }
         }
         ui.collapsing("Write-back preflight, devices and sync progress", |ui| {
@@ -643,14 +761,24 @@ fn import_source_controls(ui: &mut Ui, sources: &mut ImportSources, enabled: boo
         if sources.discovery.candidates.len() > 1 || sources.selected.is_none() {
             for (i, candidate) in sources.discovery.candidates.iter().enumerate() {
                 let file = display_library_path(&candidate.dir.join("master.db"));
-                if ui.radio_value(&mut sources.selected, Some(i), format!("{} · {file}", candidate.origin)).clicked() {
+                if ui
+                    .radio_value(
+                        &mut sources.selected,
+                        Some(i),
+                        format!("{} · {file}", candidate.origin),
+                    )
+                    .clicked()
+                {
                     sources.picker_error = None;
                 }
             }
         }
         if ui.add(btn("Choose master.db…")).clicked() {
-            if let Some(file) = rfd::FileDialog::new().set_title("Select the AlphaTheta desktop master.db")
-                .add_filter("AlphaTheta desktop database", &["db"]).pick_file() {
+            if let Some(file) = rfd::FileDialog::new()
+                .set_title("Select the AlphaTheta desktop master.db")
+                .add_filter("AlphaTheta desktop database", &["db"])
+                .pick_file()
+            {
                 sources.choose_file(&file);
             }
         }
@@ -692,19 +820,27 @@ pub(crate) fn display_library_path(path: &Path) -> String {
     let bytes = raw.as_bytes();
     let verbatim = matches!(bytes, [a, b, b'?', d, ..] if sep(*a) && sep(*b) && sep(*d));
     let rest = if verbatim { &raw[4..] } else { &raw };
-    if matches!(rest.as_bytes(), [drive, b':', slash, ..] if drive.is_ascii_alphabetic() && sep(*slash)) {
+    if matches!(rest.as_bytes(), [drive, b':', slash, ..] if drive.is_ascii_alphabetic() && sep(*slash))
+    {
         return rest.replace('/', "\\");
     }
-    let share = if verbatim && rest.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("UNC"))
-        && rest.as_bytes().get(3).is_some_and(|b| sep(*b)) {
+    let share = if verbatim
+        && rest.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("UNC"))
+        && rest.as_bytes().get(3).is_some_and(|b| sep(*b))
+    {
         Some(&rest[4..])
     } else if !verbatim && (raw.starts_with(r"\\") || (cfg!(windows) && raw.starts_with("//"))) {
         Some(&raw[2..])
-    } else { None };
+    } else {
+        None
+    };
     if let Some(share) = share {
         let mut parts = share.split(['/', '\\']);
-        if parts.next().is_some_and(|server| !matches!(server, "" | "?" | "."))
-            && parts.next().is_some_and(|folder| !folder.is_empty()) {
+        if parts
+            .next()
+            .is_some_and(|server| !matches!(server, "" | "?" | "."))
+            && parts.next().is_some_and(|folder| !folder.is_empty())
+        {
             return format!(r"\\{}", share.replace('/', "\\"));
         }
     }
@@ -720,7 +856,10 @@ fn recovery_paths(ui: &mut Ui, backup: Option<&Path>, staging: Option<&Path>) {
         library_path(ui, "Recovery backup", Some(backup));
     }
     if let Some(staging) = staging {
-        ui.colored_label(ui.visuals().error_fg_color, "Some temporary recovery files could not be removed.");
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            "Some temporary recovery files could not be removed.",
+        );
         library_path(ui, "Remaining recovery files", Some(staging));
     }
 }
@@ -751,7 +890,9 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
                         ui.ctx(),
                         "Recovering the interrupted write-back…",
                         true,
-                        |local, desktop| writeback::recover(local, desktop).map(ResultView::Recovered),
+                        |local, desktop| {
+                            writeback::recover(local, desktop).map(ResultView::Recovered)
+                        },
                     );
                 }
                 if ui.add(btn("Back")).clicked() {
@@ -795,7 +936,11 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
                     changes(count)
                 ));
                 if *retain_backup {
-                    if let Some(path) = review.local.as_deref().and_then(|p| writeback::backup_root(p).ok()) {
+                    if let Some(path) = review
+                        .local
+                        .as_deref()
+                        .and_then(|p| writeback::backup_root(p).ok())
+                    {
                         library_path(ui, "Create recovery backup in", Some(&path));
                     }
                 }
@@ -821,8 +966,11 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
                     && (*linked_confirmed || !plan.preflight.needs_confirmation())
                     && (*sync_retired || stale == 0);
                 ui.horizontal_wrapped(|ui| {
-                    let label = if *retain_backup { format!("Back up and apply {}", changes(count)) }
-                        else { format!("Apply {} without keeping a backup", changes(count)) };
+                    let label = if *retain_backup {
+                        format!("Back up and apply {}", changes(count))
+                    } else {
+                        format!("Apply {} without keeping a backup", changes(count))
+                    };
                     apply = ui
                         .add_enabled(!library_protected && count > 0 && ready, btn(label))
                         .clicked();
@@ -838,7 +986,10 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
             } else if plan.tracked == 0 {
                 ui.label("No tracks have an import baseline for this desktop library. Import it into recordbox before editing tracks for write-back.");
             } else if plan.rows.is_empty() {
-                ui.label(format!("No changes to review across {} tracked tracks.", plan.tracked));
+                ui.label(format!(
+                    "No changes to review across {} tracked tracks.",
+                    plan.tracked
+                ));
             }
         }
         Outbound::Applied(receipt) => {
@@ -846,14 +997,22 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
                 "Applied {} to the AlphaTheta Rekordbox library.",
                 changes(receipt.applied)
             ));
-            recovery_paths(ui, receipt.backup.as_deref(), receipt.remaining_staging.as_deref());
+            recovery_paths(
+                ui,
+                receipt.backup.as_deref(),
+                receipt.remaining_staging.as_deref(),
+            );
             if receipt.backup.is_none() {
                 ui.label("You chose to skip the backup for this write-back.");
             }
         }
         Outbound::Recovered(files) => {
             ui.label("Recovery completed. A fresh preview will show the current values.");
-            recovery_paths(ui, files.backup.as_deref(), files.remaining_staging.as_deref());
+            recovery_paths(
+                ui,
+                files.backup.as_deref(),
+                files.remaining_staging.as_deref(),
+            );
             if files.backup.is_none() && files.remaining_staging.is_none() {
                 ui.label("Temporary recovery files were removed.");
             }
@@ -865,7 +1024,10 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
             library_path(ui, "Saved cue XML", Some(path));
             ui.label("Both libraries are unchanged. Verify the import in a test library before using this file.");
         }
-        Outbound::Failed(_) | Outbound::Working { .. } | Outbound::Locations(_) | Outbound::CueXml(_) => {}
+        Outbound::Failed(_)
+        | Outbound::Working { .. }
+        | Outbound::Locations(_)
+        | Outbound::CueXml(_) => {}
     }
 
     if apply {
@@ -881,7 +1043,11 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
             let rows = selected.into_iter().collect::<Vec<_>>();
             review.start(
                 ui.ctx(),
-                if retain_backup { "Backing up and applying the selected changes…" } else { "Applying the selected changes…" },
+                if retain_backup {
+                    "Backing up and applying the selected changes…"
+                } else {
+                    "Applying the selected changes…"
+                },
                 true,
                 move |local, desktop| {
                     verify_standard_source(desktop)?;
@@ -902,12 +1068,17 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
 }
 
 fn start_preview(review: &mut Review, ctx: &Context) {
-    review.start(ctx, "Comparing recordbox edits with the desktop library…", false, |local, desktop| {
-        verify_standard_source(desktop)?;
-        let plan = writeback::preview(local, desktop)?;
-        let page = ReviewPage::new(selection_links(&plan));
-        Ok(ResultView::Preview { plan, page })
-    });
+    review.start(
+        ctx,
+        "Comparing recordbox edits with the desktop library…",
+        false,
+        |local, desktop| {
+            verify_standard_source(desktop)?;
+            let plan = writeback::preview(local, desktop)?;
+            let page = ReviewPage::new(selection_links(&plan));
+            Ok(ResultView::Preview { plan, page })
+        },
+    );
 }
 
 /// A row links to itself for a standalone change or to its partner for a coupled BPM/grid.
@@ -934,7 +1105,12 @@ fn selection_links(plan: &Plan) -> Vec<Option<usize>> {
         .collect()
 }
 
-fn select_row(selected: &mut BTreeSet<usize>, links: &[Option<usize>], index: usize, checked: bool) {
+fn select_row(
+    selected: &mut BTreeSet<usize>,
+    links: &[Option<usize>],
+    index: usize,
+    checked: bool,
+) {
     if let Some(partner) = links[index] {
         if checked {
             selected.extend([index, partner]);
@@ -956,12 +1132,27 @@ struct ReviewPage {
 
 impl ReviewPage {
     fn new(links: Vec<Option<usize>>) -> Self {
-        let eligible = links.iter().enumerate().filter_map(|(i, link)| link.is_some().then_some(i)).collect();
-        Self { links, eligible, show_blocked: true, index: 0, size: 20, shown: None }
+        let eligible = links
+            .iter()
+            .enumerate()
+            .filter_map(|(i, link)| link.is_some().then_some(i))
+            .collect();
+        Self {
+            links,
+            eligible,
+            show_blocked: true,
+            index: 0,
+            size: 20,
+            shown: None,
+        }
     }
 
     fn visible_count(&self) -> usize {
-        if self.show_blocked { self.links.len() } else { self.eligible.len() }
+        if self.show_blocked {
+            self.links.len()
+        } else {
+            self.eligible.len()
+        }
     }
 
     fn range(&self) -> Range<usize> {
@@ -972,7 +1163,13 @@ impl ReviewPage {
 
     /// Page positions map back to the original plan, which owns selection and BPM/grid links.
     fn rows(&self) -> impl Iterator<Item = usize> + '_ {
-        self.range().map(|position| if self.show_blocked { position } else { self.eligible[position] })
+        self.range().map(|position| {
+            if self.show_blocked {
+                position
+            } else {
+                self.eligible[position]
+            }
+        })
     }
 
     fn set_size(&mut self, size: usize) {
@@ -983,7 +1180,11 @@ impl ReviewPage {
     fn set_show_blocked(&mut self, show: bool) {
         let anchor = self.rows().next().unwrap_or(0);
         self.show_blocked = show;
-        let position = if show { anchor } else { self.eligible.partition_point(|&index| index < anchor) };
+        let position = if show {
+            anchor
+        } else {
+            self.eligible.partition_point(|&index| index < anchor)
+        };
         self.index = position.min(self.visible_count().saturating_sub(1)) / self.size;
         self.shown = None;
     }
@@ -1037,8 +1238,12 @@ fn preview_rows(ui: &mut Ui, plan: &Plan, selected: &mut BTreeSet<usize>, page: 
     let blocked = plan.rows.len() - page.eligible.len();
     ui.horizontal_wrapped(|ui| {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-        ui.strong(format!("{} · {} eligible · {blocked} blocked · {} selected",
-            changes(plan.rows.len()), page.eligible.len(), selected.len()));
+        ui.strong(format!(
+            "{} · {} eligible · {blocked} blocked · {} selected",
+            changes(plan.rows.len()),
+            page.eligible.len(),
+            selected.len()
+        ));
         let mut show = page.show_blocked;
         if ui.checkbox(&mut show, "Show blocked changes").changed() {
             page.set_show_blocked(show);
@@ -1063,94 +1268,142 @@ fn preview_rows(ui: &mut Ui, plan: &Plan, selected: &mut BTreeSet<usize>, page: 
         ui.add(egui::Label::new(help).selectable(true).wrap());
     }
     let reset_scroll = page.shown.replace((page.index, page.size)) != Some((page.index, page.size));
-    egui::ScrollArea::horizontal().id_salt("writeback_horizontal").auto_shrink(false).show(ui, |ui| {
-        // Smaller windows can pan the entire table, including its column headings.
-        let width = ui.available_width().max(620.0);
-        ui.set_width(width);
-        let min = [118.0, 70.0, 96.0, 86.0, 110.0];
-        let extra = width - min.iter().sum::<f32>() - 4.0 * ui.spacing().item_spacing.x - ui.spacing().scroll.allocated_width();
-        let widths_id = ui.make_persistent_id("writeback_column_proportions");
-        let mut shares = ui.data(|d| d.get_temp::<[f32; 5]>(widths_id)).unwrap_or([0.30, 0.14, 0.18, 0.16, 0.22]);
-        let widths: [f32; 5] = std::array::from_fn(|i| min[i] + shares[i] * extra);
-        let top_left = ui.cursor().left_top();
-        let spacing = ui.spacing().item_spacing.x;
-        let row_height = ui.spacing().interact_size.y;
-        let mut table = TableBuilder::new(ui).id_salt("writeback_changes")
-            .striped(true).drag_to_scroll(false)
-            .cell_layout(egui::Layout::top_down(egui::Align::Min))
-            .auto_shrink(false).min_scrolled_height(1.0);
-        for width in widths {
-            // Wrap tall cells to the reviewer's chosen width and let the row grow vertically.
-            table = table.column(Column::exact(width).clip(false));
-        }
-        if reset_scroll {
-            table = table.vertical_scroll_offset(0.0);
-        }
-        let body = table.header(row_height, |mut header| {
-            for text in ["Track and field", "At import", "In AlphaTheta Rekordbox", "From recordbox", "Status"] {
-                header.col(|ui| { ui.add(egui::Label::new(RichText::new(text).strong()).wrap()); });
+    egui::ScrollArea::horizontal()
+        .id_salt("writeback_horizontal")
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            // Smaller windows can pan the entire table, including its column headings.
+            let width = ui.available_width().max(620.0);
+            ui.set_width(width);
+            let min = [118.0, 70.0, 96.0, 86.0, 110.0];
+            let extra = width
+                - min.iter().sum::<f32>()
+                - 4.0 * ui.spacing().item_spacing.x
+                - ui.spacing().scroll.allocated_width();
+            let widths_id = ui.make_persistent_id("writeback_column_proportions");
+            let mut shares = ui
+                .data(|d| d.get_temp::<[f32; 5]>(widths_id))
+                .unwrap_or([0.30, 0.14, 0.18, 0.16, 0.22]);
+            let widths: [f32; 5] = std::array::from_fn(|i| min[i] + shares[i] * extra);
+            let top_left = ui.cursor().left_top();
+            let spacing = ui.spacing().item_spacing.x;
+            let row_height = ui.spacing().interact_size.y;
+            let mut table = TableBuilder::new(ui)
+                .id_salt("writeback_changes")
+                .striped(true)
+                .drag_to_scroll(false)
+                .cell_layout(egui::Layout::top_down(egui::Align::Min))
+                .auto_shrink(false)
+                .min_scrolled_height(1.0);
+            for width in widths {
+                // Wrap tall cells to the reviewer's chosen width and let the row grow vertically.
+                table = table.column(Column::exact(width).clip(false));
             }
-        }).body(|mut body| {
-            for index in page.rows() {
-                let row = &plan.rows[index];
-                body.row(row_height, |mut cells| {
-                    cells.col(|ui| {
-                        ui.push_id(index, |ui| {
-                            let mut checked = selected.contains(&index);
-                            let label = format!("{} · {}", row.track, row.field.label());
-                            if ui.add_enabled(page.links[index].is_some(), egui::Checkbox::new(&mut checked, label)).changed() {
-                                select_row(selected, &page.links, index, checked);
-                            }
-                            if !row.owner.is_empty() {
-                                ui.add(egui::Label::new(row.owner.as_str()).wrap());
-                            }
+            if reset_scroll {
+                table = table.vertical_scroll_offset(0.0);
+            }
+            let body = table
+                .header(row_height, |mut header| {
+                    for text in [
+                        "Track and field",
+                        "At import",
+                        "In AlphaTheta Rekordbox",
+                        "From recordbox",
+                        "Status",
+                    ] {
+                        header.col(|ui| {
+                            ui.add(egui::Label::new(RichText::new(text).strong()).wrap());
                         });
-                    });
-                    for value in [&row.before, &row.current, &row.proposed] {
-                        cells.col(|ui| { ui.add(egui::Label::new(value.as_str()).selectable(true).wrap()); });
                     }
-                    cells.col(|ui| {
-                        if let Some(reason) = &row.reason {
-                            ui.add(egui::Label::new(reason.as_str()).selectable(true).wrap());
-                        } else if let Some(field) = row.companion {
-                            if page.links[index].is_some() {
-                                ui.label(format!("Selected together with {}", field.label()));
-                            } else {
-                                ui.label(format!("Requires an eligible {} change", field.label()));
+                })
+                .body(|mut body| {
+                    for index in page.rows() {
+                        let row = &plan.rows[index];
+                        body.row(row_height, |mut cells| {
+                            cells.col(|ui| {
+                                ui.push_id(index, |ui| {
+                                    let mut checked = selected.contains(&index);
+                                    let label = format!("{} · {}", row.track, row.field.label());
+                                    if ui
+                                        .add_enabled(
+                                            page.links[index].is_some(),
+                                            egui::Checkbox::new(&mut checked, label),
+                                        )
+                                        .changed()
+                                    {
+                                        select_row(selected, &page.links, index, checked);
+                                    }
+                                    if !row.owner.is_empty() {
+                                        ui.add(egui::Label::new(row.owner.as_str()).wrap());
+                                    }
+                                });
+                            });
+                            for value in [&row.before, &row.current, &row.proposed] {
+                                cells.col(|ui| {
+                                    ui.add(
+                                        egui::Label::new(value.as_str()).selectable(true).wrap(),
+                                    );
+                                });
                             }
-                        } else if row.stale_since_sync {
-                            ui.add(
-                                egui::Label::new(writeback::preflight::text::STALE_ROW)
-                                    .selectable(true)
-                                    .wrap(),
-                            );
-                        } else {
-                            ui.label("Eligible");
-                        }
-                    });
+                            cells.col(|ui| {
+                                if let Some(reason) = &row.reason {
+                                    ui.add(
+                                        egui::Label::new(reason.as_str()).selectable(true).wrap(),
+                                    );
+                                } else if let Some(field) = row.companion {
+                                    if page.links[index].is_some() {
+                                        ui.label(format!(
+                                            "Selected together with {}",
+                                            field.label()
+                                        ));
+                                    } else {
+                                        ui.label(format!(
+                                            "Requires an eligible {} change",
+                                            field.label()
+                                        ));
+                                    }
+                                } else if row.stale_since_sync {
+                                    ui.add(
+                                        egui::Label::new(writeback::preflight::text::STALE_ROW)
+                                            .selectable(true)
+                                            .wrap(),
+                                    );
+                                } else {
+                                    ui.label("Eligible");
+                                }
+                            });
+                        });
+                    }
                 });
+            // Store each column's share of the extra space so the same split scales with the window.
+            let mut x = top_left.x - spacing * 0.5;
+            let y = top_left.y..=body.inner_rect.bottom();
+            for i in 0..widths.len() - 1 {
+                x += widths[i] + spacing;
+                let edge = egui::Rect::from_x_y_ranges(x..=x, y.clone()).expand2(egui::vec2(
+                    ui.style().interaction.resize_grab_radius_side,
+                    0.0,
+                ));
+                let drag = ui
+                    .interact(edge, widths_id.with(i), egui::Sense::drag())
+                    .on_hover_and_drag_cursor(egui::CursorIcon::ResizeColumn);
+                if let Some(pointer) = drag
+                    .interact_pointer_pos()
+                    .filter(|_| drag.dragged() && extra > 0.0)
+                {
+                    let delta = ((pointer.x - x) / extra).clamp(-shares[i], shares[i + 1]);
+                    shares[i] += delta;
+                    shares[i + 1] -= delta;
+                    ui.data_mut(|d| d.insert_temp(widths_id, shares));
+                }
+                let stroke = if drag.hovered() || drag.dragged() {
+                    ui.style().interact(&drag).bg_stroke
+                } else {
+                    ui.visuals().widgets.noninteractive.bg_stroke
+                };
+                ui.painter().vline(x, y.clone(), stroke);
             }
         });
-        // Store each column's share of the extra space so the same split scales with the window.
-        let mut x = top_left.x - spacing * 0.5;
-        let y = top_left.y..=body.inner_rect.bottom();
-        for i in 0..widths.len() - 1 {
-            x += widths[i] + spacing;
-            let edge = egui::Rect::from_x_y_ranges(x..=x, y.clone())
-                .expand2(egui::vec2(ui.style().interaction.resize_grab_radius_side, 0.0));
-            let drag = ui.interact(edge, widths_id.with(i), egui::Sense::drag())
-                .on_hover_and_drag_cursor(egui::CursorIcon::ResizeColumn);
-            if let Some(pointer) = drag.interact_pointer_pos().filter(|_| drag.dragged() && extra > 0.0) {
-                let delta = ((pointer.x - x) / extra).clamp(-shares[i], shares[i + 1]);
-                shares[i] += delta;
-                shares[i + 1] -= delta;
-                ui.data_mut(|d| d.insert_temp(widths_id, shares));
-            }
-            let stroke = if drag.hovered() || drag.dragged() { ui.style().interact(&drag).bg_stroke }
-                else { ui.visuals().widgets.noninteractive.bg_stroke };
-            ui.painter().vline(x, y.clone(), stroke);
-        }
-    });
 }
 
 #[cfg(test)]
@@ -1171,23 +1424,34 @@ mod tests {
         let mut selected = BTreeSet::new();
         // Repeat to include the measured height once narrow footer items wrap.
         for frame in 0..3 {
-            let output = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    preview_pager(ui, &mut selected, &mut page);
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        for _ in 0..90 { ui.label("Review row"); }
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        preview_pager(ui, &mut selected, &mut page);
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            for _ in 0..90 {
+                                ui.label("Review row");
+                            }
+                        });
                     });
-                });
-            });
+                },
+            );
             if frame == 2 {
                 for label in ["Items per page", "Previous", "Page 3 of 4", "Next"] {
-                    assert!(output.shapes.iter().any(|clipped| match &clipped.shape {
-                        Shape::Text(text) if text.galley.text() == label => {
-                            let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
-                            screen.contains_rect(rect) && clipped.clip_rect.intersects(rect)
-                        }
-                        _ => false,
-                    }), "missing visible pager control: {label}");
+                    assert!(
+                        output.shapes.iter().any(|clipped| match &clipped.shape {
+                            Shape::Text(text) if text.galley.text() == label => {
+                                let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                                screen.contains_rect(rect) && clipped.clip_rect.intersects(rect)
+                            }
+                            _ => false,
+                        }),
+                        "missing visible pager control: {label}"
+                    );
                 }
             }
         }
@@ -1205,9 +1469,14 @@ mod tests {
         let default = discovery::manual(standard.clone()).unwrap();
         let mut archived = discovery::manual(other.clone()).unwrap();
         archived.share = temp.path().join("separate-analysis");
-        let mut sources = ImportSources::new(Discovery {
-            candidates: vec![default.clone(), archived.clone()], selected: Some(0), message: String::new(),
-        }, Some(&standard));
+        let mut sources = ImportSources::new(
+            Discovery {
+                candidates: vec![default.clone(), archived.clone()],
+                selected: Some(0),
+                message: String::new(),
+            },
+            Some(&standard),
+        );
         assert!(sources.writeback_available());
         sources.choose_file(&other.join("master.db"));
         assert_eq!(sources.source().unwrap().share, archived.share);
@@ -1215,12 +1484,21 @@ mod tests {
         assert!(!sources.writeback_available());
         sources.choose_file(&standard.join("library.db"));
         assert!(sources.source().is_none());
-        assert!(sources.picker_error.as_deref().unwrap().contains("master.db"));
+        assert!(sources
+            .picker_error
+            .as_deref()
+            .unwrap()
+            .contains("master.db"));
         sources.choose_file(&standard.join("master.db"));
         assert!(sources.writeback_available());
-        let mut undecided = ImportSources::new(Discovery {
-            candidates: vec![default], selected: None, message: "Conflicting locations".into(),
-        }, Some(&standard));
+        let mut undecided = ImportSources::new(
+            Discovery {
+                candidates: vec![default],
+                selected: None,
+                message: "Conflicting locations".into(),
+            },
+            Some(&standard),
+        );
         assert!(undecided.source().is_none());
         undecided.choose_file(&standard.join("master.db"));
         assert!(undecided.source().is_some());
@@ -1249,7 +1527,12 @@ mod tests {
         sources.scan = Some(rx);
         sources.choose_file(&picked.join("master.db"));
         assert_eq!(sources.source().unwrap().dir, picked);
-        tx.send(Discovery { candidates, selected: Some(0), message: String::new() }).unwrap();
+        tx.send(Discovery {
+            candidates,
+            selected: Some(0),
+            message: String::new(),
+        })
+        .unwrap();
         sources.poll(Some(&standard));
         let selected = sources.source().unwrap();
         assert!(sources.scan.is_none());
@@ -1263,7 +1546,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let local = temp.path().join("DJ Music");
         std::fs::create_dir(&local).unwrap();
-        let mut folders = MediaFolders { enabled: true, ..Default::default() };
+        let mut folders = MediaFolders {
+            enabled: true,
+            ..Default::default()
+        };
         folders.validate();
         assert!(!folders.ready());
         folders.local = Some(local);
@@ -1295,13 +1581,19 @@ mod tests {
             (r"\\?\Volume{abc}\master.db", r"\\?\Volume{abc}\master.db"),
             (r"\\.\pipe\local/db", r"\\.\pipe\local/db"),
             (r"\\?\UNC\missing_share", r"\\?\UNC\missing_share"),
-            (r"/Volumes/Music/DJ\Set/library.db", r"/Volumes/Music/DJ\Set/library.db"),
+            (
+                r"/Volumes/Music/DJ\Set/library.db",
+                r"/Volumes/Music/DJ\Set/library.db",
+            ),
             (r"local\directory/library.db", r"local\directory/library.db"),
         ] {
             assert_eq!(display_library_path(Path::new(native)), label);
         }
         #[cfg(not(windows))]
-        assert_eq!(display_library_path(Path::new("//server/share/master.db")), "//server/share/master.db");
+        assert_eq!(
+            display_library_path(Path::new("//server/share/master.db")),
+            "//server/share/master.db"
+        );
     }
 
     #[test]
@@ -1311,20 +1603,39 @@ mod tests {
         let path = PathBuf::from(r"\\?\C:\DJ/conflict");
         for (retain, dir, expected) in [
             (true, Some(path.clone()), "Recovery backup"),
-            (false, None, "You chose to skip the backup for this write-back."),
+            (
+                false,
+                None,
+                "You chose to skip the backup for this write-back.",
+            ),
             (false, Some(path), "Remaining recovery files"),
         ] {
             let mut review = Review {
-                desktop: None, local: None, sources: ImportSources::default(), media: MediaFolders::default(), direction: Some(Direction::WriteBack),
-                outbound: Outbound::Applied(Receipt { applied: 1, backup: dir.clone().filter(|_| retain), remaining_staging: dir.clone().filter(|_| !retain) }),
-                recovery: Ok(false), confirm_recovery: false,
+                desktop: None,
+                local: None,
+                sources: ImportSources::default(),
+                media: MediaFolders::default(),
+                direction: Some(Direction::WriteBack),
+                outbound: Outbound::Applied(Receipt {
+                    applied: 1,
+                    backup: dir.clone().filter(|_| retain),
+                    remaining_staging: dir.clone().filter(|_| !retain),
+                }),
+                recovery: Ok(false),
+                confirm_recovery: false,
             };
             let output = ctx.run(Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| writeback_view(&mut review, ui, false));
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| writeback_view(&mut review, ui, false));
             });
-            let labels: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
-                Shape::Text(t) => Some(t.galley.text()), _ => None,
-            }).collect();
+            let labels: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Text(t) => Some(t.galley.text()),
+                    _ => None,
+                })
+                .collect();
             assert!(labels.contains(&expected), "{labels:?}");
             assert_eq!(labels.contains(&"Recovery backup"), retain);
             assert_eq!(labels.contains(&r"C:\DJ\conflict"), dir.is_some());
@@ -1338,28 +1649,53 @@ mod tests {
         let ctx = Context::default();
         ctx.set_embed_viewports(false);
         let cancelled = |review: Option<&Review>, viewport, closing: Option<egui::ViewportId>| {
-            let mut raw = egui::RawInput { viewport_id: viewport, ..Default::default() };
+            let mut raw = egui::RawInput {
+                viewport_id: viewport,
+                ..Default::default()
+            };
             raw.viewports.entry(child).or_default();
             if let Some(closing) = closing {
-                raw.viewports.get_mut(&closing).unwrap().events.push(egui::ViewportEvent::Close);
+                raw.viewports
+                    .get_mut(&closing)
+                    .unwrap()
+                    .events
+                    .push(egui::ViewportEvent::Close);
             }
             let (mut editor_ok, mut recorder_ok) = (true, true);
             let output = ctx.run(raw, |ctx| {
                 if ctx.viewport_id() == root {
                     ctx.show_viewport_deferred(child, Default::default(), |_, _| {});
                 }
-                crate::guard_library_write_close(ctx, review.is_some_and(Review::writing), &mut editor_ok, &mut recorder_ok);
+                crate::guard_library_write_close(
+                    ctx,
+                    review.is_some_and(Review::writing),
+                    &mut editor_ok,
+                    &mut recorder_ok,
+                );
             });
-            let cancelled = output.viewport_output.values().any(|v| v.commands.contains(&egui::ViewportCommand::CancelClose));
-            assert_eq!((editor_ok, recorder_ok), (!cancelled, !cancelled), "a veto expires both prior quit confirmations");
+            let cancelled = output
+                .viewport_output
+                .values()
+                .any(|v| v.commands.contains(&egui::ViewportCommand::CancelClose));
+            assert_eq!(
+                (editor_ok, recorder_ok),
+                (!cancelled, !cancelled),
+                "a veto expires both prior quit confirmations"
+            );
             cancelled
         };
         assert!(!cancelled(None, root, Some(root)));
         for (label, writing) in [("Preview", false), ("Apply", true), ("Recovery", true)] {
             let (tx, rx) = crossbeam_channel::bounded(1);
             let mut review = Review {
-                desktop: None, local: None, sources: ImportSources::default(), media: MediaFolders::default(), direction: Some(Direction::WriteBack),
-                outbound: Outbound::Working { label, writing, rx }, recovery: Ok(false), confirm_recovery: false,
+                desktop: None,
+                local: None,
+                sources: ImportSources::default(),
+                media: MediaFolders::default(),
+                direction: Some(Direction::WriteBack),
+                outbound: Outbound::Working { label, writing, rx },
+                recovery: Ok(false),
+                confirm_recovery: false,
             };
             assert!(!cancelled(Some(&review), root, None));
             assert!(!cancelled(Some(&review), root, Some(child)));
@@ -1395,13 +1731,18 @@ mod tests {
                     // first, then hover the Import row to cover both hovered and idle labels.
                     let mut pointer = egui::Pos2::ZERO;
                     let mut frame = || {
-                        let input = egui::RawInput { events: vec![egui::Event::PointerMoved(pointer)], ..Default::default() };
+                        let input = egui::RawInput {
+                            events: vec![egui::Event::PointerMoved(pointer)],
+                            ..Default::default()
+                        };
                         ctx.run(input, |ctx| {
-                            egui::CentralPanel::default().frame(egui::Frame::window(&ctx.style()).shadow(Default::default())).show(ctx, |ui| {
-                                review_style(ui);
-                                pointer = ui.cursor().min + egui::vec2(15.0, 10.0);
-                                direction_choices(ui, &mut direction, enabled);
-                            });
+                            egui::CentralPanel::default()
+                                .frame(egui::Frame::window(&ctx.style()).shadow(Default::default()))
+                                .show(ctx, |ui| {
+                                    review_style(ui);
+                                    pointer = ui.cursor().min + egui::vec2(15.0, 10.0);
+                                    direction_choices(ui, &mut direction, enabled);
+                                });
                         })
                     };
                     frame();
@@ -1412,7 +1753,9 @@ mod tests {
                     let mut dot = None;
                     for clipped in &output.shapes {
                         match &clipped.shape {
-                            Shape::Rect(r) if r.rect.width() > 400.0 && r.fill.a() == 255 => surface = Some(r.fill),
+                            Shape::Rect(r) if r.rect.width() > 400.0 && r.fill.a() == 255 => {
+                                surface = Some(r.fill)
+                            }
                             Shape::Text(_) => labels.push(clipped),
                             Shape::Circle(c) if c.stroke.width > 0.0 => rings.push(c),
                             Shape::Circle(c) => dot = Some(c),
@@ -1425,8 +1768,13 @@ mod tests {
                     for clipped in labels {
                         // Tessellation resolves both the fallback text color and any disabled tint.
                         let mesh = ctx.tessellate(vec![clipped.clone()], output.pixels_per_point);
-                        let egui::epaint::Primitive::Mesh(triangles) = &mesh[0].primitive else { panic!("text mesh") };
-                        assert!(triangles.vertices.iter().all(|v| contrast(v.color, surface) >= 4.5));
+                        let egui::epaint::Primitive::Mesh(triangles) = &mesh[0].primitive else {
+                            panic!("text mesh")
+                        };
+                        assert!(triangles
+                            .vertices
+                            .iter()
+                            .all(|v| contrast(v.color, surface) >= 4.5));
                     }
                     for ring in &rings {
                         assert!(contrast(ring.stroke.color, surface) >= 3.0);

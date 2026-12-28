@@ -53,7 +53,11 @@ fn unit_for(kind: Kind, parity: bool, on: bool) -> UnitParams {
     unit.single = info_of(kind).single_id >= 0;
     unit.bpm = [120.0; CHANNELS];
     unit.quantize = [false; CHANNELS];
-    let slot = SlotParams { on, level: LEVEL, ..SlotParams::new(kind) };
+    let slot = SlotParams {
+        on,
+        level: LEVEL,
+        ..SlotParams::new(kind)
+    };
     if unit.single {
         unit.one = slot;
     } else {
@@ -66,7 +70,15 @@ fn unit_for(kind: Kind, parity: bool, on: bool) -> UnitParams {
 
 fn rack_for(unit: UnitParams) -> Box<Rack> {
     let shared = Mutex::new(None);
-    drop(lock_prepared_at(&shared, [unit, UnitParams::new()], [false; 4], [PadSet::NONE; 4], false, false, RATE));
+    drop(lock_prepared_at(
+        &shared,
+        [unit, UnitParams::new()],
+        [false; 4],
+        [PadSet::NONE; 4],
+        false,
+        false,
+        RATE,
+    ));
     let mut rack = shared.into_inner().expect("a prepared rack");
     rack.enabled = true;
     rack.units[0].params = unit;
@@ -74,7 +86,11 @@ fn rack_for(unit: UnitParams) -> Box<Rack> {
 }
 
 fn slot_of(unit: &mut UnitParams) -> &mut SlotParams {
-    if unit.single { &mut unit.one } else { &mut unit.slots[0] }
+    if unit.single {
+        &mut unit.one
+    } else {
+        &mut unit.slots[0]
+    }
 }
 
 fn run(rack: &mut Rack, input: &[f32], out: &mut Vec<f32>) {
@@ -131,29 +147,52 @@ fn events(kind: Kind, parity: bool) -> (Vec<(Event, Option<Step>)>, Vec<f32>) {
         at.push((event, frames(t) / BLOCK * BLOCK));
     }
     let total = frames(t + 1000.0) / BLOCK * BLOCK;
-    let carrier = stereo((0..total).map(|i| CARRIER.1 * (TAU * CARRIER.0 * i as f64 / f64::from(RATE)).sin()));
+    let carrier = stereo(
+        (0..total).map(|i| CARRIER.1 * (TAU * CARRIER.0 * i as f64 / f64::from(RATE)).sin()),
+    );
     let mut applied = Vec::new();
     let mut out = Vec::with_capacity(carrier.len());
     for (b, chunk) in carrier.chunks(BLOCK * 2).enumerate() {
         for &(event, frame) in &at {
             if frame == b * BLOCK {
                 let ok = match event {
-                    Event::On => { slot_of(&mut unit).on = true; true }
-                    Event::Level => { slot_of(&mut unit).level = 0.85; true }
+                    Event::On => {
+                        slot_of(&mut unit).on = true;
+                        true
+                    }
+                    Event::Level => {
+                        slot_of(&mut unit).level = 0.85;
+                        true
+                    }
                     Event::Time => {
                         let (table, def, _) = beat_table(kind);
                         if !table.is_empty() {
-                            slot_of(&mut unit).value = table[if def + 1 < table.len() { def + 1 } else { def - 1 }];
+                            slot_of(&mut unit).value = table[if def + 1 < table.len() {
+                                def + 1
+                            } else {
+                                def - 1
+                            }];
                         }
                         !table.is_empty()
                     }
                     Event::Knob => {
-                        if unit.single { unit.one.knob[0] = 0.8; }
+                        if unit.single {
+                            unit.one.knob[0] = 0.8;
+                        }
                         unit.single
                     }
-                    Event::BypassIn => { unit.assign[0] = false; true }
-                    Event::BypassOut => { unit.assign[0] = true; true }
-                    Event::Off => { slot_of(&mut unit).on = false; true }
+                    Event::BypassIn => {
+                        unit.assign[0] = false;
+                        true
+                    }
+                    Event::BypassOut => {
+                        unit.assign[0] = true;
+                        true
+                    }
+                    Event::Off => {
+                        slot_of(&mut unit).on = false;
+                        true
+                    }
                 };
                 applied.push(ok);
                 rack.units[0].params = unit;
@@ -168,14 +207,24 @@ fn events(kind: Kind, parity: bool) -> (Vec<(Event, Option<Step>)>, Vec<f32>) {
         .iter()
         .zip(applied)
         .map(|(&(event, e), ok)| {
-            (event, ok.then(|| Step { step: rel(max_step(&out, e, e + w)), before: rel(max_step(&out, e - w, e)), settled: rel(max_step(&out, e + settle, e + settle + w)) }))
+            (
+                event,
+                ok.then(|| Step {
+                    step: rel(max_step(&out, e, e + w)),
+                    before: rel(max_step(&out, e - w, e)),
+                    settled: rel(max_step(&out, e + settle, e + settle + w)),
+                }),
+            )
         })
         .collect();
     (rows, out)
 }
 
 fn step_at(rows: &[(Event, Option<Step>)], event: Event) -> Step {
-    rows.iter().find(|(e, _)| *e == event).and_then(|(_, s)| *s).expect("the event applies")
+    rows.iter()
+        .find(|(e, _)| *e == event)
+        .and_then(|(_, s)| *s)
+        .expect("the event applies")
 }
 
 /// The most a switching event may stand out above the steady steps around it (dB). A hard
@@ -190,7 +239,10 @@ fn assert_quiet_with(kind: Kind, event: Event, parities: &[bool]) {
     for &parity in parities {
         let (rows, out) = events(kind, parity);
         let s = step_at(&rows, event);
-        println!("{kind:?} parity {parity} {event:?}: {s:?}, stands out {:.2} dB", s.excess());
+        println!(
+            "{kind:?} parity {parity} {event:?}: {s:?}, stands out {:.2} dB",
+            s.excess()
+        );
         assert!(out.iter().all(|v| v.is_finite()));
         assert!(s.excess() <= STANDS_OUT_DB, "{kind:?} (parity {parity}) {event:?} stands out {:.1} dB above its steady steps: {s:?}", s.excess());
     }
@@ -216,8 +268,14 @@ fn enigma_jet_comes_back_quietly_when_the_deck_is_assigned_again() {
     assert_quiet_with(Kind::EnigmaJet, Event::BypassOut, &[false]);
     let (rows, _) = events(Kind::EnigmaJet, true);
     let s = step_at(&rows, Event::BypassOut);
-    println!("ENIGMA JET parity true BypassOut: {s:?}, stands out {:.2} dB (rekordbox's swell)", s.excess());
-    assert!(s.excess() >= 6.0, "rekordbox parity no longer reproduces the jet's swell: {s:?}");
+    println!(
+        "ENIGMA JET parity true BypassOut: {s:?}, stands out {:.2} dB (rekordbox's swell)",
+        s.excess()
+    );
+    assert!(
+        s.excess() >= 6.0,
+        "rekordbox parity no longer reproduces the jet's swell: {s:?}"
+    );
 }
 
 #[test]
@@ -237,8 +295,16 @@ fn enigma_jet_stays_below_full_scale_after_a_level_step() {
         let (_, out) = events(Kind::EnigmaJet, parity);
         let overs = out.iter().filter(|v| v.abs() > 1.0).count();
         let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-        println!("ENIGMA JET parity {parity}: peak {:.2} dBFS, {overs} samples over", db(f64::from(peak)));
-        assert_eq!(overs, 0, "ENIGMA JET (parity {parity}) peaks at {:.2} dBFS", db(f64::from(peak)));
+        println!(
+            "ENIGMA JET parity {parity}: peak {:.2} dBFS, {overs} samples over",
+            db(f64::from(peak))
+        );
+        assert_eq!(
+            overs,
+            0,
+            "ENIGMA JET (parity {parity}) peaks at {:.2} dBFS",
+            db(f64::from(peak))
+        );
     }
 }
 
@@ -265,11 +331,20 @@ fn tail_after_off(kind: Kind, parity: bool) -> f64 {
     rack.units[0].params = unit;
     run(&mut rack, &vec![0.0; frames(3000.0) * 2], &mut out);
     assert!(out.iter().all(|v| v.is_finite()));
-    let rms = |x: &[f32]| (x.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>() / x.len().max(1) as f64).sqrt();
+    let rms = |x: &[f32]| {
+        (x.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>() / x.len().max(1) as f64)
+            .sqrt()
+    };
     let reference = rms(&out[(off_at - frames(500.0)) * 2..off_at * 2]);
     let floor = reference * 0.01;
-    let windows: Vec<f64> = out[off_at * 2..].chunks(frames(10.0) * 2).map(rms).collect();
-    windows.iter().rposition(|&e| e >= floor && e > 0.0).map_or(0.0, |last| (last + 1) as f64 * 10.0)
+    let windows: Vec<f64> = out[off_at * 2..]
+        .chunks(frames(10.0) * 2)
+        .map(rms)
+        .collect();
+    windows
+        .iter()
+        .rposition(|&e| e >= floor && e > 0.0)
+        .map_or(0.0, |last| (last + 1) as f64 * 10.0)
 }
 
 #[test]
@@ -278,12 +353,24 @@ fn echo_and_reverb_tails_ring_out_after_off() {
     // (#156). The tail is the effect's own decay, whichever parity setting.
     use Kind::*;
     let mut short = Vec::new();
-    for (kind, at_least_ms) in [(UpEcho, 1000.0), (DownEcho, 1000.0), (BpfEcho, 500.0), (HpfEcho, 500.0), (LpfEcho, 500.0), (CrushEcho, 500.0), (ReverbUp, 200.0), (ReverbDown, 200.0), (Helix, 200.0)] {
+    for (kind, at_least_ms) in [
+        (UpEcho, 1000.0),
+        (DownEcho, 1000.0),
+        (BpfEcho, 500.0),
+        (HpfEcho, 500.0),
+        (LpfEcho, 500.0),
+        (CrushEcho, 500.0),
+        (ReverbUp, 200.0),
+        (ReverbDown, 200.0),
+        (Helix, 200.0),
+    ] {
         for parity in [false, true] {
             let tail = tail_after_off(kind, parity);
             println!("{kind:?} parity {parity}: tail {tail} ms after OFF");
             if tail < at_least_ms {
-                short.push(format!("{kind:?} (parity {parity}): {tail} ms < {at_least_ms} ms"));
+                short.push(format!(
+                    "{kind:?} (parity {parity}): {tail} ms < {at_least_ms} ms"
+                ));
             }
         }
     }
@@ -296,7 +383,6 @@ fn helix_resumes_without_a_step_when_the_deck_is_assigned_again() {
     // back with the eased send, not at once (#261's report: +6.9 dB at the end of a bypass).
     assert_quiet(Kind::Helix, Event::BypassOut);
 }
-
 
 // ---- #261's transition measure (third review of #258) ----
 //
@@ -319,7 +405,10 @@ fn step_crest_db(x: &[f32], from: usize, to: usize, floor: f64) -> Option<f64> {
     if from >= to {
         return None;
     }
-    let (lo, hi) = (from.saturating_sub(CREST_HALF).max(1), (to + CREST_HALF).min(frames));
+    let (lo, hi) = (
+        from.saturating_sub(CREST_HALF).max(1),
+        (to + CREST_HALF).min(frames),
+    );
     let mut worst: Option<f64> = None;
     for c in 0..2 {
         let step = |i: usize| f64::from(x[i * 2 + c]) - f64::from(x[(i - 1) * 2 + c]);
@@ -330,7 +419,10 @@ fn step_crest_db(x: &[f32], from: usize, to: usize, floor: f64) -> Option<f64> {
             energy.push(sum);
         }
         for i in from..to {
-            let (a, b) = (i.saturating_sub(CREST_HALF).max(lo), (i + CREST_HALF + 1).min(hi));
+            let (a, b) = (
+                i.saturating_sub(CREST_HALF).max(lo),
+                (i + CREST_HALF + 1).min(hi),
+            );
             let rms = ((energy[b - lo] - energy[a - lo]).max(0.0) / (b - a) as f64).sqrt();
             if rms > 0.0 && rms >= floor {
                 let v = db(step(i).abs() / rms);
@@ -374,10 +466,24 @@ fn crest_events(kind: Kind, parity: bool) -> Vec<(Event, Option<Crest>)> {
     let (window, texture) = (frames(WINDOW_MS), frames(TEXTURE_MS));
     let first = texture.div_ceil(BLOCK) * BLOCK;
     let spacing = (window + texture).div_ceil(BLOCK) * BLOCK;
-    let order = [Event::On, Event::Level, Event::Time, Event::Knob, Event::BypassIn, Event::BypassOut, Event::Off];
-    let at: Vec<(Event, usize)> = order.iter().enumerate().map(|(k, &e)| (e, first + k * spacing)).collect();
+    let order = [
+        Event::On,
+        Event::Level,
+        Event::Time,
+        Event::Knob,
+        Event::BypassIn,
+        Event::BypassOut,
+        Event::Off,
+    ];
+    let at: Vec<(Event, usize)> = order
+        .iter()
+        .enumerate()
+        .map(|(k, &e)| (e, first + k * spacing))
+        .collect();
     let total = first + order.len() * spacing;
-    let carrier = stereo((0..total).map(|i| CARRIER.1 * (TAU * CARRIER.0 * i as f64 / f64::from(RATE)).sin()));
+    let carrier = stereo(
+        (0..total).map(|i| CARRIER.1 * (TAU * CARRIER.0 * i as f64 / f64::from(RATE)).sin()),
+    );
     let mut applied = Vec::new();
     let mut out = Vec::with_capacity(carrier.len());
     for (b, chunk) in carrier.chunks(BLOCK * 2).enumerate() {
@@ -394,29 +500,57 @@ fn crest_events(kind: Kind, parity: bool) -> Vec<(Event, Option<Crest>)> {
     at.iter()
         .zip(applied)
         .map(|(&(event, e), ok)| {
-            (event, ok.then(|| Crest { transition: step_crest_db(&out, e, e + window, floor), before: step_crest_db(&out, e - texture, e, floor), settled: step_crest_db(&out, e + window, e + window + texture, floor) }))
+            (
+                event,
+                ok.then(|| Crest {
+                    transition: step_crest_db(&out, e, e + window, floor),
+                    before: step_crest_db(&out, e - texture, e, floor),
+                    settled: step_crest_db(&out, e + window, e + window + texture, floor),
+                }),
+            )
         })
         .collect()
 }
 
 fn apply_event(event: Event, unit: &mut UnitParams, kind: Kind) -> bool {
     match event {
-        Event::On => { slot_of(unit).on = true; true }
-        Event::Level => { slot_of(unit).level = 0.85; true }
+        Event::On => {
+            slot_of(unit).on = true;
+            true
+        }
+        Event::Level => {
+            slot_of(unit).level = 0.85;
+            true
+        }
         Event::Time => {
             let (table, def, _) = beat_table(kind);
             if !table.is_empty() {
-                slot_of(unit).value = table[if def + 1 < table.len() { def + 1 } else { def - 1 }];
+                slot_of(unit).value = table[if def + 1 < table.len() {
+                    def + 1
+                } else {
+                    def - 1
+                }];
             }
             !table.is_empty()
         }
         Event::Knob => {
-            if unit.single { unit.one.knob[0] = 0.8; }
+            if unit.single {
+                unit.one.knob[0] = 0.8;
+            }
             unit.single
         }
-        Event::BypassIn => { unit.assign[0] = false; true }
-        Event::BypassOut => { unit.assign[0] = true; true }
-        Event::Off => { slot_of(unit).on = false; true }
+        Event::BypassIn => {
+            unit.assign[0] = false;
+            true
+        }
+        Event::BypassOut => {
+            unit.assign[0] = true;
+            true
+        }
+        Event::Off => {
+            slot_of(unit).on = false;
+            true
+        }
     }
 }
 
@@ -427,10 +561,20 @@ fn assert_texture(kind: Kind, events: &[Event], parities: &[bool]) {
     for &parity in parities {
         let rows = crest_events(kind, parity);
         for &event in events {
-            let c = rows.iter().find(|(e, _)| *e == event).and_then(|(_, c)| *c).expect("the event applies");
-            println!("{kind:?} parity {parity} {event:?}: {c:?}, over its texture {:+.2} dB", c.excess(event));
+            let c = rows
+                .iter()
+                .find(|(e, _)| *e == event)
+                .and_then(|(_, c)| *c)
+                .expect("the event applies");
+            println!(
+                "{kind:?} parity {parity} {event:?}: {c:?}, over its texture {:+.2} dB",
+                c.excess(event)
+            );
             if c.excess(event) > STANDS_OUT_DB {
-                loud.push(format!("{kind:?} (parity {parity}) {event:?}: {:+.1} dB over its texture ({c:?})", c.excess(event)));
+                loud.push(format!(
+                    "{kind:?} (parity {parity}) {event:?}: {:+.1} dB over its texture ({c:?})",
+                    c.excess(event)
+                ));
             }
         }
     }
@@ -476,16 +620,34 @@ fn pitch_echo_vinyl_brake_reverb_and_helix_switch_within_their_texture() {
     }
     // (VINYL BRAKE's bypass end, +4.0 dB as on main, is its brake starting again: the slowing
     // sound's own steps, not a cut.)
-    assert_texture(Kind::VinylBrake, &[Event::BypassIn, Event::Off], &[false, true]);
+    assert_texture(
+        Kind::VinylBrake,
+        &[Event::BypassIn, Event::Off],
+        &[false, true],
+    );
     // ENIGMA JET: parity off only; parity on keeps rekordbox's swell at the turn-on. Its bypass
     // end reads +3.0 dB (main +7.5), so it gets half a dB more room.
     assert_texture(Kind::EnigmaJet, &[Event::BypassIn, Event::Off], &[false]);
     let rows = crest_events(Kind::EnigmaJet, false);
-    let c = rows.iter().find(|(e, _)| *e == Event::BypassOut).and_then(|(_, c)| *c).unwrap();
-    assert!(c.excess(Event::BypassOut) <= STANDS_OUT_DB + 0.5, "ENIGMA JET's bypass end: {c:?}");
+    let c = rows
+        .iter()
+        .find(|(e, _)| *e == Event::BypassOut)
+        .and_then(|(_, c)| *c)
+        .unwrap();
+    assert!(
+        c.excess(Event::BypassOut) <= STANDS_OUT_DB + 0.5,
+        "ENIGMA JET's bypass end: {c:?}"
+    );
     let rows = crest_events(Kind::EnigmaJet, true);
-    let c = rows.iter().find(|(e, _)| *e == Event::BypassOut).and_then(|(_, c)| *c).unwrap();
-    assert!(c.excess(Event::BypassOut) >= 5.0, "parity no longer reproduces rekordbox's swell: {c:?}");
+    let c = rows
+        .iter()
+        .find(|(e, _)| *e == Event::BypassOut)
+        .and_then(|(_, c)| *c)
+        .unwrap();
+    assert!(
+        c.excess(Event::BypassOut) >= 5.0,
+        "parity no longer reproduces rekordbox's swell: {c:?}"
+    );
 }
 
 // ---- Knob and LEVEL moves, and the end of a bypass, with rekordbox parity off ----
@@ -531,21 +693,40 @@ fn phaser_returns_quietly_after_a_bypass() {
     // rekordbox parity keeps the restart gate and the range glide from 100 Hz, whose steps
     // stand out at a high FEEDBACK.
     let rows = crest_events(Kind::Phaser, true);
-    let c = rows.iter().find(|(e, _)| *e == Event::BypassOut).and_then(|(_, c)| *c).unwrap();
-    println!("PHASER parity true BypassOut: over its texture {:+.2} dB", c.excess(Event::BypassOut));
-    assert!(c.excess(Event::BypassOut) >= 5.0, "parity no longer reproduces rekordbox's PHASER start: {c:?}");
+    let c = rows
+        .iter()
+        .find(|(e, _)| *e == Event::BypassOut)
+        .and_then(|(_, c)| *c)
+        .unwrap();
+    println!(
+        "PHASER parity true BypassOut: over its texture {:+.2} dB",
+        c.excess(Event::BypassOut)
+    );
+    assert!(
+        c.excess(Event::BypassOut) >= 5.0,
+        "parity no longer reproduces rekordbox's PHASER start: {c:?}"
+    );
 }
 
 /// A tone through `kind` (switched on for `on_ms`), then `change` applied after a block of
 /// `odd` frames, so the switch falls inside a block and no event spacing lines up with the
 /// delay. Returns the switch's crest over the texture before it and the render.
-fn switch_mid_block(kind: Kind, setup: impl Fn(&mut UnitParams), on_ms: f64, odd: usize, change: impl Fn(&mut UnitParams), after_ms: f64) -> (f64, Vec<f32>, usize) {
+fn switch_mid_block(
+    kind: Kind,
+    setup: impl Fn(&mut UnitParams),
+    on_ms: f64,
+    odd: usize,
+    change: impl Fn(&mut UnitParams),
+    after_ms: f64,
+) -> (f64, Vec<f32>, usize) {
     let _fp = ab_shipped_fp();
     let mut unit = unit_for(kind, false, true);
     setup(&mut unit);
     let mut rack = rack_for(unit);
     let total = frames(on_ms) + odd + frames(after_ms);
-    let carrier = stereo((0..total).map(|i| CARRIER.1 * (TAU * CARRIER.0 * i as f64 / f64::from(RATE)).sin()));
+    let carrier = stereo(
+        (0..total).map(|i| CARRIER.1 * (TAU * CARRIER.0 * i as f64 / f64::from(RATE)).sin()),
+    );
     let at = frames(on_ms) + odd;
     let mut out = Vec::new();
     run(&mut rack, &carrier[..frames(on_ms) * 2], &mut out);
@@ -567,16 +748,34 @@ fn echo_off_puts_no_step_into_the_line_whatever_the_spacing() {
     // its start. Here OFF falls 101 frames into a block, at three-quarter and dotted beat
     // values, and the 2.5 s after it hold several repeats.
     let mut loud = Vec::new();
-    for kind in [Kind::Echo, Kind::PingPong, Kind::Delay, Kind::LowCutEcho, Kind::PitchEcho, Kind::MtDelay] {
+    for kind in [
+        Kind::Echo,
+        Kind::PingPong,
+        Kind::Delay,
+        Kind::LowCutEcho,
+        Kind::PitchEcho,
+        Kind::MtDelay,
+    ] {
         for value in [0.75, 1.0] {
-            let (excess, _, _) = switch_mid_block(kind, |u| slot_of(u).value = value, 2000.0, 101, |u| slot_of(u).on = false, 2500.0);
+            let (excess, _, _) = switch_mid_block(
+                kind,
+                |u| slot_of(u).value = value,
+                2000.0,
+                101,
+                |u| slot_of(u).on = false,
+                2500.0,
+            );
             println!("{kind:?} at {value} beats: OFF {excess:+.2} dB over its texture");
             if excess > STANDS_OUT_DB {
                 loud.push(format!("{kind:?} at {value} beats: {excess:+.1} dB"));
             }
         }
     }
-    assert!(loud.is_empty(), "OFF left a step in the line:\n{}", loud.join("\n"));
+    assert!(
+        loud.is_empty(),
+        "OFF left a step in the line:\n{}",
+        loud.join("\n")
+    );
 }
 
 #[test]
@@ -586,7 +785,11 @@ fn choosing_another_effect_during_a_ring_out_fades_the_tail() {
     // common move; so is turning the selector with the effect on.
     let mut loud = Vec::new();
     for (name, next_on) in [("off, ringing", false), ("on", true)] {
-        for (kind, next) in [(Kind::Echo, Kind::Filter), (Kind::Reverb, Kind::Flanger), (Kind::Spiral, Kind::Echo)] {
+        for (kind, next) in [
+            (Kind::Echo, Kind::Filter),
+            (Kind::Reverb, Kind::Flanger),
+            (Kind::Spiral, Kind::Echo),
+        ] {
             let (excess, _, _) = switch_mid_block(
                 kind,
                 |_| {},
@@ -597,7 +800,11 @@ fn choosing_another_effect_during_a_ring_out_fades_the_tail() {
                         slot_of(u).on = false;
                     }
                     let (on, level) = (slot_of(u).on, slot_of(u).level);
-                    *slot_of(u) = SlotParams { on, level, ..SlotParams::new(next) };
+                    *slot_of(u) = SlotParams {
+                        on,
+                        level,
+                        ..SlotParams::new(next)
+                    };
                 },
                 600.0,
             );
@@ -607,7 +814,11 @@ fn choosing_another_effect_during_a_ring_out_fades_the_tail() {
             }
         }
     }
-    assert!(loud.is_empty(), "the selection cut the old effect:\n{}", loud.join("\n"));
+    assert!(
+        loud.is_empty(),
+        "the selection cut the old effect:\n{}",
+        loud.join("\n")
+    );
 }
 
 /// Noise into `kind` (on, with `setup`), then OFF and the deck unassigned at once, then
@@ -648,9 +859,13 @@ fn ring_out(kind: Kind, setup: impl Fn(&mut UnitParams), limit_s: f64) -> (bool,
 /// The ring-out ends quietly: its last 5 ms are 60 dB under the sound before OFF, or 20 dB
 /// under its level 100 ms before the end (faded, not cut).
 fn ends_quietly(out: &[f32], off_at: usize) -> Result<(), String> {
-    let rms = |x: &[f32]| (x.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / x.len().max(1) as f64).sqrt();
+    let rms = |x: &[f32]| {
+        (x.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / x.len().max(1) as f64).sqrt()
+    };
     let reference = rms(&out[(off_at - frames(500.0)) * 2..off_at * 2]);
-    let Some(end) = out.iter().rposition(|v| *v != 0.0).map(|i| i / 2 + 1) else { return Ok(()) };
+    let Some(end) = out.iter().rposition(|v| *v != 0.0).map(|i| i / 2 + 1) else {
+        return Ok(());
+    };
     let (w, back) = (frames(5.0), frames(100.0));
     if end < off_at + back + w {
         return Ok(());
@@ -668,8 +883,14 @@ fn assert_rings_out_quietly(cases: &[(&str, Kind, fn(&mut UnitParams))]) {
     let mut bad = Vec::new();
     for &(name, kind, setup) in cases {
         let (idle, out, off_at) = ring_out(kind, setup, 40.0);
-        let end = out.iter().rposition(|v| *v != 0.0).map_or(off_at, |i| i / 2 + 1);
-        println!("{name}: rang {:.2} s, idle {idle}", (end.max(off_at) - off_at) as f64 / f64::from(RATE));
+        let end = out
+            .iter()
+            .rposition(|v| *v != 0.0)
+            .map_or(off_at, |i| i / 2 + 1);
+        println!(
+            "{name}: rang {:.2} s, idle {idle}",
+            (end.max(off_at) - off_at) as f64 / f64::from(RATE)
+        );
         if !idle {
             bad.push(format!("{name}: the rack never went idle"));
         }
@@ -687,12 +908,20 @@ fn echoes_ring_out_quietly_at_any_feedback() {
     assert_rings_out_quietly(&[
         ("ECHO, FEEDBACK 1.0", Kind::Echo, |u| u.one.knob[0] = 1.0),
         ("ECHO, FEEDBACK 0.8", Kind::Echo, |u| u.one.knob[0] = 0.8),
-        ("PING PONG, FEEDBACK 1.0", Kind::PingPong, |u| u.one.knob[0] = 1.0),
-        ("LOW CUT ECHO, FEEDBACK 1.0", Kind::LowCutEcho, |u| u.one.knob[0] = 1.0),
-        ("PITCH ECHO, FEEDBACK 1.0", Kind::PitchEcho, |u| u.one.knob[0] = 1.0),
+        ("PING PONG, FEEDBACK 1.0", Kind::PingPong, |u| {
+            u.one.knob[0] = 1.0
+        }),
+        ("LOW CUT ECHO, FEEDBACK 1.0", Kind::LowCutEcho, |u| {
+            u.one.knob[0] = 1.0
+        }),
+        ("PITCH ECHO, FEEDBACK 1.0", Kind::PitchEcho, |u| {
+            u.one.knob[0] = 1.0
+        }),
         ("DELAY", Kind::Delay, |_| {}),
         ("MT DELAY", Kind::MtDelay, |_| {}),
-        ("SPIRAL, FEEDBACK 1.0", Kind::Spiral, |u| u.one.knob[0] = 1.0),
+        ("SPIRAL, FEEDBACK 1.0", Kind::Spiral, |u| {
+            u.one.knob[0] = 1.0
+        }),
     ]);
 }
 
@@ -701,8 +930,12 @@ fn up_and_down_echo_ring_out_quietly_at_long_beat_values() {
     // UP / DOWN ECHO at 8 and 16 beats were cut at about -11 dB; UP ECHO at LEVEL 1 also
     // rises 16.7 % a repeat and passes Nyquist after about 26 repeats.
     assert_rings_out_quietly(&[
-        ("UP ECHO, 16 beats", Kind::UpEcho, |u| slot_of(u).value = 16.0),
-        ("DOWN ECHO, 16 beats", Kind::DownEcho, |u| slot_of(u).value = 16.0),
+        ("UP ECHO, 16 beats", Kind::UpEcho, |u| {
+            slot_of(u).value = 16.0
+        }),
+        ("DOWN ECHO, 16 beats", Kind::DownEcho, |u| {
+            slot_of(u).value = 16.0
+        }),
         ("UP ECHO, LEVEL 1", Kind::UpEcho, |u| slot_of(u).level = 1.0),
     ]);
 }
@@ -712,7 +945,10 @@ fn up_echo_ends_its_ring_out_before_its_repeats_pass_four_octaves() {
     // At LEVEL 1 each repeat is 16.7 % higher: four octaves after 18 repeats, 9 s at one
     // beat. Its ring-out ends by then (faded), instead of rising past Nyquist.
     let (_, out, off_at) = ring_out(Kind::UpEcho, |u| slot_of(u).level = 1.0, 40.0);
-    let end = out.iter().rposition(|v| *v != 0.0).map_or(off_at, |i| i / 2 + 1);
+    let end = out
+        .iter()
+        .rposition(|v| *v != 0.0)
+        .map_or(off_at, |i| i / 2 + 1);
     let rang = (end.max(off_at) - off_at) as f64 / f64::from(RATE);
     assert!(rang <= 9.5, "UP ECHO rang {rang:.1} s after OFF");
 }
@@ -723,8 +959,12 @@ fn reverbs_and_helix_ring_out_quietly() {
     // 60 dB; HELIX with a 4 s loop was cut at about -12 dB.
     assert_rings_out_quietly(&[
         ("REVERB, DECAY 1.0", Kind::Reverb, |u| u.one.knob[1] = 1.0),
-        ("REVERB UP, TIME 1.0", Kind::ReverbUp, |u| u.one.knob[0] = 1.0),
-        ("REVERB DOWN, TIME 1.0", Kind::ReverbDown, |u| u.one.knob[0] = 1.0),
+        ("REVERB UP, TIME 1.0", Kind::ReverbUp, |u| {
+            u.one.knob[0] = 1.0
+        }),
+        ("REVERB DOWN, TIME 1.0", Kind::ReverbDown, |u| {
+            u.one.knob[0] = 1.0
+        }),
         ("HELIX, a 4 s loop", Kind::Helix, |u| slot_of(u).value = 8.0),
     ]);
 }
@@ -749,8 +989,13 @@ fn echo_release_at_each_device_rate_is_finite_and_allocation_free() {
                 let unit = unit_for(kind, parity, true);
                 let shared = Mutex::new(None);
                 drop(lock_prepared_at(
-                    &shared, [unit, UnitParams::new()], [false; 4], [PadSet::NONE; 4],
-                    false, false, rate,
+                    &shared,
+                    [unit, UnitParams::new()],
+                    [false; 4],
+                    [PadSet::NONE; 4],
+                    false,
+                    false,
+                    rate,
                 ));
                 let mut rack = shared.into_inner().expect("a prepared live rack");
                 rack.enabled = true;
@@ -774,7 +1019,8 @@ fn echo_release_at_each_device_rate_is_finite_and_allocation_free() {
                         frame.copy_from_slice(&[v, 0.9 * v]);
                     }
                     let dry = buf;
-                    let ((), calls) = crate::rt_guard::forbid_alloc(|| rack.process(0, &mut buf, rate));
+                    let ((), calls) =
+                        crate::rt_guard::forbid_alloc(|| rack.process(0, &mut buf, rate));
                     heap += calls;
                     for (&sample, original) in buf.iter().zip(dry) {
                         assert!(sample.is_finite(), "{kind:?} at {rate}, parity {parity}");
@@ -783,8 +1029,14 @@ fn echo_release_at_each_device_rate_is_finite_and_allocation_free() {
                     }
                 }
                 assert_eq!(heap, 0, "{kind:?} at {rate}, parity {parity}");
-                assert!(peak <= 1.0, "{kind:?} at {rate}, parity {parity}, peak {peak}");
-                assert!(wet > 1e-5, "did not engage {kind:?} at {rate}, parity {parity}");
+                assert!(
+                    peak <= 1.0,
+                    "{kind:?} at {rate}, parity {parity}, peak {peak}"
+                );
+                assert!(
+                    wet > 1e-5,
+                    "did not engage {kind:?} at {rate}, parity {parity}"
+                );
                 // Also render the complete release at the report's rate. Inactive
                 // routes return the input unchanged and let the rack go to sleep.
                 if rate == RATE {
@@ -795,11 +1047,15 @@ fn echo_release_at_each_device_rate_is_finite_and_allocation_free() {
                             break;
                         }
                         buf = dry;
-                        let ((), calls) = crate::rt_guard::forbid_alloc(|| rack.process(0, &mut buf, rate));
+                        let ((), calls) =
+                            crate::rt_guard::forbid_alloc(|| rack.process(0, &mut buf, rate));
                         assert_eq!(calls, 0);
                         assert!(buf.iter().all(|x| x.is_finite() && x.abs() <= 1.0));
                     }
-                    assert!(!rack.active(), "{kind:?} stayed active after OFF, parity {parity}");
+                    assert!(
+                        !rack.active(),
+                        "{kind:?} stayed active after OFF, parity {parity}"
+                    );
                     buf = dry;
                     rack.process(0, &mut buf, rate);
                     assert_eq!(buf, dry, "{kind:?} changed the bypass signal");
@@ -824,7 +1080,10 @@ fn echo_build_up_over_full_scale_stays_where_it_was_accepted() {
             slot_of(&mut unit).level = 0.85;
             unit.one.knob[0] = 0.8;
             let mut rack = rack_for(unit);
-            let carrier = stereo((0..frames(8000.0)).map(|i| CARRIER.1 * (TAU * CARRIER.0 * i as f64 / f64::from(RATE)).sin()));
+            let carrier = stereo(
+                (0..frames(8000.0))
+                    .map(|i| CARRIER.1 * (TAU * CARRIER.0 * i as f64 / f64::from(RATE)).sin()),
+            );
             let mut out = Vec::new();
             run(&mut rack, &carrier, &mut out);
             assert!(out.iter().all(|v| v.is_finite()));
@@ -836,7 +1095,9 @@ fn echo_build_up_over_full_scale_stays_where_it_was_accepted() {
             for block in limited.chunks_mut(BLOCK * 2) {
                 limiter.process(block, 2, RATE, true);
             }
-            let limited_peak = db(f64::from(limited.iter().fold(0.0f32, |m, v| m.max(v.abs()))));
+            let limited_peak = db(f64::from(
+                limited.iter().fold(0.0f32, |m, v| m.max(v.abs())),
+            ));
             let limited_overs = limited.iter().filter(|v| v.abs() > 1.0).count();
             println!("{kind:?} parity {parity}: peak {peak:+.2} dBFS, {overs} samples over; limited {limited_peak:+.2} dBFS, {limited_overs} over");
             if peak > ACCEPTED_ECHO_PEAK_DBFS {

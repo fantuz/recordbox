@@ -366,7 +366,13 @@ fn deck_loads_build_the_kernel_tables_on_the_loading_thread() {
         .collect();
     crate::demo::write_wav(&path, 44_100, &tone).unwrap();
     crate::sinc::WARM_CALLS.with(|n| n.set(0));
-    let audio = super::decode_for_deck(path.to_str().unwrap(), 64 << 20, super::WHOLE_PCM_BYTES, || false).unwrap();
+    let audio = super::decode_for_deck(
+        path.to_str().unwrap(),
+        64 << 20,
+        super::WHOLE_PCM_BYTES,
+        || false,
+    )
+    .unwrap();
     assert_eq!(audio.frames(), 4410);
     assert!(
         crate::sinc::WARM_CALLS.with(|n| n.get()) > 0,

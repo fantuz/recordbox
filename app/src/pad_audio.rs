@@ -88,8 +88,12 @@ impl SlicerAudio {
             // A backward SLICER LOOP pass folds to its end after crossing the start.
             // Other Slicer jumps are forward-only and retain their existing timing.
             let (a, b) = (self.b[0], self.b[8]);
-            return if self.loop_mode && self.pending.is_none() && self.roll.is_none()
-                && b - a > 1.0 && pos >= a && pos < b
+            return if self.loop_mode
+                && self.pending.is_none()
+                && self.roll.is_none()
+                && b - a > 1.0
+                && pos >= a
+                && pos < b
             {
                 Some((pos - a) / -adv)
             } else {
@@ -131,10 +135,21 @@ mod slicer_seam_tests {
     #[test]
     fn slicer_loop_folds_into_half_open_domain_in_both_directions() {
         let b = std::array::from_fn(|i| 4000.0 + i as f64 * 1000.0);
-        let mut slicer = SlicerAudio { on: true, loop_mode: true, b, ..Default::default() };
-        for (old, want) in [(4000.0, 4000.0), (12000.0, 4000.0), (20000.0, 4000.0),
-                            (-4000.0, 4000.0), (-12000.0, 4000.0), (3999.5, 11999.5),
-                            (-3999.5, 4000.5)] {
+        let mut slicer = SlicerAudio {
+            on: true,
+            loop_mode: true,
+            b,
+            ..Default::default()
+        };
+        for (old, want) in [
+            (4000.0, 4000.0),
+            (12000.0, 4000.0),
+            (20000.0, 4000.0),
+            (-4000.0, 4000.0),
+            (-12000.0, 4000.0),
+            (3999.5, 11999.5),
+            (-3999.5, 4000.5),
+        ] {
             let mut at = old;
             slicer.position(&mut at, -0.5);
             assert_eq!(at, want, "fold of {old}");
@@ -145,7 +160,12 @@ mod slicer_seam_tests {
     fn slicer_reverse_loop_predicts_the_pre_fade_without_changing_other_modes() {
         let b = std::array::from_fn(|i| 4000.0 + i as f64 * 1000.0);
         let mut pads = DeckPads {
-            slicer: SlicerAudio { on: true, loop_mode: true, b, ..Default::default() },
+            slicer: SlicerAudio {
+                on: true,
+                loop_mode: true,
+                b,
+                ..Default::default()
+            },
             ..Default::default()
         };
         for adv in [-0.5, -1.0, -2.0] {
@@ -224,7 +244,25 @@ pub struct CensorAudio {
 
 impl Default for CensorAudio {
     fn default() -> CensorAudio {
-        CensorAudio { on: false, kind: 0, regions: Arc::new(Vec::new()), active: None, last: None, ring: None, w: 0, filled: 0, history_rate: 0, k: 0, entry: 0, entry_filled: 0, echo_splice: Default::default(), brake_pos: 0.0, brake_speed: 1.0, gate: 0.0, mix: 0.0 }
+        CensorAudio {
+            on: false,
+            kind: 0,
+            regions: Arc::new(Vec::new()),
+            active: None,
+            last: None,
+            ring: None,
+            w: 0,
+            filled: 0,
+            history_rate: 0,
+            k: 0,
+            entry: 0,
+            entry_filled: 0,
+            echo_splice: Default::default(),
+            brake_pos: 0.0,
+            brake_speed: 1.0,
+            gate: 0.0,
+            mix: 0.0,
+        }
     }
 }
 
@@ -236,13 +274,19 @@ impl CensorAudio {
     }
 
     pub(crate) fn needs_history(&self, rate: u32) -> bool {
-        self.ring.as_ref().is_none_or(|ring| ring.len() < history_frames(rate) * 2)
+        self.ring
+            .as_ref()
+            .is_none_or(|ring| ring.len() < history_frames(rate) * 2)
     }
 
     /// Install a larger preallocated ring; return whichever buffer is not
     /// installed to let the caller release it outside the deck lock.
     pub(crate) fn replace_history(&mut self, ring: Box<[f32]>) -> Option<Box<[f32]>> {
-        if self.ring.as_ref().is_some_and(|existing| existing.len() >= ring.len()) {
+        if self
+            .ring
+            .as_ref()
+            .is_some_and(|existing| existing.len() >= ring.len())
+        {
             return Some(ring);
         }
         self.invalidate_history();
@@ -281,7 +325,9 @@ impl CensorAudio {
             self.invalidate_history();
             self.history_rate = rate;
         }
-        let Some(ring) = self.ring.as_mut() else { return };
+        let Some(ring) = self.ring.as_mut() else {
+            return;
+        };
         let n = ring.len() / 2;
         let inside = {
             let mut found = None;
@@ -320,7 +366,10 @@ impl CensorAudio {
         // `EDGE_SECS`, so the track comes back as a crossfade, not a step.
         let fading = self.active.is_none() && self.mix > 0.0;
         let region = self.active.or(if fading { self.last } else { None });
-        let Some(span) = region.and_then(|i| self.regions.get(i)).map(|x| x.beat_secs) else {
+        let Some(span) = region
+            .and_then(|i| self.regions.get(i))
+            .map(|x| x.beat_secs)
+        else {
             // Outside a region: remember the sound, pass it on.
             self.last = None;
             self.mix = 0.0;
@@ -362,8 +411,13 @@ impl CensorAudio {
             // under 5 ms), its edges moving at 1 / 3.33 ms (`fx.rs`).
             1 => {
                 let period = beat.max(2);
-                let duty = crate::fx::trans_duty(LAYER_LEVEL).clamp((0.005 * rate as f32 / period as f32).min(0.5), 1.0);
-                let open = if ((k % period) as f32) < duty * period as f32 { 1.0 } else { 0.0 };
+                let duty = crate::fx::trans_duty(LAYER_LEVEL)
+                    .clamp((0.005 * rate as f32 / period as f32).min(0.5), 1.0);
+                let open = if ((k % period) as f32) < duty * period as f32 {
+                    1.0
+                } else {
+                    0.0
+                };
                 let gk = 1.0 / (EDGE_SECS * rate as f32);
                 self.gate += (open - self.gate).clamp(-gk, gk);
                 (dl * self.gate, dr * self.gate)
@@ -371,13 +425,18 @@ impl CensorAudio {
             // ECHO (RELEASE FX): the track is cut and the last beat value before the region
             // repeats, each repeat at 0.7 of the one before (at most 4 s long).
             2 => {
-                let d = beat.min((4 * rate) as usize).min(self.entry_filled.saturating_sub(1)).max(1);
+                let d = beat
+                    .min((4 * rate) as usize)
+                    .min(self.entry_filled.saturating_sub(1))
+                    .max(1);
                 let rep = (k / d) as i32 + 1;
                 let g = ECHO_FEEDBACK.powi(rep);
                 let (el, er) = at(ring, self.entry + n - d.min(n) + k % d);
                 let fade = if k > 0 && k % d == 0 {
                     crate::fx::splice_frames(rate as f32, d)
-                } else { 0 };
+                } else {
+                    0
+                };
                 let [l, r] = self.echo_splice.frame([el * g, er * g], fade);
                 (l, r)
             }
@@ -522,16 +581,25 @@ mod seam_tests {
         assert!(censor.needs_history(96_000));
         let larger = CensorAudio::new_ring(96_000).unwrap();
         assert_eq!(larger.len(), 6 * 96_000 * 2);
-        let ring = censor.replace_history(larger).expect("old ring is returned to the caller");
+        let ring = censor
+            .replace_history(larger)
+            .expect("old ring is returned to the caller");
         assert_eq!(ring.len(), 6 * 48_000 * 2);
-        assert!(censor.replace_history(ring).is_some(), "a smaller allocation can't replace a larger one");
+        assert!(
+            censor.replace_history(ring).is_some(),
+            "a smaller allocation can't replace a larger one"
+        );
         assert!(!censor.needs_history(96_000));
         assert_eq!(history_frames(u32::MAX), 6 * 192_000);
 
         let start = 4 * 96_000 + 2400;
         censor.on = true;
         censor.kind = 2;
-        censor.regions = Arc::new(vec![CensorSpan { a: start as f64, b: (start + 2000) as f64, beat_secs: 4.0 }]);
+        censor.regions = Arc::new(vec![CensorSpan {
+            a: start as f64,
+            b: (start + 2000) as f64,
+            beat_secs: 4.0,
+        }]);
         let mut last = 0.0;
         for frame in 0..start + 500 {
             let mut l = if frame < 96_000 { 0.5 } else { 0.0 };
@@ -539,12 +607,22 @@ mod seam_tests {
             censor.sound(f64::from(frame), &mut l, &mut r, 96_000);
             last = l;
         }
-        assert!((last - 0.35).abs() < 1e-6, "a four-second echo reads the original history at 96 kHz");
+        assert!(
+            (last - 0.35).abs() < 1e-6,
+            "a four-second echo reads the original history at 96 kHz"
+        );
 
         let (mut l, mut r) = (0.0, 0.0);
         censor.sound(f64::from(start + 500), &mut l, &mut r, 48_000);
-        assert_eq!((l, r), (0.0, 0.0), "a new output clock cannot resurrect old-rate samples");
-        assert!(!censor.needs_history(96_000), "callback reused the prepared allocation");
+        assert_eq!(
+            (l, r),
+            (0.0, 0.0),
+            "a new output clock cannot resurrect old-rate samples"
+        );
+        assert!(
+            !censor.needs_history(96_000),
+            "callback reused the prepared allocation"
+        );
     }
 
     #[test]
@@ -560,22 +638,38 @@ mod seam_tests {
                 b: (period * 5) as f64,
                 beat_secs: 0.03125,
             }]);
-            let out: Vec<_> = (0..period * 4 + 1).map(|n| {
-                // The echo captures frames 1..=period. Put the left step at
-                // the wrap and the right step one frame before it.
-                let mut l = if (n + period - 1) % period < period / 2 { 0.5 } else { -0.5 };
-                let mut r = if n % period < period / 2 { 0.5 } else { -0.5 };
-                censor.sound(n as f64, &mut l, &mut r, rate);
-                [l, r]
-            }).collect();
+            let out: Vec<_> = (0..period * 4 + 1)
+                .map(|n| {
+                    // The echo captures frames 1..=period. Put the left step at
+                    // the wrap and the right step one frame before it.
+                    let mut l = if (n + period - 1) % period < period / 2 {
+                        0.5
+                    } else {
+                        -0.5
+                    };
+                    let mut r = if n % period < period / 2 { 0.5 } else { -0.5 };
+                    censor.sound(n as f64, &mut l, &mut r, rate);
+                    [l, r]
+                })
+                .collect();
             let period = period as usize;
             let fade = crate::fx::splice_frames(rate as f32, period);
-            for (join, before, after) in [(2 * period + 1, 0.35, 0.245), (3 * period + 1, 0.245, 0.1715)] {
+            for (join, before, after) in [
+                (2 * period + 1, 0.35, 0.245),
+                (3 * period + 1, 0.245, 0.1715),
+            ] {
                 assert!((out[join - 1][0] + before).abs() < 1e-6);
-                assert_eq!(out[join][0], out[join - 1][0], "flat tail must join continuously");
+                assert_eq!(
+                    out[join][0],
+                    out[join - 1][0],
+                    "flat tail must join continuously"
+                );
                 assert!((out[join - 1][1] - before).abs() < 1e-6);
                 let step = out[join][1] - out[join - 1][1];
-                assert!(step > 0.0 && step <= 6.0 / fade as f32 + 1e-6, "unbounded tangent: {step}");
+                assert!(
+                    step > 0.0 && step <= 6.0 / fade as f32 + 1e-6,
+                    "unbounded tangent: {step}"
+                );
                 for sample in out[join + fade] {
                     assert!((sample - after).abs() < 1e-6);
                 }
@@ -595,9 +689,17 @@ mod tests {
     /// A deck whose sample value is its own frame number / 100000 (so a frame heard tells
     /// where it came from).
     fn deck(frames: usize) -> PlayState {
-        let x: Vec<f32> = (0..frames).flat_map(|i| [i as f32 / 100000.0, i as f32 / 100000.0]).collect();
+        let x: Vec<f32> = (0..frames)
+            .flat_map(|i| [i as f32 / 100000.0, i as f32 / 100000.0])
+            .collect();
         let mut s = PlayState::default();
-        s.audio = Some(Arc::new(Decoded { sr: 44100, samples: x, raw_frames: frames, damaged: 0, truncated: false }));
+        s.audio = Some(Arc::new(Decoded {
+            sr: 44100,
+            samples: x,
+            raw_frames: frames,
+            damaged: 0,
+            truncated: false,
+        }));
         s.playing = true;
         s.volume = 1.0;
         s.gain = 1.0;
@@ -621,7 +723,11 @@ mod tests {
         // (The deck's resampler shifts what is heard by a few frames, hence the windows.)
         let mut s = deck(60000);
         s.smooth = true;
-        s.pads.slicer = SlicerAudio { on: true, b: domain(4000.0, 1000.0), ..Default::default() };
+        s.pads.slicer = SlicerAudio {
+            on: true,
+            b: domain(4000.0, 1000.0),
+            ..Default::default()
+        };
         run(&mut s, 5500);
         s.pads.slicer.bg = Some(s.pos);
         s.pads.slicer.pending = Some((5600.0, 9000.0, 9250.0));
@@ -631,13 +737,19 @@ mod tests {
         // crate::deck::FADE_N frames each way), instead of splicing 0.056 to 0.090 at once.
         let quiet = |a: usize, b: usize| left[a..b].iter().fold(f32::MAX, |m, x| m.min(x.abs()));
         assert!(quiet(90, 170) < 1e-3, "no dip at the jump");
-        let worst = left[50..250].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        let worst = left[50..250]
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max);
         assert!(worst < 0.01, "a step of {worst} at the jump");
         // Then the section plays at full level (frames 9000 .. 9250).
         assert!(left[220] > 0.09 && left[220] < 0.0925, "{}", left[220]);
         // Each roll wrap, 250 frames later, is de-clicked too.
         assert!(quiet(320, 420) < 1e-3, "no dip at the roll's wrap");
-        let worst = left[250..550].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        let worst = left[250..550]
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max);
         assert!(worst < 0.01, "a step of {worst} at the wrap");
     }
 
@@ -645,7 +757,11 @@ mod tests {
     fn slicer_roll_in_the_render_path() {
         // Sections of 1000 frames from 4000; playback is at 5500 (section 1).
         let mut s = deck(60000);
-        s.pads.slicer = SlicerAudio { on: true, b: domain(4000.0, 1000.0), ..Default::default() };
+        s.pads.slicer = SlicerAudio {
+            on: true,
+            b: domain(4000.0, 1000.0),
+            ..Default::default()
+        };
         run(&mut s, 5500);
         assert!((s.pos - 5500.0).abs() < 1e-6);
         // Section 5 is pressed with a quantize boundary at 5600: nothing moves before it.
@@ -676,7 +792,11 @@ mod tests {
     #[test]
     fn slicer_unquantized_press_jumps_at_once_and_loop_mode_wraps() {
         let mut s = deck(60000);
-        s.pads.slicer = SlicerAudio { on: true, b: domain(4000.0, 1000.0), ..Default::default() };
+        s.pads.slicer = SlicerAudio {
+            on: true,
+            b: domain(4000.0, 1000.0),
+            ..Default::default()
+        };
         run(&mut s, 4100);
         // Without quantize the boundary is the position itself.
         s.pads.slicer.bg = Some(s.pos);
@@ -754,11 +874,21 @@ mod tests {
             let mut out = run(&mut s, 4410);
             out.extend(run(&mut s, 400));
             let left: Vec<f32> = out.iter().step_by(2).copied().collect();
-            let worst = left[4400..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
-            assert!(worst < 0.005, "kind {kind}: a step of {worst} when leaving the region");
+            let worst = left[4400..]
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                worst < 0.005,
+                "kind {kind}: a step of {worst} when leaving the region"
+            );
             // The fade has finished and the track plays untouched.
             assert!(s.pads.censor.active.is_none());
-            assert!((left[4410 + 399] - 0.14809).abs() < 1e-5, "kind {kind}: {}", left[4410 + 399]);
+            assert!(
+                (left[4410 + 399] - 0.14809).abs() < 1e-5,
+                "kind {kind}: {}",
+                left[4410 + 399]
+            );
         }
     }
 
@@ -769,8 +899,16 @@ mod tests {
         let mut s = censor_deck(1, 10000.0, 14410.0, 0.01);
         run(&mut s, 10000);
         let out = run(&mut s, 4410);
-        assert!((out[2 * (441 + 200)] - 0.10641).abs() < 2e-5, "{}", out[2 * 641]);
-        assert!((out[2 * (441 + 73)] - 0.10514 * 74.0 / 147.0).abs() < 2e-3, "{}", out[2 * 514]);
+        assert!(
+            (out[2 * (441 + 200)] - 0.10641).abs() < 2e-5,
+            "{}",
+            out[2 * 641]
+        );
+        assert!(
+            (out[2 * (441 + 73)] - 0.10514 * 74.0 / 147.0).abs() < 2e-3,
+            "{}",
+            out[2 * 514]
+        );
         assert_eq!(out[2 * (441 + 400)], 0.0);
         assert_eq!(out[2 * (882 + 400)], 0.0);
         // ECHO (RELEASE FX) with a beat of 0.01 s: the 441 frames before the region repeat,
@@ -793,7 +931,10 @@ mod tests {
         // (Slower than the track: by frame 800 it has read less than 800 frames of it.)
         assert!(out[2 * 800] < 0.105, "{}", out[2 * 800]);
         let sp = s.pads.censor.brake_speed;
-        assert!((sp - (0.125 - (4410.0 - 772.0) * 0.20559 / 44100.0)).abs() < 2e-3, "{sp}");
+        assert!(
+            (sp - (0.125 - (4410.0 - 772.0) * 0.20559 / 44100.0)).abs() < 2e-3,
+            "{sp}"
+        );
         // The position is never touched by any of them.
         assert!((s.pos - 14410.0).abs() < 1e-6);
     }

@@ -270,7 +270,13 @@ mod tests {
     fn off_by_default_until_it_has_run_on_windows() {
         // 0.11.11 ships it opt-in: the Windows calls are compiled by CI but have not run on a
         // Windows machine, and a large lock holds `REGIONS` while a deck unload may wait for it.
-        for installed in [None, Some(8 * GIB), Some(13 * GIB + GIB / 2), Some(32 * GIB), Some(128 * GIB)] {
+        for installed in [
+            None,
+            Some(8 * GIB),
+            Some(13 * GIB + GIB / 2),
+            Some(32 * GIB),
+            Some(128 * GIB),
+        ] {
             assert!(!on_by_default(installed), "{installed:?}");
         }
     }

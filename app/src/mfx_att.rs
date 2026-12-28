@@ -39,12 +39,22 @@ impl Attenuator {
     /// `Attenuator(rate, ms)` 0x102887cdc: steady at place 0 (silent).
     pub fn new(rate: f32, ms: f32) -> Attenuator {
         // (`createCurve`: (ms x 0.001) x rate in float, rounded to the nearest frame.)
-        let len = (((ms * 0.001) * rate) as f64).round_ties_even().clamp(2.0, MAX_LEN as f64) as i32;
+        let len = (((ms * 0.001) * rate) as f64)
+            .round_ties_even()
+            .clamp(2.0, MAX_LEN as f64) as i32;
         let mut curve = [0.0f32; MAX_LEN];
         for (i, c) in curve.iter_mut().take(len as usize).enumerate() {
-            *c = ((i as f64 * 3.14159265 / (len - 1) as f64 + -1.57079633).sin() * 0.5 + 0.5) as f32;
+            *c =
+                ((i as f64 * 3.14159265 / (len - 1) as f64 + -1.57079633).sin() * 0.5 + 0.5) as f32;
         }
-        Attenuator { len, curve, pos: 0, state: 0, ev: [Ev::default(); MAX_EV], nev: 0 }
+        Attenuator {
+            len,
+            curve,
+            pos: 0,
+            state: 0,
+            ev: [Ev::default(); MAX_EV],
+            nev: 0,
+        }
     }
 
     pub fn len(&self) -> i32 {
@@ -148,7 +158,15 @@ impl Attenuator {
         let nev = self.nev;
         for k in 0..=nev {
             // (After the plan: the block's end, a fade-in place kept.)
-            let e = if k < nev { self.ev[k] } else { Ev { at: n, fade_in: true, pos: None } };
+            let e = if k < nev {
+                self.ev[k]
+            } else {
+                Ev {
+                    at: n,
+                    fade_in: true,
+                    pos: None,
+                }
+            };
             if i < e.at {
                 let end = e.at.min(n);
                 let fade_in = self.state & 2 != 0 && !(self.state & 1 != 0 && nev != 0);
@@ -212,21 +230,59 @@ mod tests {
     fn a_jump_fades_out_into_it_and_in_from_it() {
         let mut a = Attenuator::new(48000.0, 1.0);
         assert_eq!(a.len(), 48);
-        assert!(a.curve(0) == 0.0 && (a.curve(47) - 1.0).abs() < 1e-6 && (a.curve(24) - 0.5).abs() < 0.04);
+        assert!(
+            a.curve(0) == 0.0
+                && (a.curve(47) - 1.0).abs() < 1e-6
+                && (a.curve(24) - 0.5).abs() < 0.04
+        );
         // Steady at the start (silent), then a first point: fades in from it.
         let g = run(&mut a, &[10], 480);
-        assert!(g[..11].iter().all(|&v| v == 0.0) && g[11] == a.curve(1) && g[57] == a.curve(47) && g[479] == a.curve(47));
+        assert!(
+            g[..11].iter().all(|&v| v == 0.0)
+                && g[11] == a.curve(1)
+                && g[57] == a.curve(47)
+                && g[479] == a.curve(47)
+        );
         let g = run(&mut a, &[200], 480);
         assert!(g[..154].iter().all(|&v| v == a.curve(47)));
-        assert_eq!((g[154], g[198], g[199], g[200], g[201], g[247]), (a.curve(46), a.curve(2), a.curve(1), 0.0, a.curve(1), a.curve(47)));
+        assert_eq!(
+            (g[154], g[198], g[199], g[200], g[201], g[247]),
+            (
+                a.curve(46),
+                a.curve(2),
+                a.curve(1),
+                0.0,
+                a.curve(1),
+                a.curve(47)
+            )
+        );
         // A jump 10 frames into the next block, seen ahead: its fade-out starts in this one.
         let g = run(&mut a, &[490, 970], 480);
-        assert_eq!((g[442], g[443], g[444], g[479]), (a.curve(47), a.curve(47), a.curve(46), a.curve(11)));
+        assert_eq!(
+            (g[442], g[443], g[444], g[479]),
+            (a.curve(47), a.curve(47), a.curve(46), a.curve(11))
+        );
         let g = run(&mut a, &[10, 490], 480);
-        assert_eq!((g[0], g[8], g[9], g[10], g[11], g[57]), (a.curve(10), a.curve(2), a.curve(1), 0.0, a.curve(1), a.curve(47)));
-        assert_eq!((g[441], g[442], g[479]), (a.curve(47), a.curve(47), a.curve(10)));
+        assert_eq!(
+            (g[0], g[8], g[9], g[10], g[11], g[57]),
+            (
+                a.curve(10),
+                a.curve(2),
+                a.curve(1),
+                0.0,
+                a.curve(1),
+                a.curve(47)
+            )
+        );
+        assert_eq!(
+            (g[441], g[442], g[479]),
+            (a.curve(47), a.curve(47), a.curve(10))
+        );
         let g = run(&mut a, &[10], 480);
-        assert_eq!((g[0], g[8], g[9], g[10], g[11]), (a.curve(9), a.curve(1), 0.0, 0.0, a.curve(1)));
+        assert_eq!(
+            (g[0], g[8], g[9], g[10], g[11]),
+            (a.curve(9), a.curve(1), 0.0, 0.0, a.curve(1))
+        );
         // Two jumps closer than two fades: silent from the block's start, fading in.
         let g = run(&mut a, &[100, 150], 480);
         assert_eq!((g[0], g[1], g[47]), (0.0, a.curve(1), a.curve(47)));

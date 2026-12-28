@@ -1,8 +1,8 @@
 """Independent, CPU-only Auto/Dynamic comparison for issue 251.
 
 Both probes see identical little-endian PCM. The baseline predates the second
-clock fit. Only the generated programs have labels. No audio or model files
-leave the temporary work directory.
+clock fit. Generated programs run by default and have beat labels. An optional
+local recording checks marker stability. Reports contain measurements and hashes.
 """
 import argparse
 import hashlib
@@ -13,12 +13,9 @@ from statistics import median
 import subprocess
 import sys
 import tempfile
-import time
-import urllib.request
 
 BASELINE = "a122e54148cb90cb1fcd19df42acc3e12d4bd622"
 HARNESS = "6d179fcfdd0f3fd9fe04f78cca8f2c28102d5bdb"
-RADIO = "https://upload.wikimedia.org/wikipedia/commons/4/4a/I_Got_The_Ritz_From_The_One_I_Love.ogg"
 DIGEST = "3574f3a6157da746a596e0bb0639e1c5fd5a77ccb5703ac2a5dffc316e09de02"
 RATE = 48000
 SECONDS = 64
@@ -132,19 +129,10 @@ def synth(case):
     return pcm.tobytes(), labels, len(labels) if control else cut, len(labels) if control else restore or len(labels)
 
 
-def broadcast():
-    # Bound the download before decoding. Only the pinned original is accepted.
-    request = urllib.request.Request(RADIO, headers={
-        "User-Agent": "RecordboxBeatGridTest/1.0 (https://github.com/fantuz/recordbox/issues/251)"})
-    for attempt in range(3):
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                data = response.read(3_386_627)
-            break
-        except OSError:
-            if attempt == 2:
-                raise
-            time.sleep(3 * (attempt + 1))
+def broadcast(path):
+    # Only the pinned recording qualifies for this comparison.
+    with path.open("rb") as source:
+        data = source.read(3_386_627)
     if hashlib.sha256(data).hexdigest() != DIGEST:
         raise ValueError("Unexpected radio fixture digest")
     decoded = subprocess.run(
@@ -227,7 +215,7 @@ def revision(path):
     return subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"], text=True).strip()
 
 
-def run(root, baseline, harness, output):
+def run(root, baseline, harness, output, radio=None):
     if revision(baseline) != BASELINE or revision(harness) != HARNESS:
         raise ValueError("Wrong comparison source or CPU model adapter")
     sys.path.insert(0, str(harness / "tests" / "recordbox"))
@@ -251,15 +239,17 @@ def run(root, baseline, harness, output):
                 tensor = Path(model) / f"{index}.bin"
                 if (work / "baseline" / tensor).read_bytes() != (work / "current" / tensor).read_bytes():
                     raise ValueError(f"Mismatched model input {tensor}")
-        report = {"baseline": BASELINE, "current": revision(root), "harness": HARNESS,
-                  "radio_sha256": DIGEST, "cases": {}}
+        report = {"baseline": BASELINE, "current": revision(root), "harness": HARNESS, "cases": {}}
+        if radio is not None:
+            report["radio_sha256"] = DIGEST
         errors = []
         applied = {mode: 0 for mode in ("auto", "dynamic")}
         audio = work / "program.f32"
         def cases():
             for case in programs():
                 yield case[0], *synth(case), case[-1]
-            yield from broadcast()
+            if radio is not None:
+                yield from broadcast(radio)
 
         for name, pcm, labels, start, end, control in cases():
             audio.write_bytes(pcm)
@@ -294,5 +284,7 @@ if __name__ == "__main__":
     cli.add_argument("baseline", type=Path)
     cli.add_argument("harness", type=Path)
     cli.add_argument("output", type=Path)
+    cli.add_argument("--radio", type=Path, help="Local copy of the pinned Ogg broadcast (requires ffmpeg)")
     args = cli.parse_args()
-    run(Path(__file__).resolve().parents[1], args.baseline.resolve(), args.harness.resolve(), args.output)
+    run(Path(__file__).resolve().parents[1], args.baseline.resolve(), args.harness.resolve(),
+        args.output, args.radio)

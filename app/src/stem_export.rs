@@ -37,7 +37,14 @@ impl Default for StemExportPrefs {
     }
 }
 
-pub const FORMAT_NAMES: [&str; 6] = ["Same as the original", "WAV", "FLAC", "AIFF", "M4A (AAC, macOS)", "MP3"];
+pub const FORMAT_NAMES: [&str; 6] = [
+    "Same as the original",
+    "WAV",
+    "FLAC",
+    "AIFF",
+    "M4A (AAC, macOS)",
+    "MP3",
+];
 
 /// recordbox's own folder for exported stems, beside the Edit renders (`ui_edit::render_dir`).
 /// A test run with PREPDECK_DATA keeps it inside that folder ("Stem Exports", since the data
@@ -189,7 +196,11 @@ pub fn lossy_rate(rate: u32) -> u32 {
 
 /// The format of an export: `setting` is `StemExportPrefs::format`.
 pub fn plan(setting: u8, s: &SourceInfo) -> Plan {
-    let bits = if !s.kind.lossy() && s.bits > 16 { 24 } else { 16 };
+    let bits = if !s.kind.lossy() && s.bits > 16 {
+        24
+    } else {
+        16
+    };
     let ch = if s.ch == 1 { 1 } else { 2 };
     let mp3 = if s.kind == Kind::Mp3 && s.vbr {
         Mp3Rate::Vbr(vbr_quality(s.kbps))
@@ -225,7 +236,10 @@ pub fn plan(setting: u8, s: &SourceInfo) -> Plan {
             Kind::Mp3 => 4,
             Kind::Aac => 3,
             Kind::Alac => {
-                fallback = Some("ALAC has no encoder in recordbox, so it was written as FLAC (lossless)".to_string());
+                fallback = Some(
+                    "ALAC has no encoder in recordbox, so it was written as FLAC (lossless)"
+                        .to_string(),
+                );
                 0
             }
             Kind::OtherLossless => {
@@ -291,7 +305,12 @@ pub fn probe_source(path: &str, kbps: u32) -> Option<SourceInfo> {
         .to_ascii_lowercase();
     hint.with_extension(&ext);
     let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
         .ok()?;
     let t = probed
         .format
@@ -308,7 +327,11 @@ pub fn probe_source(path: &str, kbps: u32) -> Option<SourceInfo> {
         Kind::Alac
     } else if c == CODEC_TYPE_FLAC {
         Kind::Flac
-    } else if c == CODEC_TYPE_VORBIS || c == CODEC_TYPE_OPUS || c == CODEC_TYPE_MP1 || c == CODEC_TYPE_MP2 {
+    } else if c == CODEC_TYPE_VORBIS
+        || c == CODEC_TYPE_OPUS
+        || c == CODEC_TYPE_MP1
+        || c == CODEC_TYPE_MP2
+    {
         Kind::OtherLossy
     } else if matches!(ext.as_str(), "wav" | "wave") {
         Kind::Wav
@@ -318,7 +341,11 @@ pub fn probe_source(path: &str, kbps: u32) -> Option<SourceInfo> {
         Kind::OtherLossless
     };
     let rate = t.codec_params.sample_rate.unwrap_or(44100);
-    let ch = t.codec_params.channels.map(|c| c.count() as u16).unwrap_or(2);
+    let ch = t
+        .codec_params
+        .channels
+        .map(|c| c.count() as u16)
+        .unwrap_or(2);
     let bits = t
         .codec_params
         .bits_per_sample
@@ -350,12 +377,18 @@ pub fn probe_source(path: &str, kbps: u32) -> Option<SourceInfo> {
 pub fn mp3_rate_info(path: &str) -> Option<(u32, bool)> {
     use std::io::Read;
     let mut d = Vec::new();
-    std::fs::File::open(path).ok()?.take(1 << 20).read_to_end(&mut d).ok()?;
+    std::fs::File::open(path)
+        .ok()?
+        .take(1 << 20)
+        .read_to_end(&mut d)
+        .ok()?;
     mp3_rate_info_in(&d)
 }
 
 pub fn mp3_rate_info_in(d: &[u8]) -> Option<(u32, bool)> {
-    const BR1: [u32; 15] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+    const BR1: [u32; 15] = [
+        0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+    ];
     const BR2: [u32; 15] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
     let mut p = 0usize;
     if d.len() >= 10 && &d[..3] == b"ID3" {
@@ -387,7 +420,8 @@ pub fn mp3_rate_info_in(d: &[u8]) -> Option<(u32, bool)> {
         } else {
             [11025, 12000, 8000]
         }[((h[2] >> 2) & 3) as usize];
-        let len = (if m1 { 144 } else { 72 }) * kbps as usize * 1000 / sr + ((h[2] >> 1) & 1) as usize;
+        let len =
+            (if m1 { 144 } else { 72 }) * kbps as usize * 1000 / sr + ((h[2] >> 1) & 1) as usize;
         let frame = &d[p..(p + len.max(4)).min(d.len())];
         let has = |pat: &[u8]| frame.windows(4).any(|w| w == pat);
         if tagged_vbr.is_none() && (has(b"Xing") || has(b"VBRI") || has(b"Info")) {
@@ -514,7 +548,10 @@ pub fn made_set(app: &mut App) -> &HashSet<i64> {
         {
             if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
                 for k in rows.flatten() {
-                    if let Some(id) = k.strip_prefix("stem_of_").and_then(|v| v.parse::<i64>().ok()) {
+                    if let Some(id) = k
+                        .strip_prefix("stem_of_")
+                        .and_then(|v| v.parse::<i64>().ok())
+                    {
                         set.insert(id);
                     }
                 }
@@ -590,7 +627,11 @@ fn enqueue(app: &mut App, reqs: Vec<Request>) {
     for mut r in reqs {
         r.to_playlist = to && r.view_playlist.is_some();
         // The same export already waiting is not queued twice.
-        if app.stemx.queue.iter().any(|q| q.track == r.track && q.part == r.part)
+        if app
+            .stemx
+            .queue
+            .iter()
+            .any(|q| q.track == r.track && q.part == r.part)
             || app
                 .stemx
                 .active
@@ -645,14 +686,23 @@ pub fn busy(app: &App) -> bool {
 }
 pub fn busy_for(app: &App, track: Option<i64>) -> bool {
     track.is_some_and(|id| {
-        app.stemx.active.as_ref().is_some_and(|a| a.req.track == id) || app.stemx.queue.iter().any(|r| r.track == id)
+        app.stemx.active.as_ref().is_some_and(|a| a.req.track == id)
+            || app.stemx.queue.iter().any(|r| r.track == id)
     })
 }
 pub fn status_for(app: &App, track: i64) -> Option<String> {
-    if app.stemx.active.as_ref().is_some_and(|a| a.req.track == track) {
+    if app
+        .stemx
+        .active
+        .as_ref()
+        .is_some_and(|a| a.req.track == track)
+    {
         return status(app);
     }
-    app.stemx.queue.iter().find(|r| r.track == track)
+    app.stemx
+        .queue
+        .iter()
+        .find(|r| r.track == track)
         .map(|r| format!("Queued for export · {}", r.part.suffix()))
 }
 pub fn status(app: &App) -> Option<String> {
@@ -662,7 +712,9 @@ pub fn status(app: &App) -> Option<String> {
     } else if a.rx.is_some() {
         "Encoding and checking audio".into()
     } else if app.stem.separating.is_some_and(|s| s.0 == a.req.track) {
-        app.stem.separation_status().unwrap_or_else(|| "Preparing stems".into())
+        app.stem
+            .separation_status()
+            .unwrap_or_else(|| "Preparing stems".into())
     } else {
         "Waiting for completed stems".into()
     };
@@ -683,7 +735,9 @@ pub fn poll(app: &mut App) {
     let mut a = match app.stemx.active.take() {
         Some(a) => a,
         None => {
-            let Some(req) = app.stemx.queue.pop_front() else { return };
+            let Some(req) = app.stemx.queue.pop_front() else {
+                return;
+            };
             let Some(t) = app.track(req.track) else {
                 complete(app, Err("Source track left the collection.".into()));
                 return;
@@ -697,7 +751,9 @@ pub fn poll(app: &mut App) {
             else {
                 complete(
                     app,
-                    Err("Wait for the hardware and separation model check before exporting.".into()),
+                    Err(
+                        "Wait for the hardware and separation model check before exporting.".into(),
+                    ),
                 );
                 return;
             };
@@ -737,7 +793,10 @@ pub fn poll(app: &mut App) {
         return;
     }
     app.stemx.active = Some(a);
-    app.ctx.request_repaint_after_for(std::time::Duration::from_millis(250), egui::ViewportId::ROOT);
+    app.ctx.request_repaint_after_for(
+        std::time::Duration::from_millis(250),
+        egui::ViewportId::ROOT,
+    );
 }
 
 fn complete_result(app: &mut App, a: &Active, result: Result<audio_export::Staged, String>) {
@@ -774,7 +833,8 @@ fn start_or_wait(app: &mut App, a: &mut Active) -> Result<(), String> {
         .ok_or("The source track changed during export.")?;
     let kbps = t.bitrate;
     let cache = crate::stems::cache_path(&a.path, a.model.id);
-    let mut loaded = (0..4).filter(|&n| app.deck_of(n).track == Some(a.req.track) && app.deck_of(n).audio.is_some());
+    let mut loaded = (0..4)
+        .filter(|&n| app.deck_of(n).track == Some(a.req.track) && app.deck_of(n).audio.is_some());
     let first = loaded.clone().next();
     let completed = loaded.find_map(|n| {
         let key = app.deck_of(n).stem_cache_key.as_ref()?;
@@ -782,7 +842,11 @@ fn start_or_wait(app: &mut App, a: &mut Active) -> Result<(), String> {
             return None;
         }
         // Live windows are kept separately in stem_preview. Only immutable, completed stems qualify.
-        app.player.decks[usize::from(n)].lock().stems.clone().map(|parts| (n, parts))
+        app.player.decks[usize::from(n)]
+            .lock()
+            .stems
+            .clone()
+            .map(|parts| (n, parts))
     });
     let (deck, parts) = match completed {
         Some((n, parts)) => (Some(n), Some(parts)),
@@ -790,9 +854,14 @@ fn start_or_wait(app: &mut App, a: &mut Active) -> Result<(), String> {
     };
     if parts.is_none() && crate::stems::existing_cache_path(&cache).is_none() {
         let Some(n) = deck else {
-            return Err("Load this track into a deck and separate it with the selected model, then export.".into());
+            return Err(
+                "Load this track into a deck and separate it with the selected model, then export."
+                    .into(),
+            );
         };
-        if app.stem.pending_for(a.req.track) || app.stem.separating.is_some() || app.with_deck(n, |a| a.loading_stems())
+        if app.stem.pending_for(a.req.track)
+            || app.stem.separating.is_some()
+            || app.with_deck(n, |a| a.loading_stems())
         {
             return Ok(());
         }
@@ -806,11 +875,17 @@ fn start_or_wait(app: &mut App, a: &mut Active) -> Result<(), String> {
         if app.stem.model.as_deref() != Some(a.model.id) {
             return Err("The selected separation model changed. Start the export again.".into());
         }
-        if app.stem.error_for(Some(a.req.track)).is_some() || crate::stems::backend_hold().is_some() {
-            return Err("Review the separation error on the deck and use Retry CPU before exporting.".into());
+        if app.stem.error_for(Some(a.req.track)).is_some() || crate::stems::backend_hold().is_some()
+        {
+            return Err(
+                "Review the separation error on the deck and use Retry CPU before exporting."
+                    .into(),
+            );
         }
         if !crate::stems::model_ready(a.model) {
-            return Err("Download the selected STEMS model in Preferences before exporting.".into());
+            return Err(
+                "Download the selected STEMS model in Preferences before exporting.".into(),
+            );
         }
         app.with_deck(n, |app| app.separate_loaded());
         if app.stem.separating.is_some_and(|(id, _)| id == a.req.track) {
@@ -854,7 +929,11 @@ fn publish(
     reserved: impl Fn(&Path) -> bool,
 ) -> Result<PathBuf, String> {
     for n in 1..=100_000 {
-        let suffix = if n == 1 { String::new() } else { format!(" {n}") };
+        let suffix = if n == 1 {
+            String::new()
+        } else {
+            format!(" {n}")
+        };
         let path = dir.join(format!("{base}{suffix}.{ext}"));
         if reserved(&path) {
             continue;
@@ -920,7 +999,12 @@ fn import(app: &mut App, a: &Active, staged: audio_export::Staged) -> Result<Str
         app.track_tags.get(&src.id),
         playlist.as_ref().map(|p| p.0),
     );
-    let id = result.map_err(|e| format!("File saved at {}. Its library import failed: {e}", path.display()))?;
+    let id = result.map_err(|e| {
+        format!(
+            "File saved at {}. Its library import failed: {e}",
+            path.display()
+        )
+    })?;
     app.stemx.made = None;
     app.edit.edited = None;
     app.reload_tracks();
@@ -934,7 +1018,11 @@ fn import(app: &mut App, a: &Active, staged: audio_export::Staged) -> Result<Str
     let playlist = playlist
         .map(|(_, name)| format!(" and playlist “{name}”"))
         .unwrap_or_default();
-    let info = plan.fallback.as_deref().map(|n| format!(" ({n})")).unwrap_or_default();
+    let info = plan
+        .fallback
+        .as_deref()
+        .map(|n| format!(" ({n})"))
+        .unwrap_or_default();
     Ok(format!(
         "Added {} to the collection{playlist} · {}{info}",
         path.display(),
@@ -954,7 +1042,8 @@ fn add_track(
 ) -> anyhow::Result<i64> {
     let tx = db.conn.unchecked_transaction()?;
     anyhow::ensure!(
-        db.track(src.id).is_some_and(|current| current.path == src.path),
+        db.track(src.id)
+            .is_some_and(|current| current.path == src.path),
         "The source library reference changed during export."
     );
     let mut track = crate::importer::read_track(path);
@@ -1009,7 +1098,8 @@ fn add_track(
         let mut tracks = db.playlist_tracks(pl)?;
         let prefix = format!("{}:", src.id);
         let at = insert_at(&tracks, src.id, |t| {
-            db.setting(&link_key(t)).is_some_and(|s| s.starts_with(&prefix))
+            db.setting(&link_key(t))
+                .is_some_and(|s| s.starts_with(&prefix))
         });
         tracks.insert(at, id);
         db.set_playlist_tracks(pl, &tracks)?;
@@ -1059,7 +1149,13 @@ mod tests {
 
     use std::fs::File;
 
-    fn work(path: &str, stems: Arc<crate::stems::Stems>, dir: &Path, setting: u8, part: Part) -> audio_export::Work {
+    fn work(
+        path: &str,
+        stems: Arc<crate::stems::Stems>,
+        dir: &Path,
+        setting: u8,
+        part: Part,
+    ) -> audio_export::Work {
         let model = crate::stems::CATALOG[1].id;
         audio_export::Work {
             path: path.into(),
@@ -1116,7 +1212,13 @@ mod tests {
         let original = std::fs::read(&path).unwrap();
         for setting in [1, 2, 3] {
             let staged = audio_export::stage(
-                work(&path, stems.clone(), dir.path(), setting, Part::Instrumental),
+                work(
+                    &path,
+                    stems.clone(),
+                    dir.path(),
+                    setting,
+                    Part::Instrumental,
+                ),
                 &AtomicBool::new(false),
             )
             .unwrap();
@@ -1160,12 +1262,19 @@ mod tests {
             }
             Arc::new(crate::stems::Stems { len, data })
         };
-        let staged =
-            audio_export::stage(work(path, make(2), d.path(), 1, Part::Vocals), &AtomicBool::new(false)).unwrap();
+        let staged = audio_export::stage(
+            work(path, make(2), d.path(), 1, Part::Vocals),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         let decoded = crate::audio::decode_file(&staged.file.path().to_string_lossy()).unwrap();
         assert_eq!(decoded.frames(), frames);
         assert_eq!(decoded.samples[2 * (frames - 1)], 0.25);
-        assert!(audio_export::stage(work(path, make(3), d.path(), 1, Part::Vocals), &AtomicBool::new(false)).is_err());
+        assert!(audio_export::stage(
+            work(path, make(3), d.path(), 1, Part::Vocals),
+            &AtomicBool::new(false)
+        )
+        .is_err());
     }
 
     fn check_lossy_timeline(setting: u8) {
@@ -1189,13 +1298,17 @@ mod tests {
                 / (2 * (b - a)) as f32)
                 .sqrt()
         };
-        assert!(rms(400, 1000) > 0.4, "the quiet-mix intro must retain the vocal");
+        assert!(
+            rms(400, 1000) > 0.4,
+            "the quiet-mix intro must retain the vocal"
+        );
         assert!(rms(1550, 1750) < 0.20);
     }
 
     #[test]
     fn mp3_round_trip_keeps_the_quiet_intro_and_uses_decoder_clock() {
-        const TEST: &str = "stem_export::tests::mp3_round_trip_keeps_the_quiet_intro_and_uses_decoder_clock";
+        const TEST: &str =
+            "stem_export::tests::mp3_round_trip_keeps_the_quiet_intro_and_uses_decoder_clock";
         let alternate = std::env::var_os("RECORDBOX_TEST_STEM_EXPORT_MP3_CLOCK").is_some();
         if alternate {
             crate::audio::Mp3Timeline::Rekordbox.initialize();
@@ -1210,7 +1323,8 @@ mod tests {
                 .output()
                 .unwrap();
             assert!(
-                output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
                 "{} {}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
@@ -1226,7 +1340,8 @@ mod tests {
 
     #[test]
     fn offdeck_export_reads_the_model_cache_and_rejects_incomplete_parts() {
-        const TEST: &str = "stem_export::tests::offdeck_export_reads_the_model_cache_and_rejects_incomplete_parts";
+        const TEST: &str =
+            "stem_export::tests::offdeck_export_reads_the_model_cache_and_rejects_incomplete_parts";
         if std::env::var_os("RECORDBOX_TEST_STEM_EXPORT_CACHE").is_none() {
             let d = tempfile::tempdir().unwrap();
             let child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1237,7 +1352,10 @@ mod tests {
                 .unwrap();
             let stdout = String::from_utf8_lossy(&child.stdout);
             assert!(
-                child.status.success() && stdout.lines().any(|line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ")),
+                child.status.success()
+                    && stdout.lines().any(|line| line.starts_with(
+                        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "
+                    )),
                 "Isolated STEMS cache test failed\n{stdout}\n{}",
                 String::from_utf8_lossy(&child.stderr)
             );
@@ -1289,7 +1407,11 @@ mod tests {
         let (path, parts) = source(d.path(), 1000, 2, 16);
         let other = d.path().join(".recordbox-stem-1-2.partial.wav");
         std::fs::write(&other, "still writing").unwrap();
-        assert!(audio_export::stage(work(&path, parts, d.path(), 1, Part::Vocals), &AtomicBool::new(true)).is_err());
+        assert!(audio_export::stage(
+            work(&path, parts, d.path(), 1, Part::Vocals),
+            &AtomicBool::new(true)
+        )
+        .is_err());
         assert_eq!(std::fs::read_to_string(other).unwrap(), "still writing");
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 2);
     }
@@ -1298,7 +1420,8 @@ mod tests {
     fn offdeck_queue_keeps_cues_key_and_grid_through_waveform_analysis() -> anyhow::Result<()> {
         use anyhow::Context;
 
-        const TEST: &str = "stem_export::tests::offdeck_queue_keeps_cues_key_and_grid_through_waveform_analysis";
+        const TEST: &str =
+            "stem_export::tests::offdeck_queue_keeps_cues_key_and_grid_through_waveform_analysis";
         if std::env::var_os("RECORDBOX_TEST_STEM_EXPORT_QUEUE").is_none() {
             let profile = tempfile::tempdir()?;
             let output = std::process::Command::new(std::env::current_exe()?)
@@ -1307,7 +1430,8 @@ mod tests {
                 .env("RECORDBOX_TEST_STEM_EXPORT_QUEUE", "1")
                 .output()?;
             anyhow::ensure!(
-                output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
                 "{} {}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
@@ -1378,21 +1502,40 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(app.deck.track.is_none() && app.stem.separating.is_none());
-        anyhow::ensure!(app.stemx.failed == 0, "Stem export queue failed: {}", app.stemx.last_error);
+        anyhow::ensure!(
+            app.stemx.failed == 0,
+            "Stem export queue failed: {}",
+            app.stemx.last_error
+        );
         let expected = export_dir.join("Source (Vocals).wav");
-        let published = expected.canonicalize().with_context(|| format!("No published file at {}", expected.display()))?;
+        let published = expected
+            .canonicalize()
+            .with_context(|| format!("No published file at {}", expected.display()))?;
         let track = app
             .db
             .track_at_path(&published.to_string_lossy())?
-            .with_context(|| format!("Published file missing from collection: {}", published.display()))?;
+            .with_context(|| {
+                format!(
+                    "Published file missing from collection: {}",
+                    published.display()
+                )
+            })?;
         let added = track.id;
-        assert_eq!((track.key, track.rating, track.bpm, track.analyzed), (11, 4, 137.5, 1));
+        assert_eq!(
+            (track.key, track.rating, track.bpm, track.analyzed),
+            (11, 4, 137.5, 1)
+        );
         assert!(app.db.has_wave(added)?);
         assert_eq!(app.db.grid(added).unwrap(), grid);
         let cues = app.db.cues(added)?;
         assert_eq!(cues.len(), 1);
         assert_eq!(
-            (cues[0].slot, cues[0].start, cues[0].end, cues[0].comment.as_str()),
+            (
+                cues[0].slot,
+                cues[0].start,
+                cues[0].end,
+                cues[0].comment.as_str()
+            ),
             (4, 0.75, Some(1.75), "my loop")
         );
         Ok(())
@@ -1406,8 +1549,16 @@ mod tests {
         let mut src = crate::importer::read_track(Path::new(&original));
         src.id = db.insert_track(&src)?;
         let source_grid = BeatGrid::from_listed(vec![
-            crate::model::GridAnchor { time: 0.2, bpm: 128.0, beat: 1 },
-            crate::model::GridAnchor { time: 0.83, bpm: 128.0, beat: 2 },
+            crate::model::GridAnchor {
+                time: 0.2,
+                bpm: 128.0,
+                beat: 1,
+            },
+            crate::model::GridAnchor {
+                time: 0.83,
+                bpm: 128.0,
+                beat: 2,
+            },
         ]);
         db.save_grid(src.id, &source_grid)?;
         db.save_cue(&Cue {
@@ -1428,20 +1579,48 @@ mod tests {
         db.conn.execute_batch(
             "CREATE TRIGGER reject_link BEFORE INSERT ON playlist_tracks BEGIN SELECT RAISE(ABORT,'busy'); END",
         )?;
-        assert!(add_track(&db, &src, &exported, Part::Vocals, 0.05, None, None, Some(pl)).is_err());
+        assert!(add_track(
+            &db,
+            &src,
+            &exported,
+            Part::Vocals,
+            0.05,
+            None,
+            None,
+            Some(pl)
+        )
+        .is_err());
         assert!(db.track_by_path(&exported.to_string_lossy()).is_none());
         assert_eq!(db.playlist_tracks(pl)?, vec![src.id]);
         assert_eq!(db.cues(src.id)?.len(), 1);
         assert!(exported.is_file());
         db.conn.execute_batch("DROP TRIGGER reject_link")?;
-        let id = add_track(&db, &src, &exported, Part::Vocals, 0.05, None, None, Some(pl))?;
+        let id = add_track(
+            &db,
+            &src,
+            &exported,
+            Part::Vocals,
+            0.05,
+            None,
+            None,
+            Some(pl),
+        )?;
         assert_eq!(db.cues(id)?[0].start, 0.4 + 0.05);
         let derived_grid = db.grid_checked(id)?.unwrap();
         assert!(derived_grid.has_listed_beats());
-        assert_eq!(derived_grid.beats(4.0).iter().map(|b| (b.time, b.beat)).collect::<Vec<_>>(),
-            vec![(0.2 + 0.05, 1), (0.83 + 0.05, 2)]);
+        assert_eq!(
+            derived_grid
+                .beats(4.0)
+                .iter()
+                .map(|b| (b.time, b.beat))
+                .collect::<Vec<_>>(),
+            vec![(0.2 + 0.05, 1), (0.83 + 0.05, 2)]
+        );
         assert_eq!(db.grid_checked(src.id)?.unwrap(), source_grid);
-        assert_eq!(db.setting(&link_key(id)), Some(format!("{}:vocals", src.id)));
+        assert_eq!(
+            db.setting(&link_key(id)),
+            Some(format!("{}:vocals", src.id))
+        );
         assert_eq!(db.playlist_tracks(pl)?, vec![src.id, id]);
         Ok(())
     }

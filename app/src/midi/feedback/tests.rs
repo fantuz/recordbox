@@ -22,16 +22,27 @@ fn row(name: &str, kind: Kind, code: u16) -> Entry {
 fn xz_tempo_reset_and_load_lamps_follow_the_selected_deck() {
     let port = "MIDIIN (Pioneer DJ XDJ-XZ (1))";
     let codec = Codec::for_port(port);
-    let map = MidiMap::load(port, Some(midi_csv::trial_profile(port).unwrap().csv()), None).unwrap();
+    let map = MidiMap::load(
+        port,
+        Some(midi_csv::trial_profile(port).unwrap().csv()),
+        None,
+    )
+    .unwrap();
     for d in 0..4u8 {
         for (note, name) in [(0x13, "TempoResetIndicator"), (0x51, "LoadedIndicator")] {
             let status = 0x90 + d;
-            let mut e = map.outputs_at(u16::from_be_bytes([status, note])).pop().unwrap();
+            let mut e = map
+                .outputs_at(u16::from_be_bytes([status, note]))
+                .pop()
+                .unwrap();
             assert_eq!(e.name, name);
             assert_eq!(e.deck, d + 1);
             assert!(codec.supports(&e));
             for (on, value) in [(true, 127), (false, 0)] {
-                assert_eq!(codec.messages(&e, codec.switch(&e, on)), Some(([status, note, value], None)));
+                assert_eq!(
+                    codec.messages(&e, codec.switch(&e, on)),
+                    Some(([status, note, value], None))
+                );
             }
             if name == "TempoResetIndicator" {
                 assert!(!Codec::for_port("MIDIIN2 (XDJ-XZ)").supports(&e));
@@ -44,7 +55,11 @@ fn xz_tempo_reset_and_load_lamps_follow_the_selected_deck() {
 
 #[test]
 fn opus_tempo_and_reverse_lamps_require_the_addressed_deck() {
-    for port in ["OPUS-QUAD", "MIDIIN (OPUS-QUAD MIDI)", "OPUS-QUAD:OPUS-QUAD MIDI 1 24:0"] {
+    for port in [
+        "OPUS-QUAD",
+        "MIDIIN (OPUS-QUAD MIDI)",
+        "OPUS-QUAD:OPUS-QUAD MIDI 1 24:0",
+    ] {
         let codec = Codec::for_port(port);
         let map = MidiMap::load(port, Some(TrialProfile::OpusQuad.csv()), None).unwrap();
         let mut misplaced = MidiMap::new(port);
@@ -61,7 +76,10 @@ fn opus_tempo_and_reverse_lamps_require_the_addressed_deck() {
                 assert!(!Codec::for_port("MIDIIN2 (OPUS-QUAD)").supports(&lamp));
                 assert!(!Codec::for_port("XDJ-RX3").supports(&lamp));
                 for (on, value) in [(true, 127), (false, 0)] {
-                    assert_eq!(codec.messages(&lamp, codec.switch(&lamp, on)), Some(([status, note, value], None)));
+                    assert_eq!(
+                        codec.messages(&lamp, codec.switch(&lamp, on)),
+                        Some(([status, note, value], None))
+                    );
                 }
 
                 for other in (0..=4).filter(|&d| d != deck) {
@@ -73,7 +91,10 @@ fn opus_tempo_and_reverse_lamps_require_the_addressed_deck() {
                 }
             }
         }
-        assert!(codec.reset_rows(&misplaced).is_empty(), "wrong-deck lamps must not be reset");
+        assert!(
+            codec.reset_rows(&misplaced).is_empty(),
+            "wrong-deck lamps must not be reset"
+        );
     }
 }
 
@@ -135,7 +156,11 @@ fn meter_calibration_and_fx_display_match_the_published_steps() {
         fx.set_kind(0, kind);
         fx.set_index(
             0,
-            crate::fx::beat_table(kind).0.iter().position(|v| *v == beat).unwrap(),
+            crate::fx::beat_table(kind)
+                .0
+                .iter()
+                .position(|v| *v == beat)
+                .unwrap(),
         );
         assert_eq!(grv6_fx_beat(&fx.params), code);
     }
@@ -163,7 +188,11 @@ fn audio() -> Arc<Decoded> {
 
 #[test]
 fn visible_feedback_reuses_only_the_last_confirmed_audio() {
-    let (hub, _) = Hub::new(std::array::from_fn(|_| Arc::default()), Default::default(), false);
+    let (hub, _) = Hub::new(
+        std::array::from_fn(|_| Arc::default()),
+        Default::default(),
+        false,
+    );
     let track = audio();
     let snap = *hub.snap.lock();
     let sample = crate::audio::FeedbackSample {
@@ -212,10 +241,17 @@ fn native_jog_addresses_wrap_and_load_triggers_follow_replacements() {
             Some(([0xbb, data, 127], Some([0xbb, data + 0x20, 127])))
         );
         assert!(!plain.supports(&cue));
-        let other = row("JogPlayPauseIndicator", Kind::JogIndicatorHiRes, 0xbb08 + deck);
+        let other = row(
+            "JogPlayPauseIndicator",
+            Kind::JogIndicatorHiRes,
+            0xbb08 + deck,
+        );
         assert_eq!(
             rx.messages(&other, 359),
-            Some(([0xbb, 8 + deck as u8, 2], Some([0xbb, 0x18 + deck as u8, 103])))
+            Some((
+                [0xbb, 8 + deck as u8, 2],
+                Some([0xbb, 0x18 + deck as u8, 103])
+            ))
         );
         let mut short = row("JogCueMarker", Kind::JogIndicator, 0xbb04 + deck);
         short.deck = cue.deck;
@@ -225,7 +261,10 @@ fn native_jog_addresses_wrap_and_load_triggers_follow_replacements() {
         );
         let mut loaded = row("LoadedIndicator", Kind::Indicator, 0x9051 + (deck << 8));
         loaded.deck = cue.deck;
-        assert_eq!([rx.switch(&loaded, true), op.switch(&loaded, true)], [127, 1]);
+        assert_eq!(
+            [rx.switch(&loaded, true), op.switch(&loaded, true)],
+            [127, 1]
+        );
         let mut imported = row("LoadedIndicator", Kind::Indicator, 0x9f00 + deck);
         imported.deck = deck as u8 + 1;
         assert!(Codec::for_port("DDJ-GRV6").load_trigger(&imported));
@@ -244,7 +283,11 @@ fn native_jog_addresses_wrap_and_load_triggers_follow_replacements() {
     let mut pulse = LoadPulse::default();
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
-    assert_eq!(pulse.update(true, Some(&a), start), Some(0), "attach to loaded deck");
+    assert_eq!(
+        pulse.update(true, Some(&a), start),
+        Some(0),
+        "attach to loaded deck"
+    );
     assert_eq!(pulse.update(true, Some(&a), at(10)), None);
     assert_eq!(pulse.update(true, Some(&b), at(20)), Some(127));
     assert_eq!(
@@ -256,7 +299,11 @@ fn native_jog_addresses_wrap_and_load_triggers_follow_replacements() {
     assert_eq!(pulse.update(true, Some(&c), at(80)), Some(127));
     assert_eq!(pulse.update(true, Some(&c), at(230)), Some(0));
     assert_eq!(pulse.update(false, None, at(240)), Some(0));
-    assert_eq!(pulse.update(true, Some(&c), at(250)), Some(0), "restored display");
+    assert_eq!(
+        pulse.update(true, Some(&c), at(250)),
+        Some(0),
+        "restored display"
+    );
     assert_eq!(pulse.update(true, None, at(260)), Some(0));
     assert_eq!(pulse.update(true, Some(&a), at(270)), Some(127));
 }
@@ -278,7 +325,10 @@ fn drain(dev: &Device) -> Vec<[u8; 3]> {
 
 #[test]
 fn flx_track_load_is_a_single_trigger_on_the_addressed_deck_only() {
-    for port in ["MIDIIN (AlphaTheta DDJ-FLX2)", "Pioneer DJ DDJ-FLX4:DDJ-FLX4 MIDI 1 24:0"] {
+    for port in [
+        "MIDIIN (AlphaTheta DDJ-FLX2)",
+        "Pioneer DJ DDJ-FLX4:DDJ-FLX4 MIDI 1 24:0",
+    ] {
         let profile = midi_csv::trial_profile(port).unwrap();
         let d = controller(port, profile.csv());
         drain(&d);
@@ -299,7 +349,12 @@ fn flx_track_load_is_a_single_trigger_on_the_addressed_deck_only() {
         let mut other = row("LoadIllumination", Kind::Indicator, 0x9f02);
         other.deck = 3;
         assert!(!d.feedback.supports(&other));
-        assert!(d.out.lock().clear_on_close.keys().all(|k| !matches!(*k, 0x9f00 | 0x9f01)));
+        assert!(d
+            .out
+            .lock()
+            .clear_on_close
+            .keys()
+            .all(|k| !matches!(*k, 0x9f00 | 0x9f01)));
     }
 }
 
@@ -354,7 +409,11 @@ fn flx10_tempo_reset_lamp_follows_the_engine_after_button_release() {
         assert!(!dev.feedback.supports(&lamp));
     }
 
-    let (hub, _events) = Hub::new(std::array::from_fn(|_| Arc::default()), Default::default(), false);
+    let (hub, _events) = Hub::new(
+        std::array::from_fn(|_| Arc::default()),
+        Default::default(),
+        false,
+    );
     hub.devices.lock().push(dev.clone());
     hub.routing.lock().performance = true;
     hub.snap.lock().count = 4;
@@ -367,13 +426,19 @@ fn flx10_tempo_reset_lamp_follows_the_engine_after_button_release() {
             let state = Hub::copy_engine_feedback(&hub.decks[n].lock(), &snap, n);
             Some(hub.engine_feedback(n, state, &snap))
         });
-        drain(&dev).into_iter().filter(|m| m[0] == 0x93 && m[1] == 0x41).collect::<Vec<_>>()
+        drain(&dev)
+            .into_iter()
+            .filter(|m| m[0] == 0x93 && m[1] == 0x41)
+            .collect::<Vec<_>>()
     };
     assert_eq!(refresh(1.05), [[0x93, 0x41, 0]]);
     hub.input_message(&dev, [0x93, 0x41, 127], 0.0, 0, 0);
     assert_eq!(refresh(1.0), [[0x93, 0x41, 127]]);
     hub.input_message(&dev, [0x83, 0x41, 64], 1.0, 0, 0);
-    assert!(refresh(1.0).is_empty(), "release must not extinguish the lamp");
+    assert!(
+        refresh(1.0).is_empty(),
+        "release must not extinguish the lamp"
+    );
     assert_eq!(refresh(0.97), [[0x93, 0x41, 0]]);
 }
 
@@ -389,7 +454,10 @@ fn flx_jog_rings_and_degree_displays_use_different_wire_formats() {
                 let jog = &map.outputs_at(0xbb00 + u16::from(d))[0];
                 assert_eq!(jog.deck, d + 1);
                 for (angle, value) in [(None, 0), (Some(0), 1), (Some(5), 2), (Some(359), 72)] {
-                    assert_eq!(codec.messages(jog, codec.jog(jog, angle)), Some(([0xbb, d, value], None)));
+                    assert_eq!(
+                        codec.messages(jog, codec.jog(jog, angle)),
+                        Some(([0xbb, d, value], None))
+                    );
                 }
                 continue;
             }
@@ -400,13 +468,23 @@ fn flx_jog_rings_and_degree_displays_use_different_wire_formats() {
                 assert!(codec.supports(e));
                 let hi = [0xbf, key, 2];
                 assert_eq!(codec.paired_lsb(hi), Some(key + 32));
-                assert_eq!(codec.messages(e, codec.jog(e, Some(359))), Some((hi, Some([0xbf, key + 32, 103]))));
+                assert_eq!(
+                    codec.messages(e, codec.jog(e, Some(359))),
+                    Some((hi, Some([0xbf, key + 32, 103])))
+                );
                 let idle = if base == 0x1c { 127 } else { 0 };
-                assert_eq!(codec.messages(e, codec.jog(e, None)), Some(([0xbf, key, idle], Some([0xbf, key + 32, idle]))));
+                assert_eq!(
+                    codec.messages(e, codec.jog(e, None)),
+                    Some(([0xbf, key, idle], Some([0xbf, key + 32, idle])))
+                );
             }
         }
     }
-    for wrong in ["MIDIIN2 (DDJ-FLX10)", "DDJ-FLX10:MIDI 2 24:1", "DDJ-FLX6-GT"] {
+    for wrong in [
+        "MIDIIN2 (DDJ-FLX10)",
+        "DDJ-FLX10:MIDI 2 24:1",
+        "DDJ-FLX6-GT",
+    ] {
         assert_eq!(Codec::for_port(wrong).paired_lsb([0xbf, 0x1c, 0]), None);
     }
 }
@@ -422,7 +500,11 @@ fn az_imports_keep_their_declared_jog_resolution_and_an_uses_its_own_map() {
     let mut hub = Arc::try_unwrap(hub).ok().unwrap();
     hub.native_user_dirs.clear();
     hub.factory_dirs = vec![files.path().to_owned()];
-    for (label, note) in [("XDJ-AZ", "9008"), ("XDJ-AZ MIDI", "9018"), ("XDJ-AN", "9028")] {
+    for (label, note) in [
+        ("XDJ-AZ", "9008"),
+        ("XDJ-AZ MIDI", "9018"),
+        ("XDJ-AN", "9028"),
+    ] {
         let file = format!("@file,1,{label}\nPlayPause,Test,Button,,{note},,,,,,,,,,\n");
         std::fs::write(files.path().join(format!("{label}.midi.csv")), file).unwrap();
     }
@@ -446,7 +528,11 @@ fn az_imports_keep_their_declared_jog_resolution_and_an_uses_its_own_map() {
     assert!(!midi_csv::device_matches("XDJ-AN", "XDJ-AZ"));
     let az = Codec::for_port("MIDIIN (XDJ-AZ MIDI)");
     for deck in 1..=4 {
-        let mut marker = row("JogCurrentCueIndicator", Kind::JogIndicator, 0xbd03 + u16::from(deck));
+        let mut marker = row(
+            "JogCurrentCueIndicator",
+            Kind::JogIndicator,
+            0xbd03 + u16::from(deck),
+        );
         marker.deck = deck;
         let data = 3 + deck;
         assert!(az.supports(&marker));
@@ -469,7 +555,11 @@ fn az_imports_keep_their_declared_jog_resolution_and_an_uses_its_own_map() {
             az.messages(&marker, az.jog(&marker, None)),
             Some(([0xbd, data, 127], Some([0xbd, data + 32, 127])))
         );
-        let mut trigger = row("LoadedIndicator", Kind::Indicator, 0x9d00 + u16::from(deck - 1));
+        let mut trigger = row(
+            "LoadedIndicator",
+            Kind::Indicator,
+            0x9d00 + u16::from(deck - 1),
+        );
         trigger.deck = deck;
         assert_eq!(az.named_alias(&trigger), Some("LoadIllumination"));
         assert!(!Codec::for_port("XDJ-AN").supports(&marker));
@@ -501,13 +591,30 @@ fn a_faulty_lamp_mapping_only_pauses_its_own_feedback() {
         });
         assert_eq!(errors, u64::from(now == 10));
     }
-    assert_eq!(seen, [(10, true), (10, false), (11, false), (1009, false), (1010, true), (1010, false)]);
+    assert_eq!(
+        seen,
+        [
+            (10, true),
+            (10, false),
+            (11, false),
+            (1009, false),
+            (1010, true),
+            (1010, false)
+        ]
+    );
 }
 
 #[test]
 fn a_busy_deck_does_not_delay_the_other_decks_feedback() {
-    let dev = controller("Test", b"@file,1,Test\nChannelLevel,ChannelLevel,Indicator,,,,,,B003,0,1,,,RO;,\n");
-    let (hub, _) = Hub::new(std::array::from_fn(|_| Arc::default()), Default::default(), false);
+    let dev = controller(
+        "Test",
+        b"@file,1,Test\nChannelLevel,ChannelLevel,Indicator,,,,,,B003,0,1,,,RO;,\n",
+    );
+    let (hub, _) = Hub::new(
+        std::array::from_fn(|_| Arc::default()),
+        Default::default(),
+        false,
+    );
     hub.devices.lock().push(dev.clone());
     for (deck, level) in hub.decks.iter().zip([0.5, 0.75]) {
         let mut state = deck.lock();
@@ -572,16 +679,22 @@ fn native_profiles_follow_ui_cue_edits_fx_and_audio_then_clear_on_detach() {
     let ddj800 = controller("DDJ-800", include_bytes!("../profiles/DDJ-800.csv"));
     let ddj1000 = controller("DDJ-1000", include_bytes!("../profiles/DDJ-1000.csv"));
     let (hub, events) = Hub::new(app.player.decks.clone(), crate::db::data_dir(), false);
-    hub.devices
-        .lock()
-        .extend([rx.clone(), op.clone(), grv.clone(), ddj800.clone(), ddj1000.clone()]);
+    hub.devices.lock().extend([
+        rx.clone(),
+        op.clone(),
+        grv.clone(),
+        ddj800.clone(),
+        ddj1000.clone(),
+    ]);
     let tick = |app: &mut crate::app::App| {
         *hub.snap.lock() = snapshot(app);
         leds(app, &hub);
         [drain(&rx), drain(&op), drain(&grv)]
     };
     let [rx_empty, _, _] = tick(&mut app);
-    assert!(rx_empty.windows(2).any(|w| w == [[0xbb, 4, 127], [0xbb, 0x24, 127]]));
+    assert!(rx_empty
+        .windows(2)
+        .any(|w| w == [[0xbb, 4, 127], [0xbb, 0x24, 127]]));
     for device in [&ddj800, &ddj1000] {
         let out = drain(device);
         assert!(out.contains(&[0x90, 0x5b, 0]));
@@ -612,11 +725,22 @@ fn native_profiles_follow_ui_cue_edits_fx_and_audio_then_clear_on_detach() {
     let [r, o, g] = tick(&mut app);
     for device in [&ddj800, &ddj1000] {
         let out = drain(device);
-        assert!(out.windows(2).any(|p| p == [[0xb0, 0x14, 2], [0xb0, 0x34, 44]]));
-        assert!(out.windows(2).any(|p| p == [[0xb0, 0x17, 1], [0xb0, 0x37, 22]]));
-        assert!(out.contains(&[0x90, 0x5b, 1]) && out.contains(&[0x97, 0, 34]) && out.contains(&[0x98, 0, 34]));
+        assert!(out
+            .windows(2)
+            .any(|p| p == [[0xb0, 0x14, 2], [0xb0, 0x34, 44]]));
+        assert!(out
+            .windows(2)
+            .any(|p| p == [[0xb0, 0x17, 1], [0xb0, 0x37, 22]]));
+        assert!(
+            out.contains(&[0x90, 0x5b, 1])
+                && out.contains(&[0x97, 0, 34])
+                && out.contains(&[0x98, 0, 34])
+        );
     }
-    for pair in [[[0xbb, 0, 2], [0xbb, 0x20, 44]], [[0xbb, 4, 1], [0xbb, 0x24, 22]]] {
+    for pair in [
+        [[0xbb, 0, 2], [0xbb, 0x20, 44]],
+        [[0xbb, 4, 1], [0xbb, 0x24, 22]],
+    ] {
         assert!(r.windows(2).any(|w| w == pair), "missing RX3 pair {pair:?}");
     }
     for (messages, expected) in [
@@ -655,7 +779,10 @@ fn native_profiles_follow_ui_cue_edits_fx_and_audio_then_clear_on_detach() {
         ),
     ] {
         for packet in expected {
-            assert!(messages.contains(&packet), "missing {packet:?} in {messages:?}");
+            assert!(
+                messages.contains(&packet),
+                "missing {packet:?} in {messages:?}"
+            );
         }
     }
     // No wall-clock sleep: force the next position to land inside the throttle interval.
@@ -695,8 +822,12 @@ fn native_profiles_follow_ui_cue_edits_fx_and_audio_then_clear_on_detach() {
         closing.push(*p);
         Ok(())
     });
-    assert!(closing.windows(2).any(|w| w == [[0xbb, 4, 127], [0xbb, 0x24, 127]]));
-    assert!(closing.windows(2).any(|w| w == [[0xbb, 0, 0], [0xbb, 0x20, 0]]));
+    assert!(closing
+        .windows(2)
+        .any(|w| w == [[0xbb, 4, 127], [0xbb, 0x24, 127]]));
+    assert!(closing
+        .windows(2)
+        .any(|w| w == [[0xbb, 0, 0], [0xbb, 0x20, 0]]));
     assert!(closing.contains(&[0xb0, 2, 0]) && closing.contains(&[0x90, 0x51, 0]));
     app.unload_track();
     let [_, o, g] = tick(&mut app);
@@ -705,7 +836,9 @@ fn native_profiles_follow_ui_cue_edits_fx_and_audio_then_clear_on_detach() {
     for device in [&ddj800, &ddj1000] {
         let out = drain(device);
         assert!(out.contains(&[0x90, 0x5b, 0]));
-        assert!(out.windows(2).any(|p| p == [[0xb0, 0x17, 127], [0xb0, 0x37, 127]]));
+        assert!(out
+            .windows(2)
+            .any(|p| p == [[0xb0, 0x17, 127], [0xb0, 0x37, 127]]));
     }
 
     // The AN export requests a browser refresh by a CC press. Refresh the current

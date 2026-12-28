@@ -341,8 +341,16 @@ mod tests {
         let wanted = local.join("x").join("a.wav");
         // Use the translation path directly. The recorded hosts need never exist.
         for (prefix, recorded, distinct) in [
-            (r"\\NAS\Music\Straße", r"//nas/MUSIC\Straße/x\a.wav", "//NAS/Music/STRASSE/x/a.wav"),
-            ("//NAS/Music/STRASSE", r"\\NAS\Music\STRASSE\x\a.wav", "//NAS/Music/Straße/x/a.wav"),
+            (
+                r"\\NAS\Music\Straße",
+                r"//nas/MUSIC\Straße/x\a.wav",
+                "//NAS/Music/STRASSE/x/a.wav",
+            ),
+            (
+                "//NAS/Music/STRASSE",
+                r"\\NAS\Music\STRASSE\x\a.wav",
+                "//NAS/Music/Straße/x/a.wav",
+            ),
             ("D:/Straße", r"d:\Straße\x\a.wav", "D:/STRASSE/x/a.wav"),
             ("D:/SSSS", r"d:\SSSS\x\a.wav", "D:/ßß/x/a.wav"),
         ] {
@@ -364,8 +372,17 @@ mod tests {
         ] {
             assert!(map.candidate(invalid, None, 0).is_none(), "{invalid}");
         }
-        for invalid in [r"\\?\UNC\NAS\Music\DJ", "//./pipe/DJ", "//NAS", "//NAS//DJ", "//NAS/../DJ"] {
-            assert!(MediaMapping::new(invalid, local.clone()).is_err(), "{invalid}");
+        for invalid in [
+            r"\\?\UNC\NAS\Music\DJ",
+            "//./pipe/DJ",
+            "//NAS",
+            "//NAS//DJ",
+            "//NAS/../DJ",
+        ] {
+            assert!(
+                MediaMapping::new(invalid, local.clone()).is_err(),
+                "{invalid}"
+            );
         }
         assert!(MediaMapping::new("//NAS/Music/DJ", PathBuf::from("//NAS/other/DJ")).is_err());
         Ok(())

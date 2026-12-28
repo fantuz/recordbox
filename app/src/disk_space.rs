@@ -12,7 +12,9 @@ pub(crate) struct Space {
 pub(crate) fn on(path: &Path) -> io::Result<Space> {
     let space = query(path)?;
     if space.capacity == 0 || space.available > space.capacity {
-        return Err(io::Error::other("the filesystem reported inconsistent capacity or available space"));
+        return Err(io::Error::other(
+            "the filesystem reported inconsistent capacity or available space",
+        ));
     }
     Ok(space)
 }
@@ -29,10 +31,19 @@ fn query(path: &Path) -> io::Result<Space> {
         return Err(io::Error::last_os_error());
     }
     let stat = unsafe { stat.assume_init() };
-    let fragment = if stat.f_frsize == 0 { stat.f_bsize } else { stat.f_frsize };
-    let bytes = |blocks| u64::try_from(u128::from(fragment) * blocks)
-        .map_err(|_| io::Error::other("filesystem byte count exceeds supported range"));
-    Ok(Space { capacity: bytes(u128::from(stat.f_blocks))?, available: bytes(u128::from(stat.f_bavail))? })
+    let fragment = if stat.f_frsize == 0 {
+        stat.f_bsize
+    } else {
+        stat.f_frsize
+    };
+    let bytes = |blocks| {
+        u64::try_from(u128::from(fragment) * blocks)
+            .map_err(|_| io::Error::other("filesystem byte count exceeds supported range"))
+    };
+    Ok(Space {
+        capacity: bytes(u128::from(stat.f_blocks))?,
+        available: bytes(u128::from(stat.f_bavail))?,
+    })
 }
 
 #[cfg(windows)]
@@ -40,14 +51,32 @@ fn query(path: &Path) -> io::Result<Space> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let mut name: Vec<u16> = path.as_os_str().encode_wide().collect();
-    if name.contains(&0) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "NUL in volume path")); }
+    if name.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NUL in volume path",
+        ));
+    }
     // UNC shares require the trailing separator. It also works for local directories.
-    if !name.ends_with(&[u16::from(b'\\')]) && !name.ends_with(&[u16::from(b'/')]) { name.push(u16::from(b'\\')); }
+    if !name.ends_with(&[u16::from(b'\\')]) && !name.ends_with(&[u16::from(b'/')]) {
+        name.push(u16::from(b'\\'));
+    }
     name.push(0);
-    let mut space = Space { capacity: 0, available: 0 };
+    let mut space = Space {
+        capacity: 0,
+        available: 0,
+    };
     // The first two outputs honor per-user disk quotas; total free bytes can include
     // space this process is not allowed to allocate.
-    if unsafe { GetDiskFreeSpaceExW(name.as_ptr(), &mut space.available, &mut space.capacity, std::ptr::null_mut()) } == 0 {
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            name.as_ptr(),
+            &mut space.available,
+            &mut space.capacity,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
         return Err(io::Error::last_os_error());
     }
     Ok(space)
@@ -55,7 +84,10 @@ fn query(path: &Path) -> io::Result<Space> {
 
 #[cfg(not(any(unix, windows)))]
 fn query(_: &Path) -> io::Result<Space> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "filesystem capacity unavailable"))
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "filesystem capacity unavailable",
+    ))
 }
 
 #[cfg(test)]

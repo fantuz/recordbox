@@ -29,7 +29,13 @@ fn wait_load(app: &mut App, d: u8) {
 }
 
 fn playable(app: &App, n: usize) -> Vec<i64> {
-    let mut v: Vec<&crate::model::Track> = app.tracks.iter().filter(|t| !t.missing && t.analyzed == 1 && t.duration > 90.0 && t.duration < 600.0 && t.bpm > 0.0).collect();
+    let mut v: Vec<&crate::model::Track> = app
+        .tracks
+        .iter()
+        .filter(|t| {
+            !t.missing && t.analyzed == 1 && t.duration > 90.0 && t.duration < 600.0 && t.bpm > 0.0
+        })
+        .collect();
     v.sort_by(|a, b| a.duration.partial_cmp(&b.duration).unwrap());
     v.into_iter().take(n).map(|t| t.id).collect()
 }
@@ -47,7 +53,10 @@ pub fn shot_setup(app: &mut App) {
     match m.as_str() {
         "automix" | "automixshot" => {
             crate::ui_browser_ext::set_right_panel(app, 0);
-            app.prefs.mixx.automix = crate::automix::AutomixPrefs { pane: true, ..Default::default() };
+            app.prefs.mixx.automix = crate::automix::AutomixPrefs {
+                pane: true,
+                ..Default::default()
+            };
             app.mixx.automix.loaded = true;
             app.mixx.automix.list = playable(app, 3);
             if m == "automixshot" {
@@ -71,7 +80,11 @@ pub fn shot_setup(app: &mut App) {
                     wait_load(app, d);
                 }
             }
-            eprintln!("mixtest: mplshot4: {} decks, strip height {}", app.deck_count(), crate::ui_mpl::strip_height(app));
+            eprintln!(
+                "mixtest: mplshot4: {} decks, strip height {}",
+                app.deck_count(),
+                crate::ui_mpl::strip_height(app)
+            );
         }
         "mpl" | "mplshot" => {
             app.prefs.mixx.mpl = Default::default();
@@ -92,7 +105,8 @@ pub fn shot_setup(app: &mut App) {
             app.prefs.mixx.mpl = Default::default();
             app.dialogs.prefs_open = true;
             app.dialogs.prefs_tab = 7;
-            app.ctx.data_mut(|d| d.insert_temp(egui::Id::new("prefs_subtab_7"), 4usize));
+            app.ctx
+                .data_mut(|d| d.insert_temp(egui::Id::new("prefs_subtab_7"), 4usize));
         }
         "sampler" => {
             app.side = SideMode::Sampler;
@@ -120,7 +134,12 @@ struct Run {
     done: bool,
 }
 
-static RUN: std::sync::Mutex<Run> = std::sync::Mutex::new(Run { step: 0, since: 0, t0: None, done: false });
+static RUN: std::sync::Mutex<Run> = std::sync::Mutex::new(Run {
+    step: 0,
+    since: 0,
+    t0: None,
+    done: false,
+});
 
 fn center(r: Option<egui::Rect>) -> Option<Pos2> {
     r.map(|r| r.center())
@@ -164,9 +183,44 @@ fn mpl_state(app: &App) -> String {
     let (links, silent_mask) = crate::mpl::diagnostic_snapshot();
     let d = |n: usize| {
         let s = app.player.decks[n].lock();
-        let pos = s.audio.as_ref().map(|a| s.pos / a.sr as f64 * 1000.0).unwrap_or(0.0);
-        let bars = if m.link_set[n] && m.mix_in[n] != -1 { format!(" bars {}", crate::mpl::mix_point_bars(&app.deck_of(n as u8).beats, m.mix_in[n] as f64 / 1000.0, pos / 1000.0)) } else { String::new() };
-        format!("deck {} {} at {:.1} ms{} sync {}{} follows beats {}{}", n + 1, if s.playing { "playing" } else { "paused" }, pos, if s.muted { " muted" } else if silent_mask & (1 << n) != 0 { " link-silent" } else { "" }, app.deck_of(n as u8).x.beat_sync, if crate::mpl::bpm_sync_decks(app)[n] { " (BPM SYNC)" } else { "" }, s.sync_follow, bars)
+        let pos = s
+            .audio
+            .as_ref()
+            .map(|a| s.pos / a.sr as f64 * 1000.0)
+            .unwrap_or(0.0);
+        let bars = if m.link_set[n] && m.mix_in[n] != -1 {
+            format!(
+                " bars {}",
+                crate::mpl::mix_point_bars(
+                    &app.deck_of(n as u8).beats,
+                    m.mix_in[n] as f64 / 1000.0,
+                    pos / 1000.0
+                )
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "deck {} {} at {:.1} ms{} sync {}{} follows beats {}{}",
+            n + 1,
+            if s.playing { "playing" } else { "paused" },
+            pos,
+            if s.muted {
+                " muted"
+            } else if silent_mask & (1 << n) != 0 {
+                " link-silent"
+            } else {
+                ""
+            },
+            app.deck_of(n as u8).x.beat_sync,
+            if crate::mpl::bpm_sync_decks(app)[n] {
+                " (BPM SYNC)"
+            } else {
+                ""
+            },
+            s.sync_follow,
+            bars
+        )
     };
     let l = links[1];
     format!(
@@ -197,7 +251,23 @@ fn mpl_state(app: &App) -> String {
 fn smp_state(app: &App) -> String {
     let lib = &app.mixx.lib;
     let bank = app.prefs.sampler.bank.min(3) as usize;
-    let slots: Vec<String> = (0..16).filter_map(|k| app.prefs.sampler.slots.get(bank * 16 + k).and_then(|s| s.as_ref()).map(|s| format!("{}:{}{}", k + 1, s.name, if s.looped { "(loop)" } else { "" }))).collect();
+    let slots: Vec<String> = (0..16)
+        .filter_map(|k| {
+            app.prefs
+                .sampler
+                .slots
+                .get(bank * 16 + k)
+                .and_then(|s| s.as_ref())
+                .map(|s| {
+                    format!(
+                        "{}:{}{}",
+                        k + 1,
+                        s.name,
+                        if s.looped { "(loop)" } else { "" }
+                    )
+                })
+        })
+        .collect();
     format!(
         "side sampler {} view {:?} | OSC list id {} | lists {:?} | counts {:?} | rows {} {:?} | bank {} slots [{}] | toast {:?}",
         app.side == SideMode::Sampler,
@@ -216,7 +286,11 @@ fn smp_state(app: &App) -> String {
 /// A point on the on-screen crossfader (where `ui_perf` draws it: x 711..801 of the 1512 pt
 /// mixer layout, on the mixer's bottom row).
 fn xfader_at(app: &App, v: f32) -> Option<Pos2> {
-    app.mixx.automix.ui.xfader.map(|r| egui::pos2(r.min.x + 6.0 + v * (r.width() - 12.0), r.center().y))
+    app.mixx
+        .automix
+        .ui
+        .xfader
+        .map(|r| egui::pos2(r.min.x + 6.0 + v * (r.width() - 12.0), r.center().y))
 }
 
 fn active_deck(app: &App) -> Option<usize> {
@@ -234,7 +308,10 @@ fn skip_to_fade(app: &mut App) {
 
 fn lane_x(app: &App, d: usize, t: f64) -> Option<Pos2> {
     let (lr, v0, pps) = app.mixx.mpl.ui.lanes[d]?;
-    Some(egui::pos2(lr.min.x + ((t - v0) * pps) as f32, lr.center().y))
+    Some(egui::pos2(
+        lr.min.x + ((t - v0) * pps) as f32,
+        lr.center().y,
+    ))
 }
 
 fn deck_secs(app: &App, d: usize) -> f64 {
@@ -415,7 +492,10 @@ impl App {
             run.done = true;
             eprintln!("mixtest: done ({} steps)", list.len());
             // Take the picture now instead of waiting out the frames asked for.
-            let bench: u32 = std::env::var("PREPDECK_BENCH").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+            let bench: u32 = std::env::var("PREPDECK_BENCH")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
             if let Some((path, f)) = self.screenshot.clone() {
                 self.screenshot = Some((path, f.max(118 + bench)));
             }
@@ -442,12 +522,24 @@ impl App {
                     }
                     2 | 3 => {
                         if let Some(p) = *at {
-                            raw.events.push(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: f == 2, modifiers: Default::default() });
+                            raw.events.push(egui::Event::PointerButton {
+                                pos: p,
+                                button: egui::PointerButton::Primary,
+                                pressed: f == 2,
+                                modifiers: Default::default(),
+                            });
                         }
                     }
-                    5 => raw.events.push(egui::Event::PointerMoved(egui::pos2(700.0, 5.0))),
+                    5 => raw
+                        .events
+                        .push(egui::Event::PointerMoved(egui::pos2(700.0, 5.0))),
                     9 => {
-                        eprintln!("mixtest: {name} [click at {:.0}, {:.0}]: {}", at.map(|p| p.x).unwrap_or(0.0), at.map(|p| p.y).unwrap_or(0.0), state(self));
+                        eprintln!(
+                            "mixtest: {name} [click at {:.0}, {:.0}]: {}",
+                            at.map(|p| p.x).unwrap_or(0.0),
+                            at.map(|p| p.y).unwrap_or(0.0),
+                            state(self)
+                        );
                         next = true;
                     }
                     _ => {}
@@ -456,7 +548,12 @@ impl App {
             Act::Drag(from, to) => {
                 static AT: std::sync::Mutex<Option<(Pos2, Pos2)>> = std::sync::Mutex::new(None);
                 let mut at = AT.lock().unwrap();
-                let btn = |p: Pos2, down: bool| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: down, modifiers: Default::default() };
+                let btn = |p: Pos2, down: bool| egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: down,
+                    modifiers: Default::default(),
+                };
                 match f {
                     0 => {
                         *at = from(self).zip(to(self));
@@ -475,7 +572,9 @@ impl App {
                     }
                     3..=14 => {
                         if let Some((a, b)) = *at {
-                            raw.events.push(egui::Event::PointerMoved(a + (b - a) * ((f - 2) as f32 / 12.0)));
+                            raw.events.push(egui::Event::PointerMoved(
+                                a + (b - a) * ((f - 2) as f32 / 12.0),
+                            ));
                         }
                     }
                     16 => {
@@ -483,7 +582,9 @@ impl App {
                             raw.events.push(btn(b, false));
                         }
                     }
-                    18 => raw.events.push(egui::Event::PointerMoved(egui::pos2(700.0, 5.0))),
+                    18 => raw
+                        .events
+                        .push(egui::Event::PointerMoved(egui::pos2(700.0, 5.0))),
                     24 => {
                         eprintln!("mixtest: {name}: {}", state(self));
                         next = true;
@@ -502,7 +603,11 @@ impl App {
             Act::Until(cond, secs) => {
                 let el = t0.elapsed().as_secs_f32();
                 if cond(self) || el > secs {
-                    eprintln!("mixtest: {name}{} [{el:.1} s]: {}", if cond(self) { "" } else { " — TIMED OUT" }, state(self));
+                    eprintln!(
+                        "mixtest: {name}{} [{el:.1} s]: {}",
+                        if cond(self) { "" } else { " — TIMED OUT" },
+                        state(self)
+                    );
                     next = true;
                 }
             }

@@ -1374,10 +1374,14 @@ pub(in crate::rbimport) fn explicit_destination(
     cx: &Context,
     probe: &dyn Probe,
 ) -> Option<PathBuf> {
-    if e.size == 0 || e.service != "0" || cloud_form(e).is_some()
-        || e.path.starts_with("/Contents/") || e.file_type.trim() == "64"
+    if e.size == 0
+        || e.service != "0"
+        || cloud_form(e).is_some()
+        || e.path.starts_with("/Contents/")
+        || e.file_type.trim() == "64"
         || cx.sampler_slots.contains(&e.id)
-        || cx.dbid != Some(e.database.as_str()) || cx.device != Some(e.device.as_str())
+        || cx.dbid != Some(e.database.as_str())
+        || cx.device != Some(e.device.as_str())
     {
         return None;
     }
@@ -1394,7 +1398,9 @@ pub(in crate::rbimport) fn explicit_destination(
     if found.online_only || found.size_unchecked {
         return None;
     }
-    cx.remaps.iter().filter_map(|r| join(&r.local, r.below(&source)?, host))
+    cx.remaps
+        .iter()
+        .filter_map(|r| join(&r.local, r.below(&source)?, host))
         .find(|path| *path == found.path)
 }
 
@@ -1515,7 +1521,10 @@ pub(crate) fn classify_with(
             twin[partner] = Some(i);
         }
         twins.pairs += 1;
-        let order = match (created_time(&entries[i].created), created_time(&entries[partner].created)) {
+        let order = match (
+            created_time(&entries[i].created),
+            created_time(&entries[partner].created),
+        ) {
             (Created::Instant(a), Created::Instant(b)) => a.cmp(&b),
             (Created::Day(a), Created::Day(b)) => a.cmp(&b),
             _ => continue,

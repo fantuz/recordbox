@@ -21,9 +21,9 @@
 //! Its decays after 100 ms of quiet output change a value the next block works out again, so
 //! they do not change the sound and are kept only for the bookkeeping.
 
+use crate::fx::finite_feedback;
 use crate::fx_core::{bq, iir_bpf2, iir_hpf2, iir_lpf2};
 use crate::fx_echo::GainSm;
-use crate::fx::finite_feedback;
 
 #[derive(Clone, Copy)]
 pub struct SpiralCore {
@@ -61,7 +61,13 @@ pub struct SpiralCore {
 #[inline]
 pub(crate) fn loop_limit(a: f32, th: f32, soft: bool) -> f32 {
     if !soft {
-        return if a > th { th } else if a < -th { -th } else { a };
+        return if a > th {
+            th
+        } else if a < -th {
+            -th
+        } else {
+            a
+        };
     }
     let knee = 0.8 * th;
     let m = a.abs();
@@ -79,7 +85,23 @@ fn stereo_level(left: f32, right: f32) -> f32 {
 
 impl SpiralCore {
     pub fn new(rate: f32, mode: u8, pitch: bool) -> SpiralCore {
-        let mut s = SpiralCore { rate: 0.0, mode, pitch, pk: 0.0, thr: 0.0, avg: 0.0, avg_n: 0, quiet: 0, sm: 0.0, blk_max: 0.0, fresh: true, c: [[0.0; 5]; 5], z: [[[0.0; 2]; 2]; 5], og: GainSm::new(1.0), soft: false };
+        let mut s = SpiralCore {
+            rate: 0.0,
+            mode,
+            pitch,
+            pk: 0.0,
+            thr: 0.0,
+            avg: 0.0,
+            avg_n: 0,
+            quiet: 0,
+            sm: 0.0,
+            blk_max: 0.0,
+            fresh: true,
+            c: [[0.0; 5]; 5],
+            z: [[[0.0; 2]; 2]; 5],
+            og: GainSm::new(1.0),
+            soft: false,
+        };
         s.make(rate, mode, pitch);
         s
     }
@@ -155,7 +177,12 @@ impl SpiralCore {
 
     /// `caluclateLimitterThres` over the block's input (what the core is given), `n` frames,
     /// at the beat (ms).
-    pub fn limit_block<I: Iterator<Item = (f32, f32)>>(&mut self, input: I, n: usize, beat_ms: f64) {
+    pub fn limit_block<I: Iterator<Item = (f32, f32)>>(
+        &mut self,
+        input: I,
+        n: usize,
+        beat_ms: f64,
+    ) {
         self.blk_max = 0.0;
         if self.mode == 0 {
             let mut pk = self.pk;
@@ -200,7 +227,10 @@ impl SpiralCore {
     /// The input low-pass (on what goes into the loop).
     #[inline]
     pub fn pre(&mut self, x: [f32; 2]) -> [f32; 2] {
-        [bq(&self.c[0], &mut self.z[0][0], x[0]), bq(&self.c[0], &mut self.z[0][1], x[1])]
+        [
+            bq(&self.c[0], &mut self.z[0][0], x[0]),
+            bq(&self.c[0], &mut self.z[0][1], x[1]),
+        ]
     }
 
     /// What is written to the line from the delayed sound `d` and the (low-passed) input `x`.
@@ -221,9 +251,16 @@ impl SpiralCore {
     #[inline]
     pub fn out(&mut self, d: [f32; 2]) -> [f32; 2] {
         let g = self.og.next();
-        let y = [bq(&self.c[3], &mut self.z[3][0], d[0]) * g, bq(&self.c[3], &mut self.z[3][1], d[1]) * g];
+        let y = [
+            bq(&self.c[3], &mut self.z[3][0], d[0]) * g,
+            bq(&self.c[3], &mut self.z[3][1], d[1]) * g,
+        ];
         let m = stereo_level(y[0], y[1]);
-        let quiet_at = if self.mode != 0 { self.thr * 0.001 } else { 0.001 };
+        let quiet_at = if self.mode != 0 {
+            self.thr * 0.001
+        } else {
+            0.001
+        };
         if m < quiet_at {
             self.quiet = self.quiet.saturating_add(1);
         } else {
@@ -236,7 +273,10 @@ impl SpiralCore {
     /// The output band-pass (after the shifter).
     #[inline]
     pub fn bpf(&mut self, y: [f32; 2]) -> [f32; 2] {
-        [bq(&self.c[4], &mut self.z[4][0], y[0]), bq(&self.c[4], &mut self.z[4][1], y[1])]
+        [
+            bq(&self.c[4], &mut self.z[4][0], y[0]),
+            bq(&self.c[4], &mut self.z[4][1], y[1]),
+        ]
     }
 
     /// `checkOutputGain` at the end of a block of `n` frames.
@@ -309,13 +349,33 @@ impl FourEcho {
     /// For lines of `len` frames each and audio buffers up to `cap` frames (made off the audio
     /// thread).
     pub fn new(len: usize, cap: usize) -> FourEcho {
-        let mut e = FourEcho { rate: 0.0, len, w: 0, valid: 0, fbk: vec![0.0; cap * 2 * 4], cap, ig: [GainSm::new(1.0); 4], og: [GainSm::new(0.70795); 4], delay: [0.0; 4] };
+        let mut e = FourEcho {
+            rate: 0.0,
+            len,
+            w: 0,
+            valid: 0,
+            fbk: vec![0.0; cap * 2 * 4],
+            cap,
+            ig: [GainSm::new(1.0); 4],
+            og: [GainSm::new(0.70795); 4],
+            delay: [0.0; 4],
+        };
         e.setup(48000.0);
         e
     }
 
     pub fn empty() -> FourEcho {
-        FourEcho { rate: 48000.0, len: 2, w: 0, valid: 0, fbk: Vec::new(), cap: 1, ig: [GainSm::new(1.0); 4], og: [GainSm::new(0.70795); 4], delay: [0.0; 4] }
+        FourEcho {
+            rate: 48000.0,
+            len: 2,
+            w: 0,
+            valid: 0,
+            fbk: Vec::new(),
+            cap: 1,
+            ig: [GainSm::new(1.0); 4],
+            og: [GainSm::new(0.70795); 4],
+            delay: [0.0; 4],
+        }
     }
 
     /// `setSamplingRateHz`: the delays for `rate`, the lines cleared.
@@ -375,14 +435,25 @@ impl FourEcho {
             let k = d as usize;
             let t = d - k as f32;
             // Both offsets are at most len - 1 (setup caps the primary tap at len - 2).
-            let a = if self.w >= k { self.w - k } else { self.len - (k - self.w) };
+            let a = if self.w >= k {
+                self.w - k
+            } else {
+                self.len - (k - self.w)
+            };
             let b = if a == 0 { self.len - 1 } else { a - 1 };
             let read = |frame, channel| {
-                if frame < self.valid { finite_feedback(line[(base + frame) * 2 + channel]) } else { 0.0 }
+                if frame < self.valid {
+                    finite_feedback(line[(base + frame) * 2 + channel])
+                } else {
+                    0.0
+                }
             };
             let (left_a, right_a) = (read(a, 0), read(a, 1));
             let (left_b, right_b) = (read(b, 0), read(b, 1));
-            for (c, (a, b)) in [(left_a, left_b), (right_a, right_b)].into_iter().enumerate() {
+            for (c, (a, b)) in [(left_a, left_b), (right_a, right_b)]
+                .into_iter()
+                .enumerate()
+            {
                 let y = finite_feedback((a + (b - a) * t) * o);
                 let wv = finite_feedback(x[c]) * g + finite_feedback(self.fbk[fb + c]);
                 line[(base + self.w) * 2 + c] = finite_feedback(wv).clamp(-64.0, 64.0);
@@ -391,7 +462,9 @@ impl FourEcho {
             }
         }
         self.w += 1;
-        if self.w == self.len { self.w = 0; }
+        if self.w == self.len {
+            self.w = 0;
+        }
         self.valid = (self.valid + 1).min(self.len);
         out
     }
@@ -427,7 +500,6 @@ mod tests {
         assert_eq!(stereo_level(0.0, 0.0), 0.0);
     }
 
-
     /// Mode 0 clips the loop at 0.6 of the input's peak; the loop is low- and high-passed
     /// and multiplied by the feedback; the output gain moves over 2 s.
     #[test]
@@ -436,27 +508,45 @@ mod tests {
         let mut s = SpiralCore::new(rate, 0, false);
         assert!(s.turn_on(), "first turn-on runs init");
         assert!(!s.turn_on(), "the second does not");
-        let block: Vec<(f32, f32)> = (0..512).map(|i| if i == 100 { (0.5, 0.3) } else { (0.0, 0.0) }).collect();
+        let block: Vec<(f32, f32)> = (0..512)
+            .map(|i| if i == 100 { (0.5, 0.3) } else { (0.0, 0.0) })
+            .collect();
         s.limit_block(block.iter().copied(), 512, 500.0);
-        assert!((s.pk - 0.4).abs() < 1e-6 && (s.thr - 0.24).abs() < 1e-6, "peak of the mono input, limit 0.6 x it: {} {}", s.pk, s.thr);
+        assert!(
+            (s.pk - 0.4).abs() < 1e-6 && (s.thr - 0.24).abs() < 1e-6,
+            "peak of the mono input, limit 0.6 x it: {} {}",
+            s.pk,
+            s.thr
+        );
         // A big sum is clipped at the limit before the filters: a DC step settles under it.
         let mut w = [0.0f32; 2];
         for _ in 0..48000 {
             w = s.feed([2.0, 2.0], [0.0, 0.0], 1.0);
         }
-        assert!(w[0].abs() < 0.01, "the 150 Hz high-pass takes the DC out: {}", w[0]);
+        assert!(
+            w[0].abs() < 0.01,
+            "the 150 Hz high-pass takes the DC out: {}",
+            w[0]
+        );
         let mut s2 = SpiralCore::new(rate, 0, false);
         s2.thr = 0.24;
         let first = s2.feed([2.0, 2.0], [0.0, 0.0], 0.5)[0];
         let h = iir_hpf2(150.0, 0.30000001192092896, 48000.0);
         let l = iir_lpf2(12100.0, 0.699999988079071, 48000.0);
-        assert!((first - 0.24 * h[0] * l[0] * 0.5).abs() < 1e-7, "clip, high-pass, low-pass, feedback: {first}");
+        assert!(
+            (first - 0.24 * h[0] * l[0] * 0.5).abs() < 1e-7,
+            "clip, high-pass, low-pass, feedback: {first}"
+        );
         // Output gain: 2 s to the new value.
         s.set_out_gain(0.5);
         for _ in 0..47999 {
             s.og.next();
         }
-        assert!(s.og.cur > 0.75 && s.og.cur < 0.752, "halfway after 1 s: {}", s.og.cur);
+        assert!(
+            s.og.cur > 0.75 && s.og.cur < 0.752,
+            "halfway after 1 s: {}",
+            s.og.cur
+        );
     }
 
     /// Modes 1 / 2: the limit follows the averaged running peak and only rises; the one-second
@@ -486,7 +576,14 @@ mod tests {
         let a = s.avg;
         s.turn_on();
         assert!((s.thr - (1.5 * a).min(1.0)).abs() < 1e-7);
-        assert_eq!((pitch_percent(0.509 * 200.0 - 100.0), pitch_percent(-0.9), pitch_percent(250.0)), (1, 0, 200));
+        assert_eq!(
+            (
+                pitch_percent(0.509 * 200.0 - 100.0),
+                pitch_percent(-0.9),
+                pitch_percent(250.0)
+            ),
+            (1, 0, 200)
+        );
     }
 
     #[test]
@@ -526,8 +623,11 @@ mod tests {
                         let x = [left, -0.375 * left];
                         let a = lazy.next(&mut lazy_line, x, frame % block);
                         let b = eager.next(&mut eager_line, x, frame % block);
-                        assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits),
-                            "{rate} Hz, {block} frames, phase {phase}, frame {frame}");
+                        assert_eq!(
+                            a.map(f32::to_bits),
+                            b.map(f32::to_bits),
+                            "{rate} Hz, {block} frames, phase {phase}, frame {frame}"
+                        );
                     }
                     assert_eq!(lazy_line, eager_line);
                 }
@@ -551,12 +651,16 @@ mod tests {
                     let a = (i * len + (next.w + len - k) % len) * 2;
                     let b = (i * len + (next.w + len - k - 1) % len) * 2;
                     for c in 0..2 {
-                        expected[c] += (line[a + c] + (line[b + c] - line[a + c]) * (d - k as f32))
-                            * 0.70795;
+                        expected[c] +=
+                            (line[a + c] + (line[b + c] - line[a + c]) * (d - k as f32)) * 0.70795;
                     }
                 }
                 let got = next.next(&mut line, [0.075, -0.125], j);
-                assert_eq!(got.map(f32::to_bits), expected.map(f32::to_bits), "{len}/{j}");
+                assert_eq!(
+                    got.map(f32::to_bits),
+                    expected.map(f32::to_bits),
+                    "{len}/{j}"
+                );
             }
         }
     }
@@ -574,7 +678,9 @@ mod tests {
                 echo.fbk[3 * 512 * 2] = bad;
                 let mut out = Vec::new();
                 for j in 0..rate + 4096 {
-                    if j == 1010 { line[(3 * rate + 1004) * 2 + 1] = bad; }
+                    if j == 1010 {
+                        line[(3 * rate + 1004) * 2 + 1] = bad;
+                    }
                     let input = match j {
                         1000 => [bad, 0.25],
                         1001 => [0.125, bad],
@@ -612,10 +718,18 @@ mod tests {
         }
         // Only the 500 ms echo has input gain 0.7 by frame 1000.
         let at = 1000 + 24000;
-        assert!((out[at] - 0.7 * 0.70795).abs() < 1e-5, "first repeat {}", out[at]);
+        assert!(
+            (out[at] - 0.7 * 0.70795).abs() < 1e-5,
+            "first repeat {}",
+            out[at]
+        );
         // The repeat is fed back at the same place one block later: 24000 + 512 frames on.
         let again = at + 24000 + 512;
-        assert!((out[again] - 0.7 * 0.70795 * 0.75 * 0.70795).abs() < 1e-5, "second repeat {}", out[again]);
+        assert!(
+            (out[again] - 0.7 * 0.70795 * 0.75 * 0.70795).abs() < 1e-5,
+            "second repeat {}",
+            out[again]
+        );
         assert!(out[at + 24000].abs() < 1e-9, "nothing a plain delay later");
     }
 }

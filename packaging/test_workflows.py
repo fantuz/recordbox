@@ -27,17 +27,19 @@ def step(body: str, name: str) -> str:
 
 
 def evaluate_fallback(expression: str, attempt: str, matrix: dict, revision: str = "") -> str:
-    """Evaluate `github.run_attempt != '1' [&& !inputs.revision] && matrix.A || matrix.B` as GitHub does.
+    """Evaluate the GitHub runner expression on the attempt's final digit.
 
     Only this shape is accepted, so a rewrite of the expression has to update the test too.
     """
-    match = re.fullmatch(r"github\.run_attempt != '1'( && !inputs\.revision)? && matrix\.(\w+) \|\| matrix\.(\w+)",
-                         expression)
+    suffix_check = r"endsWith\(github\.run_attempt, '[0-9]'\)"
+    match = re.fullmatch(
+        rf"\(({suffix_check}(?: \|\| {suffix_check})+)\)( && !inputs\.revision)?"
+        r" && matrix\.(\w+) \|\| matrix\.(\w+)", expression)
     if not match:
         raise AssertionError(f"Unexpected runner expression: {expression}")
-    guard, retry, original = match.groups()
-    # run_attempt is a string in expressions: '1', '2', ... and never the number 1.
-    left = attempt != "1" and (not guard or not revision) and matrix.get(retry)
+    checks, guard, retry, original = match.groups()
+    suffixes = re.findall(r"'([0-9])'", checks)
+    left = attempt.endswith(tuple(suffixes)) and (not guard or not revision) and matrix.get(retry)
     return left or matrix[original]
 
 
@@ -52,7 +54,7 @@ class RunnerFallbackTests(unittest.TestCase):
             with self.subTest(workflow=path.name):
                 self.assertNotRegex(path.read_text(encoding="utf-8"), r"run_attempt\s*==\s*'2'")
 
-    def test_every_rerun_moves_apple_silicon_packages_to_the_fallback_queue(self):
+    def test_apple_silicon_packages_alternate_queues_on_every_attempt(self):
         packages = job(self.build, "packages")
         runs_on = re.search(r"(?m)^    runs-on: \$\{\{ (.+) \}\}$", packages).group(1)
         cache = re.search(r"shared-key: package-\$\{\{ (.+?) \}\}-\$\{\{ matrix\.arch \}\}", packages).group(1)
@@ -61,23 +63,39 @@ class RunnerFallbackTests(unittest.TestCase):
         self.assertIn("{os: macos-26, retry_os: macos-15, platform: macos, arch: arm64", packages)
         arm = {"os": "macos-26", "retry_os": "macos-15"}
         windows = {"os": "windows-2022"}
-        self.assertEqual(evaluate_fallback(runs_on, "1", arm), "macos-26")
-        for attempt in ("2", "3", "4", "5", "12"):
+        for attempt in range(1, 32):
             with self.subTest(attempt=attempt):
-                self.assertEqual(evaluate_fallback(runs_on, attempt, arm), "macos-15")
-                self.assertEqual(evaluate_fallback(runs_on, attempt, windows), "windows-2022")
+                self.assertEqual(evaluate_fallback(runs_on, str(attempt), arm),
+                                 "macos-15" if attempt % 2 == 0 else "macos-26")
+                self.assertEqual(evaluate_fallback(runs_on, str(attempt), windows), "windows-2022")
 
-    def test_homebrew_reruns_fall_back_but_tap_promotion_keeps_its_runners(self):
+    def test_homebrew_alternates_queues_and_tap_promotion_keeps_its_runners(self):
         install = job(self.homebrew, "install")
         runs_on = re.search(r"(?m)^    runs-on: \$\{\{ (.+) \}\}$", install).group(1)
         title = re.search(r"(?m)^    name: Install and test the formula \(\$\{\{ (.+) \}\}\)$", install).group(1)
         self.assertEqual(title, runs_on)
         arm = {"runner": "macos-26", "retry_runner": "macos-15"}
-        self.assertEqual(evaluate_fallback(runs_on, "1", arm), "macos-26")
-        for attempt in ("2", "3", "5"):
+        intel = {"runner": "macos-26-intel", "retry_runner": "macos-15-intel"}
+        for attempt in range(1, 32):
             with self.subTest(attempt=attempt):
-                self.assertEqual(evaluate_fallback(runs_on, attempt, arm), "macos-15")
-                self.assertEqual(evaluate_fallback(runs_on, attempt, arm, revision="a" * 40), "macos-26")
+                os_version = "macos-15" if attempt % 2 == 0 else "macos-26"
+                self.assertEqual(evaluate_fallback(runs_on, str(attempt), arm), os_version)
+                self.assertEqual(evaluate_fallback(runs_on, str(attempt), intel), f"{os_version}-intel")
+                self.assertEqual(evaluate_fallback(runs_on, str(attempt), arm, revision="a" * 40),
+                                 "macos-26")
+
+
+class AudioFixtureWorkflowTests(unittest.TestCase):
+    def test_package_jobs_exercise_lan_mix_and_generated_audio(self):
+        packages = job((WORKFLOWS / "build.yml").read_text(encoding="utf-8"), "packages")
+        self.assertIn(" lan_mix ", packages)
+        self.assertIn("python packaging/run_music_fx.py --generated", packages)
+        self.assertNotIn("librosa/data", packages)
+
+    def test_phase_comparison_uses_the_generated_programs(self):
+        phase = job((WORKFLOWS / "compare-grids.yml").read_text(encoding="utf-8"), "full-model-phase")
+        self.assertIn("python packaging/phase_acceptance.py baseline harness phase-acceptance.json", phase)
+        self.assertNotIn("--radio", phase)
 
 
 class RerunConcurrencyTests(unittest.TestCase):

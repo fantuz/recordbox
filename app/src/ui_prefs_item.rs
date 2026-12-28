@@ -33,13 +33,18 @@ pub struct Trace {
     pub controls: Vec<(String, &'static str, String, Rect)>,
 }
 
-pub static TRACE: parking_lot::Mutex<Trace> = parking_lot::Mutex::new(Trace { on: false, items: Vec::new(), controls: Vec::new() });
+pub static TRACE: parking_lot::Mutex<Trace> = parking_lot::Mutex::new(Trace {
+    on: false,
+    items: Vec::new(),
+    controls: Vec::new(),
+});
 
 /// Notes a control drawn by the flow kit (ui_kit.rs), for the scripted pointer run.
 pub fn kit_control(kind: &'static str, caption: &str, r: Rect) {
     let mut t = TRACE.lock();
     if t.on {
-        t.controls.push(("kit".to_string(), kind, caption.to_string(), r));
+        t.controls
+            .push(("kit".to_string(), kind, caption.to_string(), r));
     }
 }
 
@@ -47,7 +52,8 @@ pub fn kit_control(kind: &'static str, caption: &str, r: Rect) {
 pub fn tab_seen(name: &str, r: Rect) {
     let mut t = TRACE.lock();
     if t.on {
-        t.controls.push(("#shell".to_string(), "tab", name.to_string(), r));
+        t.controls
+            .push(("#shell".to_string(), "tab", name.to_string(), r));
     }
 }
 
@@ -100,11 +106,22 @@ pub fn item<R>(ui: &mut Ui, name: &'static str, h: f32, add: impl FnOnce(&mut It
 
 /// An item without a background: rekordbox's section headings ("SAMPLER", "Quantize") and the
 /// switches that stand above the cards ("Enable the STEMS Function").
-pub fn item_bare<R>(ui: &mut Ui, name: &'static str, h: f32, add: impl FnOnce(&mut Item) -> R) -> R {
+pub fn item_bare<R>(
+    ui: &mut Ui,
+    name: &'static str,
+    h: f32,
+    add: impl FnOnce(&mut Item) -> R,
+) -> R {
     item_bg(ui, name, h, None, add)
 }
 
-fn item_bg<R>(ui: &mut Ui, name: &'static str, h: f32, bg: Option<Color32>, add: impl FnOnce(&mut Item) -> R) -> R {
+fn item_bg<R>(
+    ui: &mut Ui,
+    name: &'static str,
+    h: f32,
+    bg: Option<Color32>,
+    add: impl FnOnce(&mut Item) -> R,
+) -> R {
     let w = ui.available_width().min(W);
     let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     if let Some(bg) = bg {
@@ -116,7 +133,15 @@ fn item_bg<R>(ui: &mut Ui, name: &'static str, h: f32, bg: Option<Color32>, add:
             t.items.push((name.to_string(), h, r.min.y));
         }
     }
-    let mut it = Item { ui, name, o: r.min, n: 0, en: true, hint: None, changed: false };
+    let mut it = Item {
+        ui,
+        name,
+        o: r.min,
+        n: 0,
+        en: true,
+        hint: None,
+        changed: false,
+    };
     let out = add(&mut it);
     ui.add_space(4.0);
     out
@@ -142,7 +167,8 @@ impl Item<'_> {
     fn note(&self, kind: &'static str, caption: &str, r: Rect) {
         let mut t = TRACE.lock();
         if t.on && self.en {
-            t.controls.push((self.name.to_string(), kind, caption.to_string(), r));
+            t.controls
+                .push((self.name.to_string(), kind, caption.to_string(), r));
         }
     }
     /// Sets the text shown on hover for the controls added next (None: no text).
@@ -166,7 +192,15 @@ impl Item<'_> {
 
     /// The item's heading: a label at (20, 20, 580 x 22), Font(20, bold).
     pub fn title(&mut self, s: &str) {
-        pf::label(self.ui, self.rect(20.0, 20.0, 580.0, 22.0), s, 20.0, true, WHITE.c(), Just::TopLeft);
+        pf::label(
+            self.ui,
+            self.rect(20.0, 20.0, 580.0, 22.0),
+            s,
+            20.0,
+            true,
+            WHITE.c(),
+            Just::TopLeft,
+        );
     }
 
     /// The heading with its "?" hint.
@@ -177,7 +211,15 @@ impl Item<'_> {
 
     /// A sub heading: a label at (x, y, 550 x 20), Font(18, bold).
     pub fn sub(&mut self, x: f32, y: f32, s: &str) {
-        pf::label(self.ui, self.rect(x, y, 550.0, 20.0), s, 18.0, true, WHITE.c(), Just::TopLeft);
+        pf::label(
+            self.ui,
+            self.rect(x, y, 550.0, 20.0),
+            s,
+            18.0,
+            true,
+            WHITE.c(),
+            Just::TopLeft,
+        );
     }
 
     pub fn sub_tip(&mut self, x: f32, y: f32, s: &str, tip: &str) {
@@ -187,12 +229,25 @@ impl Item<'_> {
 
     /// A label in the regular face at font height `fh`.
     pub fn text(&mut self, x: f32, y: f32, w: f32, h: f32, s: &str, fh: f32, just: Just) -> Rect {
-        let c = if self.en { WHITE.c() } else { WHITE.gamma_multiply(0.5) };
+        let c = if self.en {
+            WHITE.c()
+        } else {
+            WHITE.gamma_multiply(0.5)
+        };
         pf::label(self.ui, self.rect(x, y, w, h), s, fh, false, c, just)
     }
 
     /// A label in the bold face.
-    pub fn text_bold(&mut self, x: f32, y: f32, w: f32, h: f32, s: &str, fh: f32, just: Just) -> Rect {
+    pub fn text_bold(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        s: &str,
+        fh: f32,
+        just: Just,
+    ) -> Rect {
         pf::label(self.ui, self.rect(x, y, w, h), s, fh, true, WHITE.c(), just)
     }
 
@@ -203,7 +258,11 @@ impl Item<'_> {
 
     pub fn sep_col(&mut self, y: f32, col: Color32) {
         let w = (self.ui.clip_rect().max.x - self.o.x).min(608.0);
-        self.ui.painter().rect_filled(Rect::from_min_max(self.at(20.0, y), self.at(w, y + 1.0)), 0.0, col);
+        self.ui.painter().rect_filled(
+            Rect::from_min_max(self.at(20.0, y), self.at(w, y + 1.0)),
+            0.0,
+            col,
+        );
     }
 
     // -------------------------------------------------------------- hints
@@ -218,7 +277,10 @@ impl Item<'_> {
     /// The "?" hint of a switch at (bx, by) with caption `s`
     /// (`ToolTipComponent::setLeftPositionByButton`: 55 pt after control and caption).
     pub fn tip_by_button(&mut self, bx: f32, by: f32, s: &str, tip: &str) {
-        let w = s.lines().map(|l| pf::width(self.ui, l, CTL, false).round()).fold(0.0, f32::max);
+        let w = s
+            .lines()
+            .map(|l| pf::width(self.ui, l, CTL, false).round())
+            .fold(0.0, f32::max);
         self.tip_at(bx + CTL.floor() + w + 55.0, by - 1.0, tip);
     }
 
@@ -230,15 +292,38 @@ impl Item<'_> {
 
     // -------------------------------------------------------------- toggles
 
-    fn toggle_row(&mut self, kind: &'static str, x: f32, y: f32, h: f32, cap_x: f32, s: &str, opacity: f32) -> (Rect, Response, bool) {
-        let c = if self.en { WHITE.c() } else { WHITE.gamma_multiply(opacity) };
+    fn toggle_row(
+        &mut self,
+        kind: &'static str,
+        x: f32,
+        y: f32,
+        h: f32,
+        cap_x: f32,
+        s: &str,
+        opacity: f32,
+    ) -> (Rect, Response, bool) {
+        let c = if self.en {
+            WHITE.c()
+        } else {
+            WHITE.gamma_multiply(opacity)
+        };
         let lines = s.lines().count().max(1) as f32;
         let t = 0.85 * h / lines;
         let g = pf::galley(self.ui, s, t, false, c);
         let r = self.rect(x, y, cap_x + g.size().x, h);
         let id = self.id();
-        let resp = self.ui.interact(r, id, if self.en { Sense::click() } else { Sense::hover() });
-        self.ui.painter().galley(pos2(r.min.x + cap_x, r.min.y), g, c);
+        let resp = self.ui.interact(
+            r,
+            id,
+            if self.en {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        self.ui
+            .painter()
+            .galley(pos2(r.min.x + cap_x, r.min.y), g, c);
         self.note(kind, s, r);
         let clicked = self.en && resp.clicked();
         let resp = self.hover(resp);
@@ -248,9 +333,21 @@ impl Item<'_> {
     /// A radio button (19 pt row): true when it was clicked.
     pub fn radio(&mut self, x: f32, y: f32, on: bool, s: &str) -> bool {
         let (r, resp, clicked) = self.toggle_row("radio", x, y, ROW_H, (CTL + 5.0).floor(), s, 0.5);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, self.en, on || clicked, s));
-        let to = if crate::motion::on() { on || clicked } else { on };
-        kit::paint_radio_t(self.ui.painter(), r.min, ROW_H, crate::ui_feel::on_amt(resp.id, to), self.en);
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::RadioButton, self.en, on || clicked, s)
+        });
+        let to = if crate::motion::on() {
+            on || clicked
+        } else {
+            on
+        };
+        kit::paint_radio_t(
+            self.ui.painter(),
+            r.min,
+            ROW_H,
+            crate::ui_feel::on_amt(resp.id, to),
+            self.en,
+        );
         self.changed |= clicked && !on;
         clicked
     }
@@ -275,7 +372,13 @@ impl Item<'_> {
             self.changed = true;
         }
         resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, self.en, *v, s));
-        kit::paint_check_t(self.ui.painter(), r.min, CTL, crate::ui_feel::on_amt(resp.id, *v), self.en);
+        kit::paint_check_t(
+            self.ui.painter(),
+            r.min,
+            CTL,
+            crate::ui_feel::on_amt(resp.id, *v),
+            self.en,
+        );
         clicked
     }
 
@@ -283,7 +386,8 @@ impl Item<'_> {
     pub fn pill_h(&mut self, x: f32, y: f32, h: f32, v: &mut bool, s: &str) -> bool {
         let lines = s.lines().count().max(1) as f32;
         let t = 0.85 * h / lines;
-        let (r, resp, clicked) = self.toggle_row("switch", x, y, h, (2.0 * t + 5.0).floor(), s, 0.3);
+        let (r, resp, clicked) =
+            self.toggle_row("switch", x, y, h, (2.0 * t + 5.0).floor(), s, 0.3);
         if clicked {
             *v = !*v;
             self.changed = true;
@@ -291,9 +395,23 @@ impl Item<'_> {
         resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, self.en, *v, s));
         // (The track is t tall, centred on 0.425 of the row.)
         if crate::motion::on() {
-            kit::paint_pill_t(self.ui.painter(), pos2(r.min.x, r.min.y + 0.425 * h - t / 2.0), h / lines, crate::ui_feel::on_amt(resp.id, *v), self.en, crate::ui_feel::hover(&resp));
+            kit::paint_pill_t(
+                self.ui.painter(),
+                pos2(r.min.x, r.min.y + 0.425 * h - t / 2.0),
+                h / lines,
+                crate::ui_feel::on_amt(resp.id, *v),
+                self.en,
+                crate::ui_feel::hover(&resp),
+            );
         } else {
-            kit::paint_pill(self.ui.painter(), pos2(r.min.x, r.min.y + 0.425 * h - t / 2.0), h / lines, *v, self.en, resp.hovered());
+            kit::paint_pill(
+                self.ui.painter(),
+                pos2(r.min.x, r.min.y + 0.425 * h - t / 2.0),
+                h / lines,
+                *v,
+                self.en,
+                resp.hovered(),
+            );
         }
         clicked
     }
@@ -318,7 +436,9 @@ impl Item<'_> {
         // A value wider than the field is cut at its end.
         let mut shown = value.to_string();
         if pf::width(self.ui, &shown, 16.0, true) > w - 34.0 {
-            while shown.chars().count() > 1 && pf::width(self.ui, &format!("{shown}…"), 16.0, true) > w - 34.0 {
+            while shown.chars().count() > 1
+                && pf::width(self.ui, &format!("{shown}…"), 16.0, true) > w - 34.0
+            {
                 shown.pop();
             }
             shown.push('…');
@@ -326,21 +446,35 @@ impl Item<'_> {
         let value = shown.as_str();
         let en = self.en;
         let hint = self.hint.clone();
-        let mut child = self.ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let mut child = self.ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(r)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
         child.spacing_mut().interact_size.y = 22.0;
         child.spacing_mut().button_padding = vec2(6.5, 2.0);
         if en {
-            let resp = kit::combo(id, w, value, 14.0).show_ui(&mut child, add).response;
+            let resp = kit::combo(id, w, value, 14.0)
+                .show_ui(&mut child, add)
+                .response;
             if let Some(h) = hint.filter(|h| !h.is_empty()) {
                 resp.on_hover_text(h);
             }
         } else {
             // As rekordbox shows a disabled dropdown: the value at half strength, the arrow at 0.2.
-            let resp = egui::ComboBox::from_id_salt(id).width(w).selected_text(egui::RichText::new(value).font(pf::pref_bold(16.0)).color(gy(0x878787))).icon(kit::chevron_dim).show_ui(&mut child, |ui| {
-                if let Some(h) = &hint {
-                    ui.label(kit::text(h.as_str(), 12.0).color(DIM));
-                }
-            });
+            let resp = egui::ComboBox::from_id_salt(id)
+                .width(w)
+                .selected_text(
+                    egui::RichText::new(value)
+                        .font(pf::pref_bold(16.0))
+                        .color(gy(0x878787)),
+                )
+                .icon(kit::chevron_dim)
+                .show_ui(&mut child, |ui| {
+                    if let Some(h) = &hint {
+                        ui.label(kit::text(h.as_str(), 12.0).color(DIM));
+                    }
+                });
             if let Some(h) = hint.filter(|h| !h.is_empty()) {
                 resp.response.on_hover_text(h);
             }
@@ -372,9 +506,18 @@ impl Item<'_> {
     /// end, the handle's left edge marks the value. `t` is 0..=1.
     pub fn slider(&mut self, x: f32, y: f32, w: f32, t: &mut f32) -> Response {
         let r = self.rect(x, y, w, 20.0);
-        let track = Rect::from_min_max(pos2(r.min.x + 10.0, r.min.y), pos2(r.max.x - 10.0, r.max.y));
+        let track =
+            Rect::from_min_max(pos2(r.min.x + 10.0, r.min.y), pos2(r.max.x - 10.0, r.max.y));
         let id = self.id();
-        let mut resp = self.ui.interact(r, id, if self.en { Sense::click_and_drag() } else { Sense::hover() });
+        let mut resp = self.ui.interact(
+            r,
+            id,
+            if self.en {
+                Sense::click_and_drag()
+            } else {
+                Sense::hover()
+            },
+        );
         if self.en {
             if let Some(p) = resp.interact_pointer_pos() {
                 let n = ((p.x - track.min.x - 2.5) / track.width()).clamp(0.0, 1.0);
@@ -388,7 +531,13 @@ impl Item<'_> {
         if self.en {
             crate::ui_feel::grab_cursor(&resp);
         }
-        kit::paint_slider_t(self.ui.painter(), track, track.min.x + t.clamp(0.0, 1.0) * track.width(), self.en, crate::ui_feel::hot(&resp));
+        kit::paint_slider_t(
+            self.ui.painter(),
+            track,
+            track.min.x + t.clamp(0.0, 1.0) * track.width(),
+            self.en,
+            crate::ui_feel::hot(&resp),
+        );
         self.note("slider", "", r);
         self.hover(resp)
     }
@@ -410,8 +559,17 @@ impl Item<'_> {
         let r = self.rect(x, y, w, h);
         self.note("button", s, r);
         let en = self.en;
-        let mut child = self.ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        let resp = child.add_enabled(en, kit::btn(s).exact(vec2(w, h)).font_size(if h < 26.0 { 12.0 } else { 13.0 }));
+        let mut child = self.ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(r)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        let resp = child.add_enabled(
+            en,
+            kit::btn(s)
+                .exact(vec2(w, h))
+                .font_size(if h < 26.0 { 12.0 } else { 13.0 }),
+        );
         self.hover(resp)
     }
 
@@ -422,7 +580,10 @@ impl Item<'_> {
         self.ui.painter().rect_filled(r, 3.0, gy(0x000000));
         let c = if self.en { WHITE.c() } else { gy(0x878787) };
         let g = pf::galley(self.ui, s, 16.0, true, c);
-        self.ui.painter().with_clip_rect(r.shrink2(vec2(4.0, 0.0))).galley(pos2(r.min.x + 6.0, r.center().y - 8.0), g, c);
+        self.ui
+            .painter()
+            .with_clip_rect(r.shrink2(vec2(4.0, 0.0)))
+            .galley(pos2(r.min.x + 6.0, r.center().y - 8.0), g, c);
         let id = self.id();
         let resp = self.ui.interact(r, id, Sense::hover());
         self.hover(resp)
@@ -434,7 +595,15 @@ impl Item<'_> {
     pub fn knob(&mut self, x: f32, y: f32, t: &mut f32) -> Response {
         let r = self.rect(x, y, 60.0, 50.0);
         let id = self.id();
-        let mut resp = self.ui.interact(r, id, if self.en { Sense::click_and_drag() } else { Sense::hover() });
+        let mut resp = self.ui.interact(
+            r,
+            id,
+            if self.en {
+                Sense::click_and_drag()
+            } else {
+                Sense::hover()
+            },
+        );
         if self.en && resp.dragged() {
             let d = -resp.drag_delta().y / 150.0;
             if d != 0.0 {
@@ -459,11 +628,27 @@ impl Item<'_> {
     }
 
     /// Interaction with a hand-drawn part at (x, y, w x h).
-    pub fn sense(&mut self, x: f32, y: f32, w: f32, h: f32, kind: &'static str, caption: &str) -> Response {
+    pub fn sense(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        kind: &'static str,
+        caption: &str,
+    ) -> Response {
         let r = self.rect(x, y, w, h);
         let id = self.id();
         self.note(kind, caption, r);
-        let resp = self.ui.interact(r, id, if self.en { Sense::click() } else { Sense::hover() });
+        let resp = self.ui.interact(
+            r,
+            id,
+            if self.en {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
         self.hover(resp)
     }
 }
@@ -476,14 +661,33 @@ pub fn paint_knob(p: &egui::Painter, r: Rect, t: f32, enabled: bool) {
     let (rad, wd) = (20.25_f32, 5.5_f32);
     let (a0, a1) = (1.2 * std::f32::consts::PI, 2.8 * std::f32::consts::PI);
     let pt = |a: f32, rr: f32| pos2(c.x + rr * a.sin(), c.y - rr * a.cos());
-    let arc = |from: f32, to: f32| -> Vec<Pos2> { (0..=40).map(|i| pt(from + (to - from) * i as f32 / 40.0, rad)).collect() };
-    let fade = |col: Color32| if enabled { col } else { col.gamma_multiply(0.35) };
-    p.add(egui::Shape::line(arc(a0, a1), egui::Stroke::new(wd, fade(SEP.c()))));
+    let arc = |from: f32, to: f32| -> Vec<Pos2> {
+        (0..=40)
+            .map(|i| pt(from + (to - from) * i as f32 / 40.0, rad))
+            .collect()
+    };
+    let fade = |col: Color32| {
+        if enabled {
+            col
+        } else {
+            col.gamma_multiply(0.35)
+        }
+    };
+    p.add(egui::Shape::line(
+        arc(a0, a1),
+        egui::Stroke::new(wd, fade(SEP.c())),
+    ));
     let av = a0 + (a1 - a0) * t.clamp(0.0, 1.0);
     if t > 0.0 {
-        p.add(egui::Shape::line(arc(a0, av), egui::Stroke::new(wd, fade(PBLUE))));
+        p.add(egui::Shape::line(
+            arc(a0, av),
+            egui::Stroke::new(wd, fade(PBLUE)),
+        ));
     }
-    p.line_segment([pt(av, rad - wd / 2.0 - 2.0), pt(av, rad + wd / 2.0 + 2.5)], egui::Stroke::new(1.5_f32, fade(WHITE.c())));
+    p.line_segment(
+        [pt(av, rad - wd / 2.0 - 2.0), pt(av, rad + wd / 2.0 + 2.5)],
+        egui::Stroke::new(1.5_f32, fade(WHITE.c())),
+    );
     let _ = GREY;
 }
 
