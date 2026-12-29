@@ -100,97 +100,34 @@ formula is an alternative for users who already use Terminal and prefer
 Homebrew-managed upgrades. It builds from source. Cargo is useful for testing
 a branch or changing the code.
 
-For a Finder-first installation, the next step is to sign the finished bundle
-with a **Developer ID Application** certificate using the hardened runtime
-and a secure timestamp, then submit it to Apple using `notarytool`. After
-Apple accepts it, staple the ticket to the app, validate it, and package that
-exact app for download. Generate the release hashes from the final archive
-and test a fresh browser download on a Mac with Gatekeeper enabled. This
-route would distribute the notarized app from GitHub and through the existing
-Homebrew **cask**. The cask already installs the published prebuilt app; it does
-not change its signature or add notarization. [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) · [Homebrew cask documentation](https://docs.brew.sh/Cask-Cookbook)
+For a Finder-first installation the app is signed with a **Developer ID
+Application** certificate using the hardened runtime and a secure timestamp,
+submitted to Apple with `notarytool`, stapled, validated and packaged as that
+exact app, with the release hashes taken from the final archive. From 0.11.13 the
+workflow does this once the owner turns it on: see
+[Developer ID signing and notarization](APPLE-SIGNING.md). The Homebrew **cask**
+installs the published prebuilt app as it is; it does not change its signature. [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) · [Homebrew cask documentation](https://docs.brew.sh/Cask-Cookbook)
 
 The release process seals the finished macOS bundle with an ad-hoc signature
 and verifies it after extraction. Release notes report the verified executable's
 code directory hash (CDHash) for each architecture. The packager accepts only
 system dylibs on macOS. If a release starts bundling a framework or dylib, sign
 it before signing the enclosing app, then verify the nested code with
-`codesign --verify --deep --strict`. Gatekeeper can still block browser downloads.
+`codesign --verify --deep --strict`. Gatekeeper can still block an ad-hoc signed
+browser download.
 [Developer ID](https://developer.apple.com/developer-id/) · [Customizing the notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
-### Developer ID signing and notarization (prepared, off until the owner turns it on)
+### Developer ID signing and notarization
 
-The package workflow can sign the Mac apps with a Developer ID and have Apple
-notarize them (#80), the way `fantuz/entropy-service` has signed its releases
-since 25 December 2026. It does so only when all seven secrets below exist in
-this repository. Without them, or with only some of them (the job then warns
-and names the missing ones), every build keeps the ad-hoc seal described above.
-
-To enable it, the owner adds these **repository secrets** (Settings → Secrets
-and variables → Actions). They have the same names and contents as in
-entropy-service; secrets are per repository, so they must be added here too:
-
-| Secret | Contents |
-| --- | --- |
-| `APPLE_CERTIFICATE_P12` | Base64 of the **Developer ID Application** certificate and private key, exported as `.p12` |
-| `APPLE_CERTIFICATE_PASSWORD` | The password of that `.p12` |
-| `APPLE_SIGN_ID` | The certificate's SHA-1, 40 hex digits (`security find-identity -v -p codesigning`) |
-| `APPLE_TEAM_ID` | The 10-character Apple team ID |
-| `APPLE_API_ISSUER` | App Store Connect API issuer ID, for `notarytool` |
-| `APPLE_API_KEY_ID` | App Store Connect API key ID |
-| `APPLE_API_KEY_P8` | Base64 of that API key (`.p8`) |
-
-entropy-service keeps them in an `apple-signing` environment with a reviewer and
-a tag allowlist. This workflow reads repository secrets instead, because its macOS
-package jobs run on every `main` push, which a tag then reuses, and a reviewer
-would hold each of those builds. A workflow file on any branch of this repository
-can read repository secrets (pull requests from forks cannot). Add them only if
-everyone who can push branches here is trusted with the signing identity. A
-stricter alternative is a separate signing job in an environment that only `main`
-and `v*` tags may use.
-
-The secrets alone change nothing for pushes. Enable it in two steps:
-
-1. Add the secrets, then run **Build and package** manually on a branch with
-   **macos_developer_id** checked. That run signs, notarizes and staples the
-   packages without touching `main`.
-2. Once that run is green, add the repository **variable**
-   `RECORDBOX_MACOS_DEVELOPER_ID` with the value `true` (Settings → Secrets and
-   variables → Actions → Variables). From then on, pushes to `main` and version
-   tags sign and notarize, because a tag reuses the `main` build's packages.
-
-Pull requests stay ad-hoc signed, so they do not submit to Apple. To turn
-signing off, delete the variable (or any one secret).
-
-What the macOS package job then does:
-
-1. `packaging/macos_keychain.sh setup` imports the identity into a temporary
-   keychain, pins Apple's Developer ID G2 intermediate and stores the
-   `notarytool` credentials. Only this step receives the secret values.
-2. `macos_signing.py sign` signs `rekordbox-db-helper` once, with the hardened
-   runtime and a secure timestamp. The app archive and the standalone helper
-   ZIP must carry identical bytes, and a second timestamped signature would
-   differ.
-3. `build_archive.py --macos-developer-id` signs the prolink companion and the
-   bundle the same way. It accepts only a helper that is already signed by that
-   certificate. The manifest records
-   `"signature": "developer-id", "notarization_performed": true`.
-4. `macos_signing.py notarize` submits the ZIP, waits for Apple's verdict,
-   staples the ticket (`Contents/CodeResources`), requires
-   `spctl --assess` to report *Notarized Developer ID* and rewrites the ZIP
-   and its checksum. Only the ticket may change. A rejection fails the job and
-   prints Apple's log.
-5. The smoke test checks that the seal matches the manifest, and the disk image is
-   signed, notarized and stapled too (`build_macos_dmg.py --notarize`). The
-   accepted submission is added to the smoke report, and release verification
-   requires it for each Developer ID archive. The release notes then say the
-   app is notarized instead of describing the Gatekeeper prompt.
-
-No entitlements are requested: Recordbox opens no microphone input and uses no JIT.
-If a later feature needs one, add an entitlements file to the signing step.
-Still to do once the first notarized release exists: the Homebrew cask caveat
-(`homebrew_pin.py`), `check_macos_launch.py` (which still expects an ad-hoc seal)
-and a fresh browser-download check on a Mac with Gatekeeper enabled.
+The Mac package jobs always seal ad-hoc and hold no Apple secrets. When the owner
+has turned signing on, a separate `macos_sign` job in the protected
+`apple-signing` environment repackages the build those jobs tested with the
+Developer ID and the hardened runtime, notarizes and staples the app and its disk
+image, starts it again and replaces the Mac artifacts. Release verification then
+refuses any Mac archive that is not notarized. Every pull request also starts an
+ad-hoc build carrying the hardened runtime. The secrets, the environment, how to
+turn it on and how to check a signed app are in
+[Developer ID signing and notarization](APPLE-SIGNING.md).
 
 ## Fork release process
 
@@ -280,6 +217,19 @@ Artifacts normally expire after 14 days. Waiting for the exact merged `main` run
 to turn green before tagging avoids a second Apple Silicon build request; free
 hosted runner availability remains best effort. Existing tags are never moved,
 and this workflow improvement only applies to tags containing it.
+
+#### When a Mac job gets no runner
+
+Hosted macOS runners are sometimes short (#308). Such a job ends as cancelled with
+"The job was not acquired by Runner of type hosted even after multiple attempts",
+and the run fails through its gate. Each Mac package and signing job then asks for
+its other image on even-numbered attempts (Apple Silicon: macOS 26 and 15; Intel:
+macOS 15 and 26). **Rerun jobs that got no runner**
+([rerun-unacquired.yml](../.github/workflows/rerun-unacquired.yml)) reruns the
+failed jobs of **Build and package**, **Homebrew source install** and **Pin
+Homebrew to the published release** by itself when every failed job is one that
+got no runner, or the gate, up to 15 attempts per run. Any other failure waits for
+a person. A rerun of `macos_sign` asks the reviewer to approve again.
 
 If a tag build cannot acquire a runner, maintainers can run **Publish a
 validated release bundle** from the default branch with the existing tag. It
@@ -391,8 +341,9 @@ adopts the workflow, its maintainer enables Actions and pushes a matching versio
 tag there to start that repository's own release.
 
 Download the archive for your operating system and architecture and the release's
-`SHA256SUMS` file. Verify the checksum before extraction. Until the Apple secrets are added
-(see above), the Mac ZIPs ship without Developer ID signing or Apple notarization.
+`SHA256SUMS` file. Verify the checksum before extraction. Until the owner turns on
+[Developer ID signing](APPLE-SIGNING.md), the Mac ZIPs ship with an ad-hoc seal and
+without Apple notarization; each release's notes say which.
 
 `python packaging/run_tests.py --output reports` runs the complete serial
 application suite and requires a complete successful result with no failed
@@ -428,7 +379,10 @@ serial suite, start **Build and package** with `windows_full_tests` or
 `macos_full_tests` enabled. Each selected target reuses its standard package job's
 test executable and saves the result in its own artifact such as
 `checks-windows-full-*` or `checks-macos-arm64-full-*`. The standard Intel package
-and Homebrew jobs use macOS 15. Every pull request that changes `VERSION` also
+job uses macOS 15 and macOS 26 on even-numbered reruns. Pull-request Homebrew
+installs use macOS 26 on both architectures and macOS 15 on even-numbered reruns;
+tap promotion keeps macOS 26 on Apple Silicon and macOS 15 on Intel (#78). Every
+pull request that changes `VERSION` also
 launches that run's exact Intel ZIP on macOS 26 and checks its bundle seal before
 and after startup; enable `macos_intel_tahoe` on a manual **Build and package** run
 for the same check at other times. The push to `main` that publishes never waits
@@ -623,4 +577,5 @@ macOS integrations. USB auto-discovery scans `/Volumes`. Native menus attach on
 macOS and the menu state can suppress some shortcuts on other platforms.
 Windows reports physical memory through the system API.
 Windows certificate signing is not performed. Developer ID signing and
-notarization are performed only once the Apple secrets above are added.
+notarization are performed only once the owner turns them on
+([Developer ID signing and notarization](APPLE-SIGNING.md)).
