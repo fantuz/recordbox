@@ -228,12 +228,130 @@ class DeveloperIdPackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(package.PackageError, "outside its runtime manifest"):
             self.smoke(Path(result["archive"]), apple)
 
+    def test_an_ad_hoc_seal_can_carry_the_hardened_runtime_for_the_launch_check(self):
+        # Pull requests have no Apple identity; this ad-hoc variant lets CI launch the app under the
+        # hardened runtime that Developer ID builds always have (#80).
+        calls = []
+
+        def apple(tool, *args, input=None):
+            calls.append((tool, *args))
+            if args[0] == "--display":
+                return f"CodeDirectory v=20500 size=1 flags=0x10002(adhoc,runtime) hashes=1+7\nCDHash={CDHASH}\nSignature=adhoc\n"
+            return ad_hoc_tool(tool, *args, input=input)
+
+        helper = self.add_db_helper_sources()
+        with patch.object(package, "run_tool", side_effect=apple):
+            result = self.build(macos_ad_hoc_sign=True, macos_hardened_runtime=True, db_helper=helper,
+                                prolink_companion=self.companion())
+        signs = [call for call in calls if call[1:3] == ("--force", "--sign")]
+        targets = [Path(call[-1]).as_posix() for call in signs]
+        for suffix in ("extras/prolink/prolink", "extras/rekordbox-db-helper/rekordbox-db-helper", "/Recordbox.app"):
+            [call] = [c for c, t in zip(signs, targets) if t.endswith(suffix)]
+            self.assertEqual(call[2:-1], ("--sign", "-", "--options", "runtime", "--timestamp=none"))
+        # Still the ordinary ad-hoc package as far as release checks are concerned.
+        self.assertEqual(result["manifest"]["distribution"], package.MACOS_AD_HOC_DISTRIBUTION)
+
+    def test_the_hardened_runtime_option_needs_the_ad_hoc_seal_and_is_checked(self):
+        with self.assertRaisesRegex(package.PackageError, "--macos-hardened-runtime"):
+            self.build(macos_hardened_runtime=True)
+        with self.assertRaisesRegex(package.PackageError, "--macos-hardened-runtime"):
+            self.build(macos_hardened_runtime=True, macos_identity=self.identity())
+        helper = self.add_db_helper_sources()
+        # ad_hoc_tool's signature has no runtime flag: the seal is refused.
+        with patch.object(package, "run_tool", side_effect=ad_hoc_tool), \
+                self.assertRaisesRegex(package.PackageError, "hardened runtime"):
+            self.build(macos_ad_hoc_sign=True, macos_hardened_runtime=True, db_helper=helper)
+
     def test_ad_hoc_bundles_cannot_be_notarized(self):
         helper = self.add_db_helper_sources()
         with patch.object(package, "run_tool", side_effect=ad_hoc_tool):
             self.build(macos_ad_hoc_sign=True, db_helper=helper)
         with self.assertRaisesRegex(package.PackageError, "packaged with --macos-developer-id"):
             macos_signing.notarize_archive(self.output, self.identity(), run=notary()[0])
+
+
+class SigningInputTests(unittest.TestCase):
+    """The tested build travels from the package job to the protected signing job unchanged (#80)."""
+
+    COMMIT = "b" * 40
+
+    def setUp(self):
+        self.root = Path(self.enterContext(test_archives.tempfile.TemporaryDirectory()))
+        self.binary = self.root / "recordbox"
+        self.binary.write_bytes(b"tested recordbox")
+        self.helper = self.root / "rekordbox-db-helper"
+        self.helper.write_bytes(b"tested helper")
+        self.companion = self.root / "prolink-companion"
+        self.companion.mkdir()
+        for name in package.PROLINK_FILES:
+            (self.companion / name).write_bytes(name.encode())
+
+    def pack(self, arch="arm64"):
+        return macos_signing.pack_input(self.binary, self.helper, self.companion, "11.0", arch, self.COMMIT,
+                                        self.root / f"input-{arch}.tar")
+
+    def test_the_tested_build_arrives_byte_for_byte_with_its_deployment_target(self):
+        archive = self.pack()
+        destination, env = self.root / "unpacked", self.root / "github-env"
+        macos_signing.unpack_input(archive, destination, "arm64", self.COMMIT, github_env=env)
+        self.assertEqual((destination / "recordbox").read_bytes(), b"tested recordbox")
+        self.assertEqual((destination / "rekordbox-db-helper").read_bytes(), b"tested helper")
+        for name in package.PROLINK_FILES:
+            self.assertEqual((destination / "prolink-companion" / name).read_bytes(), name.encode())
+        for executable in ("recordbox", "rekordbox-db-helper", "prolink-companion/prolink"):
+            self.assertTrue((destination / executable).stat().st_mode & 0o100, executable)
+        self.assertEqual(env.read_text(), "MACOSX_DEPLOYMENT_TARGET=11.0\n")
+
+    def test_another_architecture_commit_or_folder_is_refused(self):
+        archive = self.pack()
+        with self.assertRaisesRegex(package.PackageError, "architecture"):
+            macos_signing.unpack_input(archive, self.root / "a", "x86_64", self.COMMIT)
+        with self.assertRaisesRegex(package.PackageError, "commit"):
+            macos_signing.unpack_input(archive, self.root / "b", "arm64", "c" * 40)
+        (self.root / "taken").mkdir()
+        with self.assertRaisesRegex(package.PackageError, "already exists"):
+            macos_signing.unpack_input(archive, self.root / "taken", "arm64", self.COMMIT)
+
+    def rewrite(self, archive, change):
+        """Copy `archive` member by member, letting `change(info, data)` replace or add members."""
+        import io
+        import tarfile
+        out = archive.with_name("changed.tar")
+        with tarfile.open(archive) as source, tarfile.open(out, "w") as target:
+            members = [(info, source.extractfile(info).read() if info.isfile() else b"") for info in source.getmembers()]
+            for info, data in change(members):
+                target.addfile(info, io.BytesIO(data) if info.isfile() else None)
+        return out
+
+    def test_a_changed_extra_or_unsafe_member_is_refused_before_anything_is_written(self):
+        import tarfile
+
+        def entry(name, data=b"x", kind=tarfile.REGTYPE):
+            info = tarfile.TarInfo(name)
+            info.size, info.type = len(data), kind
+            if kind == tarfile.SYMTYPE:
+                info.linkname, info.size = "/etc/passwd", 0
+            return info, data
+
+        archive = self.pack()
+
+        def swap(members):
+            for info, data in members:
+                if info.name == "recordbox":
+                    data = b"swapped binary"
+                    info.size = len(data)
+                yield info, data
+
+        with self.assertRaisesRegex(package.PackageError, "does not match"):
+            macos_signing.unpack_input(self.rewrite(archive, swap), self.root / "altered", "arm64", self.COMMIT)
+        self.assertFalse((self.root / "altered").exists())
+        for name, extra in (("extra", entry("notes.txt")), ("traversal", entry("../escape")),
+                            ("link", entry("prolink-companion/link", kind=tarfile.SYMTYPE))):
+            changed = self.rewrite(archive, lambda members, extra=extra: list(members) + [extra])
+            destination = self.root / name
+            with self.subTest(name), self.assertRaisesRegex(package.PackageError, "Unexpected|unsafe"):
+                macos_signing.unpack_input(changed, destination, "arm64", self.COMMIT)
+            self.assertFalse(destination.exists())
 
 
 def ad_hoc_tool(tool, *args, input=None):
@@ -286,6 +404,19 @@ class DeveloperIdReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(package.PackageError, "Unexpected notarization evidence"):
             verify(base | {"macos_bundle_signature": "ad-hoc", "macos_notarization": self.evidence(archive)})
 
+    def test_a_release_that_asked_for_developer_id_refuses_an_ad_hoc_mac_archive(self):
+        # #80: once the owner turns signing on, a missing or skipped signing job must not let the
+        # ad-hoc package ship in the notarized one's place.
+        developer_id = {"distribution": package.MACOS_DEVELOPER_ID_DISTRIBUTION}
+        ad_hoc = {"distribution": package.MACOS_AD_HOC_DISTRIBUTION}
+        release.require_macos_distribution(developer_id, "macos", require_developer_id=True)
+        release.require_macos_distribution(ad_hoc, "macos", require_developer_id=False)
+        release.require_macos_distribution({"distribution": package.UNSIGNED_DISTRIBUTION}, "linux",
+                                           require_developer_id=True)
+        for manifest in (ad_hoc, {"distribution": package.UNSIGNED_DISTRIBUTION}, {}):
+            with self.subTest(manifest=manifest), self.assertRaisesRegex(package.PackageError, "requires Developer ID"):
+                release.require_macos_distribution(manifest, "macos", require_developer_id=True)
+
     def test_notarized_release_notes_drop_the_gatekeeper_warning(self):
         notes = "# Recordbox 0.11.11\n"
         common = dict(has_macos_guide=True)
@@ -295,6 +426,10 @@ class DeveloperIdReleaseTests(unittest.TestCase):
         self.assertIn("signed with a Developer ID and notarized by Apple", notarized)
         self.assertNotIn("lacks Developer ID", notarized)
         self.assertNotIn("MACOS-FIRST-LAUNCH", notarized)
+        # macOS still asks once before opening any downloaded app; notarization removes the
+        # unidentified-developer block, not that confirmation (support.apple.com/en-us/102445).
+        self.assertNotIn("without a Gatekeeper prompt", notarized)
+        self.assertIn("asks once to confirm opening an app downloaded from the internet", notarized)
 
 
 if __name__ == "__main__":

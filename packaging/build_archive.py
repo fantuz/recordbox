@@ -81,10 +81,15 @@ class MacosIdentity:
                 f'and certificate leaf[subject.OU] = "{self.team}"')
 
 
-def macos_codesign(path: Path, identity: MacosIdentity | None = None) -> None:
+def macos_ad_hoc_options(hardened_runtime: bool) -> tuple[str, ...]:
+    """codesign options for the ad-hoc seal; with the hardened runtime for CI's launch check (#80)."""
+    return ("--sign", "-", "--options", "runtime", "--timestamp=none") if hardened_runtime else ("--sign", "-", "--timestamp=none")
+
+
+def macos_codesign(path: Path, identity: MacosIdentity | None = None, *, hardened_runtime: bool = False) -> None:
     """Sign one Mach-O file or the bundle: ad-hoc and reproducible, or Developer ID for notarization."""
     if identity is None:
-        run_tool("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(path))
+        run_tool("/usr/bin/codesign", "--force", *macos_ad_hoc_options(hardened_runtime), str(path))
         run_tool("/usr/bin/codesign", "--verify", "--strict", str(path))
     else:
         # Notarization requires the hardened runtime and a secure timestamp on every executable.
@@ -607,11 +612,15 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
                   runtime_files: list[Path] | None = None, runtime_dirs: list[Path] | None = None,
                   runtime_notices: list[Path] | None = None, cuda12=False, directml=None, vulkan=False,
                   *, macos_ad_hoc_sign=False, macos_minimum: str | None = None, asio=False, winml=None, prolink_companion: Path | None = None,
-                  db_helper: Path | None = None, macos_identity: MacosIdentity | None = None) -> dict:
+                  db_helper: Path | None = None, macos_identity: MacosIdentity | None = None,
+                  macos_hardened_runtime=False) -> dict:
     if platform not in {"macos", "windows", "linux"} or architecture not in {"arm64", "x86_64"}:
         raise PackageError("Unsupported platform or architecture")
     if macos_ad_hoc_sign and macos_identity is not None:
         raise PackageError("Choose either an ad-hoc or a Developer ID macOS signature")
+    if macos_hardened_runtime and not macos_ad_hoc_sign:
+        # Developer ID builds always have the hardened runtime; this is for CI's ad-hoc launch check.
+        raise PackageError("--macos-hardened-runtime adds the hardened runtime to the ad-hoc seal only")
     # Either signature seals the bundle; only Developer ID builds go on to notarization.
     macos_sealed = macos_ad_hoc_sign or macos_identity is not None
     if prolink_companion is not None:
@@ -748,7 +757,7 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
                 prolink_info = inspect_binary(prolink_exe, platform)
                 if prolink_info.architecture != architecture or not same_version(prolink_info.minimum_macos, macos_minimum or info.minimum_macos):
                     raise PackageError("The macOS prolink architecture or deployment target does not match Recordbox")
-                macos_codesign(prolink_exe, macos_identity)
+                macos_codesign(prolink_exe, macos_identity, hardened_runtime=macos_hardened_runtime)
             if platform == "windows":
                 for name in ("prolink.exe", "prolink-offline.exe"):
                     if inspect_binary(companion / name, platform).architecture != architecture:
@@ -761,7 +770,7 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
                 raise PackageError(str(error)) from error
             if platform == "macos" and macos_identity is None:
                 helper_exe = helper_dir / db_helper_kit.executable_name(platform)
-                macos_codesign(helper_exe)
+                macos_codesign(helper_exe, hardened_runtime=macos_hardened_runtime)
         for name, path in sorted(bundled.items()):
             write_file(bundle / ("lib" if platform == "linux" else "") / name, path.read_bytes(), 0o644)
         write_file(resources / "LICENSE.txt", (source_root / "LICENSE").read_bytes())
@@ -850,8 +859,12 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
             metadata["target"]["audio"] = "asio"
         write_file(resources / "runtime-manifest.json", (json.dumps(metadata, indent=2, sort_keys=True) + "\n").encode())
         if macos_ad_hoc_sign:
-            run_tool("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(bundle))
+            run_tool("/usr/bin/codesign", "--force", *macos_ad_hoc_options(macos_hardened_runtime), str(bundle))
             verify_macos_ad_hoc_signature(bundle)
+            if macos_hardened_runtime and not re.search(
+                    r"^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*\bruntime\b",
+                    run_tool("/usr/bin/codesign", "--display", "--verbose=4", str(bundle)), re.M):
+                raise PackageError("The ad-hoc seal does not carry the hardened runtime")
         elif macos_identity is not None:
             run_tool("/usr/bin/codesign", "--force", "--sign", macos_identity.fingerprint, "--keychain", str(macos_identity.keychain),
                      "--options", "runtime", "--timestamp", str(bundle))
@@ -874,6 +887,9 @@ def main() -> None:
     parser.add_argument("--vulkan", action="store_true", help="Package the Linux Vulkan STEMS build")
     parser.add_argument("--asio", action="store_true", help="Package the Windows x86_64 build with ASIO outputs (GPLv3: pass COPYING-GPL-3.0.txt as a runtime notice)")
     parser.add_argument("--macos-ad-hoc-sign", action="store_true", help="Seal the macOS app bundle with an ad-hoc signature")
+    parser.add_argument("--macos-hardened-runtime", action="store_true",
+                        help="With --macos-ad-hoc-sign, give every executable the hardened runtime, so CI can launch the app as "
+                             "Developer ID builds run (never published)")
     parser.add_argument("--macos-developer-id", metavar="SHA1", help="Seal it with this Developer ID Application certificate instead (needs --macos-team-id, --macos-keychain and an already Developer ID signed --db-helper); notarize with macos_signing.py afterwards")
     parser.add_argument("--macos-team-id", help="Apple team ID of the --macos-developer-id certificate")
     parser.add_argument("--macos-keychain", type=Path, help="Temporary keychain holding the --macos-developer-id identity")
@@ -888,7 +904,7 @@ def main() -> None:
     packaging = (args.binary, args.output, args.platform, args.arch, args.source_commit)
     if args.tag is not None and not args.check_version: parser.error("--tag requires --check-version")
     developer_id = (args.macos_developer_id, args.macos_team_id, args.macos_keychain)
-    if args.check_version and (any(value is not None for value in packaging) or args.runtime_library or args.runtime_dir or args.runtime_notice or args.cuda12 or args.directml_runtime or args.winml_runtime or args.vulkan or args.macos_ad_hoc_sign or args.macos_minimum or args.asio or args.prolink_companion or args.db_helper or any(developer_id)):
+    if args.check_version and (any(value is not None for value in packaging) or args.runtime_library or args.runtime_dir or args.runtime_notice or args.cuda12 or args.directml_runtime or args.winml_runtime or args.vulkan or args.macos_ad_hoc_sign or args.macos_hardened_runtime or args.macos_minimum or args.asio or args.prolink_companion or args.db_helper or any(developer_id)):
         parser.error("--check-version cannot be combined with packaging arguments")
     if any(developer_id) and not all(developer_id):
         parser.error("--macos-developer-id, --macos-team-id and --macos-keychain go together")
@@ -902,7 +918,7 @@ def main() -> None:
             print(json.dumps({"status": "passed", "version": version, "tag": args.tag}))
             return
         identity = MacosIdentity(args.macos_developer_id, args.macos_team_id, args.macos_keychain) if all(developer_id) else None
-        result = build_archive(args.binary.resolve(), args.source_root.resolve(), args.output.resolve(), args.platform, args.arch, args.source_commit, args.runtime_library, args.runtime_dir, args.runtime_notice, args.cuda12, args.directml_runtime, args.vulkan, macos_ad_hoc_sign=args.macos_ad_hoc_sign, macos_minimum=args.macos_minimum, asio=args.asio, winml=args.winml_runtime, prolink_companion=args.prolink_companion, db_helper=args.db_helper, macos_identity=identity)
+        result = build_archive(args.binary.resolve(), args.source_root.resolve(), args.output.resolve(), args.platform, args.arch, args.source_commit, args.runtime_library, args.runtime_dir, args.runtime_notice, args.cuda12, args.directml_runtime, args.vulkan, macos_ad_hoc_sign=args.macos_ad_hoc_sign, macos_hardened_runtime=args.macos_hardened_runtime, macos_minimum=args.macos_minimum, asio=args.asio, winml=args.winml_runtime, prolink_companion=args.prolink_companion, db_helper=args.db_helper, macos_identity=identity)
     except (ValueError, OSError, KeyError) as error:
         parser.exit(1, f"Packaging failed: {error}\n")
     print(json.dumps(result, indent=2))

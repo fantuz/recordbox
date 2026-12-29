@@ -54,19 +54,29 @@ class RunnerFallbackTests(unittest.TestCase):
             with self.subTest(workflow=path.name):
                 self.assertNotRegex(path.read_text(encoding="utf-8"), r"run_attempt\s*==\s*'2'")
 
-    def test_apple_silicon_packages_alternate_queues_on_every_attempt(self):
+    def test_mac_packages_and_signing_alternate_queues_on_every_attempt(self):
         packages = job(self.build, "packages")
         runs_on = re.search(r"(?m)^    runs-on: \$\{\{ (.+) \}\}$", packages).group(1)
         cache = re.search(r"shared-key: package-\$\{\{ (.+?) \}\}-\$\{\{ matrix\.arch \}\}", packages).group(1)
         # The Rust cache follows the image the job actually runs on.
         self.assertEqual(cache, runs_on)
         self.assertIn("{os: macos-26, retry_os: macos-15, platform: macos, arch: arm64", packages)
+        # #308: the Intel package has a second image too.
+        self.assertIn("{os: macos-15-intel, retry_os: macos-26-intel, platform: macos, arch: x86_64", packages)
+        sign = job(self.build, "macos_sign")
+        sign_runs_on = re.search(r"(?m)^    runs-on: \$\{\{ (.+) \}\}$", sign).group(1)
+        self.assertIn("{os: macos-26, retry_os: macos-15, arch: arm64}", sign)
+        self.assertIn("{os: macos-15-intel, retry_os: macos-26-intel, arch: x86_64}", sign)
         arm = {"os": "macos-26", "retry_os": "macos-15"}
+        intel = {"os": "macos-15-intel", "retry_os": "macos-26-intel"}
         windows = {"os": "windows-2022"}
         for attempt in range(1, 32):
             with self.subTest(attempt=attempt):
-                self.assertEqual(evaluate_fallback(runs_on, str(attempt), arm),
-                                 "macos-15" if attempt % 2 == 0 else "macos-26")
+                even = attempt % 2 == 0
+                for expression in (runs_on, sign_runs_on):
+                    self.assertEqual(evaluate_fallback(expression, str(attempt), arm), "macos-15" if even else "macos-26")
+                    self.assertEqual(evaluate_fallback(expression, str(attempt), intel),
+                                     "macos-26-intel" if even else "macos-15-intel")
                 self.assertEqual(evaluate_fallback(runs_on, str(attempt), windows), "windows-2022")
 
     def test_homebrew_alternates_queues_and_tap_promotion_keeps_its_runners(self):
@@ -174,79 +184,150 @@ class RerunConcurrencyTests(unittest.TestCase):
 
 
 class DeveloperIdWorkflowTests(unittest.TestCase):
-    """#80: Developer ID signing only with all seven Apple secrets, otherwise today's ad-hoc seal."""
+    """#80: the package jobs seal ad-hoc; one protected job signs, notarizes and replaces the Mac artifacts."""
 
     SECRETS = ("APPLE_CERTIFICATE_P12", "APPLE_CERTIFICATE_PASSWORD", "APPLE_SIGN_ID", "APPLE_TEAM_ID",
                "APPLE_API_ISSUER", "APPLE_API_KEY_ID", "APPLE_API_KEY_P8")
+    SIGN_STEPS = ("Download the tested Mac build", "Check and unpack it before any secret is read",
+                  "Import the Developer ID into a temporary keychain", "Sign rekordbox-db-helper and build its standalone ZIP",
+                  "Seal the macOS app bundle with the Developer ID", "Notarize the macOS app and staple its ticket",
+                  "Start the notarized app and build its disk image", "Delete the temporary Developer ID keychain",
+                  "Add the helper ZIP and disk image to the release files", "Replace the target's archives with the signed ones",
+                  "Replace the target's smoke evidence")
 
     @classmethod
     def setUpClass(cls):
         cls.build = (WORKFLOWS / "build.yml").read_text(encoding="utf-8")
+        cls.version = job(cls.build, "version")
         cls.packages = job(cls.build, "packages")
-        cls.choose = step(cls.packages, "Choose the macOS signature")
+        cls.sign = job(cls.build, "macos_sign")
+        cls.choose = step(cls.version, "Should the Mac packages get a Developer ID?")
 
-    def run_choice(self, wanted: str, secrets: str):
-        """`secrets` marks each of SECRETS present (1) or missing (0), in order."""
-        script = textwrap.dedent(self.choose.split("        run: |\n", 1)[1])
-        with tempfile.TemporaryDirectory() as work:
-            output = Path(work) / "output"
-            output.touch()
-            presence = {f"HAS_{name}": "true" if flag == "1" else "false" for name, flag in zip(self.SECRETS, secrets)}
-            environment = {**os.environ, "WANTED": wanted, "GITHUB_OUTPUT": str(output), **presence}
-            result = subprocess.run(["bash", "-e", "-c", script], env=environment, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            return output.read_text(), result.stdout
+    @staticmethod
+    def step_names(body: str) -> list[str]:
+        return [line.strip()[len("- name: "):] for line in body.splitlines() if line.startswith("      - name: ")]
 
-    def test_only_pushes_or_an_explicit_request_with_every_secret_sign(self):
-        # Pushes sign only after the owner has also set the opt-in variable, so adding the secrets
-        # alone cannot switch every main build to a signing path that has not been tried yet.
-        self.assertIn("WANTED: ${{ (github.event_name == 'push' && vars.RECORDBOX_MACOS_DEVELOPER_ID == 'true') || "
-                      "(github.event_name == 'workflow_dispatch' && inputs.macos_developer_id) }}",
-                      self.choose)
-        for name in self.SECRETS:
-            self.assertIn(f"HAS_{name}: ${{{{ secrets.{name} != '' }}}}", self.choose)
-        self.assertEqual(self.run_choice("true", "1111111")[0], "signature=developer-id\n")
-        for wanted, secrets in (("false", "1111111"), ("true", "0000000"), ("false", "0000000")):
-            with self.subTest(wanted=wanted, secrets=secrets):
-                self.assertEqual(self.run_choice(wanted, secrets)[0], "signature=ad-hoc\n")
-        output, log = self.run_choice("true", "1111101")
-        self.assertEqual(output, "signature=ad-hoc\n")
-        self.assertIn("::warning::Apple signing secrets missing: APPLE_API_KEY_ID.", log)
-
-    def test_secrets_reach_only_the_keychain_step(self):
-        keychain = step(self.packages, "Import the Developer ID identity into a temporary keychain")
-        self.assertIn("if: steps.macos-signature.outputs.signature == 'developer-id'", keychain)
-        self.assertIn("run: bash packaging/macos_keychain.sh setup", keychain)
-        for name in self.SECRETS:
-            self.assertIn(f"{name}: ${{{{ secrets.{name} }}}}", keychain)
-            # Elsewhere a secret is only tested for presence, never handed to a command.
-            self.assertEqual(self.build.count(f"${{{{ secrets.{name} }}}}"), 1, name)
-
-    def test_signed_steps_are_gated_and_ad_hoc_stays_the_default(self):
-        notarize = step(self.packages, "Notarize the macOS app and staple its ticket")
-        self.assertIn("if: steps.macos-signature.outputs.signature == 'developer-id'", notarize)
-        self.assertIn("python packaging/macos_signing.py notarize dist", notarize)
-        cleanup = step(self.packages, "Delete the temporary Developer ID keychain")
-        self.assertIn("if: always() && steps.macos-signature.outputs.signature == 'developer-id'", cleanup)
-        seal = step(self.packages, "Create and seal the macOS app bundle")
-        self.assertIn("seal=(--macos-ad-hoc-sign)", seal)
-        self.assertIn('if [ "$MACOS_SIGNATURE" = developer-id ]; then', seal)
-        helper = step(self.packages, "Build rekordbox-db-helper and its standalone ZIP")
-        self.assertIn('python packaging/macos_signing.py sign "$bin"', helper)
-        self.assertIn("args+=(--macos-ad-hoc-sign)", helper)
-        names = [line.strip()[len("- name: "):] for line in self.packages.splitlines() if line.startswith("      - name: ")]
-        order = [names.index(n) for n in ("Choose the macOS signature", "Import the Developer ID identity into a temporary keychain",
-                                           "Build rekordbox-db-helper and its standalone ZIP", "Create and seal the macOS app bundle",
-                                           "Notarize the macOS app and staple its ticket", "Smoke-test the extracted macOS archive",
-                                           "Preserve smoke evidence", "Delete the temporary Developer ID keychain")]
-        self.assertEqual(order, sorted(order))
-        release = job(self.build, "release_assets")
-        self.assertIn("--require-macos-signature", release)
-        self.assertNotIn("--require-macos-ad-hoc-signature", self.build)
+    def test_only_main_tags_or_an_explicit_request_sign(self):
+        # Pushes sign only once the owner has also set the opt-in variable after a passing manual
+        # run, so adding the secrets alone cannot switch every main build to an untried path.
+        self.assertIn("WANTED: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || "
+                      "startsWith(github.ref, 'refs/tags/v')) && vars.RECORDBOX_MACOS_DEVELOPER_ID == 'true') || "
+                      "(github.event_name == 'workflow_dispatch' && inputs.macos_developer_id) }}", self.choose)
+        self.assertIn("macos_developer_id: ${{ steps.signing.outputs.wanted }}", self.version)
+        self.assertIn("if: needs.version.outputs.macos_developer_id == 'true'", self.sign)
+        self.assertIn("environment: apple-signing", self.sign)
 
     def test_pull_requests_cannot_request_signing(self):
         self.assertIn("      macos_developer_id:\n        description:", self.build.split("\npermissions:", 1)[0])
         self.assertNotIn("pull_request", self.choose.split("WANTED:", 1)[1].split("\n", 1)[0])
+
+    def test_secrets_reach_only_the_signing_job_keychain_step(self):
+        keychain = step(self.sign, "Import the Developer ID into a temporary keychain")
+        self.assertIn("run: bash packaging/macos_keychain.sh setup", keychain)
+        for name in self.SECRETS:
+            with self.subTest(secret=name):
+                self.assertIn(f"{name}: ${{{{ secrets.{name} }}}}", keychain)
+                self.assertEqual(self.build.count(f"secrets.{name}"), 1)
+        self.assertNotIn("secrets.APPLE", self.packages)
+
+    def test_package_jobs_seal_ad_hoc_and_check_the_hardened_runtime(self):
+        for signed in ("--macos-developer-id", "macos_signing.py sign", "macos_signing.py notarize", "--notarize",
+                       "macos_keychain.sh"):
+            with self.subTest(signed=signed):
+                self.assertNotIn(signed, self.packages)
+        self.assertIn("--macos-ad-hoc-sign --macos-minimum", step(self.packages, "Create and seal the macOS app bundle"))
+        self.assertIn("args+=(--macos-ad-hoc-sign)", step(self.packages, "Build rekordbox-db-helper and its standalone ZIP"))
+        keep = step(self.packages, "Keep the tested Mac build for the signing job")
+        self.assertIn("if: runner.os == 'macOS' && needs.version.outputs.macos_developer_id == 'true'", keep)
+        self.assertIn('--binary "$RECORDBOX_STANDARD_APP"', keep)
+        upload = step(self.packages, "Upload the Mac signing input")
+        self.assertIn("name: macos-signing-input-${{ matrix.arch }}-${{ github.sha }}", upload)
+        hardened = step(self.packages, "Start the app once more with the hardened runtime")
+        self.assertIn("if: runner.os == 'macOS'\n", hardened)
+        self.assertIn("--macos-ad-hoc-sign --macos-hardened-runtime", hardened)
+        self.assertIn('--output "$check/dist"', hardened)
+        self.assertNotRegex(hardened.split("run: |", 1)[1], r"(?m)(--output|archives=\() *dist\b")
+        names = self.step_names(self.packages)
+        order = [names.index(n) for n in ("Build rekordbox-db-helper and its standalone ZIP",
+                                           "Keep the tested Mac build for the signing job", "Create and seal the macOS app bundle",
+                                           "Smoke-test the extracted macOS archive", "Start the app once more with the hardened runtime")]
+        self.assertEqual(order, sorted(order))
+
+    def test_the_signing_job_checks_its_input_before_the_secrets_and_always_cleans_up(self):
+        names = self.step_names(self.sign)
+        self.assertEqual([n for n in names if n in self.SIGN_STEPS], list(self.SIGN_STEPS))
+        unpack = step(self.sign, "Check and unpack it before any secret is read")
+        self.assertIn('--arch ${{ matrix.arch }} --source-commit "$GITHUB_SHA" --github-env "$GITHUB_ENV"', unpack)
+        self.assertIn("if: always()\n        run: bash packaging/macos_keychain.sh cleanup",
+                      step(self.sign, "Delete the temporary Developer ID keychain"))
+        self.assertIn("--macos-developer-id", step(self.sign, "Seal the macOS app bundle with the Developer ID"))
+        self.assertIn("--notarize", step(self.sign, "Start the notarized app and build its disk image"))
+        # The signed uploads take the package job's names, so release_assets and tag reuse see only them.
+        for target, name in (("Replace the target's archives with the signed ones", "recordbox-macos-${{ matrix.arch }}-${{ github.sha }}"),
+                             ("Replace the target's smoke evidence", "smoke-macos-${{ matrix.arch }}-${{ github.sha }}")):
+            with self.subTest(upload=target):
+                body = step(self.sign, target)
+                self.assertIn(f"name: {name}", body)
+                self.assertIn("overwrite: true", body)
+                self.assertIn(name.replace("macos-${{ matrix.arch }}", "${{ matrix.platform }}-${{ matrix.arch }}"), self.packages)
+
+    def test_the_intel_tahoe_check_starts_what_the_release_ships(self):
+        tahoe = job(self.build, "macos_intel_tahoe")
+        self.assertIn("needs: [version, packages, macos_sign]", tahoe)
+        self.assertIn("(needs.macos_sign.result == 'success' || needs.macos_sign.result == 'skipped')", tahoe)
+
+    def run_gate(self, *, wanted: str, sign: str, reuse: str = "", event: str = "push", ref: str = "refs/heads/main"):
+        required = job(self.build, "required")
+        script = textwrap.dedent(required.split("        run: |\n", 1)[1])
+        environment = {**os.environ, "VERSION_CHECK": "success", "TESTS": "success", "AUDIT": "success",
+                       "PACKAGES": "skipped" if reuse else "success", "WINDOWS_TARGETS": "skipped" if reuse else "success",
+                       "MACOS_SIGN": sign, "MACOS_DEVELOPER_ID": wanted, "RELEASE_ASSETS": "success",
+                       "REUSE_RUN_ID": reuse, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref}
+        return subprocess.run(["bash", "-e", "-c", script], env=environment, capture_output=True, text=True).returncode
+
+    def test_a_build_that_wanted_signing_needs_the_signed_job(self):
+        self.assertEqual(self.run_gate(wanted="true", sign="success"), 0)
+        self.assertEqual(self.run_gate(wanted="false", sign="skipped"), 0)
+        self.assertEqual(self.run_gate(wanted="true", sign="skipped", reuse="123", ref="refs/tags/v0.11.13"), 0)
+        for wanted, sign in (("true", "skipped"), ("true", "failure"), ("true", "cancelled"), ("false", "success")):
+            with self.subTest(wanted=wanted, sign=sign):
+                self.assertNotEqual(self.run_gate(wanted=wanted, sign=sign), 0)
+        self.assertNotEqual(self.run_gate(wanted="true", sign="success", reuse="123", ref="refs/tags/v0.11.13"), 0)
+
+    def test_release_assets_wait_for_signing_and_refuse_ad_hoc_mac_archives_then(self):
+        release = job(self.build, "release_assets")
+        self.assertIn("needs: [version, tests, audit, packages, windows_targets, macos_sign]", release)
+        self.assertIn("(needs.macos_sign.result == 'skipped' && needs.version.outputs.macos_developer_id != 'true')", release)
+        self.assertIn("MACOS_DEVELOPER_ID: ${{ needs.version.outputs.macos_developer_id }}", release)
+        self.assertIn('if [ "$MACOS_DEVELOPER_ID" = true ]; then developer_id=(--require-macos-developer-id); fi', release)
+        self.assertIn("--require-macos-signature", release)
+        self.assertNotIn("--require-macos-ad-hoc-signature", self.build)
+
+class RerunUnacquiredWorkflowTests(unittest.TestCase):
+    """#308: the automatic rerun looks at a finished run with the default branch's script only."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rerun = (WORKFLOWS / "rerun-unacquired.yml").read_text(encoding="utf-8")
+
+    def test_it_watches_the_runs_that_wait_for_mac_runners(self):
+        names = set(re.findall(r"(?m)^name: (.+)$", "\n".join(p.read_text(encoding="utf-8") for p in WORKFLOWS.glob("*.yml"))))
+        watched = re.search(r"workflows: \[(.+)\]", self.rerun).group(1)
+        for name in ("Build and package", "Homebrew source install", "Pin Homebrew to the published release"):
+            with self.subTest(workflow=name):
+                self.assertIn(f"'{name}'", watched)
+                self.assertIn(name, names)
+
+    def test_it_holds_only_what_a_rerun_needs(self):
+        self.assertIn("permissions: {}", self.rerun)
+        self.assertIn("      actions: write\n      checks: read\n    concurrency:", self.rerun)
+        self.assertIn("github.event.workflow_run.head_repository.full_name == github.repository", self.rerun)
+        # The checkout is the default branch's: no ref of the run under inspection.
+        self.assertNotIn("ref:", self.rerun)
+        self.assertNotIn("head_sha", self.rerun)
+        self.assertIn("persist-credentials: false", self.rerun)
+        self.assertIn('python3 -I packaging/rerun_unacquired.py --repository "$GITHUB_REPOSITORY" '
+                      '--run-id "$RUN_ID" --attempt "$ATTEMPT"', self.rerun)
 
 
 if __name__ == "__main__":

@@ -57,6 +57,7 @@ jobs:
       package_ids: ${{ steps.reuse.outputs.package_ids }}
       smoke_ids: ${{ steps.reuse.outputs.smoke_ids }}
       version_changed: ${{ steps.candidate.outputs.version_changed }}
+      macos_developer_id: ${{ steps.signing.outputs.wanted }}
       stems_changed: ${{ steps.stems.outputs.changed }}
     steps:
       - name: Stop a rerun of a pull request head that has moved on
@@ -116,6 +117,15 @@ jobs:
         # A release candidate also smoke-tests the Intel package on macOS Tahoe (#80). Pushes never do.
         id: candidate
         run: python packaging/version_change.py >> "$GITHUB_OUTPUT"
+
+      - name: Should the Mac packages get a Developer ID?
+        # #80: pushes to main and release tags once the owner has set the repository variable
+        # RECORDBOX_MACOS_DEVELOPER_ID to true after a passing manual run, and manual runs that ask
+        # for it. Pull requests never sign. The macos_sign job does the signing (docs/APPLE-SIGNING.md).
+        id: signing
+        env:
+          WANTED: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && vars.RECORDBOX_MACOS_DEVELOPER_ID == 'true') || (github.event_name == 'workflow_dispatch' && inputs.macos_developer_id) }}
+        run: echo "wanted=$WANTED" | tee -a "$GITHUB_OUTPUT"
 
       - name: Select real macOS inference for changes to the separation backend
         id: stems
@@ -371,7 +381,7 @@ jobs:
       matrix:
         include:
           - {os: macos-26, retry_os: macos-15, platform: macos, arch: arm64, binary: recordbox}
-          - {os: macos-15-intel, platform: macos, arch: x86_64, binary: recordbox}
+          - {os: macos-15-intel, retry_os: macos-26-intel, platform: macos, arch: x86_64, binary: recordbox}
           - {os: windows-2022, platform: windows, arch: x86_64, binary: recordbox.exe}
           - {os: ubuntu-22.04, platform: linux, arch: x86_64, binary: recordbox}
     # Both macOS images are free native Apple Silicon runners. Alternate queues on each retry.
@@ -781,56 +791,8 @@ jobs:
         if: runner.os == 'Linux' || runner.os == 'macOS'
         shell: bash
         run: bash packaging/build_prolink_companion.sh "$RUNNER_TEMP/prolink-companion"
-      - name: Choose the macOS signature
-        # Developer ID signing and notarization (#80) run only when all seven Apple secrets exist
-        # (docs/BUILD-AND-PACKAGING.md), and then on request (workflow_dispatch) or on pushes to main
-        # and tags, whose packages a release can use, once the owner has also set the repository
-        # variable RECORDBOX_MACOS_DEVELOPER_ID to true after a successful manual run. Adding the
-        # secrets alone therefore cannot move every main build onto an untried signing path. Pull
-        # requests, forks and a repository without the secrets keep the ad-hoc seal.
-        id: macos-signature
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          WANTED: ${{ (github.event_name == 'push' && vars.RECORDBOX_MACOS_DEVELOPER_ID == 'true') || (github.event_name == 'workflow_dispatch' && inputs.macos_developer_id) }}
-          # Presence only ('true' or 'false'); the values go to the keychain step alone.
-          HAS_APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 != '' }}
-          HAS_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
-          HAS_APPLE_SIGN_ID: ${{ secrets.APPLE_SIGN_ID != '' }}
-          HAS_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID != '' }}
-          HAS_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER != '' }}
-          HAS_APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID != '' }}
-          HAS_APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 != '' }}
-        run: |
-          missing=()
-          for name in APPLE_CERTIFICATE_P12 APPLE_CERTIFICATE_PASSWORD APPLE_SIGN_ID APPLE_TEAM_ID \
-                      APPLE_API_ISSUER APPLE_API_KEY_ID APPLE_API_KEY_P8; do
-            present="HAS_$name"
-            if [ "${!present}" != true ]; then missing+=("$name"); fi
-          done
-          signature=ad-hoc
-          if [ "${#missing[@]}" -eq 0 ]; then
-            if [ "$WANTED" = true ]; then signature=developer-id; fi
-          elif [ "${#missing[@]}" -lt 7 ]; then
-            echo "::warning::Apple signing secrets missing: ${missing[*]}. The Mac packages stay ad-hoc signed."
-          fi
-          echo "macOS signature: $signature"
-          echo "signature=$signature" >> "$GITHUB_OUTPUT"
-      - name: Import the Developer ID identity into a temporary keychain
-        if: steps.macos-signature.outputs.signature == 'developer-id'
-        env:
-          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGN_ID: ${{ secrets.APPLE_SIGN_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-        run: bash packaging/macos_keychain.sh setup
       - name: Build rekordbox-db-helper and its standalone ZIP
         shell: bash
-        env:
-          MACOS_SIGNATURE: ${{ steps.macos-signature.outputs.signature }}
         run: |
           cargo build --locked --release --manifest-path tools/rekordbox-db-helper/Cargo.toml
           bin=tools/rekordbox-db-helper/target/release/rekordbox-db-helper
@@ -841,10 +803,8 @@ jobs:
           else
             args+=(--binary "$bin")
           fi
-          if [ "$MACOS_SIGNATURE" = developer-id ]; then
-            # Sign once: the app archive and the standalone ZIP must carry identical helper bytes.
-            python packaging/macos_signing.py sign "$bin"
-          elif [ "${{ runner.os }}" = "macOS" ]; then
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            # Ad-hoc here; the macos_sign job repackages it with the Developer ID (#80).
             args+=(--macos-ad-hoc-sign)
           fi
           python packaging/db_helper_kit.py "${args[@]}"
@@ -854,26 +814,33 @@ jobs:
           exe="$check/rekordbox-db-helper/rekordbox-db-helper"
           if [ "${{ runner.os }}" != "Windows" ]; then chmod 755 "$exe"; fi
           "$exe" help | grep -F -- '--if-needed'
+      - name: Keep the tested Mac build for the signing job
+        # #80: macos_sign repackages exactly these bytes with the Developer ID. Only when signing is wanted.
+        if: runner.os == 'macOS' && needs.version.outputs.macos_developer_id == 'true'
+        shell: bash
+        run: |
+          python packaging/macos_signing.py pack-input --binary "$RECORDBOX_STANDARD_APP" \
+            --db-helper tools/rekordbox-db-helper/target/release/rekordbox-db-helper \
+            --prolink-companion "$RUNNER_TEMP/prolink-companion" --deployment-target "$MACOSX_DEPLOYMENT_TARGET" \
+            --arch ${{ matrix.arch }} --source-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/macos-signing-input.tar"
+      - name: Upload the Mac signing input
+        if: runner.os == 'macOS' && needs.version.outputs.macos_developer_id == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-signing-input-${{ matrix.arch }}-${{ github.sha }}
+          path: ${{ runner.temp }}/macos-signing-input.tar
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
       - name: Create and seal the macOS app bundle
         if: runner.os == 'macOS'
         shell: bash
-        env:
-          MACOS_SIGNATURE: ${{ steps.macos-signature.outputs.signature }}
         run: |
-          seal=(--macos-ad-hoc-sign)
-          if [ "$MACOS_SIGNATURE" = developer-id ]; then
-            seal=(--macos-developer-id "$RECORDBOX_MACOS_SIGN_ID" --macos-team-id "$RECORDBOX_MACOS_TEAM_ID" --macos-keychain "$RECORDBOX_MACOS_KEYCHAIN")
-          fi
           python packaging/build_archive.py --binary "$RECORDBOX_STANDARD_APP" \
             --platform macos --arch ${{ matrix.arch }} --source-commit ${{ github.sha }} \
-            "${seal[@]}" --macos-minimum "$MACOSX_DEPLOYMENT_TARGET" --output dist \
+            --macos-ad-hoc-sign --macos-minimum "$MACOSX_DEPLOYMENT_TARGET" --output dist \
             --prolink-companion "${{ runner.temp }}/prolink-companion" \
             --db-helper tools/rekordbox-db-helper/target/release/rekordbox-db-helper
-      - name: Notarize the macOS app and staple its ticket
-        # Fails the job unless Apple accepts the app and Gatekeeper then assesses it as notarized.
-        if: steps.macos-signature.outputs.signature == 'developer-id'
-        timeout-minutes: 35
-        run: python packaging/macos_signing.py notarize dist --evidence "$RUNNER_TEMP/macos-notarization.json"
       - name: Create Linux archive
         if: runner.os == 'Linux'
         run: >-
@@ -922,18 +889,6 @@ jobs:
           archives=(dist/*.zip)
           test "${#archives[@]}" -eq 1
           python packaging/smoke_app.py --archive "${archives[0]}" --output smoke --timeout 240
-          notarization="$RUNNER_TEMP/macos-notarization.json"
-          if [ "${{ steps.macos-signature.outputs.signature }}" = developer-id ]; then
-            # Release verification requires the accepted submission for this exact ZIP.
-            python - "$notarization" <<'PY'
-          import json, sys
-          from pathlib import Path
-          path = Path('smoke/smoke.json')
-          report = json.loads(path.read_text())
-          report['macos_notarization'] = json.loads(Path(sys.argv[1]).read_text())
-          path.write_text(json.dumps(report, indent=2) + '\n')
-          PY
-          fi
           unpacked="$(mktemp -d)"
           trap 'rm -rf -- "$unpacked"' EXIT
           /usr/bin/ditto -x -k "${archives[0]}" "$unpacked"
@@ -974,11 +929,25 @@ jobs:
           # must pass codesign and equal this ZIP; installer.json records that for the release.
           mkdir -p installers
           image="Recordbox-$(cat VERSION)-macos-${{ matrix.arch }}.dmg"
-          dmg=()
-          if [ "${{ steps.macos-signature.outputs.signature }}" = developer-id ]; then dmg=(--notarize); fi
           python packaging/build_macos_dmg.py --app "$unpacked/Recordbox.app" --archive "${archives[0]}" \
-            --output "installers/$image" --evidence installers/installer.json ${dmg[@]+"${dmg[@]}"}
+            --output "installers/$image" --evidence installers/installer.json
           (cd installers && shasum -a 256 "$image" > "$image.sha256")
+      - name: Start the app once more with the hardened runtime
+        # The Developer ID seal adds the hardened runtime (#80), and pull requests never sign. An ad-hoc
+        # seal that carries it shows on every pull request whether the app still starts under it.
+        # This build is checked and discarded; it never reaches dist or a release.
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          check="$RUNNER_TEMP/hardened-runtime"
+          python packaging/build_archive.py --binary "$RECORDBOX_STANDARD_APP" \
+            --platform macos --arch ${{ matrix.arch }} --source-commit ${{ github.sha }} \
+            --macos-ad-hoc-sign --macos-hardened-runtime --macos-minimum "$MACOSX_DEPLOYMENT_TARGET" \
+            --output "$check/dist" --prolink-companion "${{ runner.temp }}/prolink-companion" \
+            --db-helper tools/rekordbox-db-helper/target/release/rekordbox-db-helper
+          archives=("$check"/dist/*.zip)
+          test "${#archives[@]}" -eq 1
+          python packaging/smoke_app.py --archive "${archives[0]}" --output "$check/smoke" --timeout 240
       - name: Smoke-test the extracted Windows archive
         if: runner.os == 'Windows'
         shell: pwsh
@@ -1397,9 +1366,6 @@ jobs:
           if-no-files-found: warn
           overwrite: true
           retention-days: 14
-      - name: Delete the temporary Developer ID keychain
-        if: always() && steps.macos-signature.outputs.signature == 'developer-id'
-        run: bash packaging/macos_keychain.sh cleanup
 
       # Compare after packaging so only the archived current build can ship.
       # The comparison also runs on demand with the full Windows test option.
@@ -1423,11 +1389,160 @@ jobs:
           overwrite: true
           retention-days: 14
 
+  macos_sign:
+    name: Sign and notarize the macOS ${{ matrix.arch }} package
+    # #80. Only this job holds the Apple secrets, in the protected apple-signing environment, whose
+    # reviewer approves each run. It repackages the build the package job tested, with the Developer
+    # ID and the hardened runtime, notarizes and staples the app and its disk image, starts the app
+    # again and replaces that target's archive and smoke artifacts. docs/APPLE-SIGNING.md.
+    needs: [version, packages]
+    if: needs.version.outputs.macos_developer_id == 'true'
+    environment: apple-signing
+    runs-on: ${{ (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) && matrix.retry_os || matrix.os }}
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-26, retry_os: macos-15, arch: arm64}
+          - {os: macos-15-intel, retry_os: macos-26-intel, arch: x86_64}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Record the signing runner
+        run: |
+          { sw_vers; uname -m; } | tee "$RUNNER_TEMP/signing-runner.txt"
+          test "$(uname -m)" = ${{ matrix.arch }}
+      - name: Download the tested Mac build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-signing-input-${{ matrix.arch }}-${{ github.sha }}
+          path: ${{ runner.temp }}/signing-download
+      - name: Check and unpack it before any secret is read
+        run: |
+          python packaging/macos_signing.py unpack-input "$RUNNER_TEMP/signing-download/macos-signing-input.tar" \
+            "$RUNNER_TEMP/signing-input" --arch ${{ matrix.arch }} --source-commit "$GITHUB_SHA" --github-env "$GITHUB_ENV"
+      - name: Import the Developer ID into a temporary keychain
+        # The only step with the secrets. It checks their encodings, the identity and the team before
+        # anything leaves the runner, and pins Apple's Developer ID G2 intermediate.
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGN_ID: ${{ secrets.APPLE_SIGN_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: bash packaging/macos_keychain.sh setup
+      - name: Sign rekordbox-db-helper and build its standalone ZIP
+        shell: bash
+        run: |
+          helper="$RUNNER_TEMP/signing-input/rekordbox-db-helper"
+          # Sign once: the app archive and the standalone ZIP must carry identical helper bytes.
+          python packaging/macos_signing.py sign "$helper"
+          out="$RUNNER_TEMP/db-helper-zip"
+          python packaging/db_helper_kit.py --zip --version "$(cat VERSION)" --platform macos \
+            --arch ${{ matrix.arch }} --output "$out" --binary "$helper"
+          check="$RUNNER_TEMP/db-helper-check"
+          python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$out"/rekordbox-db-helper-*.zip "$check"
+          chmod 755 "$check/rekordbox-db-helper/rekordbox-db-helper"
+          "$check/rekordbox-db-helper/rekordbox-db-helper" help | grep -F -- '--if-needed'
+      - name: Seal the macOS app bundle with the Developer ID
+        shell: bash
+        run: |
+          python packaging/build_archive.py --binary "$RUNNER_TEMP/signing-input/recordbox" \
+            --platform macos --arch ${{ matrix.arch }} --source-commit "$GITHUB_SHA" \
+            --macos-developer-id "$RECORDBOX_MACOS_SIGN_ID" --macos-team-id "$RECORDBOX_MACOS_TEAM_ID" \
+            --macos-keychain "$RECORDBOX_MACOS_KEYCHAIN" --macos-minimum "$MACOSX_DEPLOYMENT_TARGET" --output dist \
+            --prolink-companion "$RUNNER_TEMP/signing-input/prolink-companion" \
+            --db-helper "$RUNNER_TEMP/signing-input/rekordbox-db-helper"
+      - name: Notarize the macOS app and staple its ticket
+        # Fails unless Apple accepts the app and Gatekeeper then assesses it as notarized.
+        timeout-minutes: 35
+        run: python packaging/macos_signing.py notarize dist --evidence "$RUNNER_TEMP/macos-notarization.json"
+      - name: Start the notarized app and build its disk image
+        shell: bash
+        run: |
+          archives=(dist/*.zip)
+          test "${#archives[@]}" -eq 1
+          python packaging/smoke_app.py --archive "${archives[0]}" --output smoke --timeout 240
+          # Release verification requires the accepted submission for this exact ZIP.
+          python - "$RUNNER_TEMP/macos-notarization.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          path = Path('smoke/smoke.json')
+          report = json.loads(path.read_text())
+          report['macos_notarization'] = json.loads(Path(sys.argv[1]).read_text())
+          path.write_text(json.dumps(report, indent=2) + '\n')
+          PY
+          unpacked="$(mktemp -d)"
+          trap 'rm -rf -- "$unpacked"' EXIT
+          /usr/bin/ditto -x -k "${archives[0]}" "$unpacked"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$unpacked/Recordbox.app"
+          /usr/sbin/spctl --assess --type execute --verbose=4 "$unpacked/Recordbox.app"
+          /usr/bin/xcrun stapler validate "$unpacked/Recordbox.app"
+          companion="$unpacked/Recordbox.app/Contents/Resources/extras/prolink"
+          /usr/bin/codesign --verify --strict "$companion/prolink"
+          "$companion/prolink" serve --help | grep -F -- --usb
+          python packaging/check_prolink_consume.py "$companion/prolink"
+          cmp "$companion/COPYING" "$RUNNER_TEMP/signing-input/prolink-companion/COPYING"
+          cmp "$companion/prolink-source.tar.gz" "$RUNNER_TEMP/signing-input/prolink-companion/prolink-source.tar.gz"
+          mkdir -p installers
+          image="Recordbox-$(cat VERSION)-macos-${{ matrix.arch }}.dmg"
+          python packaging/build_macos_dmg.py --app "$unpacked/Recordbox.app" --archive "${archives[0]}" \
+            --output "installers/$image" --evidence installers/installer.json --notarize
+          (cd installers && shasum -a 256 "$image" > "$image.sha256")
+      - name: Delete the temporary Developer ID keychain
+        if: always()
+        run: bash packaging/macos_keychain.sh cleanup
+      - name: Add the helper ZIP and disk image to the release files
+        shell: bash
+        run: |
+          if python packaging/db_helper_kit.py --released "$(cat VERSION)"; then
+            cp "$RUNNER_TEMP"/db-helper-zip/rekordbox-db-helper-*.zip "$RUNNER_TEMP"/db-helper-zip/rekordbox-db-helper-*.zip.sha256 dist/
+          fi
+          if python packaging/installers.py --released "$(cat VERSION)"; then
+            cp installers/*.dmg installers/*.dmg.sha256 dist/
+            cp installers/installer.json smoke/installer.json
+          fi
+      - name: Replace the target's archives with the signed ones
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: recordbox-macos-${{ matrix.arch }}-${{ github.sha }}
+          path: |
+            dist/*.zip
+            dist/*.dmg
+            dist/*.sha256
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+      - name: Replace the target's smoke evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-macos-${{ matrix.arch }}-${{ github.sha }}
+          path: |
+            smoke/*.png
+            smoke/*.log
+            smoke/*.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
   macos_intel_tahoe:
     name: Smoke-test the Intel package on macOS Tahoe
-    # On request, and on every pull request that changes VERSION (#80).
-    needs: [version, packages]
-    if: (github.event_name == 'workflow_dispatch' && inputs.macos_intel_tahoe) || needs.version.outputs.version_changed == 'true'
+    # On request, and on every pull request that changes VERSION (#80). After signing, when that
+    # runs, so it starts the archive the release would ship.
+    needs: [version, packages, macos_sign]
+    if: >-
+      ${{ !cancelled() && needs.packages.result == 'success' &&
+          (needs.macos_sign.result == 'success' || needs.macos_sign.result == 'skipped') &&
+          ((github.event_name == 'workflow_dispatch' && inputs.macos_intel_tahoe) || needs.version.outputs.version_changed == 'true') }}
     runs-on: macos-26-intel
     timeout-minutes: 15
     steps:
@@ -1710,15 +1825,17 @@ jobs:
 
   release_assets:
     name: Verify release assets
-    needs: [version, tests, audit, packages, windows_targets]
+    needs: [version, tests, audit, packages, windows_targets, macos_sign]
     if: >-
       ${{ !cancelled() && needs.version.result == 'success' &&
           needs.tests.result == 'success' && needs.audit.result == 'success' &&
           ((needs.version.outputs.reuse_run_id == '' && needs.packages.result == 'success' &&
-            needs.windows_targets.result == 'success') ||
+            needs.windows_targets.result == 'success' &&
+            (needs.macos_sign.result == 'success' ||
+             (needs.macos_sign.result == 'skipped' && needs.version.outputs.macos_developer_id != 'true'))) ||
            (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
             needs.version.outputs.reuse_run_id != '' && needs.packages.result == 'skipped' &&
-            needs.windows_targets.result == 'skipped')) }}
+            needs.windows_targets.result == 'skipped' && needs.macos_sign.result == 'skipped')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:
@@ -1766,9 +1883,15 @@ jobs:
           path: release-input/smoke
       - name: Verify every archive and smoke before staging publication
         shell: bash
+        env:
+          # A build that wanted the Developer ID ships only notarized Mac archives (#80); a reused main
+          # build signed before this tag must therefore have been signed as well.
+          MACOS_DEVELOPER_ID: ${{ needs.version.outputs.macos_developer_id }}
         run: |
           release_tag="v$(cat VERSION)"
-          python packaging/prepare_release.py --input release-input --output release --source-commit "$GITHUB_SHA" --tag "$release_tag" --repository "$GITHUB_REPOSITORY" --require-macos-signature
+          developer_id=()
+          if [ "$MACOS_DEVELOPER_ID" = true ]; then developer_id=(--require-macos-developer-id); fi
+          python packaging/prepare_release.py --input release-input --output release --source-commit "$GITHUB_SHA" --tag "$release_tag" --repository "$GITHUB_REPOSITORY" --require-macos-signature ${developer_id[@]+"${developer_id[@]}"}
       - name: Preserve the verified release bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1781,7 +1904,7 @@ jobs:
   required:
     name: Build and security checks
     if: always()
-    needs: [version, tests, audit, packages, windows_targets, release_assets]
+    needs: [version, tests, audit, packages, windows_targets, macos_sign, release_assets]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
@@ -1792,15 +1915,19 @@ jobs:
           AUDIT: ${{ needs.audit.result }}
           PACKAGES: ${{ needs.packages.result }}
           WINDOWS_TARGETS: ${{ needs.windows_targets.result }}
+          MACOS_SIGN: ${{ needs.macos_sign.result }}
+          MACOS_DEVELOPER_ID: ${{ needs.version.outputs.macos_developer_id }}
           RELEASE_ASSETS: ${{ needs.release_assets.result }}
           REUSE_RUN_ID: ${{ needs.version.outputs.reuse_run_id }}
         run: |
           test "$VERSION_CHECK" = success && test "$TESTS" = success && test "$AUDIT" = success && test "$RELEASE_ASSETS" = success || exit 1
           if [ -n "$REUSE_RUN_ID" ]; then
             test "$GITHUB_EVENT_NAME" = push && [[ "$GITHUB_REF" == refs/tags/v* ]] &&
-              [[ "$REUSE_RUN_ID" =~ ^[1-9][0-9]*$ ]] && test "$PACKAGES" = skipped && test "$WINDOWS_TARGETS" = skipped
+              [[ "$REUSE_RUN_ID" =~ ^[1-9][0-9]*$ ]] && test "$PACKAGES" = skipped && test "$WINDOWS_TARGETS" = skipped &&
+              test "$MACOS_SIGN" = skipped
           else
             test "$PACKAGES" = success && test "$WINDOWS_TARGETS" = success
+            if [ "$MACOS_DEVELOPER_ID" = true ]; then test "$MACOS_SIGN" = success; else test "$MACOS_SIGN" = skipped; fi
           fi
 
   publish:

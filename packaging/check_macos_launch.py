@@ -12,7 +12,7 @@ import sys
 if __name__ == "__main__" and sys.flags.safe_path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from build_archive import MACOS_ENTRYPOINT, PackageError, sha256, verify_macos_ad_hoc_signature
+from build_archive import MACOS_ENTRYPOINT, PackageError, sha256, verify_macos_signature
 
 
 class CheckError(Exception):
@@ -67,12 +67,18 @@ def inspect(pid, app, download, expected_sha256, expected_cdhash):
     if app.suffix != ".app" or not installed.is_file() or installed.resolve() != installed:
         raise CheckError("Invalid installed app or executable.")
     location = launch_location(live, installed)
+    # Ad-hoc up to the first notarized release, Developer ID from then on (#80).
+    kinds = set()
     try:
         for bundle in {app, live.parents[2]}:
-            if verify_macos_ad_hoc_signature(bundle) != expected_cdhash.lower():
+            kind, cdhash = verify_macos_signature(bundle)
+            if cdhash != expected_cdhash.lower():
                 raise CheckError("The installed or running app differs from the release CDHash.")
+            kinds.add(kind)
     except PackageError:
-        raise CheckError("The installed or running app failed the ad-hoc bundle seal check.") from None
+        raise CheckError("The installed or running app failed the bundle seal check.") from None
+    if len(kinds) != 1:
+        raise CheckError("The installed and running apps carry different signatures.")
     binary = sha256(installed)
     if binary != sha256(live):
         raise CheckError("The two executables have different SHA-256 digests.")
@@ -84,7 +90,8 @@ def inspect(pid, app, download, expected_sha256, expected_cdhash):
         "download_sha256": digest,
         "executable_sha256": binary,
         "cdhash": expected_cdhash.lower(),
-        "ad_hoc_seals_verified": True,
+        "signature": kinds.pop(),
+        "seals_verified": True,
         "quarantine": {"download": quarantined(download), "installed": quarantined(app),
                        "running": quarantined(live.parents[2])},
     }
