@@ -82,6 +82,9 @@ pub(crate) struct Status {
     pub(crate) previously_connected: bool,
     pub(crate) unverified_hello: bool,
     pub(crate) route_unavailable: bool,
+    /// The version character of another LAN Mix wire format that reached this side (`1` for
+    /// RBM1), so the user can tell both computers to run the same release (#307).
+    pub(crate) other_version: Option<u8>,
     /// PCM frames already queued at the host. This excludes device latency.
     pub(crate) buffered_ms: u32,
     /// What the host aims to keep queued: the adaptive target (host only, else zero).
@@ -98,6 +101,8 @@ struct Shared {
     previously_connected: AtomicBool,
     unverified_hello: AtomicBool,
     route_unavailable: AtomicBool,
+    // Zero means no other version seen.
+    other_version: AtomicU8,
     buffered_ms: AtomicU32,
     target_ms: AtomicU32,
     correction_ppm: AtomicI32,
@@ -114,6 +119,7 @@ impl Shared {
             previously_connected: AtomicBool::new(false),
             unverified_hello: AtomicBool::new(false),
             route_unavailable: AtomicBool::new(false),
+            other_version: AtomicU8::new(0),
             buffered_ms: AtomicU32::new(0),
             target_ms: AtomicU32::new(0),
             correction_ppm: AtomicI32::new(0),
@@ -140,6 +146,10 @@ impl Shared {
             previously_connected: self.previously_connected.load(Ordering::Relaxed),
             unverified_hello: self.unverified_hello.load(Ordering::Relaxed),
             route_unavailable: self.route_unavailable.load(Ordering::Relaxed),
+            other_version: match self.other_version.load(Ordering::Relaxed) {
+                0 => None,
+                version => Some(version),
+            },
             buffered_ms: self.buffered_ms.load(Ordering::Relaxed),
             target_ms: self.target_ms.load(Ordering::Relaxed),
             correction_ppm: self.correction_ppm.load(Ordering::Relaxed),
@@ -458,6 +468,29 @@ struct Packet<'a> {
     audio: &'a [u8],
 }
 
+/// The version character of a datagram in another LAN Mix wire format, if it is one (#307).
+/// Every format so far starts with `RBM` and a version character; only a printable one is
+/// ever shown to the user.
+fn foreign_version(input: &[u8]) -> Option<u8> {
+    match input {
+        [b'R', b'B', b'M', version, ..]
+            if *version != MAGIC[3] && version.is_ascii_alphanumeric() =>
+        {
+            Some(*version)
+        }
+        _ => None,
+    }
+}
+
+/// The local message for a peer that speaks another LAN Mix wire format.
+pub(crate) fn other_version_hint(version: u8) -> String {
+    format!(
+        "The other computer runs a different LAN Mix version (RBM{}). Update both to the same \
+         Recordbox release.",
+        char::from(version)
+    )
+}
+
 impl<'a> Packet<'a> {
     fn read(input: &'a [u8], key: &Key) -> Option<Self> {
         if input.len() < HEADER + TAG || &input[..4] != MAGIC {
@@ -532,6 +565,7 @@ impl Network<'_> {
             .shared
             .previously_connected
             .swap(true, Ordering::Relaxed);
+        self.shared.other_version.store(0, Ordering::Relaxed);
         self.shared.set_phase(Phase::Connected);
         let label = if again { "reconnected" } else { "paired" };
         crate::applog::info(format!("LAN Mix {:?}: {label}", self.role));
@@ -569,6 +603,10 @@ impl Network<'_> {
                             // A local hint only. Never send a reply or expose details
                             // about a packet that failed the normal authentication.
                             self.shared.unverified_hello.store(true, Ordering::Relaxed);
+                        } else if let Some(version) = foreign_version(&input[..len]) {
+                            // Another LAN Mix release (#307). Also a local hint only: no reply,
+                            // and nothing about this session goes back.
+                            self.shared.other_version.store(version, Ordering::Relaxed);
                         }
                     }
                     Ok(_) => {}
@@ -1495,6 +1533,75 @@ mod tests {
             "{before} -> {}",
             playout.extra
         );
+    }
+
+    /// A datagram shaped like a hello of another wire format: `RBM` and another version byte.
+    fn foreign_hello(version: u8) -> Vec<u8> {
+        let mut hello = vec![0; HEADER + TAG];
+        hello[..3].copy_from_slice(b"RBM");
+        hello[3] = version;
+        hello[4] = Kind::Hello as u8;
+        hello
+    }
+
+    #[test]
+    fn a_host_reports_another_lan_mix_version_and_never_answers_it() {
+        let host = Session::host(local(), AudioBridge::new(Role::Host)).unwrap();
+        let stranger = UdpSocket::bind(local()).unwrap();
+        stranger
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        stranger
+            .send_to(&foreign_hello(b'1'), host.local_addr())
+            .unwrap();
+        wait_until(|| host.status().other_version == Some(b'1'));
+        let status = host.status();
+        assert_eq!(status.phase, Phase::Waiting);
+        // Not an authentication failure: the pairing code hint would send the user the wrong way.
+        assert!(!status.unverified_hello);
+        let mut reply = [0; MAX_PACKET + 1];
+        assert!(
+            stranger.recv_from(&mut reply).is_err(),
+            "the host answered a datagram of another LAN Mix version"
+        );
+        assert_eq!(
+            other_version_hint(b'1'),
+            "The other computer runs a different LAN Mix version (RBM1). Update both to the same \
+             Recordbox release."
+        );
+    }
+
+    #[test]
+    fn a_guest_reports_a_host_of_another_lan_mix_version() {
+        let old_host = UdpSocket::bind(local()).unwrap();
+        old_host
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let host_addr = match old_host.local_addr().unwrap() {
+            SocketAddr::V4(address) => address,
+            SocketAddr::V6(_) => unreachable!("bound to IPv4"),
+        };
+        let code = "00".repeat(16);
+        let guest = Session::guest(None, host_addr, &code, AudioBridge::new(Role::Guest)).unwrap();
+        // The guest's own hello tells the old host where to answer.
+        let mut hello = [0; MAX_PACKET + 1];
+        let (_, from) = old_host.recv_from(&mut hello).unwrap();
+        old_host.send_to(&foreign_hello(b'9'), from).unwrap();
+        wait_until(|| guest.status().other_version == Some(b'9'));
+        assert_eq!(guest.status().phase, Phase::Waiting);
+    }
+
+    #[test]
+    fn only_our_own_magic_or_another_rbm_version_counts() {
+        assert_eq!(foreign_version(&foreign_hello(b'1')), Some(b'1'));
+        assert_eq!(foreign_version(b"RBM3"), Some(b'3'));
+        // Our own format is not "another version", even when its authentication fails.
+        assert_eq!(foreign_version(&foreign_hello(MAGIC[3])), None);
+        assert_eq!(foreign_version(b"RBM"), None);
+        assert_eq!(foreign_version(b"RBX1 hello"), None);
+        // Only a printable version character is ever shown to the user.
+        assert_eq!(foreign_version(b"RBM\x00"), None);
+        assert_eq!(foreign_version(b"RBM\n"), None);
     }
 
     #[test]
