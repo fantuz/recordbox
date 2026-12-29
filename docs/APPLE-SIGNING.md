@@ -131,6 +131,14 @@ removes the unidentified-developer warning, not that question.
 
 ## Lessons from the other projects
 
+- **PKCS#12 imports.** The signing job requests `security import -f pkcs12`
+  so [Apple's command](https://github.com/apple-oss-distributions/Security/blob/Security-61901.120.67/SecurityTool/macOS/keychain_import.c#L84-L143)
+  selects `SecPKCS12Import` for the identity. Format detection can reject a
+  modern export with a MAC verification error. If import fails, check the
+  original export and password together on the owner's machine. The command's
+  `-P` option reads ASCII. For a non-ASCII password, export the same identity
+  again with a strong random ASCII password and replace both environment
+  secrets together. Keep the file and password private.
 - **Every rerun of a signing job asks for approval again.** One prolink release
   took 22 approved deployments. Rerun only the failed jobs, and expect a prompt
   for each `macos_sign` rerun, including those started by

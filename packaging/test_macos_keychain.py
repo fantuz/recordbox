@@ -40,6 +40,19 @@ STUBS = {
     "security": textwrap.dedent('''\
         echo "security $*" >> "$STUB_LOG"
         case "$1" in
+        import)
+            case "$2" in
+            */identity.p12)
+                # Only explicit PKCS#12 selects SecPKCS12Import. Model the
+                # auto-detection failure on a modern, valid export.
+                if [ "$3" != -f ] || [ "$4" != pkcs12 ]; then
+                    echo 'SecKeychainItemImport: MAC verification failed' >&2
+                    exit 1
+                fi
+                [ "$5" = -P ] && [ "$6" = "$STUB_PASSWORD" ] || exit 1
+                [ "$7" = -k ] && [ "$8" = "$RUNNER_TEMP/recordbox-signing/recordbox.keychain-db" ] || exit 1
+                [ "$9" = -T ] && [ "${10}" = /usr/bin/codesign ] && [ "$#" = 10 ] || exit 1 ;;
+            esac ;;
         list-keychains)
             # list-keychains -d user [-s KEYCHAIN...]
             if [ "$4" = -s ]; then shift 4; : > "$STUB_LIST"; for k in "$@"; do echo "$k" >> "$STUB_LIST"; done
@@ -103,7 +116,8 @@ class KeychainStepTests(unittest.TestCase):
             "GITHUB_ACTIONS": "true", "RUNNER_TEMP": str(self.runner_temp), "GITHUB_ENV": str(self.github_env),
             "GITHUB_REPOSITORY": "fantuz/recordbox", "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
             "GITHUB_SHA": head.stdout.strip(),
-            "APPLE_CERTIFICATE_P12": base64.b64encode(P12).decode(), "APPLE_CERTIFICATE_PASSWORD": "stand-in",
+            "APPLE_CERTIFICATE_P12": base64.b64encode(P12).decode(),
+            "APPLE_CERTIFICATE_PASSWORD": "stand-in $! with spaces ", "STUB_PASSWORD": "stand-in $! with spaces ",
             "APPLE_SIGN_ID": FINGERPRINT, "APPLE_TEAM_ID": TEAM, "APPLE_API_ISSUER": "issuer",
             "APPLE_API_KEY_ID": "KEYID12345", "APPLE_API_KEY_P8": P8,
         }
@@ -144,6 +158,17 @@ class KeychainStepTests(unittest.TestCase):
     def test_a_base64_api_key_is_accepted_too(self):
         result = self.step(APPLE_API_KEY_P8=base64.b64encode(P8.encode()).decode())
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_rejected_pkcs12_stops_before_notarization_and_cleans_up(self):
+        result = self.step(APPLE_CERTIFICATE_PASSWORD="incorrect stand-in")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("stand-in", result.stdout + result.stderr)
+        self.assertEqual(self.calls().count("/identity.p12"), 1)
+        self.assertNotIn("set-key-partition-list", self.calls())
+        self.assertNotIn("notarytool", self.calls())
+        self.assertIn(f"security delete-keychain {self.keychain()}", self.calls())
+        self.assertFalse(list(self.runner_temp.glob("recordbox-signing*")))
+        self.assertEqual(self.github_env.read_text(), "")
 
     def test_wrong_encodings_are_refused_before_a_keychain_or_any_host(self):
         cases = {

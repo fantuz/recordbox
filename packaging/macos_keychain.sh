@@ -101,7 +101,9 @@ security create-keychain -p "$password" "$keychain"
 security set-keychain-settings -lut 5400 "$keychain"
 security unlock-keychain -p "$password" "$keychain"
 security import "$private/issuer.cer" -k "$keychain"
-security import "$private/identity.p12" -P "$p12_password" -k "$keychain" -T /usr/bin/codesign
+# Select SecPKCS12Import explicitly. Format detection can send modern exports to
+# SecKeychainItemImport, which may report a MAC failure even for a valid pair.
+security import "$private/identity.p12" -f pkcs12 -P "$p12_password" -k "$keychain" -T /usr/bin/codesign
 unset p12_password
 rm -f "$private/identity.p12"
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
