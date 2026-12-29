@@ -276,11 +276,13 @@ class DeveloperIdWorkflowTests(unittest.TestCase):
         self.assertIn("needs: [version, packages, macos_sign]", tahoe)
         self.assertIn("(needs.macos_sign.result == 'success' || needs.macos_sign.result == 'skipped')", tahoe)
 
-    def run_gate(self, *, wanted: str, sign: str, reuse: str = "", event: str = "push", ref: str = "refs/heads/main"):
+    def run_gate(self, *, wanted: str, sign: str, reuse: str = "", event: str = "push", ref: str = "refs/heads/main",
+                 packages: str = ""):
         required = job(self.build, "required")
         script = textwrap.dedent(required.split("        run: |\n", 1)[1])
         environment = {**os.environ, "VERSION_CHECK": "success", "TESTS": "success", "AUDIT": "success",
-                       "PACKAGES": "skipped" if reuse else "success", "WINDOWS_TARGETS": "skipped" if reuse else "success",
+                       "PACKAGES": packages or ("skipped" if reuse else "success"),
+                       "WINDOWS_TARGETS": "skipped" if reuse else "success",
                        "MACOS_SIGN": sign, "MACOS_DEVELOPER_ID": wanted, "RELEASE_ASSETS": "success",
                        "REUSE_RUN_ID": reuse, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref}
         return subprocess.run(["bash", "-e", "-c", script], env=environment, capture_output=True, text=True).returncode
@@ -293,6 +295,11 @@ class DeveloperIdWorkflowTests(unittest.TestCase):
             with self.subTest(wanted=wanted, sign=sign):
                 self.assertNotEqual(self.run_gate(wanted=wanted, sign=sign), 0)
         self.assertNotEqual(self.run_gate(wanted="true", sign="success", reuse="123", ref="refs/tags/v0.11.13"), 0)
+        # A signed Mac build never hides a failed package job elsewhere.
+        for packages in ("failure", "cancelled", "skipped"):
+            with self.subTest(packages=packages):
+                self.assertNotEqual(self.run_gate(wanted="true", sign="success", packages=packages), 0)
+                self.assertNotEqual(self.run_gate(wanted="false", sign="skipped", packages=packages), 0)
 
     def test_release_assets_wait_for_signing_and_refuse_ad_hoc_mac_archives_then(self):
         release = job(self.build, "release_assets")

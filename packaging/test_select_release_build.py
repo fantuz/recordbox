@@ -146,6 +146,8 @@ class WorkflowGateTests(unittest.TestCase):
     def check_gate(self, **changes):
         environment = {**os.environ, "VERSION_CHECK": "success", "TESTS": "success", "AUDIT": "success",
                        "RELEASE_ASSETS": "success", "PACKAGES": "success", "WINDOWS_TARGETS": "success", "REUSE_RUN_ID": "",
+                       # Unsigned builds; test_workflows covers the macos_sign outcomes (#80).
+                       "MACOS_SIGN": "skipped", "MACOS_DEVELOPER_ID": "false",
                        "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/tags/v0.5.1", **changes}
         return subprocess.run(["bash", "-e", "-c", self.gate], env=environment, capture_output=True).returncode
 

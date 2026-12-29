@@ -1924,10 +1924,11 @@ jobs:
           if [ -n "$REUSE_RUN_ID" ]; then
             test "$GITHUB_EVENT_NAME" = push && [[ "$GITHUB_REF" == refs/tags/v* ]] &&
               [[ "$REUSE_RUN_ID" =~ ^[1-9][0-9]*$ ]] && test "$PACKAGES" = skipped && test "$WINDOWS_TARGETS" = skipped &&
-              test "$MACOS_SIGN" = skipped
+              test "$MACOS_SIGN" = skipped || exit 1
           else
-            test "$PACKAGES" = success && test "$WINDOWS_TARGETS" = success
-            if [ "$MACOS_DEVELOPER_ID" = true ]; then test "$MACOS_SIGN" = success; else test "$MACOS_SIGN" = skipped; fi
+            # bash -e ignores a failed test inside an && list, so each list exits explicitly.
+            test "$PACKAGES" = success && test "$WINDOWS_TARGETS" = success || exit 1
+            if [ "$MACOS_DEVELOPER_ID" = true ]; then test "$MACOS_SIGN" = success || exit 1; else test "$MACOS_SIGN" = skipped || exit 1; fi
           fi
 
   publish:

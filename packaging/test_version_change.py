@@ -67,7 +67,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("python packaging/version_change.py", self.version)
 
     def test_the_tahoe_check_runs_for_release_candidates_and_on_request(self):
-        self.assertIn("needs: [version, packages]", self.tahoe)
+        # After signing (#80), so the check starts the archive a release would ship.
+        self.assertIn("needs: [version, packages, macos_sign]", self.tahoe)
         self.assertIn("needs.version.outputs.version_changed == 'true'", self.tahoe)
         self.assertIn("inputs.macos_intel_tahoe", self.tahoe)
 
