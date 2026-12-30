@@ -73,11 +73,10 @@ licence or expand rights granted by any third-party licence.
 - **Rasmus Andersson and the Inter Project Authors.** The supplied Inter
   4.001 font cuts use the [SIL Open Font License 1.1](https://github.com/rsms/inter/blob/master/LICENSE.txt).
   The supplied notice and full text are `Inter-NOTICE.txt` and `Inter-OFL.txt`.
-- **zbus contributors.** The Linux accessibility stack uses MIT-licensed
-  compatibility copies of zbus and zbus_xml. The zbus copy retains its
-  original notice and backports the upstream handling of D-Bus header
-  extensions. The zbus_xml copy uses an updated XML parser dependency.
-  [zbus backport](../app/vendor/zbus4/RECORD_BOX_PATCH.md) · [XML parser compatibility](../app/vendor/zbus_xml/RECORD_BOX_PATCH.md)
+- **AccessKit, Chromium and zbus contributors.** Linux packages carry the
+  notices for the [AccessKit adapter backports](../app/vendor/accesskit/RECORD_BOX_PATCH.md),
+  the portions derived from Chromium and the upstream D-Bus libraries under
+  `runtime-notices/accesskit/` and `runtime-notices/zbus/`.
 - Other dependencies and optional runtimes keep their own terms.
   [Cargo.lock](https://github.com/fantuz/recordbox/blob/main/app/Cargo.lock)
   pins Rust dependencies; the archive manifest and `runtime-notices/`

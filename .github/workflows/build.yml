@@ -336,10 +336,11 @@ jobs:
           cache-on-failure: true
       - name: Install pinned cargo-audit
         run: cargo install --locked cargo-audit --version 0.23.0
-      - name: Test the Linux accessibility header backport
-        working-directory: app/vendor/zbus4
+      - name: Verify Linux accessibility and the patched D-Bus dependencies
         run: |
-          cargo test --locked --lib message:: -- --test-threads=1
+          python packaging/test_linux_dbus.py -v
+          cargo tree --locked --manifest-path app/Cargo.toml -i accesskit_unix
+          cargo check --locked --manifest-path app/Cargo.toml -p accesskit_unix
       - name: Audit and compare the explicit baseline
         shell: bash
         run: |

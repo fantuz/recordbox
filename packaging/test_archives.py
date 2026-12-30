@@ -38,10 +38,12 @@ def add_linux_audio_check(source):
     guide = source / package.LINUX_LATENCY_GUIDE
     guide.parent.mkdir(parents=True, exist_ok=True)
     guide.write_text("# Linux low-latency guide fixture\n", encoding="utf-8")
-    zbus = source / "app/vendor/zbus4"
-    zbus.mkdir(parents=True, exist_ok=True)
-    (zbus / "LICENSE").write_text("zbus fixture license\n", encoding="utf-8")
-    (zbus / "RECORD_BOX_PATCH.md").write_text("zbus fixture backport notice\n", encoding="utf-8")
+    accesskit = source / "app/vendor/accesskit"
+    accesskit.mkdir(parents=True, exist_ok=True)
+    (accesskit / "ZBUS-LICENSE-MIT").write_text("zbus fixture license\n", encoding="utf-8")
+    (accesskit / "LICENSE-MIT").write_text("AccessKit fixture license\n", encoding="utf-8")
+    (accesskit / "LICENSE.chromium").write_text("Chromium fixture license\n", encoding="utf-8")
+    (accesskit / "RECORD_BOX_PATCH.md").write_text("AccessKit adapter patch notice\n", encoding="utf-8")
 
 
 class Archives(unittest.TestCase):
@@ -87,8 +89,18 @@ class Archives(unittest.TestCase):
     def test_linux_archives_ship_the_audio_check_and_required_notices(self):
         script = self.source / package.LINUX_AUDIO_CHECK
         guide = self.source / package.LINUX_LATENCY_GUIDE
+        accesskit = self.source / "app/vendor/accesskit"
+        notices = {
+            "runtime-notices/zbus/LICENSE-MIT.txt": accesskit / "ZBUS-LICENSE-MIT",
+            "runtime-notices/accesskit/LICENSE-MIT.txt": accesskit / "LICENSE-MIT",
+            "runtime-notices/accesskit/LICENSE.chromium": accesskit / "LICENSE.chromium",
+            "runtime-notices/accesskit/RECORD_BOX_PATCH.md": accesskit / "RECORD_BOX_PATCH.md",
+        }
         result = self.build(platform="linux", architecture="x86_64")
         files = {entry["path"]: entry for entry in result["manifest"]["files"]}
+        for relative, source in notices.items():
+            self.assertEqual(files[relative]["sha256"], package.sha256(source))
+            self.assertEqual(files[relative]["mode"], "0644")
         prefix = f"{Path(result['bundle']).name}/"
         with tarfile.open(result["archive"], "r:gz") as archive:
             for relative, (original, mode, _) in package.LINUX_TOOLS.items():
@@ -107,7 +119,7 @@ class Archives(unittest.TestCase):
             paths = {entry["path"] for entry in self.build(platform, architecture, inspect)["manifest"]["files"]}
             self.assertTrue(paths.isdisjoint(package.LINUX_TOOLS), platform)
         # A Linux archive without them is refused.
-        for missing in (script, guide, self.source / "app/vendor/zbus4/LICENSE"):
+        for missing in (script, guide, *notices.values()):
             with self.subTest(missing=missing.name):
                 kept = missing.read_bytes(); missing.unlink()
                 self.output = self.root / f"output-without-{missing.name}"
