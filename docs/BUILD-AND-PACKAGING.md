@@ -124,8 +124,8 @@ has turned signing on, a separate `macos_sign` job in the protected
 `apple-signing` environment repackages the build those jobs tested with the
 Developer ID and the hardened runtime, notarizes and staples the app and its disk
 image, starts it again and replaces the Mac artifacts. Release verification then
-refuses any Mac archive that is not notarized. Every pull request also starts an
-ad-hoc build carrying the hardened runtime. The secrets, the environment, how to
+refuses any Mac archive that is not notarized. Every pull request that is ready
+for review also starts an ad-hoc build carrying the hardened runtime. The secrets, the environment, how to
 turn it on and how to check a signed app are in
 [Developer ID signing and notarization](APPLE-SIGNING.md).
 
@@ -165,6 +165,8 @@ executables, CUDA imports, Pascal FP32 kernels, setup guide and checksums.
 The one-song comparison runs on a physical GPU. [CUDA setup and test](CUDA12.md)
 
 Apple Silicon packaging requests the native macOS 26 image on odd attempts and macOS 15 on even attempts. Each attempt uses the matching build cache. Both images build the ARM64 archive and launch the extracted app.
+
+Draft pull requests use no runners: in **Build and package** the version job, which every other job needs, and the **Build and security checks** gate skip while the pull request is a draft, and the other workflows with a pull request trigger (grid comparison, database helper, Homebrew source install and engineering guidance) skip their jobs the same way. Mark the pull request **Ready for review** to run CI: the `ready_for_review` event starts the full run for the current head, as `opened`, `synchronize` and `reopened` do for a ready pull request. Pushes to `main`, tags, manual runs and the Homebrew pin's `workflow_call` are unchanged. A rerun keeps the event it reruns, so rerunning a run from the draft period skips again. `packaging/test_workflows.py` evaluates each job's condition for drafts, ready pull requests, pushes, tags and manual runs.
 
 A new push cancels the older run of the same branch or pull request. A rerun (attempt 2 or later) queues in a concurrency group of its own, keyed by the head SHA it builds, so rerunning an obsolete run cannot cancel the current head's run, and a full rerun of a pull request run whose head has moved on stops in its first step. Reruns keep `cancel-in-progress` on within their own group: with it off, GitHub cancelled a rerun's own macOS job as superseded by "a higher priority waiting request" (#299, 27 Dec). Use **Re-run** on the current head's run.
 

@@ -81,6 +81,7 @@ cask ZIP hashes after publication.
    work is authorized, commit and push the first coherent tested change
    and open a draft PR. Save the branch, URL and exact head SHA. If blocked,
    retain a local patch or bundle and explain what prevented the push.
+   Draft PRs run no CI; mark the PR ready for review to run the workflows.
 4. Keep related issues current within the agreed scope. Record what is fixed,
    outstanding criteria and a follow-up owner or issue. Close only after
    merge and verified acceptance, with authorization. Keep a partial fix open

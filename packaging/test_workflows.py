@@ -337,5 +337,289 @@ class RerunUnacquiredWorkflowTests(unittest.TestCase):
                       '--run-id "$RUN_ID" --attempt "$ATTEMPT"', self.rerun)
 
 
+# --- Draft pull requests use no runners -------------------------------------------------------------
+
+PR_TYPES = "types: [opened, synchronize, reopened, ready_for_review]"
+DRAFT_CHECK = "github.event_name != 'pull_request' || !github.event.pull_request.draft"
+STATUS_FUNCTIONS = ("success(", "failure(", "always(", "cancelled(")
+
+
+def expression_tokens(text: str) -> list[str]:
+    tokens = re.findall(r"\s*('(?:[^']|'')*'|&&|\|\||==|!=|[!(),]|[A-Za-z_][A-Za-z0-9_.\-]*|-?[0-9.]+)", text)
+    if "".join(tokens).replace(" ", "") != re.sub(r"\s+", "", text):
+        raise AssertionError(f"Unsupported expression: {text}")
+    return [t.strip() for t in tokens]
+
+
+def as_number(value):
+    if value is None or value == "":
+        return 0.0
+    if isinstance(value, bool):
+        return float(value)
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def loose_equal(left, right) -> bool:
+    """GitHub's comparison: strings ignore case; mismatched types compare as numbers."""
+    if isinstance(left, str) and isinstance(right, str):
+        return left.lower() == right.lower()
+    if type(left) is type(right):
+        return left == right
+    return as_number(left) == as_number(right)
+
+
+def truthy(value) -> bool:
+    return value not in (None, False, "", 0) and value == value
+
+
+def evaluate_expression(text: str, contexts: dict, functions: dict):
+    """A small evaluator for the job-level `if:` expressions in these workflows: literals, context
+    lookups, ! == != && || (which return an operand, as on GitHub), parentheses and function calls."""
+    tokens = expression_tokens(text)
+    position = 0
+
+    def peek():
+        return tokens[position] if position < len(tokens) else None
+
+    def take(expected=None):
+        nonlocal position
+        token = peek()
+        if expected is not None and token != expected:
+            raise AssertionError(f"Expected {expected} in {text}, found {token}")
+        position += 1
+        return token
+
+    def either():
+        value = both()
+        while peek() == "||":
+            take()
+            right = both()
+            value = value if truthy(value) else right
+        return value
+
+    def both():
+        value = compare()
+        while peek() == "&&":
+            take()
+            right = compare()
+            value = right if truthy(value) else value
+        return value
+
+    def compare():
+        value = unary()
+        while peek() in ("==", "!="):
+            operator = take()
+            right = unary()
+            equal = loose_equal(value, right)
+            value = equal if operator == "==" else not equal
+        return value
+
+    def unary():
+        if peek() == "!":
+            take()
+            return not truthy(unary())
+        return primary()
+
+    def primary():
+        token = take()
+        if token == "(":
+            value = either()
+            take(")")
+            return value
+        if token.startswith("'"):
+            return token[1:-1].replace("''", "'")
+        if token in ("true", "false"):
+            return token == "true"
+        if token == "null":
+            return None
+        if re.fullmatch(r"-?[0-9.]+", token):
+            return float(token)
+        if peek() == "(":
+            take("(")
+            arguments = []
+            while peek() != ")":
+                arguments.append(either())
+                if peek() == ",":
+                    take(",")
+            take(")")
+            return functions[token.lower()](*arguments)
+        value = contexts
+        for part in token.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+        return value
+
+    result = either()
+    if position != len(tokens):
+        raise AssertionError(f"Unparsed tail in {text}: {tokens[position:]}")
+    return result
+
+
+def workflow_jobs(workflow: str) -> dict[str, dict]:
+    """Each job's `needs` and job-level `if:` (folded scalars and ${{ }} removed)."""
+    section = "\n" + workflow.split("\njobs:\n", 1)[1]
+    names = re.findall(r"(?m)^  ([a-z][a-z0-9_-]*):\n", section)
+    jobs = {}
+    for name in names:
+        body = re.split(r"(?m)^  [a-z][a-z0-9_-]*:\n", section.split(f"\n  {name}:\n", 1)[1], maxsplit=1)[0]
+        needs = re.search(r"(?m)^    needs: (\[[^\]]*\]|[a-z_-]+)$", body)
+        condition = None
+        folded = re.search(r"(?m)^    if: >-\n((?:      .*\n)+)", body)
+        if folded:
+            condition = " ".join(line.strip() for line in folded.group(1).splitlines())
+        else:
+            single = re.search(r"(?m)^    if: (.+)$", body)
+            condition = single.group(1).strip() if single else None
+        if condition and condition.startswith("${{"):
+            condition = condition[3:].rsplit("}}", 1)[0].strip()
+        jobs[name] = {"needs": re.findall(r"[a-z_-]+", needs.group(1)) if needs else [], "if": condition, "body": body}
+    return jobs
+
+
+def simulate(workflow: str, github: dict, *, inputs=None, variables=None, outputs=None) -> dict[str, str]:
+    """Which jobs GitHub would run, assuming every job that runs succeeds."""
+    jobs = workflow_jobs(workflow)
+    results: dict[str, str] = {}
+
+    def result(name: str) -> str:
+        if name in results:
+            return results[name]
+        info = jobs[name]
+        needs = {n: {"result": result(n), "outputs": (outputs or {}).get(n, {}) if result(n) == "success" else {}}
+                 for n in info["needs"]}
+        functions = {
+            "success": lambda: all(n["result"] == "success" for n in needs.values()),
+            "failure": lambda: any(n["result"] == "failure" for n in needs.values()),
+            "always": lambda: True,
+            "cancelled": lambda: False,
+            "startswith": lambda a, b: str(a or "").lower().startswith(str(b or "").lower()),
+            "endswith": lambda a, b: str(a or "").lower().endswith(str(b or "").lower()),
+            "contains": lambda a, b: str(b or "").lower() in str(a or "").lower(),
+        }
+        condition = info["if"] or "success()"
+        if not any(f in condition for f in STATUS_FUNCTIONS):
+            condition = f"success() && ({condition})"
+        contexts = {"github": github, "inputs": inputs or {}, "vars": variables or {}, "needs": needs}
+        results[name] = "success" if truthy(evaluate_expression(condition, contexts, functions)) else "skipped"
+        return results[name]
+
+    for name in jobs:
+        result(name)
+    return results
+
+
+def pull_request(action: str, draft: bool) -> dict:
+    return {"event_name": "pull_request", "ref": "refs/pull/320/merge", "run_attempt": "1",
+            "event": {"action": action, "pull_request": {"draft": draft, "number": 320, "head": {"sha": "a" * 40}}}}
+
+
+PUSH_MAIN = {"event_name": "push", "ref": "refs/heads/main", "run_attempt": "1", "event": {}}
+PUSH_TAG = {"event_name": "push", "ref": "refs/tags/v0.11.14", "run_attempt": "1", "event": {}}
+DISPATCH = {"event_name": "workflow_dispatch", "ref": "refs/heads/main", "run_attempt": "1", "event": {}}
+
+
+class DraftPullRequestTests(unittest.TestCase):
+    """Draft pull requests start no job on any runner; ready ones, pushes, tags and manual runs run as before."""
+
+    PR_WORKFLOWS = ("build.yml", "compare-grids.yml", "db-helper.yml", "homebrew.yml", "practice-links.yml")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.texts = {p.name: p.read_text(encoding="utf-8") for p in sorted(WORKFLOWS.glob("*.yml"))}
+        cls.build = cls.texts["build.yml"]
+        cls.version_outputs = {"version": {"reuse_run_id": "", "macos_developer_id": "false", "version_changed": "false"}}
+
+    def test_the_evaluator_follows_github_semantics(self):
+        functions = {"always": lambda: True}
+        github = {"event_name": "push", "event": {}}
+        self.assertTrue(evaluate_expression(DRAFT_CHECK, {"github": github}, functions))
+        self.assertTrue(evaluate_expression(DRAFT_CHECK, {"github": pull_request("ready_for_review", False)}, functions))
+        self.assertFalse(evaluate_expression(DRAFT_CHECK, {"github": pull_request("synchronize", True)}, functions))
+        self.assertTrue(evaluate_expression("needs.version.outputs.reuse_run_id == ''", {"needs": {}}, functions))
+        self.assertEqual(evaluate_expression("'a' && 'b' || 'c'", {}, functions), "b")
+        self.assertTrue(evaluate_expression("'Push' == 'push'", {}, functions))
+
+    def test_every_pull_request_trigger_also_runs_when_a_draft_becomes_ready(self):
+        found = set()
+        for name, text in self.texts.items():
+            on = text.split("\njobs:\n", 1)[0]
+            if not re.search(r"(?m)^  pull_request:", on):
+                continue
+            found.add(name)
+            with self.subTest(workflow=name):
+                trigger = on.split("\n  pull_request:\n", 1)[1]
+                trigger = re.split(r"(?m)^  [a-z_]+:", trigger, maxsplit=1)[0]
+                self.assertIn(PR_TYPES, trigger)
+        self.assertEqual(found, set(self.PR_WORKFLOWS))
+
+    def test_a_draft_pull_request_starts_no_job(self):
+        for name in self.PR_WORKFLOWS:
+            for action in ("opened", "synchronize", "reopened"):
+                with self.subTest(workflow=name, action=action):
+                    results = simulate(self.texts[name], pull_request(action, True), outputs=self.version_outputs)
+                    self.assertEqual({j for j, r in results.items() if r != "skipped"}, set())
+
+    def test_root_jobs_and_always_gates_carry_the_draft_check(self):
+        # Other jobs skip because what they need skipped; the simulation above checks that.
+        for name in self.PR_WORKFLOWS:
+            for job_name, info in workflow_jobs(self.texts[name]).items():
+                if not info["needs"] or "always()" in (info["if"] or ""):
+                    with self.subTest(workflow=name, job=job_name):
+                        self.assertIn(DRAFT_CHECK, info["if"] or "")
+
+    def test_ready_pull_requests_run_every_workflow_job(self):
+        for name in self.PR_WORKFLOWS:
+            with self.subTest(workflow=name):
+                results = simulate(self.texts[name], pull_request("ready_for_review", False), outputs=self.version_outputs)
+                expected = {"build.yml": {"publish", "macos_sign", "macos_intel_tahoe"}}.get(name, set())
+                self.assertEqual({j for j, r in results.items() if r == "skipped"}, expected)
+
+    def gate(self, results: dict, *, reuse: str = "", github: dict) -> int:
+        required = job(self.build, "required")
+        script = textwrap.dedent(required.split("        run: |\n", 1)[1])
+        environment = {**os.environ, "VERSION_CHECK": results["version"], "TESTS": results["tests"],
+                       "AUDIT": results["audit"], "PACKAGES": results["packages"],
+                       "WINDOWS_TARGETS": results["windows_targets"], "MACOS_SIGN": results["macos_sign"],
+                       "MACOS_DEVELOPER_ID": "false", "RELEASE_ASSETS": results["release_assets"],
+                       "REUSE_RUN_ID": reuse, "GITHUB_EVENT_NAME": github["event_name"], "GITHUB_REF": github["ref"]}
+        return subprocess.run(["bash", "-e", "-c", script], env=environment, capture_output=True, text=True).returncode
+
+    def test_the_build_gate_passes_for_ready_pull_requests_pushes_tags_and_manual_runs(self):
+        cases = (("ready pull request", pull_request("ready_for_review", False), "", {"publish"}),
+                 ("new commit on a ready pull request", pull_request("synchronize", False), "", {"publish"}),
+                 ("push to main", PUSH_MAIN, "", {"publish"}),
+                 ("manual run", DISPATCH, "", {"publish"}),
+                 ("tag reusing a main build", PUSH_TAG, "123", {"packages", "windows_targets"}),
+                 ("tag building afresh", PUSH_TAG, "", set()))
+        for label, github, reuse, skipped in cases:
+            with self.subTest(case=label):
+                outputs = {"version": {**self.version_outputs["version"], "reuse_run_id": reuse}}
+                results = simulate(self.build, github, outputs=outputs)
+                self.assertEqual({j for j, r in results.items() if r == "skipped"},
+                                 skipped | {"macos_sign", "macos_intel_tahoe"})
+                self.assertEqual(results["required"], "success")
+                self.assertEqual(self.gate(results, reuse=reuse, github=github), 0)
+
+    def test_the_draft_check_leaves_the_gate_strict_once_it_runs(self):
+        # The gate still fails a ready pull request whose jobs were skipped or failed.
+        results = simulate(self.build, pull_request("ready_for_review", False), outputs=self.version_outputs)
+        for broken in ("version", "tests", "audit", "packages", "windows_targets", "release_assets"):
+            with self.subTest(job=broken):
+                self.assertNotEqual(self.gate({**results, broken: "skipped"}, github=pull_request("ready_for_review", False)), 0)
+
+    def test_homebrew_promotion_still_installs_through_workflow_call(self):
+        caller = {"event_name": "workflow_run", "ref": "refs/heads/main", "run_attempt": "1", "event": {}}
+        results = simulate(self.texts["homebrew.yml"], caller, inputs={"revision": "b" * 40})
+        self.assertEqual(results, {"install": "success"})
+        self.assertIn("uses: ./.github/workflows/homebrew.yml", self.texts["homebrew-pin.yml"])
+
+    def test_the_stale_rerun_guard_is_unchanged_for_ready_pull_requests(self):
+        version = job(self.build, "version")
+        self.assertIn(f"    if: {DRAFT_CHECK}\n", version)
+        self.assertEqual(version.split("    steps:\n", 1)[1].splitlines()[0], f"      - name: {STALE_STEP}")
+
+
 if __name__ == "__main__":
     unittest.main()

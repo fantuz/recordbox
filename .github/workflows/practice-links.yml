@@ -2,6 +2,8 @@ name: Engineering guidance
 
 on:
   pull_request:
+    # Draft pull requests skip the check; marking one ready for review runs it.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'AGENTS.md'
       - 'CLAUDE.md'
@@ -17,6 +19,7 @@ permissions:
 
 jobs:
   guidance:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:

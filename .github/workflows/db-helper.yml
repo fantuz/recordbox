@@ -10,6 +10,8 @@ on:
       - packaging/test_schedules.py
       - docs/REKORDBOX-DB-HELPER.md
   pull_request:
+    # Draft pull requests skip the matrix; marking one ready for review runs it.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - tools/rekordbox-db-helper/**
       - .github/workflows/db-helper.yml
@@ -28,6 +30,7 @@ concurrency:
 jobs:
   build:
     name: Test and package (${{ matrix.platform }}-${{ matrix.arch }})
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     strategy:
       fail-fast: false
       matrix:
@@ -164,7 +167,7 @@ jobs:
           # must reach the helper and reject the explicitly missing library.
           for expected in 1 2; do
             if [ "$expected" = 2 ]; then "$script" run; fi
-            for attempt in {1..45}; do
+            for _ in {1..45}; do
               state=$(launchctl print "$domain/$label")
               if grep -Eq '^[[:space:]]*last exit code = 1$' <<< "$state" &&
                  ! grep -Eq '^[[:space:]]*pid = ' <<< "$state" &&
