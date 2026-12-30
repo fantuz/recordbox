@@ -48,11 +48,11 @@ ignored-test count in `reports/`; filtered or interrupted runs do not qualify.
 Targeted regressions are useful while developing, then run the complete suite.
 Serial execution avoids existing shared test-fixture races.
 
-Formatting and Clippy debt remains visible but advisory in CI. The commands
-above expose that debt; a successful aggregate does not mean formatting is
-clean or that there are no Clippy findings. Format touched Rust code and avoid
-adding warnings. Keep broad mechanical cleanup separate from behavior changes;
-after the baseline is clean, make formatting and
+Formatting is enforced: the application crate is rustfmt-clean, and CI fails
+when `cargo fmt --check` reports any change. Clippy findings remain visible but
+advisory; a successful aggregate does not mean there are no Clippy findings.
+Format touched Rust code and avoid adding warnings. Keep broad mechanical
+cleanup separate from behavior changes; after the Clippy baseline is clean, make
 `cargo clippy --manifest-path app/Cargo.toml --locked --all-targets -- -D warnings`
 blocking. Do not suppress findings just to make a check green.
 

@@ -5,12 +5,20 @@
   <a href="https://github.com/fantuz/recordbox/actions/workflows/build.yml?query=branch%3Amain"><img src="https://github.com/fantuz/recordbox/actions/workflows/build.yml/badge.svg?branch=main" alt="Build and package on main" height="20"></a>
   <a href="https://github.com/fantuz/recordbox/actions/workflows/github-code-scanning/codeql?query=branch%3Amain"><img src="https://github.com/fantuz/recordbox/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main" alt="CodeQL analysis on main" height="20"></a>
   <a href="https://github.com/fantuz/recordbox/releases/latest"><img src="https://img.shields.io/github/v/release/fantuz/recordbox?label=release" alt="Latest stable release" height="20"></a>
+  <a href="https://github.com/fantuz/recordbox/releases/latest"><img src="https://img.shields.io/github/release-date/fantuz/recordbox?label=released" alt="Date of the latest stable release" height="20"></a>
   <a href="https://github.com/fantuz/recordbox/releases"><img src="https://img.shields.io/github/downloads/fantuz/recordbox/total?label=downloads" alt="GitHub release downloads" height="20"></a>
+  <a href="https://github.com/fantuz/recordbox/commits/main"><img src="https://img.shields.io/github/last-commit/fantuz/recordbox/main?label=last%20commit" alt="Last commit on main" height="20"></a>
   <a href="https://github.com/fantuz/recordbox/stargazers"><img src="https://img.shields.io/github/stars/fantuz/recordbox?style=flat" alt="Stars on the recordbox fork" height="20"></a>
   <br>
   <a href="docs/LICENSING-AND-CREDITS.md"><img src="https://img.shields.io/badge/Recordbox_source-MIT-blue" alt="Recordbox source: MIT; see third-party and distribution notices" height="20"></a>
+  <a href="docs/LICENSING-AND-CREDITS.md#project-and-distribution"><img src="https://img.shields.io/badge/packages%20include-GPL%20%7C%20LGPL%20%7C%20OFL%20parts-blue" alt="Packages also carry separately licensed GPL, LGPL and OFL parts with their notices" height="20"></a>
   <a href="app/Cargo.toml"><img src="https://img.shields.io/badge/built%20with-Rust-555555?logo=rust" alt="Built with Rust" height="20"></a>
+  <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/toolchain-1.100.0-555555?logo=rust" alt="Pinned Rust toolchain 1.100.0, as in rust-toolchain.toml" height="20"></a>
+  <a href="CONTRIBUTING.md#local-checks"><img src="https://img.shields.io/badge/rustfmt-enforced%20in%20CI-555555" alt="CI fails on any rustfmt change" height="20"></a>
+  <br>
   <a href="#running-it"><img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-507269" alt="macOS, Windows and Linux packages" height="20"></a>
+  <a href="https://github.com/fantuz/recordbox/releases/latest"><img src="https://img.shields.io/badge/arm64-macOS%20%7C%20Windows-507269" alt="Native arm64 packages for macOS and Windows" height="20"></a>
+  <a href="docs/INSTALLERS.md"><img src="https://img.shields.io/badge/installers-Windows%20Setup%20%7C%20macOS%20DMG-507269" alt="Windows Setup and macOS disk image installers" height="20"></a>
   <br>
   <a href="#homebrew-on-macos"><img src="https://img.shields.io/badge/Homebrew-cask%20%7C%20formula-FBB040?logo=homebrew" alt="Install recordbox using Homebrew" height="20"></a>
   <a href="docs/USB-COMPATIBILITY.md"><img src="https://img.shields.io/badge/USB-export%20compatibility-365aa2" alt="Check USB export compatibility with your player" height="20"></a>

@@ -49,8 +49,9 @@ python -m unittest discover -s packaging -p 'test_*.py' -v
 The backup filter exercises round trips, refusal to overwrite existing music, and
 mismatched ZIP header rejection. Dependency auditing belongs in a separate check
 against the committed `app/Cargo.lock`; retain its detailed advisory report.
-Formatting and Clippy report existing findings without blocking builds while
-that debt is reviewed. Keep mechanical cleanup separate from behavioral fixes.
+Formatting is a gate: CI fails when `cargo fmt --check` reports a change.
+Clippy reports existing findings without blocking builds while that debt is
+reviewed. Keep mechanical cleanup separate from behavioral fixes.
 
 The workflow's **Build and security checks** job requires every native package,
 the application tests and the advisory gate to succeed. Require this status on
