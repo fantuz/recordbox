@@ -69,3 +69,17 @@ controls stay unmapped: Recordbox has no matching action, or the switch
 positions differ from its crossfader curves. The other DJM profiles keep
 their strip-only mapping until their own MIDI tables can be checked
 ([#320](https://github.com/fantuz/recordbox/issues/320)).
+
+## DJM-S7, DJM-S9 and DJM-S11
+
+These battle mixers send their mixer controls on one MIDI channel per deck
+(channels 1 and 2, as on DDJ controllers), not by strip number on channel 1.
+Their profiles are generated from AlphaTheta's published MIDI lists by
+`tools/controllers/pioneer_profile.py` and map trim, EQ, channel faders,
+crossfader, master and headphone levels, loop halve/double and sampler volume;
+the S9 and S11 add browsing. They are input-only and drive the Recordbox
+software mixer, so the same caution applies: use a separate audio output so
+that the hardware and software mixers do not both apply the controls. The
+lists print no pad mode beside the performance pads (the S9 list gives their
+channels as 8/8/10/11), so the pads are left for MIDI Learn, and so are the
+S11's touch-screen deck controls. None of this has been checked on a unit.

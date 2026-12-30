@@ -222,6 +222,13 @@ JOG_PROFILES = {
         (".jogWheel.inputWheel", 0x09, "JogPitchBend", "J", "JogSigned;"),
         (".jogWheel.inputTouch", 0x08, "JogTouch", "T", ""),
     ),
+    # DJCStarlight.scratchWheel / bendWheel turn 0x01 (clockwise) or 0x7F into +1/-1 and
+    # scratch at 248 counts per turn; wheelTouch enables scratching. Deck = wire channel.
+    "Hercules DJControl Starlight.midi.xml": (
+        (".scratchWheel", 0x0A, "JogScratch", "J", "JogSigned;"),
+        (".bendWheel", 0x09, "JogPitchBend", "J", "JogSigned;"),
+        (".wheelTouch", 0x08, "JogTouch", "T", ""),
+    ),
     "Pioneer-DDJ-SB2.midi.xml": (
         (".jogPlatterTick", 0x22, "JogScratch", "J", ""),
         (".jogRingTick", 0x21, "JogPitchBend", "J", ""),
@@ -240,7 +247,8 @@ def jog_binding(source, key, status, midino, deck, names):
         (wire & 0x0f) != deck - 1 or not key.startswith("MC7000.")
     ):
         return None  # The four decks use distinct, unshifted channels.
-    if source == "Hercules_DJControl_Inpulse_500.midi.xml" and (wire & 0x0f) != deck:
+    if source in ("Hercules_DJControl_Inpulse_500.midi.xml", "Hercules DJControl Starlight.midi.xml") \
+            and (wire & 0x0f) != deck:
         return None  # The unshifted left/right ports use channels 1/2 on the wire.
     for suffix, number, function, kind, options in JOG_PROFILES.get(source, ()):
         if source == "Denon-MC7000.midi.xml" and key != f"MC7000{suffix}":
