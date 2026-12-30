@@ -376,3 +376,155 @@ fn minimised_replay_applies_loops_sync_and_colour_without_a_frame_and_replays_no
         "the stale interface-only press expired"
     );
 }
+
+/// FX1's first slot: ON, effect select and beat up (#117).
+fn fx_controller() -> Arc<Device> {
+    let mut map = MidiMap::new("Replay FX");
+    for (name, code) in [
+        ("FX1-1On", 0x9440),
+        ("FX1-1Select", 0x9441),
+        ("FX1-1BeatUp", 0x9442),
+    ] {
+        let row = Row::new(
+            name,
+            "",
+            Kind::Button,
+            [Some(code), None, None, None, None],
+            [None; 5],
+            Opts::default(),
+            "",
+        );
+        map.add_row(&row, true, false);
+    }
+    Device::mapped("Replay FX", "port".into(), map, false, None)
+}
+
+#[test]
+fn minimised_beat_fx_on_effect_and_beat_apply_without_a_frame_and_replay_nothing() {
+    const TEST: &str = "midi::hidden_replay_tests::minimised_beat_fx_on_effect_and_beat_apply_without_a_frame_and_replay_nothing";
+    let Some((mut app, hub)) = super::tests::isolated_performance(TEST) else {
+        return;
+    };
+    use crate::fx::switches::SWITCHES;
+    two_playing_decks(&mut app, &hub);
+    // A controller-only set: the FX panel hidden, FX1 in multi mode assigned to deck 1, all off.
+    app.prefs.perf_fx = false;
+    app.prefs.fx.mfx.enabled = false;
+    {
+        let fx = &mut app.px.fx[0];
+        fx.params.single = false;
+        fx.params.assign = [true, false, false, false, false, false];
+        for slot in &mut fx.params.slots {
+            slot.on = false;
+        }
+    }
+    *hub.snap.lock() = snapshot(&app);
+    // The last frame before the window goes away: the switch owner takes the interface's state.
+    crate::ui_fx::sync(&mut app);
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < until, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    wait("the owner is seeded", &|| SWITCHES.seeded());
+    apply_pending(&mut app, &hub);
+    let dev = fx_controller();
+    // Audio periods: each takes one queued change (two presses are two periods); what the
+    // live rack then plays.
+    let period = || {
+        let mut rack = crate::fx::RACK.lock();
+        for _ in 0..4 {
+            crate::fx::live::MAIL.receive(&mut rack);
+        }
+        rack.as_ref().map(|r| (r.units[0].params, r.enabled))
+    };
+    let press = |note: u8| {
+        let before = SWITCHES.rounds();
+        hub.input_message(&dev, [0x94, note, 127], 0.0, 0, 0);
+        hub.input_message(&dev, [0x94, note, 0], 0.0, 0, 0);
+        wait("the owner submitted", &|| SWITCHES.rounds() > before);
+    };
+    let first = app.px.fx[0].params.slots[0];
+
+    // ON: the next audio period plays FX1's first slot on deck 1, with no frame.
+    press(0x40);
+    let (unit, enabled) = period().expect("the owner prepared the rack");
+    assert!(
+        enabled && unit.assign[0],
+        "FX1 routed to deck 1 without a frame"
+    );
+    assert!(unit.slots[0].on, "Beat FX ON applied without a frame");
+    assert_eq!(unit.slots[0].kind, first.kind);
+
+    // Effect select: the next effect, switched off as the interface does; ON again plays it.
+    press(0x41);
+    let list: Vec<crate::fx::Kind> = crate::fx::list(false).map(|i| i.kind).collect();
+    let at = list.iter().position(|k| *k == first.kind).unwrap();
+    let next = list[(at + 1) % list.len()];
+    press(0x40);
+    let (unit, _) = period().unwrap();
+    assert_eq!(
+        unit.slots[0].kind, next,
+        "effect select applied without a frame"
+    );
+    assert!(unit.slots[0].on);
+    let before_beat = unit.slots[0].value;
+
+    // BEAT up: the next beat value of the new effect.
+    press(0x42);
+    let (unit, _) = period().unwrap();
+    let table = crate::fx::beat_table(next).0;
+    let idx = table.iter().position(|v| *v == before_beat).unwrap();
+    assert_eq!(
+        unit.slots[0].value,
+        table[(idx + 1).min(table.len() - 1)],
+        "beat select applied without a frame"
+    );
+    let heard = unit.slots[0];
+
+    // Frames resume: the queued presses are mirrors; the interface shows what plays and
+    // applies nothing a second time.
+    let queue = app.midi.rx.as_ref().unwrap().clone();
+    while !queue.is_empty() {
+        apply_pending(&mut app, &hub);
+    }
+    crate::ui_fx::sync(&mut app);
+    crate::ui_fx::sync(&mut app);
+    let shown = app.px.fx[0].params.slots[0];
+    assert_eq!(
+        (shown.kind, shown.on, shown.value),
+        (heard.kind, heard.on, heard.value),
+        "the interface mirrors the owner"
+    );
+    assert!(
+        app.px.fx[0].hardware_slots[0],
+        "the controller's ON stays audible with no panel"
+    );
+    let (unit, _) = period().unwrap();
+    assert_eq!(
+        (unit.slots[0].kind, unit.slots[0].on, unit.slots[0].value),
+        (heard.kind, heard.on, heard.value),
+        "nothing was applied twice or put back"
+    );
+
+    // An interface edit and a controller edit made one after the other are both kept, in
+    // order: the mouse turns slot 2 on, then the controller steps slot 1's beat.
+    app.px.fx[0].params.slots[1].on = true;
+    app.px.fx[0].hardware_slots[1] = false;
+    crate::ui_fx::sync(&mut app);
+    press(0x42);
+    let (unit, _) = period().unwrap();
+    assert_eq!(
+        unit.slots[0].value,
+        table[(idx + 2).min(table.len() - 1)],
+        "controller's beat"
+    );
+    crate::ui_fx::sync(&mut app);
+    assert!(
+        app.px.fx[0].params.slots[1].on,
+        "the interface's ON was not lost"
+    );
+    assert_eq!(app.px.fx[0].params.slots[0].value, unit.slots[0].value);
+}

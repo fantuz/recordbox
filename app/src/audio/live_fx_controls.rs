@@ -328,12 +328,13 @@ mod tests {
                 cancel: [0; 2],
                 absorbed: Handled::default(),
             },
+            None,
             [false; 4],
             false,
             RATE,
             Default::default(),
         );
-        assert!(ready.complete);
+        assert!(ready.is_ok_and(|ready| ready.complete));
     }
 
     fn capture(route: Route) -> Vec<f32> {
@@ -463,8 +464,8 @@ mod tests {
                     if i != 0 {
                         submit(edited);
                     }
-                    MAIL.knobs(Knobs::read(&settings(0.1)), Handled::default());
-                    MAIL.knobs(Knobs::read(&edited), Handled::default());
+                    MAIL.knobs(Knobs::read(&settings(0.1)), None, Handled::default());
+                    MAIL.knobs(Knobs::read(&edited), None, Handled::default());
                 }
                 Route::Published if i != 0 => {
                     // Multiple UI edits in one period. Only the newest is audible.

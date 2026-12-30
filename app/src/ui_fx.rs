@@ -12,7 +12,8 @@
 
 use crate::app::*;
 use crate::audio::live_fx_controls::Knobs;
-use crate::fx::live::{Route, MAIL};
+use crate::fx::live::{Overlay, Route, MAIL};
+use crate::fx::switches::{FrameInputs, FxCore, Pending, SWITCHES};
 use crate::fx::{self, Kind, LiveDepthLimit, UnitParams};
 use crate::theme::*;
 use crate::ui_player::{lighten, tip};
@@ -234,73 +235,56 @@ impl FxUi {
     /// Put effect `k` in slot `s` (0..2 = the multi slots, 3 = single mode): switched off,
     /// at the beat value it was left at; single mode takes the effect's snapshot.
     pub fn set_kind(&mut self, s: usize, k: Kind) {
-        self.hardware_slots[s] = false;
-        let table = fx::beat_table(k).0;
-        let idx = (self.beats[s][pos(k)] as usize).min(table.len().saturating_sub(1));
-        let mut sp = fx::SlotParams::new(k);
-        sp.value = table.get(idx).copied().unwrap_or(0.0);
-        if s < 3 {
-            sp.level = self.params.slots[s].level;
-            self.params.slots[s] = sp;
-            self.idx[s] = idx;
-        } else {
-            sp.level = self.params.one.level;
-            if let Some((a, b, c, d)) = self.snaps[pos(k)] {
-                sp.knob = [a, b];
-                sp.btn = [c, d];
-            }
-            self.params.one = sp;
-            self.one_idx = idx;
-        }
+        let mut core = self.core();
+        core.set_kind(s, k);
+        self.store(&core);
     }
 
     pub fn set_index(&mut self, s: usize, idx: usize) {
-        let sp = if s < 3 {
-            &mut self.params.slots[s]
-        } else {
-            &mut self.params.one
-        };
-        let table = fx::beat_table(sp.kind).0;
-        if table.is_empty() {
-            return;
+        let mut core = self.core();
+        core.set_index(s, idx);
+        self.store(&core);
+    }
+
+    /// The part the Beat FX switch owner holds (#117).
+    pub(crate) fn core(&self) -> FxCore {
+        FxCore {
+            params: self.params,
+            hardware_slots: self.hardware_slots,
+            idx: self.idx,
+            one_idx: self.one_idx,
+            beats: self.beats,
+            snaps: self.snaps,
         }
-        let idx = idx.min(table.len() - 1);
-        sp.value = table[idx];
-        sp.time_ms = None;
-        self.beats[s][pos(sp.kind)] = idx as u8;
-        if s < 3 {
-            self.idx[s] = idx;
-        } else {
-            self.one_idx = idx;
-        }
+    }
+
+    pub(crate) fn store(&mut self, core: &FxCore) {
+        self.params = core.params;
+        self.hardware_slots = core.hardware_slots;
+        self.idx = core.idx;
+        self.one_idx = core.one_idx;
+        self.beats = core.beats;
+        self.snaps = core.snaps;
+    }
+
+    /// Take the owner's switches; LEVEL and the other interface fields stay.
+    fn absorb(&mut self, owned: &FxCore) {
+        let mut core = self.core();
+        core.merge(owned, crate::fx::switches::ALL);
+        self.store(&core);
     }
 
     /// Settings sent to the audio graph. Hidden GUI-only slots and their
     /// channel assignments must stay bypassed when another unit is armed.
     fn routed(&self, panel: bool, master_release: bool, depth_limit: LiveDepthLimit) -> UnitParams {
-        let mut p = self.params;
-        p.live_depth = Some(depth_limit);
-        if panel {
-            p.release = self.hardware_release.or(self.key_release).or(p.release);
-        } else {
-            p.one.on &= self.hardware_slots[3];
-            for (i, slot) in p.slots.iter_mut().enumerate() {
-                slot.on &= self.hardware_slots[i];
-            }
-            p.release = self.hardware_release.or(self.key_release);
-        }
-        if master_release {
-            p.release = None;
-        }
-        let active = if p.single {
-            p.one.on
-        } else {
-            p.slots.iter().any(|s| s.on)
-        };
-        if !panel && !active && p.release.is_none() {
-            p.assign.fill(false);
-        }
-        p
+        crate::fx::switches::route_unit(
+            self.params,
+            self.hardware_slots,
+            self.hardware_release.or(self.key_release),
+            panel,
+            master_release,
+            depth_limit,
+        )
     }
 
     /// What is kept between sessions.
@@ -517,6 +501,17 @@ pub struct FxExtra {
     rack_sync: RackSyncCache,
     /// The controller hub the live Beat FX settings were last published for (#117).
     rides_hub: u16,
+    /// The Beat FX switches as last taken from their owner (#117), this interface's own
+    /// edits it may not have taken yet, and their numbering.
+    switch_base: Option<[FxCore; 2]>,
+    switch_pending: Vec<Pending>,
+    switch_seq: u64,
+    switch_sent: u64,
+    switch_session: u64,
+    /// The inputs last stored with an idle route, so the owner composes from current ones.
+    idle_inputs: Option<FrameInputs>,
+    /// MERGE FX samples a busy submission handed back, sent with the next one.
+    stashed_samples: Option<crate::mfx::SampleUpdates>,
     transport: [FxTransport; 4],
     /// CFX multi mode: an effect and an on/off per channel (decks 1 to 4, master, sampler).
     pub cfx_multi: bool,
@@ -546,6 +541,17 @@ impl Default for FxExtra {
             auto_rebuild: false,
             rack_sync: RackSyncCache::default(),
             rides_hub: 0,
+            switch_base: None,
+            switch_pending: Vec::new(),
+            switch_seq: 0,
+            switch_sent: 0,
+            switch_session: {
+                static SESSIONS: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(1);
+                SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
+            idle_inputs: None,
+            stashed_samples: None,
             transport: Default::default(),
             cfx_bypassed: false,
             hardware_color: [false; fx::CHANNELS],
@@ -1357,6 +1363,70 @@ mod rack_sync_tests {
 }
 
 /// Hand the active controller or panel settings and channel tempos to the audio thread.
+/// Send this frame's edits of the Beat FX switches to their owner, in order, and take its state
+/// (#117). Edits the owner has not taken yet stay on top, so the interface never shows or
+/// submits an older value than its own. Returns the switches as this frame sees them.
+fn exchange(app: &mut App) -> [FxCore; 2] {
+    let current = app.px.fx.each_ref().map(FxUi::core);
+    let x = &mut app.px.fxx;
+    for unit in 0..2 {
+        let mask = match &x.switch_base {
+            None => crate::fx::switches::ALL,
+            Some(base) => current[unit].changes(&base[unit]),
+        };
+        if mask != 0 {
+            x.switch_seq += 1;
+            x.switch_pending.push(Pending {
+                session: x.switch_session,
+                seq: x.switch_seq,
+                unit,
+                mask,
+                core: current[unit],
+            });
+        }
+    }
+    let snapshot = SWITCHES
+        .snapshot()
+        .filter(|s| s.session == x.switch_session);
+    if let Some(s) = &snapshot {
+        x.switch_pending.retain(|p| p.seq > s.ui_seq);
+    }
+    if x.switch_pending.len() > 64 {
+        // The owner is not taking edits: one whole-state edit per unit replaces the backlog.
+        x.switch_pending = (0..2)
+            .map(|unit| {
+                x.switch_seq += 1;
+                Pending {
+                    session: x.switch_session,
+                    seq: x.switch_seq,
+                    unit,
+                    mask: crate::fx::switches::ALL,
+                    core: current[unit],
+                }
+            })
+            .collect();
+    }
+    let start = x.switch_sent;
+    let mut sent = start;
+    for edit in x.switch_pending.iter().filter(|p| p.seq > start) {
+        // In order: a refused edit waits for the next frame with everything after it.
+        if !SWITCHES.edit(*edit) {
+            break;
+        }
+        sent = edit.seq;
+    }
+    x.switch_sent = sent;
+    let local = match &snapshot {
+        Some(s) => s.with(&x.switch_pending),
+        None => current,
+    };
+    for (unit, owned) in app.px.fx.iter_mut().zip(&local) {
+        unit.absorb(owned);
+    }
+    app.px.fxx.switch_base = Some(local);
+    local
+}
+
 pub fn sync(app: &mut App) {
     MAIL.collect();
     let faults = crate::fx_health::RACK_HEALTH.take_new_faults();
@@ -1456,17 +1526,26 @@ pub fn sync(app: &mut App) {
     };
     let depth_limit = app.prefs.fx.effect.live_depth_limit;
     let live_sound = app.prefs.fx.effect.live_sound;
-    let mut settings = app
-        .px
-        .fx
-        .each_ref()
-        .map(|unit| unit.routed(panel, master_release, depth_limit));
-    for unit in &mut settings {
-        unit.live_sound = live_sound;
-    }
-    if perf {
-        app.midi.numark_fx.route(&mut settings[0]);
-    }
+    // The switches (ON, effect, beat) come from their owner, with this frame's own edits.
+    let owned = exchange(app);
+    let mut inputs = FrameInputs {
+        raw: app.px.fx.each_ref().map(|unit| unit.params),
+        held_release: app
+            .px
+            .fx
+            .each_ref()
+            .map(|unit| unit.hardware_release.or(unit.key_release)),
+        panel,
+        perf,
+        master_release,
+        depth_limit,
+        live_sound,
+        numark: app.midi.numark_fx.routing(),
+        bpm: app.px.fx.each_ref().map(|unit| unit.params.bpm),
+        quantize: app.px.fx[0].params.quantize,
+        enabled_base: false,
+    };
+    let (settings, _) = crate::fx::switches::compose(&inputs, &owned);
     // This uses the same routed settings as the audio rack. Sending a
     // changed snapshot is best-effort and does not wait for disk or the rack.
     beat_fx_changes(&mut app.px.fxx.logged_beat_fx, &settings, |unit, state| {
@@ -1477,14 +1556,16 @@ pub fn sync(app: &mut App) {
     if !app.prefs.sampler.cfx_on_sampler {
         sampler_cfx.1 = 0.5;
     }
-    let on = panel
+    inputs.enabled_base = panel
         || (perf
             && (release.is_some()
                 || (master_cfx.1 - 0.5).abs() > 0.011
-                || (sampler_cfx.1 - 0.5).abs() > 0.011
-                || settings
-                    .iter()
-                    .any(|p| p.assign.iter().any(|&assigned| assigned))));
+                || (sampler_cfx.1 - 0.5).abs() > 0.011));
+    let on = inputs.enabled_base
+        || (perf
+            && settings
+                .iter()
+                .any(|p| p.assign.iter().any(|&assigned| assigned)));
     // A deck that left PAD FX (or Performance mode) lets go of everything its pads held.
     for d in 0..4usize {
         let p = &app.px.fxx.pad.decks[d];
@@ -1523,24 +1604,6 @@ pub fn sync(app: &mut App) {
     let pad_active = pad_wanted.iter().any(|w| *w);
     let rate = app.player.device_rate;
     let decks = app.deck_count();
-    if panic_reset.is_none() && !on && !merge && !pad_active {
-        let state = Some(RackUiState::Idle {
-            performance: perf,
-            rate,
-            decks,
-        });
-        if app.px.fxx.rack_sync.matches(state) {
-            return;
-        }
-        if !app.prefs.fx.mfx.enabled {
-            app.px.fxx.mfx.prepared(true);
-        }
-        let cancel = app.px.fxx.mfx.stop(MAIL.status().and_then(|s| s.merge));
-        MAIL.idle(perf, cancel);
-        app.player.apply_offline_fx();
-        app.px.fxx.rack_sync.applied(state);
-        return;
-    }
     // Tempo per channel: each deck's own, and the master deck's for the master. Beat FX
     // quantize follows each deck's Q.
     let mut bpm = [120.0f32; fx::CHANNELS];
@@ -1609,6 +1672,60 @@ pub fn sync(app: &mut App) {
     let mut pad_bpm = [120.0f32; 4];
     pad_bpm.copy_from_slice(&bpm[..4]);
     fx::TEMPO.publish(settings.map(|p| p.bpm), master_bpm, pad_bpm);
+    inputs.bpm = settings.map(|p| p.bpm);
+    inputs.quantize = quantize;
+    let session = app.px.fxx.switch_session;
+    if panic_reset.is_none() && !on && !merge && !pad_active {
+        let state = Some(RackUiState::Idle {
+            performance: perf,
+            rate,
+            decks,
+        });
+        if app.px.fxx.rack_sync.matches(state) && app.px.fxx.idle_inputs == Some(inputs) {
+            return;
+        }
+        if !app.prefs.fx.mfx.enabled {
+            app.px.fxx.mfx.prepared(true);
+        }
+        let cancel = app.px.fxx.mfx.stop(MAIL.status().and_then(|s| s.merge));
+        // The route this frame would send, so the switch owner can bring a unit in without a
+        // frame (a controller's Beat FX ON with the panel hidden, #117).
+        let route = Route {
+            settings,
+            enabled: false,
+            performance: perf,
+            color: [master_cfx, sampler_cfx],
+            release,
+            master_bpm,
+            pads: pad_sets,
+            pad_bpm,
+            pad_quantize: std::array::from_fn(|i| quantize[i]),
+            merge: None,
+            cancel,
+            absorbed: crate::midi::handled_message(app),
+        };
+        let overlay = Overlay {
+            session,
+            inputs,
+            pending: &app.px.fxx.switch_pending,
+            local: owned,
+        };
+        let sent = MAIL.idle(
+            perf,
+            cancel,
+            Some((route, overlay, pad_wanted, prepare_master_release, rate)),
+        );
+        if !sent {
+            // The switch owner was submitting: try again with the next frame.
+            app.px.fxx.rack_sync.applied(None);
+            return;
+        }
+        app.player.apply_offline_fx();
+        app.px.fxx.rack_sync.applied(state);
+        app.px.fxx.idle_inputs = Some(inputs);
+        return;
+    }
+    app.px.fxx.idle_inputs = None;
     let state = if panic_reset.is_none() {
         RackUiState::mixer(
             rate,
@@ -1636,17 +1753,29 @@ pub fn sync(app: &mut App) {
         return;
     }
     if let Some(knobs) = app.px.fxx.rack_sync.controls_only(state) {
-        MAIL.knobs(knobs, absorbed);
+        let overlay = Overlay {
+            session,
+            inputs,
+            pending: &app.px.fxx.switch_pending,
+            local: owned,
+        };
+        if !MAIL.knobs(knobs, Some(overlay), absorbed) {
+            return;
+        }
         app.player.apply_offline_fx();
         app.px.fxx.rack_sync.applied(state);
         return;
     }
     app.px.fxx.rack_sync.applied(None);
-    let samples = if merge {
+    let mut samples = if merge {
         crate::mfx::prepare_samples(app)
     } else {
         Default::default()
     };
+    if let Some(mut stashed) = app.px.fxx.stashed_samples.take() {
+        stashed.collect(samples);
+        samples = stashed;
+    }
     let last = MAIL.status().and_then(|s| s.merge);
     let (commands, stop) = if merge {
         let (cmd, stop) = crate::mfx::commands(app, last, &bpm);
@@ -1672,7 +1801,27 @@ pub fn sync(app: &mut App) {
         cancel: app.px.fxx.mfx.units.map(|u| u.cancel),
         absorbed,
     };
-    let prepared = MAIL.submit(route, pad_wanted, prepare_master_release, rate, samples);
+    let overlay = Overlay {
+        session,
+        inputs,
+        pending: &app.px.fxx.switch_pending,
+        local: owned,
+    };
+    let prepared = match MAIL.submit(
+        route,
+        Some(overlay),
+        pad_wanted,
+        prepare_master_release,
+        rate,
+        samples,
+    ) {
+        Ok(prepared) => prepared,
+        Err(samples) => {
+            // The switch owner was submitting: keep the samples and send with the next frame.
+            app.px.fxx.stashed_samples = Some(samples);
+            return;
+        }
+    };
     app.player.apply_offline_fx();
     app.px.fxx.limited_fx_capacity = prepared.reduced;
     if merge {

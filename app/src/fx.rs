@@ -6576,6 +6576,7 @@ pub static RACK: Mutex<Option<Box<Rack>>> = Mutex::new(None);
 
 mod bus_recovery;
 pub(crate) mod live;
+pub(crate) mod switches;
 pub(crate) use bus_recovery::repair_quarantined;
 
 /// Allocate a missing buffer with the callback's mutex released. If another producer

@@ -2858,6 +2858,9 @@ fn worker_press(act: Act) -> bool {
             | Act::Master
             | Act::CfxColor(_)
             | Act::FxLevel(..)
+            | Act::FxOn(..)
+            | Act::FxSelect(..)
+            | Act::FxBeat(..)
             | Act::BeatJumpPage(_)
             | Act::Performance(performance::Action::JumpBank(_))
     )
@@ -5596,6 +5599,19 @@ impl Hub {
         true
     }
 
+    /// Beat FX ON, effect select or beat select (#117): sent to the switch owner, which
+    /// composes and submits the route, so the next audio period plays it without a frame. The
+    /// interface then only mirrors the owner's state. Refused (the interface applies the press
+    /// as before) outside Performance, with an external mixer, while a Numark controller
+    /// routes FX1, or when the owner cannot take it.
+    fn fx_switch(&self, unit: u8, op: crate::fx::switches::Op) -> bool {
+        let unit = usize::from(unit) % 2;
+        if self.snap.lock().fx_single[unit].is_none() {
+            return false;
+        }
+        crate::fx::switches::SWITCHES.press(unit, op)
+    }
+
     fn colour_press(&self, ch: u8, val: Val, seq: u64) -> bool {
         let ch = usize::from(ch);
         let Some(p) = val.unit() else { return false };
@@ -6093,6 +6109,18 @@ impl Hub {
             }
             Act::CfxColor(ch) => self.colour_press(ch, val, seq),
             Act::FxLevel(unit, slot) => self.fx_level_ride(unit, slot, val, seq),
+            Act::FxOn(unit, slot) if matches!(val, Val::On(true, _)) => {
+                self.fx_switch(unit, crate::fx::switches::Op::On(slot))
+            }
+            Act::FxSelect(unit, slot, dir) => {
+                let rel = if let Val::Rel(n) = val { n } else { 0 };
+                let dir = if rel != 0 { rel.signum() } else { dir };
+                (matches!(val, Val::On(true, _)) || rel != 0)
+                    && self.fx_switch(unit, crate::fx::switches::Op::Select(slot, dir))
+            }
+            Act::FxBeat(unit, slot, dir) if matches!(val, Val::On(true, _)) => {
+                self.fx_switch(unit, crate::fx::switches::Op::Beat(slot, dir))
+            }
             Act::SamplerPad(pad, velocity) => {
                 if !self.playback_enabled {
                     return true;
@@ -8209,45 +8237,28 @@ fn apply_event(
                 }
             }
         }
+        // (The worker sends these to the Beat FX switch owner when it can, #117; the interface
+        // then only mirrors the owner's state and must not apply the press again.)
         Act::FxOn(u, s) => {
-            if press {
+            if press && !fast_done {
                 let fx = &mut app.px.fx[u as usize % 2];
-                if fx.params.single {
-                    if s == 0 {
-                        fx.params.one.on = !fx.params.one.on;
-                        fx.hardware_slots[3] = from_midi && fx.params.one.on;
-                    }
-                } else {
-                    let sl = &mut fx.params.slots[s as usize % 3];
-                    sl.on = !sl.on;
-                    fx.hardware_slots[s as usize % 3] = from_midi && sl.on;
-                }
+                let mut core = fx.core();
+                core.toggle(s, from_midi);
+                fx.store(&core);
             }
         }
         Act::FxSelect(u, s, dir) => {
             // (A Rotary row steps the list by its direction, one effect per message.)
             let dir = if rel != 0 { rel.signum() } else { dir };
-            if press || rel != 0 {
+            if (press || rel != 0) && !fast_done {
                 let fx = &mut app.px.fx[u as usize % 2];
-                let single = fx.params.single;
-                if single && s != 0 {
-                    return;
-                }
-                let slot = if single { 3 } else { s as usize % 3 };
-                let cur = if single {
-                    fx.params.one.kind
-                } else {
-                    fx.params.slots[slot].kind
-                };
-                let list: Vec<crate::fx::Kind> = crate::fx::list(single).map(|i| i.kind).collect();
-                if let Some(i) = list.iter().position(|k| *k == cur) {
-                    let k = list[(i as i32 + dir).rem_euclid(list.len() as i32) as usize];
-                    fx.set_kind(slot, k);
-                }
+                let mut core = fx.core();
+                core.select(s, dir);
+                fx.store(&core);
             }
         }
         Act::FxBeat(u, s, dir) => {
-            if press {
+            if press && !fast_done {
                 fx_beat(&mut app.px.fx[u as usize % 2], Some(s as usize), dir);
             }
         }
@@ -8901,20 +8912,9 @@ fn beat_loop(a: &mut App, beats: f64) {
 /// Beat value one step up or down: of a slot, or of the unit (single mode: its effect; multi
 /// mode: all three slots).
 fn fx_beat(fx: &mut crate::ui_fx::FxUi, slot: Option<usize>, dir: i32) {
-    let step = |fx: &mut crate::ui_fx::FxUi, s: usize| {
-        let cur = if s < 3 { fx.idx[s] } else { fx.one_idx } as i32;
-        fx.set_index(s, (cur + dir).max(0) as usize);
-    };
-    match (fx.params.single, slot) {
-        (true, Some(0)) | (true, None) => step(fx, 3),
-        (true, _) => {}
-        (false, Some(s)) => step(fx, s % 3),
-        (false, None) => {
-            for s in 0..3 {
-                step(fx, s);
-            }
-        }
-    }
+    let mut core = fx.core();
+    core.beat_step(slot, dir);
+    fx.store(&core);
 }
 
 /// The one place where the commands of features built elsewhere arrive.
