@@ -1,5 +1,7 @@
 @file,1,DJControl Inpulse 200
 # Authored from Hercules original Inpulse 200 MIDI Commands version 1.0.
+# SHIFT-layer and FX-mode wires checked against Mixxx's Hercules_DJControl_Inpulse_200.midi.xml
+# by DJ Phatso for Hercules Technical Support; Recordbox's own bindings, no Mixxx script.
 
 # Transport, browser and loop
 PlayPause,Play / pause,Button,,9107,9207,,,,9107,9207,,,Fast;,
@@ -14,6 +16,16 @@ LoopOut,Loop out,Button,,910A,920A,,,,910A,920A,,,,
 JogTouch,Platter touch,JogTouch,,9108,9208,,,,,,,,Fast;,
 Browse,Browser encoder,Rotary,B001,,,,,,,,,,Value=0;,
 Forward,Browser push,Button,9000,,,,,,,,,,,
+
+# SHIFT layer: shifted deck controls use status 94 (left) and 95 (right), as in the Hercules
+# Technical Support mapping for Mixxx. SHIFT with the platter top seeks through the track.
+JumpToTrackStart,Shift + cue,Button,,9406,9506,,,,,,,,,
+Master,Shift + sync,Button,,9405,9505,,,,,,,,,
+LoopHalf,Shift + loop in,Button,,9409,9509,,,,,,,,,
+LoopDouble,Shift + loop out,Button,,940A,950A,,,,,,,,,
+JogTouch,Shift + platter touch,JogTouch,,9408,9508,,,,,,,,Fast;,
+JogSearch,Shift + platter top turn,JogRotate,,B40A,B50A,,,,,,,,RO;,
+BrowseFast,Shift + browser encoder,Rotary,B301,,,,,,,,,,Value=0;,
 
 # Platter and paired high-resolution controls
 JogPitchBend,Platter edge,JogRotate,,B109,B209,,,,,,,,RO;,
@@ -46,6 +58,12 @@ PAD3_Sampler,Sampler 3,Pad,,9632,9732,,,,9632,9732,,,Fast;,
 PAD3_Sampler+Shift,Shift + Sampler 3,Pad,,963A,973A,,,,,,,,,
 PAD4_Sampler,Sampler 4,Pad,,9633,9733,,,,9633,9733,,,Fast;,
 PAD4_Sampler+Shift,Shift + Sampler 4,Pad,,963B,973B,,,,,,,,,
+
+# FX mode: four pads per deck play Pad FX bank 1 while held; lit while the effect is on.
+PAD1_PadFx1,FX pad 1,Pad,,9620,9720,,,,9620,9720,,,Fast;,
+PAD2_PadFx1,FX pad 2,Pad,,9621,9721,,,,9621,9721,,,Fast;,
+PAD3_PadFx1,FX pad 3,Pad,,9622,9722,,,,9622,9722,,,Fast;,
+PAD4_PadFx1,FX pad 4,Pad,,9623,9723,,,,9623,9723,,,Fast;,
 
 # ROLL mode, held loops with an advancing background playhead
 HerculesRoll1_16,Roll 1/16,Pad,,9610,9710,,,,9610,9710,,,,

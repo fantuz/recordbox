@@ -28,7 +28,7 @@ FX did not identify a model.
 
 | Model | Controls to try | Limits or setup |
 | --- | --- | --- |
-| Party Mix II | Transport, jog touch and rotation, browse/load, tempo, two-band EQ, filter, cue and faders. Each side has Hot Cue, 1/2/4/8-beat loops, four samples and four Pad FX. | Separate profile from the original Party Mix. No light-show commands. Party Mix Live and III remain unqualified. |
+| Party Mix II | Transport, jog touch and rotation, browse/load, tempo, two-band EQ, filter, cue and faders. Each side has Hot Cue, 1/2/4/8-beat loops, four samples and four Pad FX. PLAY, CUE and SYNC lamps follow the deck, dim when off. | Separate profile from the original Party Mix. No light-show or pad-lamp commands. Party Mix Live and III remain unqualified. |
 | Mixtrack and Mixtrack Pro | Jog, touch, Vinyl, pitch, browse, crossfader, master and headphones. Pro adds Load, Sync and cues 1–3. | The original Mixtrack has different EQ and cue controls. |
 | Mixtrack II and Pro II | Cues 1–3, four samples per side, bends, jog, FX on/off and depth, Tap and loop length. Shift + FX or Tap selects 1/2/4/16 beats. | Assign FX1 and FX2 to the corresponding decks and choose multi mode. |
 | N4 | Four deck addresses, four cues per deck, loops, jog, bends, 14-bit gain, EQ and pitch. Hold Shift with Loop In or Out to assign FX1 or FX2. | Select a four-deck layout. Check hardware source switches and routing separately. |
@@ -58,7 +58,7 @@ model-specific effects, beat loop sizes, stems and jog feedback.
 | --- | --- | --- |
 | [DDJ-RB](https://www.pioneerdj.com/-/media/pioneerdj/software-info/controller/ddj-rb/ddj-rb_midi_message_list_e.pdf) | Two decks, browser, mixer, tempo, jog, loops, pad banks including Pad FX and sampler, FX controls and lamps. | Check jog calibration, shifted controls and lamp behavior on the unit. |
 | [DDJ-REV1](https://www.pioneerdj.com/-/media/pioneerdj/software-info/controller/ddj-rev1/ddj-rev1_midi_message_list_e1.pdf) | Four MIDI layers, pads, mixer, browser, loops and software FX slot buttons. | Use multi FX. Lever behavior, Tracking Scratch and the hardware layer handshake remain outside this profile. |
-| [XDJ-XZ](https://www.pioneerdj.com/-/media/pioneerdj/software-info/system/xdj-xz/xdj-xz_midi_message_list_e3.pdf) | Four deck addresses, transport, browser, cue memory, jog, loops, hot cues, beat loop, beat jump and lamp feedback. | Use the primary deck port. Press BROWSE, LINK, then LOAD for the relevant deck. The separate mixer port, USB Link Export and screen transfer remain outside this profile. |
+| [XDJ-XZ](https://www.pioneerdj.com/-/media/pioneerdj/software-info/system/xdj-xz/xdj-xz_midi_message_list_e3.pdf) | Four deck addresses, transport, browser, cue memory, jog, needle strip, loops, hot cues, beat loop, beat jump and lamp feedback, including the LOAD blink and the on-jog position bar and cue marker on channel 12. | Use the primary deck port. Press BROWSE, LINK, then LOAD for the relevant deck. The separate mixer port (channel 5), the SLIP LOOP and EXTENSION pad modes, USB Link Export and screen transfer remain outside this profile. |
 
 The DDJ-REV1 uses Recordbox’s eight-loop layout from ¼ to 32 beats. This is
 a software choice. [Serato's guide](https://support.serato.com/hc/en-us/articles/10173701209103-Pioneer-DJ-DDJ-REV1-Quickstart-Guide)

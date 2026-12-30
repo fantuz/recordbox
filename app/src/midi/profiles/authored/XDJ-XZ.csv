@@ -38,6 +38,8 @@ JogSearch,Shift + platter,JogRotate,,B029,B129,B229,B329,,,,,,,
 WheelSearch,Shift + jog edge,JogRotate,,B026,B126,B226,B326,,,,,,,
 TempoSlider,Tempo fader,KnobSliderHiRes,,B000,B100,B200,B300,,,,,,Fast;,
 VinylAdjustBrake,Vinyl speed adjust,KnobSlider,,B01E,B11E,B21E,B31E,,,,,,,
+# NEEDLE POSITION (GUI) touch strip: 0 is release, 1-127 left to right.
+XDJNeedlePosition,Needle position,RawValue,,B01C,B11C,B21C,B31C,,,,,,,
 # Shared browser on channel 1
 Browse,Browse,Rotary,B04F,,,,,,,,,,,
 BrowseFast,Shift + browse,Rotary,B060,,,,,,,,,,,
@@ -85,3 +87,8 @@ PAD5_BeatJump,Beat jump pad 5,Pad,,9534,9634,9734,9834,,9534,9634,9734,9834,Fast
 PAD6_BeatJump,Beat jump pad 6,Pad,,9535,9635,9735,9835,,9535,9635,9735,9835,Fast;,
 PAD7_BeatJump,Beat jump pad 7,Pad,,9536,9636,9736,9836,,9536,9636,9736,9836,Fast;,
 PAD8_BeatJump,Beat jump pad 8,Pad,,9537,9637,9737,9837,,9537,9637,9737,9837,Fast;,
+# Channel 12 (sections 6-7): blink LOAD after a track change and draw the on-jog position
+# bar and cue marker in degrees (0-359, 7F/7F hides the marker).
+LoadIllumination,Blink LOAD on track change,Indicator,,,,,,,9B00,9B01,9B02,9B03,,
+JogPlayPauseIndicator,Jog current position,JogIndicatorHiRes,,,,,,,BB00,BB01,BB02,BB03,Min=0;Max=360;,
+JogCueMarker,Jog cue marker,JogIndicatorHiRes,,,,,,,BB04,BB05,BB06,BB07,Min=0;Max=360;,

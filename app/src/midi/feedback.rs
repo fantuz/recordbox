@@ -60,7 +60,8 @@ impl Codec {
 
     fn degree_display(self, e: &Entry) -> bool {
         let (position, marker, spacing) = match self {
-            Self::Rx3 => (0xbb00, 0xbb04, 1),
+            // The XDJ-XZ E3 list documents the RX3's channel-12 layout: 0-359 degrees, 7F/7F hides.
+            Self::Rx3 | Self::Xz => (0xbb00, 0xbb04, 1),
             Self::Az => (0xbd00, 0xbd04, 1),
             Self::Flx10 => (0xbf10, 0xbf1c, 1),
             Self::Ddj800 | Self::Ddj1000 => (0xb014, 0xb017, 0x100),
@@ -113,9 +114,10 @@ impl Codec {
         }
         let channel = u16::from(e.deck - 1);
         match (self, e.name.as_str()) {
-            (Self::Rx3 | Self::Rr | Self::Rx2, "LoadIllumination" | "LoadedIndicator") => {
-                e.code == 0x9b00 + channel
-            }
+            (
+                Self::Rx3 | Self::Rr | Self::Rx2 | Self::Xz,
+                "LoadIllumination" | "LoadedIndicator",
+            ) => e.code == 0x9b00 + channel,
             (Self::OpusQuad, "LoadIllumination") => e.code == 0x9b04 + channel,
             // The imported OPUS file declares its trigger four notes below the E1 profile.
             (Self::OpusQuad, "LoadedIndicator") => {
@@ -174,7 +176,10 @@ impl Codec {
         {
             return Some(first[1] + 0x20);
         }
-        (matches!((self, first[0]), (Self::Rx3, 0xbb) | (Self::Az, 0xbd)) && first[1] <= 7)
+        (matches!(
+            (self, first[0]),
+            (Self::Rx3 | Self::Xz, 0xbb) | (Self::Az, 0xbd)
+        ) && first[1] <= 7)
             .then(|| first[1] + 0x20)
     }
 

@@ -12,7 +12,7 @@ hardware audio passing through the mixer.
 | DJM-750 | 4 | Original K (black) and S (silver) finishes share this profile | [Operating instructions, pp. 19–20](https://www.pioneerdj.com/-/media/pioneerdj/downloads/drivers/djm-750/dri1125a.pdf#page=19) |
 | DJM-750MK2 | 4 | Separate match from the original DJM-750 | [MIDI list, pp. 1–3](https://www.music-center-shop.fr/pdf_mcf_sono/pioneer_pdfsono/pioneer_djm750k_mk2_midi_uk.pdf#page=1) |
 | DJM-850 | 4 | K/S/W finishes share this profile | [Operating instructions, pp. 22–23](https://bjs.com.au/hire/wp-content/uploads/sites/3/2018/01/DJM-850_manual_EN.pdf#page=22) |
-| DJM-900NXS | 4 | Original nexus; not NXS2 or SRT | [Operating instructions, pp. 21–22](https://www.manualowl.com/m/Pioneer/DJM-900NXS/Manual/258651?page=21) |
+| DJM-900NXS | 4 | Original nexus; not NXS2 or SRT. Also maps COLOR, Sound Color FX, Beat FX and LINK CUE to the software FX | [Operating instructions, pp. 21–22](https://www.manualowl.com/m/Pioneer/DJM-900NXS/Manual/258651?page=21) |
 | DJM-900NXS2 | 4 | Use a computer USB port; input selectors and LINK CUE are not mapped | [MIDI list, pp. 1–4](https://impact-even.com/wp-content/uploads/2022/03/pioneer_djm900nexus2_midimessages.pdf#page=1) |
 
 ## Setup
@@ -45,7 +45,27 @@ hardware audio passing through the mixer.
 The profiles map strip trim, EQ, fader, headphone CUE, crossfader
 assignment where present, plus the global crossfader, master level and
 headphone level/mix. Master CUE is mapped only when present. Audio
-routing, input selection, hardware FX, LEDs, DVS, MIDI clock and deck
-transport are not part of these profiles. The published codes are
-replayed in software tests; actual hardware, USB drivers and endpoint
-names can still require verification.
+routing, input selection, LEDs, DVS, MIDI clock and deck transport are
+not part of these profiles. The published codes are replayed in software
+tests; actual hardware, USB drivers and endpoint names can still require
+verification.
+
+The DJM-900NXS profile also drives Recordbox's software effects from the
+mixer's own FX section (44 input rows instead of 12):
+
+| DJM-900NXS control | Recordbox |
+| --- | --- |
+| CH 1–4 COLOR knobs | That deck's Sound Color FX amount |
+| NOISE, SPACE, DUB ECHO, CRUSH, FILTER | Sound Color FX type. GATE/COMP has no software effect |
+| BEAT EFFECTS selector | FX unit 1, slot 1: DELAY, ECHO, SPIRAL, REVERB, TRANS, FILTER, FLANGER, PHASER, ROBOT, SLIP ROLL, ROLL, REV ROLL. MELODIC and SND/RTN have no software effect |
+| CH SELECT 1–4, MASTER | FX unit 1 assignment while the switch rests there. MIC, CF.A and CF.B leave the unit unassigned |
+| BEAT ◀ ▶, TAP, LEVEL/DEPTH, ON/OFF | Slot beat down/up, tap tempo (hold to return to auto), slot level, slot on/off |
+| LINK CUE | Software headphone preview |
+
+The hardware effects still process the mixer's own audio, so use a
+separate audio output for the software mix. AUTO/TAP, the Beat FX CUE,
+TIME, X-PAD, the curve switches, BALANCE, BOOTH and the microphone
+controls stay unmapped: Recordbox has no matching action, or the switch
+positions differ from its crossfader curves. The other DJM profiles keep
+their strip-only mapping until their own MIDI tables can be checked
+([#320](https://github.com/fantuz/recordbox/issues/320)).

@@ -4,9 +4,9 @@ Each standalone player controls one Recordbox deck over USB MIDI. Set a differen
 
 | Player and input chart | Mapped controls | Hot cues | Beat jumps | Slip note | HID diagnostics |
 |---|---:|---|---|---|---|
-| [XDJ-700, pp. 33–34](https://cf3.zzounds.com/media/XDJ-700_manual_ENpdf-adf3124b52deec2487a73766c719cc02.pdf#page=33) | 39 | A–C | None listed | `2D` | USB ID or exact name |
-| [XDJ-1000, pp. 32–33](https://downloads.support.alphatheta.com/manuals/XDJ_1000_DRI1238A_manual.pdf#page=32) | 46 | A–C | ±1, 2, 4 beats | `2D` | Exact name |
-| [XDJ-1000MK2, p. 38](https://downloads.support.alphatheta.com/manuals/dj-players/XDJ-1000MK2/XDJ-1000MK2_DRI1396B_manual.pdf#page=38) | 57 | A–H | ±1, 2, 4, 8, 16, 32 beats | `3A` | USB ID or exact name |
+| [XDJ-700, pp. 33–34](https://cf3.zzounds.com/media/XDJ-700_manual_ENpdf-adf3124b52deec2487a73766c719cc02.pdf#page=33) | 40 | A–C | None listed | `2D` | USB ID or exact name |
+| [XDJ-1000, pp. 32–33](https://downloads.support.alphatheta.com/manuals/XDJ_1000_DRI1238A_manual.pdf#page=32) | 47 | A–C | ±1, 2, 4 beats | `2D` | Exact name |
+| [XDJ-1000MK2, p. 38](https://downloads.support.alphatheta.com/manuals/dj-players/XDJ-1000MK2/XDJ-1000MK2_DRI1396B_manual.pdf#page=38) | 58 | A–H | ±1, 2, 4, 8, 16, 32 beats | `3A` | USB ID or exact name |
 
 ## What to try over USB
 
@@ -16,15 +16,15 @@ Each standalone player controls one Recordbox deck over USB MIDI. Set a differen
 - Check hot cues A–C. On the MK2, E–H precede A–D in the MIDI chart. Try note `39` and then `3A` on a disposable grid. The original 1000 jumps forward two and four beats. The MK2 jumps back one beat, then toggles Slip. The 700 ignores both.
 - Disconnect and reconnect one player while the other is playing. Check for stuck touches and commands on the wrong deck. If automatic selection fails, record the exact port label and OS alongside the model and firmware.
 
-The numbers above count input rows per model. Tests exercise **564 deck bindings** across 142 rows, including 500 note releases. These profiles send no lamp or display updates.
+The numbers above count input rows per model. Tests exercise **576 deck bindings** across 145 rows, including 512 note releases. These profiles send no lamp or display updates. Time/Auto Cue (`0E`) toggles the deck's elapsed and remaining time display on all three players.
 
-Ten button assignments across the three charts remain unmapped. These are note numbers in hexadecimal. CC messages with the same numbers can still control the needle strip or tempo.
+Seven button assignments across the three charts remain unmapped ([#320](https://github.com/fantuz/recordbox/issues/320)). These are note numbers in hexadecimal. CC messages with the same numbers can still control the needle strip or tempo.
 
 | Player | Unmapped button notes |
 |---|---|
-| XDJ-700 | Time/Auto Cue `0E`, Hot Cue Rec `1C`, Hot Cue Call `1D`, Vinyl Brake `22` |
-| XDJ-1000 | Time/Auto Cue `0E`, Hot Cue Rec `1C`, Hot Cue Call `1D` |
-| XDJ-1000MK2 | Time/Auto Cue `0E`, Hot Cue Delete/Call `13`, Track Filter `31` |
+| XDJ-700 | Hot Cue Rec `1C`, Hot Cue Call `1D`, Vinyl Brake `22` |
+| XDJ-1000 | Hot Cue Rec `1C`, Hot Cue Call `1D` |
+| XDJ-1000MK2 | Hot Cue Delete/Call `13`, Track Filter `31` |
 
 ## USB storage, HID and Ethernet
 

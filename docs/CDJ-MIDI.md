@@ -17,7 +17,7 @@ Transport, memory cues, browsing, load, 7-bit tempo, platter touch and jog speed
 | CDJ-2000NXS2 | A–D on `18–1B`, E–H on `14–17` | Reset on `0F`, 16-beat loop on `2C`, Slip on `3A` |
 | CDJ-3000 and CDJ-3000X | A–H on `1B–22` | Four-beat loop on `2C`, one-beat jump forward on `3A`, Slip Reverse on `18` |
 
-Numbers are hexadecimal MIDI notes. All four newer players add Quantize, Slip and Sync. The NXS2 adds fixed loops. The two 3000 profiles include fixed Beat Jump and key controls. Their physical jump buttons use a Recordbox default of 16 beats. The NXS2 jump pair has no distance in its MIDI message and is left for MIDI Learn. The 3000X has a separate profile based on its own chart. Its slip-only 1/3 loop is excluded. Where Slip Loop and ordinary Beat Loop share a message, the ordinary loop is mapped. Touch-strip release, Hot Cue Call/Delete modifiers and player screen feedback remain unverified. See the [family and transport checklist](CDJ-FAMILIES.md) for the stock 1000 series, HID and LINK.
+Numbers are hexadecimal MIDI notes. All four newer players add Quantize, Slip and Sync. The NXS2 adds fixed loops, the needle strip (CC `1C`, zero on release), TIME/A.CUE as the deck's time display toggle on `0E`, and the screen's BEAT JUMP pair on `38` and `39`. That pair carries no distance in its MIDI message, so it jumps by the loop length currently set in Recordbox. The two 3000 profiles include fixed Beat Jump and key controls. Their physical jump buttons use a Recordbox default of 16 beats. The NXS2 HOT CUE CALL/DELETE (`13`) and EJECT (`2F`) notes have no Recordbox action ([#320](https://github.com/fantuz/recordbox/issues/320)). The 3000X has a separate profile based on its own chart. Its slip-only 1/3 loop is excluded. Where Slip Loop and ordinary Beat Loop share a message, the ordinary loop is mapped. Touch-strip release, Hot Cue Call/Delete modifiers and player screen feedback remain unverified. See the [family and transport checklist](CDJ-FAMILIES.md) for the stock 1000 series, HID and LINK.
 
 The top and rim report centered **speed**, not ticks. The adapter prefers the top while touched and the rim otherwise, uses the documented signed endpoints, and bounds the interval used to estimate movement. Do not apply that decoder to the separate relative browser encoder. The rim's low-speed dead zone is in the published chart. Tactile response, packet cadence and mode behavior still need real-player qualification.
 
@@ -25,6 +25,7 @@ The top and rim report centered **speed**, not ticks. The adapter prefers the to
 
 - Confirm the port spelling and model, channel isolation and two players together.
 - Check transport press/release, cue A–C or A–H, the mapped loop buttons, browse/encoder push, and full tempo travel.
+- On the NXS2, touch the needle strip with playback paused, then press TIME/A.CUE and the screen's BEAT JUMP buttons. None of these has been tried on a player.
 - With a paused track and then a playing one, test rim in both directions, Vinyl on/off, top touch/release, near-neutral motion, reversals, stop and USB disconnect. Check that touching the top cannot accidentally double the same movement if both wires report it.
 - Record firmware, OS, test commit, MIDI channel and only the required MIDI bytes. Validate notes, releases and reported jog speeds before advertising physical support.
 

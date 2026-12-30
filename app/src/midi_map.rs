@@ -2154,11 +2154,31 @@ mod tests {
             let csv = CsvFile::parse(profile.csv()).unwrap();
             for row in csv.rows() {
                 if row.name == "LoadIllumination" {
-                    // FLX2 E1 specifies a host-to-device pulse, never an input.
-                    assert_eq!(profile.model(), "DDJ-FLX2");
+                    // Both E1 lists specify a host-to-device pulse, never an input.
                     assert_eq!(row.kind, Kind::Indicator);
                     assert_eq!(row.input, [None; 5]);
-                    assert_eq!(row.output, [None, Some(0x9f00), Some(0x9f01), None, None]);
+                    let base = if profile.model() == "DDJ-FLX2" {
+                        0x9f00
+                    } else {
+                        0x9d00
+                    };
+                    let expected: [Option<u16>; 4] =
+                        std::array::from_fn(|d| (d < usize::from(decks)).then(|| base + d as u16));
+                    assert_eq!(row.output[1..], expected);
+                    assert!(!mapped_input_acts(port, row));
+                } else if row.kind == Kind::JogIndicatorHiRes {
+                    // The AZ E1 jog display: position on BD00-BD03, cue marker on BD04-BD07.
+                    assert_eq!(profile.model(), "XDJ-AZ");
+                    assert_eq!(row.input, [None; 5]);
+                    let base = if row.name == "JogCueMarker" {
+                        0xbd04
+                    } else {
+                        0xbd00
+                    };
+                    assert_eq!(
+                        row.output[1..],
+                        std::array::from_fn::<_, 4, _>(|d| Some(base + d as u16))
+                    );
                     assert!(!mapped_input_acts(port, row));
                 } else {
                     assert!(mapped_input_acts(port, row), "{port} input: {}", row.name);
@@ -2447,7 +2467,8 @@ mod tests {
         for (model, strips, master_cue, expected_inputs) in [
             ("DJM-750MK2", 4, true, 33),
             ("DJM-850", 4, true, 33),
-            ("DJM-900NXS", 4, true, 33),
+            // The original nexus also maps its Color FX, Beat FX and LINK CUE (see profile_depth_tests).
+            ("DJM-900NXS", 4, true, 65),
             ("DJM-900NXS2", 4, true, 33),
             ("DJM-250MK2", 2, false, 16),
             ("DJM-450", 2, true, 17),
@@ -2531,8 +2552,11 @@ mod tests {
                     "{model}: note {note:02X}"
                 );
             }
-            for msg in [[0xb1, 0x46, 127], [0xb0, 0x72, 127], [0xb0, 0x73, 127]] {
-                assert!(map.handle(&msg, 2.0).is_none(), "{model}: {msg:02x?}");
+            assert!(map.handle(&[0xb1, 0x46, 127], 2.0).is_none(), "{model}");
+            if model != "DJM-900NXS" {
+                for msg in [[0xb0, 0x72, 127], [0xb0, 0x73, 127]] {
+                    assert!(map.handle(&msg, 2.0).is_none(), "{model}: {msg:02x?}");
+                }
             }
             for status in [0xf8, 0xfa, 0xfc] {
                 assert!(
