@@ -150,3 +150,17 @@ fn xdj_players_time_mode_reaches_each_deck() {
         }
     }
 }
+
+/// XDJ-XZ List of MIDI Messages E3, DECK section 27: NEEDLE POSITION (GUI).
+#[test]
+fn xdj_xz_needle_strip_reaches_each_deck() {
+    let mut map = loaded("MIDIIN (Pioneer DJ XDJ-XZ (1))");
+    for n in 0..4u8 {
+        assert_eq!(
+            reaches(&mut map, [0xb0 + n, 0x1c, 127], "XDJNeedlePosition", n + 1),
+            Val::Raw(127)
+        );
+    }
+    // The mixer section uses channel 5 on the second port, outside this profile.
+    assert!(map.handle(&[0xb4, 0x1c, 127], 2.0).is_none());
+}

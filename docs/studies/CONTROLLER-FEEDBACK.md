@@ -22,6 +22,12 @@ The supplied **XDJ-AZ** and **XDJ-AZ MIDI** files have identical contents after 
 
 The AZ files request 72-step playback and cue displays as `JogIndicator` rows at `BD 00` through `BD 07`. The public E1 table specifies 14-bit degrees at the same addresses, with the low byte 32 CCs higher and `7F 7F` to hide a cue. Recordbox honors the imported seven-bit rows. A mapping that declares `JogIndicatorHiRes` at the E1 addresses sends the documented degree pairs. The imported name `JogCurrentCueIndicator` reads the actual software current cue with either row type. A physical AZ is needed to establish which format a particular controller mode accepts. [XDJ-AZ E1 jog display table](https://downloads.support.alphatheta.com/software_info/all-in-one-dj-systems/XDJ-AZ/XDJ-AZ_MIDI_Message_List_E1.pdf#page=4)
 
+The built-in XDJ-AZ profile follows the E1 table: it declares `JogIndicatorHiRes` rows at `BD 00` through `BD 07` and the load trigger at `9D 00` through `9D 03`, and it maps deck select (`9n 15`) as an input only. A physical AZ is still needed to confirm the display format.
+
+## XDJ-XZ
+
+The XDJ-XZ E3 list gives the primary deck port the RX3's channel-12 layout. The built-in profile blinks LOAD with notes `9B 00` through `9B 03` and draws the on-jog position bar and cue marker on `BB 00` through `BB 07` as 14-bit degrees, the low byte 32 CCs higher and `7F 7F` to hide the marker. The steady LOAD and TEMPO RESET lamps stay on the deck channels. These outputs have been replayed in software only. [XDJ-XZ E3 MIDI message list, sections 6–7](https://www.pioneerdj.com/-/media/pioneerdj/software-info/system/xdj-xz/xdj-xz_midi_message_list_e3.pdf)
+
 **XDJ-AN** is a separate, two-deck import with 185 active rows. It has channel-meter and performance-pad outputs. Its `BrowseRefresh` command rebuilds the current recordbox browser view with the active search and sort. The model’s meter uses the existing linear mapping, and its physical light calibration and commercial product identity are unverified.
 
 ## DDJ-800 and DDJ-1000

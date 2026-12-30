@@ -53,6 +53,125 @@ fn xz_tempo_reset_and_load_lamps_follow_the_selected_deck() {
     }
 }
 
+/// XDJ-XZ E3 sections 6-7: channel 12 carries the LOAD blink trigger and the on-jog
+/// position bar and cue marker as 14-bit degrees (MSB + LSB 20h higher, 7F/7F hides).
+#[test]
+fn xz_channel_12_jog_display_and_load_trigger_use_the_e3_wire_format() {
+    let port = "MIDIIN (Pioneer DJ XDJ-XZ (1))";
+    let d = controller(port, midi_csv::trial_profile(port).unwrap().csv());
+    let codec = d.feedback;
+    {
+        let map = d.map.lock();
+        for deck in 0..4u8 {
+            for (base, name) in [(0xbb00, "JogPlayPauseIndicator"), (0xbb04, "JogCueMarker")] {
+                let e = map.outputs_at(base + u16::from(deck)).pop().unwrap();
+                assert_eq!((e.name.as_str(), e.deck), (name, deck + 1));
+                assert!(codec.supports(&e), "{name}");
+                let data = (base & 0xff) as u8 + deck;
+                assert_eq!(
+                    codec.messages(&e, codec.jog(&e, Some(359))),
+                    Some(([0xbb, data, 2], Some([0xbb, data + 0x20, 103])))
+                );
+                assert_eq!(
+                    codec.messages(&e, codec.jog(&e, Some(0))),
+                    Some(([0xbb, data, 0], Some([0xbb, data + 0x20, 0])))
+                );
+            }
+            let cue = map.outputs_at(0xbb04 + u16::from(deck)).pop().unwrap();
+            assert_eq!(
+                codec.messages(&cue, codec.jog(&cue, None)),
+                Some(([0xbb, 4 + deck, 127], Some([0xbb, 0x24 + deck, 127])))
+            );
+            let trigger = map.outputs_at(0x9b00 + u16::from(deck)).pop().unwrap();
+            assert_eq!(
+                (trigger.name.as_str(), trigger.deck),
+                ("LoadIllumination", deck + 1)
+            );
+            assert!(codec.load_trigger(&trigger) && codec.supports(&trigger));
+            // The LOAD lamp on the deck channel stays a plain lamp, not the trigger.
+            let lamp = map
+                .outputs_at(0x9051 + (u16::from(deck) << 8))
+                .pop()
+                .unwrap();
+            assert!(!codec.load_trigger(&lamp));
+        }
+    }
+    drain(&d);
+    let at = Instant::now();
+    let mut state = Deck::default();
+    for deck in 1..=4 {
+        d.load_illumination(deck, true, &state, at);
+    }
+    // A fresh connection starts every trigger dark; only a later load pulses.
+    assert!(drain(&d).iter().all(|packet| packet[2] == 0));
+    for deck in [1, 4, 2] {
+        state.audio = Some(Arc::downgrade(&audio()));
+        d.load_illumination(deck, true, &state, at);
+        assert_eq!(drain(&d), vec![[0x9b, deck - 1, 127]]);
+    }
+    // A marker row addressed to another deck's channel-12 number keeps no degree format.
+    let mut other = row("JogCueMarker", Kind::JogIndicatorHiRes, 0xbb04);
+    other.deck = 2;
+    assert!(!codec.supports(&other));
+}
+
+/// XDJ-AZ E1: deck select is an input whose lamp the unit owns, 9D00-9D03 blink LOAD and
+/// the jog display takes 14-bit degrees on BD00-BD07.
+#[test]
+fn az_profile_reports_deck_select_and_blinks_load_on_its_own_trigger_notes() {
+    let port = "XDJ-AZ";
+    let profile = midi_csv::trial_profile(port).unwrap();
+    let d = controller(port, profile.csv());
+    {
+        let mut map = d.map.lock();
+        map.tag_inputs(|name| crate::midi::registry().tag(name));
+        for deck in 0..4u8 {
+            let select = 0x9015 + (u16::from(deck) << 8);
+            let [status, note] = select.to_be_bytes();
+            let event = map.handle(&[status, note, 127], 1.0).unwrap();
+            assert_eq!(
+                (event.tag, event.deck),
+                (crate::midi::registry().tag("DeckState"), deck + 1)
+            );
+            assert!(map.outputs_at(select).is_empty(), "the AZ owns the lamp");
+            let trigger = map.outputs_at(0x9d00 + u16::from(deck)).pop().unwrap();
+            assert_eq!(
+                (trigger.name.as_str(), trigger.deck),
+                ("LoadIllumination", deck + 1)
+            );
+            assert!(d.feedback.load_trigger(&trigger));
+            for (base, name) in [(0xbd00, "JogPlayPauseIndicator"), (0xbd04, "JogCueMarker")] {
+                let e = map.outputs_at(base + u16::from(deck)).pop().unwrap();
+                assert_eq!((e.name.as_str(), e.deck), (name, deck + 1));
+                assert!(d.feedback.supports(&e), "{name}");
+                let data = (base & 0xff) as u8 + deck;
+                assert_eq!(
+                    d.feedback.messages(&e, d.feedback.jog(&e, Some(150))),
+                    Some(([0xbd, data, 1], Some([0xbd, data + 0x20, 22])))
+                );
+            }
+            let cue = map.outputs_at(0xbd04 + u16::from(deck)).pop().unwrap();
+            assert_eq!(
+                d.feedback.messages(&cue, d.feedback.jog(&cue, None)),
+                Some(([0xbd, 4 + deck, 127], Some([0xbd, 0x24 + deck, 127])))
+            );
+        }
+    }
+    drain(&d);
+    let at = Instant::now();
+    let mut state = Deck::default();
+    for deck in 1..=4 {
+        d.load_illumination(deck, true, &state, at);
+    }
+    // A fresh connection starts every trigger dark; only a later load pulses.
+    assert!(drain(&d).iter().all(|packet| packet[2] == 0));
+    for deck in [3, 1] {
+        state.audio = Some(Arc::downgrade(&audio()));
+        d.load_illumination(deck, true, &state, at);
+        assert_eq!(drain(&d), vec![[0x9d, deck - 1, 127]]);
+    }
+}
+
 #[test]
 fn opus_tempo_and_reverse_lamps_require_the_addressed_deck() {
     for port in [

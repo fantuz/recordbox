@@ -31,6 +31,8 @@ Shift,Shift,Button,,903F,913F,923F,933F,,,,,,,
 BeatLoop4,Four-beat loop,Button,,9043,9143,9243,9343,,,,,,,
 BeatLoop8,Eight-beat loop,Button,,9044,9144,9244,9344,,,,,,,
 Load,Load selected track,Button,,9051,9151,9251,9351,,,,,,,
+# Deck select reports the active layer; the unit lights its own deck-select lamp.
+DeckState,Deck select,Button,,9015,9115,9215,9315,,,,,,,
 JogTouch,Platter touch,JogTouch,,9020,9120,9220,9320,,,,,,,
 JogTouch,Shifted platter touch,JogTouch,,9048,9148,9248,9348,,,,,,,
 JogScratch,Platter,JogRotate,,B022,B122,B222,B322,,,,,,,
@@ -61,3 +63,8 @@ PAD5_HotCue,Hot cue 5,Pad,,954C,964C,974C,984C,,,,,,Fast;,
 PAD6_HotCue,Hot cue 6,Pad,,955F,965F,975F,985F,,,,,,Fast;,
 PAD7_HotCue,Hot cue 7,Pad,,9572,9672,9772,9872,,,,,,Fast;,
 PAD8_HotCue,Hot cue 8,Pad,,9585,9685,9785,9885,,,,,,Fast;,
+# Blink LOAD after a track change (trigger notes 9D00-9D03, as in Recordbox's XDJ-AZ feedback table).
+LoadIllumination,Blink LOAD on track change,Indicator,,,,,,,9D00,9D01,9D02,9D03,,
+# E1 jog display: 14-bit degrees (0-359), low byte 20h higher, 7F/7F hides the cue marker.
+JogPlayPauseIndicator,Jog current position,JogIndicatorHiRes,,,,,,,BD00,BD01,BD02,BD03,Min=0;Max=360;,
+JogCueMarker,Jog cue marker,JogIndicatorHiRes,,,,,,,BD04,BD05,BD06,BD07,Min=0;Max=360;,
