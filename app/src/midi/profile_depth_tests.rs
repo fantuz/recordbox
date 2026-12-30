@@ -1,7 +1,7 @@
 //! Controls added to shipped profiles from their cited public sources. Each table
 //! entry is a published wire; replaying it must reach the named Recordbox action.
 use super::*;
-use crate::midi_csv::trial_profile;
+use crate::midi_csv::{trial_profile, TrialProfile};
 
 fn loaded(port: &str) -> MidiMap {
     let profile = trial_profile(port).unwrap_or_else(|| panic!("no profile for {port}"));
@@ -163,4 +163,62 @@ fn xdj_xz_needle_strip_reaches_each_deck() {
     }
     // The mixer section uses channel 5 on the second port, outside this profile.
     assert!(map.handle(&[0xb4, 0x1c, 127], 2.0).is_none());
+}
+
+/// Inpulse 200 SHIFT layer and FX pads, wires as in the Hercules Technical Support
+/// mapping for Mixxx; the signed formats are those of hercules.rs.
+#[test]
+fn inpulse_200_shift_layer_and_fx_pads_reach_both_decks() {
+    let model = TrialProfile::Inpulse200;
+    let port = format!("{}:{} MIDI 1 31:0", model.model(), model.model());
+    let mut map = loaded(&port);
+    for side in 0..2u8 {
+        let deck = side + 1;
+        let shift = 0x94 + side;
+        for (note, name) in [
+            (0x06, "JumpToTrackStart"),
+            (0x05, "Master"),
+            (0x09, "LoopHalf"),
+            (0x0a, "LoopDouble"),
+            (0x08, "JogTouch"),
+        ] {
+            assert_eq!(
+                reaches(&mut map, [shift, note, 127], name, deck),
+                Val::On(true, 127)
+            );
+            assert_eq!(
+                reaches(&mut map, [shift - 0x10, note, 64], name, deck),
+                Val::On(false, 0)
+            );
+        }
+        for (value, delta) in [(0x01, 1), (0x7f, -1)] {
+            assert_eq!(
+                reaches(&mut map, [0xb4 + side, 0x0a, value], "JogSearch", deck),
+                Val::Jog { delta, t_ms: 1.0 }
+            );
+        }
+        let pads = 0x96 + side;
+        for pad in 0..4u8 {
+            let name = format!("PAD{}_PadFx1", pad + 1);
+            assert_eq!(
+                reaches(&mut map, [pads, 0x20 + pad, 127], &name, deck),
+                Val::On(true, 127)
+            );
+            let lamp = map
+                .outputs_at(u16::from_be_bytes([pads, 0x20 + pad]))
+                .pop()
+                .unwrap();
+            assert_eq!((lamp.name.as_str(), lamp.deck), (name.as_str(), deck));
+            assert_eq!(map.led_message(&lamp, 127), [pads, 0x20 + pad, 0x7f]);
+            assert_eq!(map.led_message(&lamp, 0), [pads, 0x20 + pad, 0]);
+        }
+        // Shifted FX pads have no published function.
+        assert!(map.handle(&[pads, 0x28, 127], 2.0).is_none());
+    }
+    for (value, step) in [(0x3f, 63), (0x41, -63)] {
+        assert_eq!(
+            reaches(&mut map, [0xb3, 0x01, value], "BrowseFast", 0),
+            Val::Rel(step)
+        );
+    }
 }

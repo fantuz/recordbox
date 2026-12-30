@@ -79,7 +79,10 @@ impl Model {
                     _ => 0,
                 });
             }
-            (Self::Inpulse200, [0x96 | 0x97, 0x00..=0x03 | 0x10..=0x13 | 0x30..=0x33]) => 0x7f,
+            (
+                Self::Inpulse200,
+                [0x96 | 0x97, 0x00..=0x03 | 0x10..=0x13 | 0x20..=0x23 | 0x30..=0x33],
+            ) => 0x7f,
             _ => return None,
         };
         Some(if lit { on } else { 0 })
@@ -118,7 +121,7 @@ mod tests {
                             | 0x31..=0x38 | 0x41..=0x48 | 0x51..=0x53 | 0x56 | 0x5b | 0x5c)
                     }
                     Inpulse200 => matches!((status, key), (0x91 | 0x92, 3 | 5..=7 | 9 | 10 | 12)
-                            | (0x96 | 0x97, 0..=3 | 0x10..=0x13 | 0x30..=0x33)),
+                            | (0x96 | 0x97, 0..=3 | 0x10..=0x13 | 0x20..=0x23 | 0x30..=0x33)),
                     _ => unreachable!(),
                 };
                 assert!(

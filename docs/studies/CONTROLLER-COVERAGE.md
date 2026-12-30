@@ -28,7 +28,7 @@ FX did not identify a model.
 
 | Model | Controls to try | Limits or setup |
 | --- | --- | --- |
-| Party Mix II | Transport, jog touch and rotation, browse/load, tempo, two-band EQ, filter, cue and faders. Each side has Hot Cue, 1/2/4/8-beat loops, four samples and four Pad FX. | Separate profile from the original Party Mix. No light-show commands. Party Mix Live and III remain unqualified. |
+| Party Mix II | Transport, jog touch and rotation, browse/load, tempo, two-band EQ, filter, cue and faders. Each side has Hot Cue, 1/2/4/8-beat loops, four samples and four Pad FX. PLAY, CUE and SYNC lamps follow the deck, dim when off. | Separate profile from the original Party Mix. No light-show or pad-lamp commands. Party Mix Live and III remain unqualified. |
 | Mixtrack and Mixtrack Pro | Jog, touch, Vinyl, pitch, browse, crossfader, master and headphones. Pro adds Load, Sync and cues 1–3. | The original Mixtrack has different EQ and cue controls. |
 | Mixtrack II and Pro II | Cues 1–3, four samples per side, bends, jog, FX on/off and depth, Tap and loop length. Shift + FX or Tap selects 1/2/4/16 beats. | Assign FX1 and FX2 to the corresponding decks and choose multi mode. |
 | N4 | Four deck addresses, four cues per deck, loops, jog, bends, 14-bit gain, EQ and pitch. Hold Shift with Loop In or Out to assign FX1 or FX2. | Select a four-deck layout. Check hardware source switches and routing separately. |
