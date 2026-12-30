@@ -109,8 +109,9 @@ workflow does this once the owner turns it on: see
 [Developer ID signing and notarization](APPLE-SIGNING.md). The Homebrew **cask**
 installs the published prebuilt app as it is; it does not change its signature. [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) · [Homebrew cask documentation](https://docs.brew.sh/Cask-Cookbook)
 
-The release process seals the finished macOS bundle with an ad-hoc signature
-and verifies it after extraction. Release notes report the verified executable's
+The package jobs seal the finished macOS bundle with an ad-hoc signature and
+verify it after extraction; when Developer ID signing is on, `macos_sign`
+replaces that seal with the Developer ID one before release (below). Release notes report the verified executable's
 code directory hash (CDHash) for each architecture. The packager accepts only
 system dylibs on macOS. If a release starts bundling a framework or dylib, sign
 it before signing the enclosing app, then verify the nested code with
@@ -388,8 +389,10 @@ tap promotion keeps macOS 26 on Apple Silicon and macOS 15 on Intel (#78). Every
 pull request that changes `VERSION` also
 launches that run's exact Intel ZIP on macOS 26 and checks its bundle seal before
 and after startup; enable `macos_intel_tahoe` on a manual **Build and package** run
-for the same check at other times. The push to `main` that publishes never waits
-for this runner. The separate `macos-intel-tahoe-check-*` artifact
+for the same check at other times. A push to `main` never runs this check, but
+since #308 the Intel package job itself asks for `macos-26-intel` on even-numbered
+reruns, so a rerun of the publishing push can wait for that image. The separate
+`macos-intel-tahoe-check-*` artifact
 records the runner OS, architecture, screenshot and smoke report.
 
 The optional USB real-export oracle group is explicitly ignored and requires
@@ -515,7 +518,7 @@ against synthetic logs and a simulated PipeWire.
 Archives carry the application-source MIT notice, Inter notice and full OFL, LAME source/rebuild notices, and any applicable Mixxx or runtime notices, including the licence and credit guide. These identify the underlying components, not a single licence for the entire archive. [Licences and credits](LICENSING-AND-CREDITS.md). The
 manifest records the caller-supplied source revision, Cargo manifest/lock hashes,
 version, target, runtime requirements, file hashes and permission modes. The
-ad-hoc signature covers the sealed macOS executable and resources. The release's
+macOS bundle seal (ad-hoc, or Developer ID once signing is on) covers the sealed executable and resources. The release's
 ZIP checksum covers the completed bundle. This
 metadata identifies the build; it does not recover source provenance from a
 binary. The packager never scans a home directory or copies music, databases,
@@ -530,7 +533,7 @@ python packaging/smoke_app.py \
 ```
 
 Use the corresponding ZIP/TAR.GZ on Windows/Linux. This extracts the archive,
-checks its manifest hashes, verifies the ad-hoc macOS bundle seal, and runs the extracted entrypoint. `--help` lists
+checks its manifest hashes, verifies the macOS bundle seal (ad-hoc, or Developer ID with its stapled ticket), and runs the extracted entrypoint. `--help` lists
 supported launch options and exits. To exercise the graphical app, the
 helper uses `--screenshot` mode, removes inherited
 `PREPDECK_*` research flags, and assigns a fresh temporary `PREPDECK_DATA` directory.
