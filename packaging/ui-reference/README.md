@@ -10,13 +10,13 @@ The Linux pull-request gallery starts the packaged app twice at each geometry wi
 
 Mesa 23.2.1 llvmpipe is the reviewed software OpenGL renderer. A driver change triggers a warning and sets `reviewed_renderer` to false. The same pixel test still runs, including mismatch diagnostics for both captures. Before changing `MIDI_RENDERER` in `packaging/smoke_app.py`, review two galleries from the replacement renderer at every size. A local capture outside PR CI skips comparison unless you set `GITHUB_EVENT_NAME=pull_request` for that command.
 
-| Logical size | Scale | Identical crop SHA-256 in both captures |
+| Logical size | Scale | SHA-256 of the cropped PNG file, identical in both captures |
 | --- | --- | --- |
 | 1280×800 | 100% | `ed447e44fce56a2f5bb92f0dd36105750b1fad449d00ba337b00a0beeffb63e6` |
 | 1920×1080 | 100% | `22484d6366712b893c6b6ff27a8bb2953be1c55ce570edc0c1a5977a28784f0a` |
 | 1280×800 | 150% | `bd3bc06cf46a76368e2df4543cb7c0b0962a1882d4b5d6eda7ed81a4f439e5b1` |
 
-These hashes describe the cropped PNGs produced by `review_png` in the local capture described above; a gallery built with another zlib may compress the same pixels differently. The comparison uses decoded pixels so PNG compression settings do not affect it.
+These hashes are of the PNG files that `review_png` wrote in the local capture described above, not of their pixels: a gallery or capture built with another zlib may compress the same pixels differently and get other file hashes. The comparison uses decoded pixels so PNG compression settings do not affect it; compare `crop_rgba_sha256` in `smoke.json` to check the pixels themselves.
 
 ## Reviewing an intentional change
 
@@ -24,3 +24,17 @@ These hashes describe the cropped PNGs produced by `review_png` in the local cap
 2. Confirm the popup is open, all template names are readable, the table columns align and the bottom buttons fit. Check both 100% sizes and the 150% capture. A clipped label is a UI defect.
 3. For an intended design change, copy the reviewed 1280×800 actual crops to `midi-template-100pct.png` and `midi-template-150pct.png` here. Include the source run and rationale in the pull request. The checker never updates references automatically.
 4. Run `python -m unittest discover -s packaging -p test_archives.py -k review -k template` and `cargo test --manifest-path app/Cargo.toml setup_ui_tests`. Confirm the next Linux gallery passes for all three sizes.
+
+## When the gallery artifact cannot be downloaded
+
+As a fallback, capture the same views locally with an unpackaged Linux build (#328). `packaging/capture_ui_review.py` runs the gallery's own loop (`smoke_app.capture_ui_review`) on the executable, inside the gallery's Xvfb screen (`-screen 0 2048x1200x24 -dpi 96`, through `xvfb-run`), with software OpenGL, no inherited `PREPDECK_` settings and `RECORDBOX_MIXXX_PROFILES` set to this checkout's `app/src/midi/profiles/mixxx`. Without those profiles a source build's Template menu silently lists only Recordbox templates. `--compare` sets `GITHUB_EVENT_NAME=pull_request`, which turns the comparison on.
+
+```sh
+sudo apt-get install xvfb xauth libgl1-mesa-dri   # Mesa llvmpipe
+cargo build --release --locked --manifest-path app/Cargo.toml
+python3 packaging/capture_ui_review.py --executable app/target/release/recordbox --output /tmp/ui-review --compare
+```
+
+The folder gets the 18 screenshots, their logs and `capture.json`, whose `ui_review` holds the same per-view fields as the gallery's `smoke.json` (`reference`, `crop_rgba_sha256`, `reviewed_renderer`). When a Template menu differs from the reviewed crop the run fails and writes its `.expected.png`, `.actual.png` and `.diff.png`; review those as in the steps above before copying an `.actual.png` crop here. `--current-display` uses an X screen you already started with the same geometry instead of `xvfb-run`.
+
+A local capture is never the reviewed renderer: `reviewed_renderer` stays false outside the Linux x64 CI runner, and a different Mesa can differ by a few levels. #314's capture with Mesa 25.2.8 reproduced the gallery's counts exactly, but that is one observation, not a guarantee. Say in the pull request that the crops came from a local capture, with the Mesa version, and do not merge until the next Linux gallery on the reviewed renderer passes for all three sizes.
