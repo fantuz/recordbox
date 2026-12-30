@@ -1,5 +1,7 @@
-//! Imported FLX performance controls. The FLX10 sends numbered banks. Its
-//! manual lists their defaults, and the Pad Editor can reassign each bank.
+//! Imported FLX performance controls, and the numbered pad banks of the controllers that
+//! rekordbox's Pad Editor configures. The DDJ-FLX10, DDJ-800, DDJ-1000, DDJ-XP1, DDJ-XP2,
+//! DJM-S7 and DJM-S11 name their pad rows by pad mode number (`PAD3_PadMode2`). The Pad
+//! Editor assigns a mode to each of the eight numbers; the manuals list the defaults.
 use super::{Act, App, Device, Hub, Led, Registry, Tab, Val, T_BUTTON, T_PAD};
 use crate::pads::{PadMode, PadsPrefs};
 use crate::ui_sampler::SlotPrefs;
@@ -15,35 +17,99 @@ mod flx10_tests;
 #[cfg(test)]
 mod flx6_tests;
 #[cfg(test)]
+mod pad_editor_tests;
+#[cfg(test)]
 mod tests;
 
 const DEFAULTS: [&str; 8] = [
     "HotCue", "PadFx1", "BeatJump", "Sampler", "Keyboard", "PadFx2", "BeatLoop", "KeyShift",
 ];
 
+/// Pad Editor modes a numbered bank can act as, as `(Mode.pad.csv function, action family)`.
+/// USER 1 to 8 and the STEMS pads have no controller action yet: a number assigned to USER
+/// leaves its button and pads inactive, one assigned to STEMS selects the mode only.
+const MODES: [(&str, &str); 13] = [
+    ("HotCue", "HotCue"),
+    ("PadFx1", "PadFx1"),
+    ("BeatJump", "BeatJump"),
+    ("Sampler", "Sampler"),
+    ("Keyboard", "Keyboard"),
+    ("PadFx2", "PadFx2"),
+    ("BeatLoop", "BeatLoop"),
+    ("KeyShift", "KeyShift"),
+    ("Slicers", "Slicer"),
+    ("ActiveCensor", "ActiveCensor"),
+    ("SequenceCall", "SequenceCall"),
+    ("SampleScratch", "SampleScratch"),
+    ("Stems", "Stems"),
+];
+
+/// How a model lays out the numbered rows of a bank.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Layout([Option<&'static str>; 8]);
+pub(super) enum Family {
+    /// DDJ-FLX10: eight pads per deck; the page buttons turn a page and Shift with a
+    /// Sampler pad stops or loads the slot (desktop manual pp. 51–56).
+    Flx10,
+    /// DDJ-800, DDJ-1000, DJM-S7 and DJM-S11: eight pads per deck; the page buttons turn a
+    /// page and Shift with a Sampler pad stops the slot.
+    Eight,
+    /// DDJ-XP1 and DDJ-XP2: sixteen pads per deck, so every hot cue and loop size has its
+    /// own pad. The page buttons call the mode's first parameter instead: memory cue
+    /// call, FX beat, jump range or sampler bank.
+    Sixteen,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Layout {
+    modes: [Option<&'static str>; 8],
+    family: Family,
+}
 
 impl Default for Layout {
     fn default() -> Self {
-        Self(DEFAULTS.map(Some))
+        Self::of(Family::Flx10)
     }
 }
 
 impl Layout {
-    fn from_prefs(prefs: &PadsPrefs) -> Self {
+    const fn of(family: Family) -> Self {
+        Self {
+            modes: [
+                Some(DEFAULTS[0]),
+                Some(DEFAULTS[1]),
+                Some(DEFAULTS[2]),
+                Some(DEFAULTS[3]),
+                Some(DEFAULTS[4]),
+                Some(DEFAULTS[5]),
+                Some(DEFAULTS[6]),
+                Some(DEFAULTS[7]),
+            ],
+            family,
+        }
+    }
+
+    /// The same model with the Pad Editor's current assignment.
+    fn with_prefs(self, prefs: &PadsPrefs) -> Self {
         let assigned = prefs
             .editor_modes
             .get(usize::from(prefs.editor_assign.min(1)));
-        Self(std::array::from_fn(|i| {
-            match assigned.and_then(|a| a.get(i)).map(String::as_str) {
-                None | Some("") => Some(DEFAULTS[i]),
-                Some(name) => DEFAULTS
-                    .iter()
-                    .copied()
-                    .find(|known| name.eq_ignore_ascii_case(known)),
-            }
-        }))
+        Self {
+            modes: std::array::from_fn(|i| {
+                match assigned.and_then(|a| a.get(i)).map(String::as_str) {
+                    None | Some("") => Some(DEFAULTS[i]),
+                    Some(name) => MODES
+                        .iter()
+                        .find(|(editor, _)| name.eq_ignore_ascii_case(editor))
+                        .map(|&(_, family)| family),
+                }
+            }),
+            family: self.family,
+        }
+    }
+
+    #[cfg(test)]
+    fn from_prefs(prefs: &PadsPrefs) -> Self {
+        Self::default().with_prefs(prefs)
     }
 
     // The outer None identifies ordinary, non-numbered rows. A zero tag on a
@@ -56,7 +122,7 @@ impl Layout {
         let [number @ b'1'..=b'8'] = *suffix.as_bytes() else {
             return None;
         };
-        let Some(mode) = self.0[usize::from(number - b'1')] else {
+        let Some(mode) = self.modes[usize::from(number - b'1')] else {
             return Some(0);
         };
         if command.is_empty() {
@@ -67,44 +133,79 @@ impl Layout {
             .and_then(|n| n.strip_suffix('_'))
             .and_then(|n| n.parse::<u8>().ok())
         {
-            if !(1..=16).contains(&pad)
-                || shift
-                    && !matches!(
-                        mode,
-                        "HotCue" | "Sampler" | "PadFx1" | "PadFx2" | "BeatJump"
-                    )
-            {
-                return Some(0);
-            }
-            // E1 publishes two wire pages for all banks. These four modes
-            // change a software range or bank while keeping eight physical pads.
-            let pad = if matches!(mode, "Sampler" | "Keyboard" | "KeyShift" | "BeatJump") {
-                (pad - 1) % 8 + 1
-            } else {
-                pad
-            };
-            if shift && mode == "Sampler" {
-                return Some(reg.tag(&format!("FlxSamplerStopOrLoad{pad}")));
-            }
-            let modifier = if shift { "+Shift" } else { "" };
-            return Some(reg.tag(&format!("PAD{pad}_{mode}{modifier}")));
+            return Some(self.pad_tag(reg, mode, pad, shift));
         }
         let side = match command {
             "PageLeft_" if !shift => "Left",
             "PageRight_" if !shift => "Right",
             _ => return None,
         };
-        let action = match mode {
-            "HotCue" | "BeatLoop" => format!("Flx{side}{mode}Page"),
-            "PadFx1" | "PadFx2" => format!("Page{side}_{mode}"),
+        let action = match (self.family, mode) {
+            (_, "SequenceCall") => return Some(0),
+            (_, "SampleScratch") => format!("Parameter1{side}_Sampler"),
+            // Sixteen pads show every hot cue, FX and loop size at once.
+            (Family::Sixteen, "BeatLoop") => return Some(0),
+            (Family::Sixteen, _) => format!("Parameter1{side}_{mode}"),
+            (_, "HotCue" | "BeatLoop") => format!("Flx{side}{mode}Page"),
+            (_, "PadFx1" | "PadFx2") => format!("Page{side}_{mode}"),
             _ => format!("Parameter1{side}_{mode}"),
         };
         Some(reg.tag(&action))
     }
+
+    /// One numbered pad row. Shift follows the named rows rekordbox resolves the numbers
+    /// to: in Keyboard mode Shift with pads 1 to 6 deletes that hot cue and pads 7 and 8
+    /// turn the page; in Key Shift mode pads 7 and 8 turn the page; Beat Loop, Key Shift
+    /// pads 1 to 6 and Slicer pads other than 5 and 6 have no shifted function.
+    fn pad_tag(self, reg: &Registry, mode: &str, pad: u8, shift: bool) -> u32 {
+        if !(1..=16).contains(&pad) {
+            return 0;
+        }
+        // E1 publishes two wire pages for all banks. These four modes change a
+        // software range or bank while keeping eight pads.
+        let folded = (pad - 1) % 8 + 1;
+        let name = match mode {
+            "Sampler" if shift && self.family == Family::Flx10 => {
+                format!("FlxSamplerStopOrLoad{folded}")
+            }
+            "Sampler" | "BeatJump" => {
+                format!("PAD{folded}_{mode}{}", if shift { "+Shift" } else { "" })
+            }
+            "Keyboard" | "KeyShift" if shift => match folded {
+                7 => format!("Parameter1Left_{mode}"),
+                8 => format!("Parameter1Right_{mode}"),
+                _ if mode == "Keyboard" => format!("PAD{folded}_Keyboard+Shift"),
+                _ => return 0,
+            },
+            "Keyboard" | "KeyShift" => format!("PAD{folded}_{mode}"),
+            "BeatLoop" if shift => return 0,
+            "HotCue" | "PadFx1" | "PadFx2" | "BeatLoop" => {
+                format!("PAD{pad}_{mode}{}", if shift { "+Shift" } else { "" })
+            }
+            // Eight-item modes have no second page.
+            _ if pad > 8 => return 0,
+            "Slicer" if shift && !matches!(pad, 5 | 6) => return 0,
+            _ => format!("PAD{pad}_{mode}{}", if shift { "+Shift" } else { "" }),
+        };
+        reg.tag(&name)
+    }
 }
 
+/// The numbered layout of a connected primary port, or of a mapping file's header.
 pub(super) fn layout_for(port: &str) -> Option<Layout> {
-    crate::midi_csv::factory_matches(port, "DDJ-FLX10").then(Layout::default)
+    const MODELS: [(&str, Family); 7] = [
+        ("DDJ-FLX10", Family::Flx10),
+        ("DDJ-800", Family::Eight),
+        ("DDJ-1000", Family::Eight),
+        ("DJM-S7", Family::Eight),
+        ("DJM-S11", Family::Eight),
+        ("DDJ-XP1", Family::Sixteen),
+        ("DDJ-XP2", Family::Sixteen),
+    ];
+    MODELS
+        .iter()
+        .find(|(model, _)| crate::midi_csv::factory_matches(port, model))
+        .map(|&(_, family)| Layout::of(family))
 }
 
 pub(super) fn remap_offs(
@@ -142,18 +243,16 @@ pub(super) fn sync_layouts(prefs: &PadsPrefs, hub: &Hub) {
     if !devices.iter().any(|d| d.flx_layout.is_some()) {
         return;
     }
-    let next = Layout::from_prefs(prefs);
     let changed: Vec<_> = devices
         .iter()
-        .filter(|d| {
-            d.flx_layout
-                .as_ref()
-                .is_some_and(|layout| *layout.lock() != next)
+        .filter_map(|d| {
+            let current = *d.flx_layout.as_ref()?.lock();
+            let next = current.with_prefs(prefs);
+            (current != next).then(|| (d.clone(), next))
         })
-        .cloned()
         .collect();
     drop(devices);
-    for dev in changed {
+    for (dev, next) in changed {
         // Reuse the mapping editor's held-action release when a bank changes.
         hub.edit_mapping(&dev, |_| *dev.flx_layout.as_ref().unwrap().lock() = next);
     }

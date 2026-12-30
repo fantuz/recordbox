@@ -399,6 +399,12 @@ pub(crate) fn mapped_input_acts(device: &str, row: &crate::midi_csv::Row) -> boo
             .all(|e| imported_action(device, e).is_some_and(|name| input_acts(name, e.kind)))
 }
 
+/// A numbered pad row (`PAD7_PadMode7+Shift`) whose mode, as assigned by default, has no
+/// function on it in rekordbox: recordbox binds nothing to it on purpose.
+pub(crate) fn numbered_row_unassigned(device: &str, name: &str) -> bool {
+    flx_controls::layout_for(device).and_then(|l| l.tag(registry(), name)) == Some(0)
+}
+
 pub(crate) fn mapped_output_acts(device: &str, row: &crate::midi_csv::Row) -> bool {
     if let Some(tag) = flx_controls::layout_for(device).and_then(|l| l.tag(registry(), &row.name)) {
         return registry()
@@ -420,6 +426,12 @@ fn output_alias(device: &str, codec: feedback::Codec, e: &Entry) -> Option<&'sta
 }
 
 fn mapped_entry_output(device: &str, codec: feedback::Codec, e: &Entry) -> bool {
+    // A numbered pad row lights as the action its bank's default mode resolves it to.
+    if let Some(tag) = flx_controls::layout_for(device).and_then(|l| l.tag(registry(), &e.name)) {
+        return registry()
+            .get(tag)
+            .is_some_and(|f| output_acts(&f.name, e.kind));
+    }
     match output_alias(device, codec, e) {
         Some(name) => output_acts(name, e.kind),
         None => codec.supports(e),
