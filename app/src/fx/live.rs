@@ -12,7 +12,7 @@ use crate::audio::live_fx_controls::{Knobs, CONTROLS};
 use crate::mfx::{Cmd, Engine, Feedback, SampleUpdates};
 use std::collections::VecDeque;
 use std::sync::atomic::{
-    AtomicBool, AtomicU64,
+    AtomicBool,
     Ordering::{Acquire, Release},
 };
 use std::time::{Duration, Instant};
@@ -374,8 +374,10 @@ struct Stage {
     last: Option<Last>,
 }
 
-/// The interface's last route as it sent it (switch fields not yet composed).
-#[derive(Clone, Copy)]
+/// The interface's last route as it sent it (switch fields not yet composed), with its edits
+/// the owner had not taken yet: the owner's composition puts those on top, so a controller
+/// press composed before the owner reads them never drops an interface edit already sent.
+#[derive(Clone)]
 struct Last {
     route: Route,
     inputs: super::switches::FrameInputs,
@@ -383,8 +385,7 @@ struct Last {
     master: bool,
     rate: u32,
     session: u64,
-    /// The newest interface switch edit the queued route includes.
-    composed: u64,
+    pending: Vec<super::switches::Pending>,
 }
 
 /// One interface frame's inputs and its switch edits the owner may not have taken yet.
@@ -398,15 +399,14 @@ pub(crate) struct Overlay<'a> {
 }
 
 impl Overlay<'_> {
-    /// The switches to compose with, and the newest interface edit they include.
-    fn owned(&self) -> ([super::switches::FxCore; 2], u64) {
-        let newest = self.pending.iter().map(|p| p.seq).max().unwrap_or(0);
+    /// The switches to compose with.
+    fn owned(&self) -> [super::switches::FxCore; 2] {
         match super::switches::SWITCHES
             .snapshot()
             .filter(|p| p.session == self.session)
         {
-            Some(published) => (published.with(self.pending), newest.max(published.ui_seq)),
-            None => (self.local, newest),
+            Some(published) => published.with(self.pending),
+            None => self.local,
         }
     }
 }
@@ -568,10 +568,6 @@ pub(crate) struct Mailbox {
     /// Serialises the two producers: the interface (which never waits for it: it tries and
     /// submits again with its next frame) and the Beat FX switch owner (#117).
     producer: Mutex<()>,
-    /// The session and newest interface switch edit of the last composed route, so the owner
-    /// can tell without the producer lock that it has nothing to add.
-    composed: AtomicU64,
-    composed_session: AtomicU64,
     /// A repair that found the stage away with a producer, applied when it comes back.
     repair: Mutex<Option<(Inventory, Option<usize>)>>,
     stage: Mutex<Option<Stage>>,
@@ -584,8 +580,6 @@ impl Mailbox {
     const fn new() -> Self {
         Self {
             producer: Mutex::new(()),
-            composed: AtomicU64::new(0),
-            composed_session: AtomicU64::new(0),
             repair: Mutex::new(None),
             stage: Mutex::new(None),
             pending: AtomicBool::new(false),
@@ -613,11 +607,6 @@ impl Mailbox {
         let mut stage = self.stage.lock().take()?;
         self.reclaim(&mut stage);
         Some(stage)
-    }
-
-    fn note_composed(&self, last: &Last) {
-        self.composed_session.store(last.session, Release);
-        self.composed.store(last.composed, Release);
     }
 
     fn reset(stage: &mut Stage, inventory: Inventory, target_rate: Option<usize>) {
@@ -664,7 +653,7 @@ impl Mailbox {
         };
         let mut stage = self.take().unwrap_or_default();
         if let Some(overlay) = overlay {
-            let (owned, composed) = overlay.owned();
+            let owned = overlay.owned();
             stage.last = Some(Last {
                 route,
                 inputs: overlay.inputs,
@@ -672,11 +661,8 @@ impl Mailbox {
                 master,
                 rate,
                 session: overlay.session,
-                composed,
+                pending: overlay.pending.to_vec(),
             });
-            if let Some(last) = &stage.last {
-                self.note_composed(last);
-            }
             (route.settings, route.enabled) = super::switches::compose(&overlay.inputs, &owned);
         }
         Ok(self.submit_staged(stage, route, pads, master, rate, samples))
@@ -733,7 +719,7 @@ impl Mailbox {
         let had_stage = existing.is_some();
         let mut stage = existing.unwrap_or_default();
         if let Some((mut route, overlay, pads, master, rate)) = last {
-            let (owned, composed) = overlay.owned();
+            let owned = overlay.owned();
             stage.last = Some(Last {
                 route,
                 inputs: overlay.inputs,
@@ -741,11 +727,8 @@ impl Mailbox {
                 master,
                 rate,
                 session: overlay.session,
-                composed,
+                pending: overlay.pending.to_vec(),
             });
-            if let Some(last) = &stage.last {
-                self.note_composed(last);
-            }
             (route.settings, route.enabled) = super::switches::compose(&overlay.inputs, &owned);
             if route.enabled || route.merge.is_some() || pads.contains(&true) {
                 self.submit_staged(stage, route, pads, master, rate, SampleUpdates::default());
@@ -762,38 +745,27 @@ impl Mailbox {
         true
     }
 
-    /// The switch owner (#117): compose the interface's last route with the switches and
-    /// submit it, after a controller press, or when the queued route lacks an interface edit
-    /// the owner has taken since (`ui_seq`). Runs on the owner's thread, which may wait here
-    /// for the interface's brief turn and prepares (allocates) what a new effect needs.
-    pub(crate) fn recompose(&self, force: bool) {
-        let Some(published) = super::switches::SWITCHES.snapshot() else {
-            return;
-        };
-        if !force
-            && self.composed_session.load(Acquire) == published.session
-            && self.composed.load(Acquire) >= published.ui_seq
-        {
-            return;
-        }
+    /// The switch owner (#117), after a controller press: compose the interface's last route
+    /// with the switches (and the interface edits it carried that the owner has not taken yet)
+    /// and submit it. Runs on the owner's thread, which may wait here for the interface's brief
+    /// turn and prepares (allocates) what a new effect needs.
+    pub(crate) fn recompose(&self) {
         let _producer = self.producer.lock();
         let Some(published) = super::switches::SWITCHES.snapshot() else {
             return;
         };
         let Some(mut stage) = self.take() else { return };
-        let Some(mut last) = stage.last else {
+        let Some(last) = stage
+            .last
+            .clone()
+            .filter(|l| l.session == published.session)
+        else {
             self.publish(stage);
             return;
         };
-        if last.session != published.session || (!force && last.composed >= published.ui_seq) {
-            self.publish(stage);
-            return;
-        }
-        last.composed = published.ui_seq;
-        stage.last = Some(last);
-        self.note_composed(&last);
         let mut route = last.route;
-        (route.settings, route.enabled) = super::switches::compose(&last.inputs, &published.units);
+        (route.settings, route.enabled) =
+            super::switches::compose(&last.inputs, &published.with(&last.pending));
         if route.enabled || route.merge.is_some() || last.pads.contains(&true) {
             self.submit_staged(
                 stage,
@@ -827,12 +799,11 @@ impl Mailbox {
         };
         let knobs = match overlay {
             Some(overlay) => {
-                let (owned, composed) = overlay.owned();
+                let owned = overlay.owned();
                 if let Some(last) = self.stage.lock().as_mut().and_then(|s| s.last.as_mut()) {
                     last.inputs = overlay.inputs;
                     last.route.absorbed = absorbed;
-                    last.composed = last.composed.max(composed);
-                    self.note_composed(last);
+                    last.pending = overlay.pending.to_vec();
                 }
                 Knobs::read(&super::switches::compose(&overlay.inputs, &owned).0)
             }

@@ -12,8 +12,8 @@
 //! - The interface sends it every edit it makes to these fields, as absolute values of the
 //!   fields that changed, in order. Until the owner has taken an edit, the interface's own
 //!   submissions overlay it, so its frames stay as immediate as before.
-//! - After a worker command the owner recomposes the interface's last route with its switches
-//!   and submits it to `fx::live::MAIL` itself, preparing whatever the new effect needs on its
+//! - After a worker command (only then) the owner recomposes the interface's last route with
+//!   its switches and submits it to `fx::live::MAIL` itself, preparing whatever the new effect needs on its
 //!   own thread. The audio callback receives it in its next period, as any route.
 //!
 //! One channel, consumed in order, gives one order: a controller edit and an interface edit
@@ -489,6 +489,8 @@ pub(crate) struct Switches {
     seeded: AtomicBool,
     /// Batches the owner has finished, its submission included (tests wait on it).
     rounds: AtomicU64,
+    /// Commands sent and not yet fully handled (submission included).
+    in_flight: AtomicU64,
 }
 
 pub(crate) static SWITCHES: Switches = Switches::new();
@@ -500,6 +502,7 @@ impl Switches {
             published: Mutex::new(None),
             seeded: AtomicBool::new(false),
             rounds: AtomicU64::new(0),
+            in_flight: AtomicU64::new(0),
         }
     }
 
@@ -536,25 +539,46 @@ impl Switches {
     /// An interface edit. False when the queue is full: the interface keeps it pending and
     /// sends it again with its next frame.
     pub(crate) fn edit(&self, edit: Pending) -> bool {
-        self.sender()
-            .is_some_and(|tx| tx.try_send(Cmd::Ui(edit)).is_ok())
+        let sent = self
+            .sender()
+            .is_some_and(|tx| tx.try_send(Cmd::Ui(edit)).is_ok());
+        if sent {
+            self.in_flight.fetch_add(1, Ordering::AcqRel);
+        }
+        sent
     }
 
     /// A worker's press: never waits. False when the owner cannot take it (not seeded, queue
     /// full), and the interface then applies the press itself.
     pub(crate) fn press(&self, unit: usize, op: Op) -> bool {
-        self.seeded()
+        let sent = self.seeded()
             && self
                 .tx
                 .get()
-                .is_some_and(|tx| tx.try_send(Cmd::Worker { unit, op }).is_ok())
+                .is_some_and(|tx| tx.try_send(Cmd::Worker { unit, op }).is_ok());
+        if sent {
+            self.in_flight.fetch_add(1, Ordering::AcqRel);
+        }
+        sent
+    }
+
+    /// Tests that check the rack right after a controller message: wait until the owner has
+    /// handled and submitted everything sent so far.
+    #[cfg(test)]
+    pub(crate) fn settle(&self) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while self.in_flight.load(Ordering::Acquire) != 0 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
     }
 
     fn run(&self, rx: crossbeam_channel::Receiver<Cmd>) {
         let mut state: Option<State> = None;
         while let Ok(first) = rx.recv() {
             let mut worker = false;
+            let mut handled = 0;
             for cmd in std::iter::once(first).chain(rx.try_iter()) {
+                handled += 1;
                 let owner = state.get_or_insert_with(|| {
                     // The first command is the interface's whole state (`ALL`), which
                     // replaces this placeholder at once.
@@ -569,10 +593,13 @@ impl Switches {
                 *self.published.lock() = Some(owner.published);
                 self.seeded.store(owner.published.seeded, Ordering::Release);
             }
-            // After a controller press, or when the queued route lacks an interface edit this
-            // batch took (the interface submitted while a press was being composed).
-            super::live::MAIL.recompose(worker);
+            // Only after a controller press: the interface submits its own edits itself, and
+            // the owner taking one of them never touches the mailbox (so never delays a frame).
+            if worker {
+                super::live::MAIL.recompose();
+            }
             self.rounds.fetch_add(1, Ordering::AcqRel);
+            self.in_flight.fetch_sub(handled, Ordering::AcqRel);
         }
     }
 }

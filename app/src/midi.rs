@@ -7186,6 +7186,10 @@ pub fn poll(app: &mut App) {
 }
 
 fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
+    // Tests check the rack right after a frame: let the Beat FX switch owner finish the
+    // controller presses it was sent first (#117). A real frame never waits for it.
+    #[cfg(test)]
+    crate::fx::switches::SWITCHES.settle();
     let Some(queue) = app.midi.rx.clone() else {
         return;
     };

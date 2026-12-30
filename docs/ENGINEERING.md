@@ -262,10 +262,12 @@ index each effect was left at and single mode's snapshots) belong to one owner, 
   immediate as before. One channel, consumed in order, gives one order: a controller edit and
   an interface edit are both kept, in the order they were made; on the same field the later
   one wins.
-- The mailbox has two producers. The owner may wait for the interface's brief turn; the
-  interface waits at most 2 ms for the owner and otherwise submits again with its next frame.
-  Every submission composes under that lock from the owner's latest state, so a route never
-  carries an older switch than one already queued. A repair that finds the stage away with
+- The mailbox has two producers. The owner takes the producer lock only after a controller
+  press, and may wait for the interface's brief turn; the interface waits at most 2 ms for the
+  owner and otherwise submits again with its next frame. Every submission composes under that
+  lock from the owner's latest state, so a route never carries an older switch than one
+  already queued, and the stored route keeps the interface's edits the owner has not taken
+  yet, so composing a press never drops one. A repair that finds the stage away with
   the owner is applied when the owner hands it back, so the repair never waits with the rack
   held. The audio callback is unchanged: one non-blocking receive per period.
 - The worker refuses, and the interface applies the press as before, outside Performance, with
