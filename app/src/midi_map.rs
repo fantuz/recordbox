@@ -1631,6 +1631,8 @@ pub fn jog_counts(device: &str) -> f64 {
         605.0
     } else if has(&["DJCONTROL INPULSE 500"]) {
         720.0
+    } else if has(&["DJCONTROL STARLIGHT"]) {
+        248.0
     } else if has(&["MIXTRACK PLATINUM FX"]) {
         1024.0
     } else if has(&["DJ-505"]) {
@@ -2154,11 +2156,31 @@ mod tests {
             let csv = CsvFile::parse(profile.csv()).unwrap();
             for row in csv.rows() {
                 if row.name == "LoadIllumination" {
-                    // FLX2 E1 specifies a host-to-device pulse, never an input.
-                    assert_eq!(profile.model(), "DDJ-FLX2");
+                    // Both E1 lists specify a host-to-device pulse, never an input.
                     assert_eq!(row.kind, Kind::Indicator);
                     assert_eq!(row.input, [None; 5]);
-                    assert_eq!(row.output, [None, Some(0x9f00), Some(0x9f01), None, None]);
+                    let base = if profile.model() == "DDJ-FLX2" {
+                        0x9f00
+                    } else {
+                        0x9d00
+                    };
+                    let expected: [Option<u16>; 4] =
+                        std::array::from_fn(|d| (d < usize::from(decks)).then(|| base + d as u16));
+                    assert_eq!(row.output[1..], expected);
+                    assert!(!mapped_input_acts(port, row));
+                } else if row.kind == Kind::JogIndicatorHiRes {
+                    // The AZ E1 jog display: position on BD00-BD03, cue marker on BD04-BD07.
+                    assert_eq!(profile.model(), "XDJ-AZ");
+                    assert_eq!(row.input, [None; 5]);
+                    let base = if row.name == "JogCueMarker" {
+                        0xbd04
+                    } else {
+                        0xbd00
+                    };
+                    assert_eq!(
+                        row.output[1..],
+                        std::array::from_fn::<_, 4, _>(|d| Some(base + d as u16))
+                    );
                     assert!(!mapped_input_acts(port, row));
                 } else {
                     assert!(mapped_input_acts(port, row), "{port} input: {}", row.name);
@@ -2447,7 +2469,8 @@ mod tests {
         for (model, strips, master_cue, expected_inputs) in [
             ("DJM-750MK2", 4, true, 33),
             ("DJM-850", 4, true, 33),
-            ("DJM-900NXS", 4, true, 33),
+            // The original nexus also maps its Color FX, Beat FX and LINK CUE (see profile_depth_tests).
+            ("DJM-900NXS", 4, true, 65),
             ("DJM-900NXS2", 4, true, 33),
             ("DJM-250MK2", 2, false, 16),
             ("DJM-450", 2, true, 17),
@@ -2531,8 +2554,11 @@ mod tests {
                     "{model}: note {note:02X}"
                 );
             }
-            for msg in [[0xb1, 0x46, 127], [0xb0, 0x72, 127], [0xb0, 0x73, 127]] {
-                assert!(map.handle(&msg, 2.0).is_none(), "{model}: {msg:02x?}");
+            assert!(map.handle(&[0xb1, 0x46, 127], 2.0).is_none(), "{model}");
+            if model != "DJM-900NXS" {
+                for msg in [[0xb0, 0x72, 127], [0xb0, 0x73, 127]] {
+                    assert!(map.handle(&msg, 2.0).is_none(), "{model}: {msg:02x?}");
+                }
             }
             for status in [0xf8, 0xfa, 0xfc] {
                 assert!(
@@ -4081,6 +4107,41 @@ mod tests {
             learn_jog_code_for_port("DJ Console Rmx2", "LearnJogCentered", [0xb0, 0x2f, 0x40]),
             None
         );
+    }
+
+    #[test]
+    fn starlight_touch_and_signed_wheels_follow_the_mixxx_script() {
+        let port = "Hercules DJControl Starlight";
+        let profile = crate::midi_csv::trial_profile(port).unwrap();
+        let mut map = MidiMap::load(port, Some(profile.csv()), None).unwrap();
+        // DJCStarlight._scratchEnable: 248 counts per turn.
+        assert_eq!(jog_counts(port), 248.0);
+        for deck in 1..=2u8 {
+            assert_eq!(
+                map.handle(&[0x90 + deck, 8, 127], 0.0).unwrap().val,
+                Val::On(true, 127)
+            );
+            for (cc, name) in [(9, "JogPitchBend"), (10, "JogScratch")] {
+                assert_eq!(
+                    map.input_at(u16::from_be_bytes([0xb0 + deck, cc]))
+                        .unwrap()
+                        .name,
+                    name
+                );
+                // 0x01 is one step clockwise and 0x7F one step back.
+                for (value, delta) in [(1, 1), (127, -1)] {
+                    let ev = map.handle(&[0xb0 + deck, cc, value], 1.0).unwrap();
+                    assert_eq!(ev.deck, deck);
+                    assert!(
+                        matches!(ev.val, Val::Jog { delta: d, .. } if d == delta),
+                        "{cc} {value}"
+                    );
+                }
+            }
+        }
+        // The SHIFT wheel and touch on channels 4 and 5 stay with MIDI Learn.
+        assert!(map.handle(&[0xb4, 10, 1], 2.0).is_none());
+        assert!(map.handle(&[0x94, 8, 127], 2.0).is_none());
     }
 
     #[test]

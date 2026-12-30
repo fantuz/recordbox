@@ -49,8 +49,9 @@ python -m unittest discover -s packaging -p 'test_*.py' -v
 The backup filter exercises round trips, refusal to overwrite existing music, and
 mismatched ZIP header rejection. Dependency auditing belongs in a separate check
 against the committed `app/Cargo.lock`; retain its detailed advisory report.
-Formatting and Clippy report existing findings without blocking builds while
-that debt is reviewed. Keep mechanical cleanup separate from behavioral fixes.
+Formatting is a gate: CI fails when `cargo fmt --check` reports a change.
+Clippy reports existing findings without blocking builds while that debt is
+reviewed. Keep mechanical cleanup separate from behavioral fixes.
 
 The workflow's **Build and security checks** job requires every native package,
 the application tests and the advisory gate to succeed. Require this status on
@@ -108,8 +109,9 @@ workflow does this once the owner turns it on: see
 [Developer ID signing and notarization](APPLE-SIGNING.md). The Homebrew **cask**
 installs the published prebuilt app as it is; it does not change its signature. [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) · [Homebrew cask documentation](https://docs.brew.sh/Cask-Cookbook)
 
-The release process seals the finished macOS bundle with an ad-hoc signature
-and verifies it after extraction. Release notes report the verified executable's
+The package jobs seal the finished macOS bundle with an ad-hoc signature and
+verify it after extraction; when Developer ID signing is on, `macos_sign`
+replaces that seal with the Developer ID one before release (below). Release notes report the verified executable's
 code directory hash (CDHash) for each architecture. The packager accepts only
 system dylibs on macOS. If a release starts bundling a framework or dylib, sign
 it before signing the enclosing app, then verify the nested code with
@@ -124,8 +126,8 @@ has turned signing on, a separate `macos_sign` job in the protected
 `apple-signing` environment repackages the build those jobs tested with the
 Developer ID and the hardened runtime, notarizes and staples the app and its disk
 image, starts it again and replaces the Mac artifacts. Release verification then
-refuses any Mac archive that is not notarized. Every pull request also starts an
-ad-hoc build carrying the hardened runtime. The secrets, the environment, how to
+refuses any Mac archive that is not notarized. Every pull request that is ready
+for review also starts an ad-hoc build carrying the hardened runtime. The secrets, the environment, how to
 turn it on and how to check a signed app are in
 [Developer ID signing and notarization](APPLE-SIGNING.md).
 
@@ -165,6 +167,8 @@ executables, CUDA imports, Pascal FP32 kernels, setup guide and checksums.
 The one-song comparison runs on a physical GPU. [CUDA setup and test](CUDA12.md)
 
 Apple Silicon packaging requests the native macOS 26 image on odd attempts and macOS 15 on even attempts. Each attempt uses the matching build cache. Both images build the ARM64 archive and launch the extracted app.
+
+Draft pull requests run the Linux and Windows x86_64 jobs only and request no macOS or ARM runner. A job-level `if:` cannot read `matrix`, so the native matrices come from `packaging/ci_targets.py`: the version job (and `db-helper.yml`'s `targets` job) print each `include:` list, without the macOS and ARM entries for a draft. **Build and package** then runs the Linux tests and audit and the Windows x64 and Linux x64 packages; the Windows on Arm job, Developer ID signing, the Intel Tahoe check and **Verify release assets** skip, and **Build and security checks** passes when the jobs that ran passed. The database helper runs on Linux and Windows, the grid comparison and engineering guidance (Linux only) run as usual, and the Homebrew source install (macOS only) skips. Mark the pull request **Ready for review** to run everything: the `ready_for_review` event starts the full run for the current head, as `opened`, `synchronize` and `reopened` do for a ready pull request. Pushes to `main`, tags, manual runs and the Homebrew pin's `workflow_call` are unchanged. A rerun keeps the event it reruns, so rerunning a run from the draft period repeats the draft subset. `packaging/test_workflows.py` evaluates each job's condition and expands each matrix for drafts, ready pull requests, pushes, tags and manual runs, and lists the runners a draft would request.
 
 A new push cancels the older run of the same branch or pull request. A rerun (attempt 2 or later) queues in a concurrency group of its own, keyed by the head SHA it builds, so rerunning an obsolete run cannot cancel the current head's run, and a full rerun of a pull request run whose head has moved on stops in its first step. Reruns keep `cancel-in-progress` on within their own group: with it off, GitHub cancelled a rerun's own macOS job as superseded by "a higher priority waiting request" (#299, 27 Dec). Use **Re-run** on the current head's run.
 
@@ -229,7 +233,15 @@ macOS 15 and 26). **Rerun jobs that got no runner**
 failed jobs of **Build and package**, **Homebrew source install** and **Pin
 Homebrew to the published release** by itself when every failed job is one that
 got no runner, or the gate, up to 15 attempts per run. Any other failure waits for
-a person. A rerun of `macos_sign` asks the reviewer to approve again.
+a person. A rerun of `macos_sign` asks the reviewer to approve again. The 0.11.13
+release build (run 52680129821) shows it working: attempts 2 and 3 were started by
+the workflow after "not acquired" cancellations.
+
+Runner capacity alone does not hold a pull request. When the only missing results
+are Mac jobs that got no hosted runner, and the pull request's Apple Silicon package
+has passed, a maintainer may merge: the push build on `main` builds and tests both
+Mac packages again, and a release cannot publish without them, because release
+verification and the tag build require every native package.
 
 If a tag build cannot acquire a runner, maintainers can run **Publish a
 validated release bundle** from the default branch with the existing tag. It
@@ -385,8 +397,10 @@ tap promotion keeps macOS 26 on Apple Silicon and macOS 15 on Intel (#78). Every
 pull request that changes `VERSION` also
 launches that run's exact Intel ZIP on macOS 26 and checks its bundle seal before
 and after startup; enable `macos_intel_tahoe` on a manual **Build and package** run
-for the same check at other times. The push to `main` that publishes never waits
-for this runner. The separate `macos-intel-tahoe-check-*` artifact
+for the same check at other times. A push to `main` never runs this check, but
+since #308 the Intel package job itself asks for `macos-26-intel` on even-numbered
+reruns, so a rerun of the publishing push can wait for that image. The separate
+`macos-intel-tahoe-check-*` artifact
 records the runner OS, architecture, screenshot and smoke report.
 
 The optional USB real-export oracle group is explicitly ignored and requires
@@ -512,7 +526,7 @@ against synthetic logs and a simulated PipeWire.
 Archives carry the application-source MIT notice, Inter notice and full OFL, LAME source/rebuild notices, and any applicable Mixxx or runtime notices, including the licence and credit guide. These identify the underlying components, not a single licence for the entire archive. [Licences and credits](LICENSING-AND-CREDITS.md). The
 manifest records the caller-supplied source revision, Cargo manifest/lock hashes,
 version, target, runtime requirements, file hashes and permission modes. The
-ad-hoc signature covers the sealed macOS executable and resources. The release's
+macOS bundle seal (ad-hoc, or Developer ID once signing is on) covers the sealed executable and resources. The release's
 ZIP checksum covers the completed bundle. This
 metadata identifies the build; it does not recover source provenance from a
 binary. The packager never scans a home directory or copies music, databases,
@@ -527,7 +541,7 @@ python packaging/smoke_app.py \
 ```
 
 Use the corresponding ZIP/TAR.GZ on Windows/Linux. This extracts the archive,
-checks its manifest hashes, verifies the ad-hoc macOS bundle seal, and runs the extracted entrypoint. `--help` lists
+checks its manifest hashes, verifies the macOS bundle seal (ad-hoc, or Developer ID with its stapled ticket), and runs the extracted entrypoint. `--help` lists
 supported launch options and exits. To exercise the graphical app, the
 helper uses `--screenshot` mode, removes inherited
 `PREPDECK_*` research flags, and assigns a fresh temporary `PREPDECK_DATA` directory.

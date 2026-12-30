@@ -2,7 +2,7 @@
 
 The Linux pull-request gallery opens **Template…** with the in-memory test controller. Its existing artifact upload runs even if the comparison fails. The offscreen egui test separately checks the painted bounds of the menu labels, buttons and default track headers. A narrow track header may elide its label when the full name is available on hover. At every review size, and on a 1280×800 display at 150 % (853×533 points, where the window pans its canvas), it also audits every painted label of the MIDI window, its status lines, the open menu, the trial buttons, the alert and question dialogs and the **Controller setup** page. A visible label fails when it is elided, cut at a side of its clip rectangle, squeezed at both its top and bottom, or overlapping another label of the same layer. Menus and dialogs are separate layers and may cover the window. Text cut only at its top or bottom, or at the edge of the panning canvas, is scrolled partly into view; the mapping table's rows clip user data by design. Bounds within half a point of the clip are sub-pixel. Button, tab and status labels are fitted like JUCE's `drawFittedText`: squashed to as little as 70 % of their size, then elided with the full text on hover.
 
-The [#280 Linux gallery](https://github.com/fantuz/recordbox/actions/runs/51473071504) adds the manually selected DJControl Inpulse 300 MK2 template. Compared with [#242](https://github.com/fantuz/recordbox/actions/runs/50123888353), only the new row, lower popup edge and resize handle changed beyond the existing tolerance. The region runs from (108, 134) to (1090, 726) in logical points, excluding the right and bottom edges. It includes the controller, popup, table and buttons. The clock, waveforms and library dates fall outside the comparison.
+#314 adds the Korg NTS-3 template between Korg SQ-1 and DJControl Inpulse 300 MK2, so the popup is one row taller. Its [Linux gallery](https://github.com/fantuz/recordbox/actions/runs/52750257298) failed against the earlier crops in 6,042 pixels at 1280×800, 6,043 at 1920×1080 and 13,488 at 150%, all in the new row, the lower popup edge and the resize handle. The CI artifact could not be downloaded from the workspace that made the change. The crops here therefore come from a local capture of the same commit with Mesa 25.2.8 llvmpipe, `RECORDBOX_MIXXX_PROFILES` pointing at `app/src/midi/profiles/mixxx` and `GITHUB_EVENT_NAME=pull_request`. Against the earlier crops it reproduced the gallery's three counts exactly. The next Linux gallery on the reviewed renderer confirms them. The earlier [#280 gallery](https://github.com/fantuz/recordbox/actions/runs/51473071504) added the DJControl Inpulse 300 MK2 row the same way. The region runs from (108, 134) to (1090, 726) in logical points, excluding the right and bottom edges. It includes the controller, popup, table and buttons. The clock, waveforms and library dates fall outside the comparison.
 
 Both 1280×800 and 1920×1080 use the 100% reference. The 1280×800 capture at 150% uses the 150% reference. Identical geometries matched pixel for pixel across both captures in the new gallery. The two 100% sizes differed by at most two levels per color channel. To allow minor rasterization differences, the check fails when four or more pixels differ by more than eight levels in any RGBA channel.
 
@@ -12,11 +12,11 @@ Mesa 23.2.1 llvmpipe is the reviewed software OpenGL renderer. A driver change t
 
 | Logical size | Scale | Identical crop SHA-256 in both captures |
 | --- | --- | --- |
-| 1280×800 | 100% | `e6b8c13f5d9029992d6f5cd8c8b4cbf1d90b388b3d6c5b8a6ee038befe793672` |
-| 1920×1080 | 100% | `5a1063465c14d5ecebca5de5485ec60f50ef6216b5f2eac70b03caa8987fc01d` |
-| 1280×800 | 150% | `623d8ec589be6752d6c563a954ca79e100e70ee0dc23dc31a6335cf8ec2acf14` |
+| 1280×800 | 100% | `ed447e44fce56a2f5bb92f0dd36105750b1fad449d00ba337b00a0beeffb63e6` |
+| 1920×1080 | 100% | `22484d6366712b893c6b6ff27a8bb2953be1c55ce570edc0c1a5977a28784f0a` |
+| 1280×800 | 150% | `bd3bc06cf46a76368e2df4543cb7c0b0962a1882d4b5d6eda7ed81a4f439e5b1` |
 
-These hashes describe the cropped PNGs produced by `review_png` in the Linux gallery. The comparison uses decoded pixels so PNG compression settings do not affect it.
+These hashes describe the cropped PNGs produced by `review_png` in the local capture described above; a gallery built with another zlib may compress the same pixels differently. The comparison uses decoded pixels so PNG compression settings do not affect it.
 
 ## Reviewing an intentional change
 

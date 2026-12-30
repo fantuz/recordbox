@@ -1,0 +1,7 @@
+@file,1,Korg NTS-3
+# SPDX-License-Identifier: MIT
+# Recordbox-authored Beat FX layout; USB MIDI input only, channel 1.
+# Source: Korg NTS-3 kaosspad kit MIDI Implementation v1.00 (2024-09-02), transmitted data.
+# Touching the Total FX pad (CC 102) puts Beat FX 1 on the master while touched; pad Y (CC 13/45) sets its level/depth.
+FX1Assign.MASTER,Touch the pad: Beat FX 1 on the master while touched,Button,B066,,,,,,,,,,,
+FX1-1,Pad Y: Beat FX 1 level / depth,KnobSliderHiRes,B00D,,,,,,,,,,,

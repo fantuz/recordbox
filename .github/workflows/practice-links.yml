@@ -2,6 +2,8 @@ name: Engineering guidance
 
 on:
   pull_request:
+    # Linux only, so draft pull requests run it too.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'AGENTS.md'
       - 'CLAUDE.md'

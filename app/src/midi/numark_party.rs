@@ -27,7 +27,25 @@ fn party_mix_ii_has_independent_pad_modes_and_signed_platters() {
     }
     let mut map = MidiMap::load(port, Some(profile.csv()), None).unwrap();
     assert_eq!(map.rejected, 0);
-    assert!(map.outputs.is_empty());
+    // Only the PLAY, CUE and SYNC lamps echo, dim at 01 when off.
+    let mut lamps: Vec<_> = map.outputs.iter().map(|e| (e.code, e.deck)).collect();
+    lamps.sort_unstable();
+    assert_eq!(
+        lamps,
+        [
+            (0x9000, 1),
+            (0x9001, 1),
+            (0x9002, 1),
+            (0x9100, 2),
+            (0x9101, 2),
+            (0x9102, 2)
+        ]
+    );
+    for lamp in &map.outputs {
+        let [status, key] = lamp.code.to_be_bytes();
+        assert_eq!(map.led_message(lamp, 0), [status, key, 1]);
+        assert_eq!(map.led_message(lamp, 127), [status, key, 127]);
+    }
     map.tag_inputs(|name| registry().tag(name));
     for (mode, function) in [
         (0x00, "HotCue"),

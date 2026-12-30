@@ -28,7 +28,7 @@ FX did not identify a model.
 
 | Model | Controls to try | Limits or setup |
 | --- | --- | --- |
-| Party Mix II | Transport, jog touch and rotation, browse/load, tempo, two-band EQ, filter, cue and faders. Each side has Hot Cue, 1/2/4/8-beat loops, four samples and four Pad FX. | Separate profile from the original Party Mix. No light-show commands. Party Mix Live and III remain unqualified. |
+| Party Mix II | Transport, jog touch and rotation, browse/load, tempo, two-band EQ, filter, cue and faders. Each side has Hot Cue, 1/2/4/8-beat loops, four samples and four Pad FX. PLAY, CUE and SYNC lamps follow the deck, dim when off. | Separate profile from the original Party Mix. No light-show or pad-lamp commands. Party Mix Live and III remain unqualified. |
 | Mixtrack and Mixtrack Pro | Jog, touch, Vinyl, pitch, browse, crossfader, master and headphones. Pro adds Load, Sync and cues 1–3. | The original Mixtrack has different EQ and cue controls. |
 | Mixtrack II and Pro II | Cues 1–3, four samples per side, bends, jog, FX on/off and depth, Tap and loop length. Shift + FX or Tap selects 1/2/4/16 beats. | Assign FX1 and FX2 to the corresponding decks and choose multi mode. |
 | N4 | Four deck addresses, four cues per deck, loops, jog, bends, 14-bit gain, EQ and pitch. Hold Shift with Loop In or Out to assign FX1 or FX2. | Select a four-deck layout. Check hardware source switches and routing separately. |
@@ -58,7 +58,7 @@ model-specific effects, beat loop sizes, stems and jog feedback.
 | --- | --- | --- |
 | [DDJ-RB](https://www.pioneerdj.com/-/media/pioneerdj/software-info/controller/ddj-rb/ddj-rb_midi_message_list_e.pdf) | Two decks, browser, mixer, tempo, jog, loops, pad banks including Pad FX and sampler, FX controls and lamps. | Check jog calibration, shifted controls and lamp behavior on the unit. |
 | [DDJ-REV1](https://www.pioneerdj.com/-/media/pioneerdj/software-info/controller/ddj-rev1/ddj-rev1_midi_message_list_e1.pdf) | Four MIDI layers, pads, mixer, browser, loops and software FX slot buttons. | Use multi FX. Lever behavior, Tracking Scratch and the hardware layer handshake remain outside this profile. |
-| [XDJ-XZ](https://www.pioneerdj.com/-/media/pioneerdj/software-info/system/xdj-xz/xdj-xz_midi_message_list_e3.pdf) | Four deck addresses, transport, browser, cue memory, jog, loops, hot cues, beat loop, beat jump and lamp feedback. | Use the primary deck port. Press BROWSE, LINK, then LOAD for the relevant deck. The separate mixer port, USB Link Export and screen transfer remain outside this profile. |
+| [XDJ-XZ](https://www.pioneerdj.com/-/media/pioneerdj/software-info/system/xdj-xz/xdj-xz_midi_message_list_e3.pdf) | Four deck addresses, transport, browser, cue memory, jog, needle strip, loops, hot cues, beat loop, beat jump and lamp feedback, including the LOAD blink and the on-jog position bar and cue marker on channel 12. | Use the primary deck port. Press BROWSE, LINK, then LOAD for the relevant deck. The separate mixer port (channel 5), the SLIP LOOP and EXTENSION pad modes, USB Link Export and screen transfer remain outside this profile. |
 
 The DDJ-REV1 uses Recordbox’s eight-loop layout from ¼ to 32 beats. This is
 a software choice. [Serato's guide](https://support.serato.com/hc/en-us/articles/10173701209103-Pioneer-DJ-DDJ-REV1-Quickstart-Guide)
@@ -68,6 +68,29 @@ The [XDJ-XZ manual](https://www.pioneer-dj.de/wp-content/uploads/2024/02/Pioneer
 and [Pioneer community discussion](https://forums.pioneerdj.com/hc/en-us/community/posts/900001886226-Lighting-not-in-auto)
 distinguish deck control from the mixer port. A recognized port or a mapped
 lamp address alone does not demonstrate that a physical LED or screen responds.
+
+## Pioneer profiles generated from the published lists
+
+`tools/controllers/pioneer_profile.py` writes these from AlphaTheta's *List of MIDI
+messages* for each model, collected at [pestrela/ddj](https://github.com/pestrela/ddj),
+and `tools/controllers/pioneer_batch.py` regenerates all of them. A row is kept only when
+the list prints its channel, NOTE/CC, number, SHIFT state and control name; pad rows also
+need the pad mode printed beside every pad of the bank. None has been tested on hardware.
+
+| Models | Controls to try | Limits or setup |
+| --- | --- | --- |
+| DDJ-RR, RX, RZ, RZX, SR, SR2, SX, SX2, SX3, SZ, SZ2, 1000SRT | Transport, jogs, tempo, mixer, loop in/out, Auto Loop, loop halve/double, slip, key lock, both FX units (three knobs and buttons, beat), sampler volume, browse and load, and the pad banks the list names: Hot Cue, Pad FX 1 and 2, Slicer and Slicer Loop, Sampler, Velocity Sampler with pressure, Beat Jump and Sequence Call. | Four-deck PERFORMANCE layout for decks 3 and 4. The older SX and SR lists name Serato modes (Roll, Cue Loop, Saved Loop); those banks need MIDI Learn. On the RR, RZ and RZX check that the faders and crossfader are not applied twice when the controller's own mixer carries the audio. |
+| DDJ-SB3 | Two decks, transport, jogs, mixer, Auto Loop, loop halve/double, Hot Cue, Sampler, Beat Jump and Slicer pads, FX buttons, browse and load. | Replaces the thin Mixxx conversion. Pad Scratch, FX Fade, Roll, Trans and the SHIFT layers (Mixxx put loop in/out and slip there) need MIDI Learn. |
+| DDJ-SP1 | Hot Cue, Slicer and Sampler pads and mode buttons, both FX units, slip, sync, sampler volume, browse and load for four decks. | A sub-controller: no transport or mixer. Roll and the unnamed banks need MIDI Learn. |
+| DDJ-XP1, DDJ-XP2 | 16 pads per deck in eight banks named by pad mode number (`PADn_PadMode1` to `PADn_PadMode8`) with SHIFT; sync, quantize, browse and load, and on the XP1 loop in/out, key lock and slip reverse. | The banks are numbered as rekordbox numbers them. XP2 pads follow MIDI note order, not the printed pad numbers. Recordbox routes these rows once pad-mode-number routing lands. |
+| XDJ-RX, XDJ-RX2, XDJ-RR | Transport, cue memory, loops, tempo, jog, browse, time mode and Auto Cue, hot cue and beat jump pads, the channel 5 mixer and Beat FX (beat, level/depth, on, channel switch). | Select PC control and the software mixer mode; check that the mixer is not applied twice. Beat loop pads print no lengths and are left out. The RX2 list's channel switch names CH1 and CH2, which recordbox follows. |
+| DJM-S7, DJM-S9, DJM-S11 | Trim, EQ, faders, crossfader, master and headphones, loop halve/double and sampler volume; browse on the S9 and S11. | Software mixer only, as in [Pioneer DJM mixers](../DJM-MIDI.md). The lists print no pad mode for the pads (the S9 list's pad channels read 8/8/10/11), so the pads need MIDI Learn. |
+
+Rows from the same lists were added to the hand-made DDJ-400, DDJ-800 and DDJ-1000 profiles
+only for functions they did not name, on codes they did not bind. The DDJ-1000 list is filed
+as "DDJ-1000RB" in the collection. Lists for the DDJ-FLX2, FLX4, GRV6, RB and REV1 are not in
+the collection, so those profiles were not extended this way. The DDJ-T1 list is a scanned
+TRAKTOR document and the DJM-T1 list a TRAKTOR note table; neither is generated.
 
 ## Other connections
 

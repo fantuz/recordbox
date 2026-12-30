@@ -3,7 +3,7 @@
 //! behavior. Each paddle gates the current selection on its own deck.
 
 use super::{Act, App, InClass, Tab, Val, T_BUTTON, T_KNOB7, T_ROTARY};
-use crate::fx::{self, Kind, SlotParams, UnitParams};
+use crate::fx::{self, Kind, SlotParams};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
@@ -124,15 +124,12 @@ impl State {
     /// Temporarily use FX1 in the live rack only. Keep the user's saved unit,
     /// assignments, and any edits made with the paddles down intact. Return to
     /// the panel's normal routing as soon as the last paddle comes to centre.
-    pub(crate) fn route(&self, unit: &mut UnitParams) {
-        if self.decks.contains(&true) {
-            unit.assign.fill(false);
-            unit.assign[..4].copy_from_slice(&self.decks);
-            unit.single = true;
-            unit.one = self.effect;
-            unit.one.on = true;
-            unit.release = None;
-        }
+    /// Its decks and effect while it routes FX1, which `fx::switches::compose` puts in FX1's
+    /// place (#117).
+    pub(crate) fn routing(&self) -> Option<([bool; 4], SlotParams)> {
+        self.decks
+            .contains(&true)
+            .then_some((self.decks, self.effect))
     }
 }
 

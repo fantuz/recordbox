@@ -68,7 +68,10 @@ digest of the app on the mounted image. `packaging/prepare_release.py` verifies
 each archive first, then binds each installer to it: the checksum sidecar, the
 installer format (an NSIS Windows executable, a UDIF disk image), the evidence
 digests and checks. For the Mac it recomputes the app digest from the verified
-ZIP. `packaging/installers.py` holds the first installer release and the asset
+ZIP. The Mac evidence also says whether the disk image is `unsigned` (ad-hoc
+builds) or `developer-id`, with Apple's accepted, stapled notarization; a build
+that wanted the Developer ID refuses a disk image without it, as it refuses an
+ad-hoc ZIP ([Developer ID signing](APPLE-SIGNING.md), #315). `packaging/installers.py` holds the first installer release and the asset
 names. Releases before it keep exactly their published assets. The publisher and
 the Homebrew pin require the complete asset set.
 

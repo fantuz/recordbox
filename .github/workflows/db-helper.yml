@@ -10,6 +10,8 @@ on:
       - packaging/test_schedules.py
       - docs/REKORDBOX-DB-HELPER.md
   pull_request:
+    # A draft pull request runs the Linux and Windows jobs, not macOS; marking it ready runs all.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - tools/rekordbox-db-helper/**
       - .github/workflows/db-helper.yml
@@ -26,15 +28,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  targets:
+    name: Choose the targets
+    # A job-level if cannot read matrix: a draft pull request gets a matrix without the macOS entry,
+    # so it never requests a Mac runner (packaging/ci_targets.py DB_HELPER).
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.targets.outputs.db_helper_targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: packaging/ci_targets.py
+          sparse-checkout-cone-mode: false
+      - name: Linux, macOS arm64 and Windows; a draft pull request gets Linux and Windows
+        id: targets
+        env:
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+        run: python3 -I packaging/ci_targets.py --draft "$DRAFT" | tee -a "$GITHUB_OUTPUT"
   build:
     name: Test and package (${{ matrix.platform }}-${{ matrix.arch }})
+    needs: targets
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: ubuntu-22.04, platform: linux, arch: x86_64}
-          - {os: macos-15, platform: macos, arch: arm64}
-          - {os: windows-2022, platform: windows, arch: x86_64}
+        include: ${{ fromJSON(needs.targets.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -164,7 +183,7 @@ jobs:
           # must reach the helper and reject the explicitly missing library.
           for expected in 1 2; do
             if [ "$expected" = 2 ]; then "$script" run; fi
-            for attempt in {1..45}; do
+            for _ in {1..45}; do
               state=$(launchctl print "$domain/$label")
               if grep -Eq '^[[:space:]]*last exit code = 1$' <<< "$state" &&
                  ! grep -Eq '^[[:space:]]*pid = ' <<< "$state" &&

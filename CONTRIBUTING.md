@@ -48,15 +48,29 @@ ignored-test count in `reports/`; filtered or interrupted runs do not qualify.
 Targeted regressions are useful while developing, then run the complete suite.
 Serial execution avoids existing shared test-fixture races.
 
-Formatting and Clippy debt remains visible but advisory in CI. The commands
-above expose that debt; a successful aggregate does not mean formatting is
-clean or that there are no Clippy findings. Format touched Rust code and avoid
-adding warnings. Keep broad mechanical cleanup separate from behavior changes;
-after the baseline is clean, make formatting and
+Formatting is enforced: the application crate is rustfmt-clean, and CI fails
+when `cargo fmt --check` reports any change. Clippy findings remain visible but
+advisory; a successful aggregate does not mean there are no Clippy findings.
+Format touched Rust code and avoid adding warnings. Keep broad mechanical
+cleanup separate from behavior changes; after the Clippy baseline is clean, make
 `cargo clippy --manifest-path app/Cargo.toml --locked --all-targets -- -D warnings`
 blocking. Do not suppress findings just to make a check green.
 
 ## What CI covers
+
+**Draft pull requests run the Linux and Windows x86_64 jobs only.** While a pull
+request is a draft, CI requests no macOS runner and no ARM runner (Apple Silicon,
+Intel Mac or Windows on Arm): the Linux tests, lint and audit, the Linux and
+Windows x64 packages and the Linux and Windows database helper run; the Mac and
+Windows on Arm packages, the Intel Tahoe check, release verification and the
+Homebrew install wait. Mark the pull request **Ready for review** to run every
+job; that event starts the full run for the current head, and later pushes to a
+ready pull request run as before. Pushes to `main`, version tags and manual runs
+are unaffected. A draft's **Build and security checks** gate passes when its
+Linux and Windows jobs pass, which is not a full result; GitHub refuses to merge a
+draft, and the run started by marking it ready decides. Rerunning a run that
+started while the pull request was a draft repeats the draft subset, because the
+rerun keeps the original event; mark the pull request ready (or push) instead.
 
 The full serial application suite and Clippy run on Linux. All four native
 package jobs (macOS ARM64/Intel, Windows x64 and Linux x64) compile in release
@@ -133,8 +147,10 @@ and available for the target repository before activation.
 
 Keep Dependabot alerts, security updates and CodeQL enabled in repository
 settings. The committed Dependabot schedule and workflow do not enable those
-settings themselves. Build jobs remain read-only; only the gated release
-publisher receives narrowly scoped write permissions.
+settings themselves. Build jobs remain read-only. Two jobs receive narrowly
+scoped write permissions: the gated release publisher (`contents: write`) and
+the automatic rerun of jobs that got no runner (`actions: write`, which reruns
+failed jobs and nothing else).
 
 Follow the [release process](docs/BUILD-AND-PACKAGING.md#fork-release-process) for
 version changes, notes, immutable tags and verified native packages. Disclose

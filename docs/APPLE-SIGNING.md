@@ -24,7 +24,9 @@ environment with a reviewer, and sign in a job of its own.
 3. `macos_sign` runs once per architecture in the `apple-signing` environment, so
    it waits for the reviewer. Before any secret is read it checks the TAR: only the
    expected files, the right architecture and commit, and digests that match
-   (`unpack-input`).
+   (`unpack-input`). The manifest travels inside the same TAR, so the digests show
+   the files arrived intact and complete, not where they came from: the TAR's
+   provenance is the run's own artifact, downloaded by name from this run.
 4. `packaging/macos_keychain.sh setup` is the only step that receives the secrets.
    It refuses a run from another repository, event or ref, checks each secret's
    encoding, drops invisible characters from the identity and team ID, imports the
@@ -43,10 +45,28 @@ environment with a reviewer, and sign in a job of its own.
 7. **Verify release assets** waits for `macos_sign`. When signing was wanted it
    refuses any Mac archive that is not Developer ID signed and notarized
    (`prepare_release.py --require-macos-developer-id`), and the gate job fails if
-   `macos_sign` did not succeed. The release notes then say the app is notarized.
+   `macos_sign` did not succeed. The disk images are checked the same way: their
+   `installer.json` must record a Developer ID signature, an accepted notarization
+   and a stapled ticket. The release notes then say the app is notarized.
 
-Recordbox requests no entitlements: it opens no microphone input on macOS and uses
-no JIT. If a feature needs one, add an entitlements file to the signing steps.
+`macos_sign` also waits for the tests and the advisory audit, so the reviewer is
+never asked to approve signing a build that has already failed. The signing input
+is kept for 31 days, longer than the 30 days an `apple-signing` approval can wait.
+The other package artifacts are kept for 14 days: after an approval later than
+that, rerun the whole `main` build.
+
+**Entitlements.** The app bundle requests one entitlement,
+`com.apple.security.automation.apple-events` (`packaging/recordbox.entitlements`).
+**Load iTunes** asks the Music app for its library by running `/usr/bin/osascript`
+(`app/src/itunes.rs`), and under the hardened runtime macOS refuses those Apple
+Events without it (error -1743). `Info.plist` carries `NSAppleEventsUsageDescription`,
+the sentence macOS shows the first time Recordbox asks the Music app. The Developer
+ID seal and CI's ad-hoc hardened-runtime build both pass the file to `codesign`, and
+the packager reads the entitlement back from the sealed app. The helper and the
+prolink companion send no Apple Events and get none. Recordbox opens no microphone
+input on macOS and uses no JIT. Reading `Library.xml` directly needs no entitlement.
+Whether Load iTunes works in a notarized build has **not been checked on a Mac
+yet** (#315).
 
 ## What the owner sets up
 
@@ -104,8 +124,9 @@ named for recordbox.
 
 Merging a `VERSION` change before step 3 publishes an ad-hoc release, as before.
 If the variable is set after `main` built ad-hoc packages, the tag build refuses
-them: rerun **Build and package** on `main`, or dispatch it there with
-**macos_developer_id**, before tagging.
+them: rerun that `main` push run of **Build and package** (all jobs) before
+tagging. A manual dispatch with **macos_developer_id** signs too, but the tag
+build never reuses it: `select_release_build.py` takes only push runs of `main`.
 
 To turn signing off, delete the variable. Pull requests never sign.
 

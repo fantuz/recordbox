@@ -21,12 +21,13 @@ fn base() -> Route {
 fn submit(mail: &Mailbox, route: Route, rate: u32) {
     let result = mail.submit(
         route,
+        None,
         route.pads.map(|p| p.any()),
         route.release.is_some(),
         rate,
         SampleUpdates::default(),
     );
-    assert!(result.complete);
+    assert!(result.is_ok_and(|result| result.complete));
 }
 
 fn receive(mail: &Mailbox, live: &mut Option<Box<Rack>>) {
@@ -179,7 +180,7 @@ fn pad_merge_and_release_edges_survive_delayed_consumption_and_cancel_cleanly() 
 
     // Leaving Performance cancels even a pending press and a running drop.
     submit(&mail, on, 48_000);
-    mail.idle(false, [1, 2]);
+    assert!(mail.idle(false, [1, 2], None));
     receive(&mail, &mut live);
     let r = live.as_ref().unwrap();
     assert!(!r.active());
@@ -208,7 +209,7 @@ fn full_queue_resynchronizes_without_replaying_a_held_button_or_stale_knob() {
     released.settings[0].one.kind = Kind::PitchEcho;
     submit(&mail, released, 48_000);
     released.settings[0].one.level = 0.625;
-    mail.knobs(Knobs::read(&released.settings), Default::default());
+    assert!(mail.knobs(Knobs::read(&released.settings), None, Default::default()));
     receive(&mail, &mut live);
     let r = live.as_ref().unwrap();
     assert!(r.units[0].params == released.settings[0]);
@@ -312,7 +313,7 @@ fn idle_keeps_space_tails_audible_on_master_and_sampler() {
             live.as_mut().unwrap().process(ch, &mut block, 48_000);
         }
     }
-    mail.idle(true, [0; 2]);
+    assert!(mail.idle(true, [0; 2], None));
     receive(&mail, &mut live);
     let r = live.as_mut().unwrap();
     assert!(!r.enabled && r.active() && r.sampler_in_use());

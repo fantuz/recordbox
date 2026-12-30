@@ -155,6 +155,38 @@ class DMGEvidenceTests(DMGTests):
         self.assertEqual(report["checks"], {check: True for check in installers.CHECKS["macos"]})
         installers.verify_evidence(self.evidence, self.output, self.archive, "a" * 40, "0.10.8", "macos", "arm64")
 
+    def test_a_plain_image_is_refused_where_the_developer_id_is_required(self):
+        # #315: release verification checks the disk image's signature evidence, not only the ZIP's.
+        self.build()
+        report = json.loads(self.evidence.read_text())
+        self.assertEqual(report["signature"], "unsigned")
+        self.assertNotIn("notarization", report)
+        with self.assertRaisesRegex(ValueError, "no Developer ID signature with an accepted, stapled notarization"):
+            installers.verify_evidence(self.evidence, self.output, self.archive, "a" * 40, "0.10.8", "macos", "arm64",
+                                       require_macos_developer_id=True)
+
+    def test_a_notarized_image_records_its_submission(self):
+        submission = "2f8f6a4e-7a7e-4c1b-9a0e-3d6c1f1b2a77"
+        finalized = []
+        dmg.build_dmg(self.app, self.output, runner=self.fake_runner, platform="darwin", archive=self.archive,
+                      evidence=self.evidence, finalize=lambda image: finalized.append(image) or submission)
+        self.assertEqual(len(finalized), 1)
+        report = json.loads(self.evidence.read_text())
+        self.assertEqual(report["signature"], "developer-id")
+        self.assertEqual(report["notarization"], {"status": "Accepted", "id": submission, "stapled": True})
+        installers.verify_evidence(self.evidence, self.output, self.archive, "a" * 40, "0.10.8", "macos", "arm64",
+                                   require_macos_developer_id=True)
+        # An ad-hoc release must not carry signature evidence it did not ask for.
+        with self.assertRaisesRegex(ValueError, "Unexpected signature evidence"):
+            installers.verify_evidence(self.evidence, self.output, self.archive, "a" * 40, "0.10.8", "macos", "arm64")
+        for change in ({"stapled": False}, {"status": "Invalid"}, {"id": "not-a-uuid"}):
+            with self.subTest(change=change):
+                broken = dict(report, notarization={**report["notarization"], **change})
+                self.evidence.write_text(json.dumps(broken))
+                with self.assertRaisesRegex(ValueError, "accepted, stapled notarization"):
+                    installers.verify_evidence(self.evidence, self.output, self.archive, "a" * 40, "0.10.8",
+                                               "macos", "arm64", require_macos_developer_id=True)
+
     def test_mounted_app_must_equal_the_archive(self):
         self.zip_app(lambda name, data: data + b"changed" if name.endswith("MacOS/recordbox") else data)
         with self.assertRaisesRegex(ValueError, "differs from Recordbox-0.10.8-macos-arm64.zip"):

@@ -1,9 +1,10 @@
 @file,1,Party Mix II
-# Recordbox USB MIDI inputs. See docs/studies/CONTROLLER-COVERAGE.md for wire references.
+# Recordbox USB MIDI profile. See docs/studies/CONTROLLER-COVERAGE.md for wire references.
 # The four pad banks are handled per deck in numark.rs. No light show or device setup.
-PlayPause,Play or pause,Button,,9000,9100,,,,,,,,Fast;,
-Cue,Deck cue,Button,,9001,9101,,,,,,,,Fast;,
-Sync,Sync,Button,,9002,9102,,,,,,,,,
+# PLAY, CUE and SYNC lamps echo on their notes, dim at 01 (magtomm/MIXXX-Numark-party-mix-2 8f959089).
+PlayPause,Play or pause,Button,,9000,9100,,,,9000,9100,,,Fast;Min=1;,
+Cue,Deck cue,Button,,9001,9101,,,,9001,9101,,,Fast;Min=1;,
+Sync,Sync,Button,,9002,9102,,,,9002,9102,,,Min=1;,
 Load,Load selected track,Button,,9F02,9F03,,,,,,,,,
 Browse,Select track,Rotary,BF00,,,,,,,,,,Value=0;,
 Forward,Browse press,Button,9F07,,,,,,,,,,,

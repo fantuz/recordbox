@@ -171,7 +171,8 @@ the window is minimised, hidden, covered or stalled:
 | Worker, as before | PLAY/PAUSE, CUE, STOP, hot cues, sampler pads, mixer faders and EQ, TEMPO, master level, jog, drum pads, headphones |
 | Worker, new in 0.11.10 | LOOP IN, LOOP OUT, RELOOP/EXIT, RE-TRIGGER, AUTO and 4-BEAT LOOP, BEAT LOOP buttons and pads, LOOP 1/2, x2 and the loop size rotary, Beat Jump pads, pages and banks and fixed jumps (playing, stopped or with a loop), BEAT SYNC with the follower's tempo and its jump onto the master's beat, MASTER, and the COLOR knob of deck channels 1–4 |
 | Worker, new in 0.11.11 | Beat FX LEVEL/DEPTH, as a ride the next audio period plays ([below](#beat-fx-level-without-a-frame)) |
-| Interface | Beat FX on, select, beat, TAP and Release FX, COLOR on the master and sampler channels, CFX select, Q, SLIP, REVERSE, key shift and KEY SYNC, tempo range and reset, PAD FX, SLICER, memory cues, LOAD, library and panel controls |
+| Worker, through the switch owner (from 0.11.14) | Beat FX ON, effect select and beat select ([below](#beat-fx-on-effect-and-beat-without-a-frame)) |
+| Interface | TAP and Release FX, COLOR on the master and sampler channels, CFX select, Q, SLIP, REVERSE, key shift and KEY SYNC, tempo range and reset, PAD FX, SLICER, memory cues, LOAD, library and panel controls |
 
 One code path serves both threads. [`deck_actions`](../app/src/deck_actions.rs) holds the
 quantize, loop, jump and sync calculations that the interface's own buttons call. The
@@ -226,7 +227,7 @@ sound latency, lamps and real controllers need a physical check.
 
 #### Beat FX LEVEL without a frame
 
-The interface remains the only writer of the live Beat FX settings (`live_fx_controls`), so a
+The interface remains the only writer of the other live Beat FX settings (`live_fx_controls`), so a
 controller's LEVEL/DEPTH knob rides on top of them instead. The worker works out the knob's
 row as the interface would (in single mode only the first knob counts) and stores the level
 with the message's number (`Controls::ride`). Each audio period applies every ride newer than
@@ -236,12 +237,56 @@ Once the interface has handled the message, its own rows rule again, a later mou
 included. Rides are tied to their controller hub: settings published for no hub or another
 one never take them, and a new hub has the settings published again. Outside Performance,
 with an external mixer or while a Numark controller routes FX1, the interface applies the
-knob as before. Beat FX ON, select and beat are route changes that need the interface's
-preparation and still wait for a frame. `audio::live_fx_controls::tests` covers rides,
+knob as before. Beat FX ON, select and beat have their own owner ([below](#beat-fx-on-effect-and-beat-without-a-frame)). `audio::live_fx_controls::tests` covers rides,
 retirement and the hub check; `midi::hidden_replay_tests` turns the knob and the headphone
 CUE, LEVEL and MIX with no frame and checks the level the next audio period applies and the
 cue gains, then that resuming frames changes nothing and that the interface's next edit rules
 again.
+
+#### Beat FX ON, effect and beat without a frame
+
+Each Beat FX slot's ON, effect and beat (with single mode, the hardware ON marks, the beat
+index each effect was left at and single mode's snapshots) belong to one owner, the
+`fx-switches` thread (`fx::switches`). LEVEL stays with the interface and its rides.
+
+- A controller's Beat FX ON, effect select or beat select goes from the MIDI or HID worker to
+  the owner through a bounded, preallocated channel (`try_send`): the worker never waits. The
+  owner applies it, composes the interface's last route with its switches and submits it to
+  the live mailbox itself, preparing a new effect's cores on its own thread. The next audio
+  period plays it, also while the window is minimised, covered or stalled, and also with the
+  FX panel hidden, where the slot's hardware ON mark brings its assignment in. The press's
+  queued interface event is a mirror: the interface does not apply it again.
+- The interface sends every edit of these fields to the owner too, as the absolute values of
+  the fields that changed, in order (`exchange`), and shows the owner's state. Until the owner
+  has taken an edit, the interface's own submissions put it on top, so its frames stay as
+  immediate as before. One channel, consumed in order, gives one order: a controller edit and
+  an interface edit are both kept, in the order they reach the owner; on the same field the
+  later arrival wins. Interface edits leave at the next frame's `exchange`, so a mouse change
+  and a controller press on the same field within one frame end with the mouse's value. FX
+  unit presses that only the interface handles (FX MODE, select kind, the unit BEAT buttons
+  and rotary) also wait for the frame, so one of them and a Beat FX ON pressed within the same
+  frame can apply in the other order (#324).
+- The mailbox has two producers. The owner takes the producer lock only after a controller
+  press, and may wait for the interface's brief turn; the interface waits at most 2 ms each
+  time it needs the lock (collect, then submit, idle or knobs: up to 4 ms in one frame) and
+  otherwise submits again with its next frame. A MERGE FX drop seen in a frame whose
+  submission waits still stops its deck in that frame. Every submission composes under that
+  lock from the owner's latest state, so a route never carries an older switch than one
+  already queued, and the stored route keeps the interface's edits the owner has not taken
+  yet, so composing a press never drops one. A repair that finds the stage away with
+  the owner is applied when the owner hands it back, so the repair never waits with the rack
+  held. The audio callback is unchanged: one non-blocking receive per period.
+- The worker refuses, and the interface applies the press as before, outside Performance, with
+  an external mixer, while a Numark controller routes FX1, before the interface has sent its
+  state, or if the channel is full.
+
+`fx::switches::tests` covers the field masks, the order of interface and controller edits,
+sessions and the composed routing with the panel hidden;
+`midi::hidden_replay_tests::minimised_beat_fx_on_effect_and_beat_apply_without_a_frame_and_replay_nothing`
+presses FX1's ON, effect select, ON and BEAT with no frame and the panel hidden, checks what
+the next audio periods play, that resuming frames shows it and applies nothing twice, and that
+a mouse edit followed by a controller press keeps both. The test fails with the worker path
+disabled. Lamps and pad-to-sound latency on a physical controller are not covered.
 
 ## Measuring waveform copies on removal
 
@@ -305,7 +350,7 @@ upgrade backup, the rest of the catalog and UI frame time.
 - Check idle, play, seek, pause, loop wrap, and stop. Run a stepped knob sweep and reverse direction mid-sweep. Separate intentional chopping or pitch changes from unintended clicks.
 - For a realtime change, measure lock misses and callback overruns with a busy library or UI. A smooth offline render does not prove the driver and real devices keep their deadlines.
 - MIDI tests should replay raw packets, including first messages, reversals and missing messages where relevant. Check paused and playing states, both decks, and the hidden window. A saved mapping round trip and an on-device timing test prove different things.
-- For an app-wide design change, identify which thread owns each state, which channel carries it, and what happens if the producer or consumer stops. Treat engine/window lifetime separation and full UI-independent control as open work ([#130](https://github.com/fantuz/recordbox/issues/130); [#117](https://github.com/fantuz/recordbox/issues/117) covers loop, jump, sync, COLOR, the headphones and Beat FX LEVEL but not Beat FX ON, select or beat), not as current guarantees.
+- For an app-wide design change, identify which thread owns each state, which channel carries it, and what happens if the producer or consumer stops. Treat engine/window lifetime separation and full UI-independent control as open work ([#130](https://github.com/fantuz/recordbox/issues/130); [#117](https://github.com/fantuz/recordbox/issues/117) covers loop, jump, sync, COLOR, the headphones, Beat FX LEVEL, ON, effect and beat select; controller lamps still refresh from interface state), not as current guarantees.
 
 ## Deck identity and work budgets
 
@@ -347,7 +392,7 @@ The rules below are a review checklist for changes that touch the audio callback
 
 | Thread | Priority | May block? | Exchanges data through |
 |---|---|---|---|
-| Audio callback (cpal) | Real-time: MMCSS "Pro Audio" on Windows (also for WASAPI exclusive and low-latency shared output) and the CoreAudio I/O thread on macOS. On Linux the ALSA worker asks for `SCHED_FIFO` on its first callback, then RealtimeKit, and otherwise stays at normal priority ([#131](https://github.com/fantuz/recordbox/issues/131)) | **Never** | Commands in through lock-free queues or atomics; state out through atomics and seqlocks |
+| Audio callback (cpal) | Real-time: MMCSS "Pro Audio" on Windows (also for WASAPI exclusive and low-latency shared output) and the CoreAudio I/O thread on macOS. On Linux the ALSA worker asks for `SCHED_FIFO` on its first callback, then RealtimeKit, and otherwise stays at normal priority. It asks only on hardware-like PCMs: on PipeWire's or PulseAudio's `default` device the callback runs at `SCHED_OTHER`, nice 0 ([#131](https://github.com/fantuz/recordbox/issues/131), [#317](https://github.com/fantuz/recordbox/issues/317)) | **Never** | Commands in through lock-free queues or atomics; state out through atomics and seqlocks |
 | MIDI and HID input/output | Above normal, below audio. On Linux this includes midir's ALSA input thread, raised on its first message | Never on anything the UI or a worker holds | Engine commands; published snapshots |
 | Interface (egui) | Normal | Never on file, network or database I/O; locks shared with audio only with a time limit | Commands to the engine and workers; reads published state |
 | Workers (decode, analysis, STEMS, artwork, database writes, backups) | Below normal (`jobs::lower_background_priority`). Analysis and background separation (key detection) use `lower_compute_priority`, which adds EcoQoS on Windows. A separation started from a deck holds `jobs::deck_compute`: below normal without EcoQoS, for its thread and its STFT helpers. Rayon's global pool and Candle's workers, which run CPU STEMS, are bounded and lowered; they leave EcoQoS while a deck separation runs | Yes | Channels whose results the interface polls within a time budget |
@@ -397,7 +442,9 @@ rules.
 
 **Work per buffer**
 - [ ] **Work is bounded by the buffer length.** No searches or loops that depend on the size
-  of the library, the track or a queue.
+  of the library, the track or a queue. Known exception: keylock's grain search is bounded per
+  20 ms hop, not per buffer, and at 192 kHz one search takes 2.2–2.7 ms on CI's runners
+  ([#317](https://github.com/fantuz/recordbox/issues/317) item 1).
 
 **Numbers**
 - [ ] **Every result is finite.** Sanitise samples where they enter (decode, STEMS, effect

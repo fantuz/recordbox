@@ -706,8 +706,8 @@ fn coverage_counts_seven_groove_inputs_and_five_feedback_rows() {
     let report = std::str::from_utf8(&output).unwrap();
     for line in [
         "Mapping rows: 7, unassigned: 0",
-        "Input rows: 7 supported, 0 unsupported, 0 disabled",
-        "Output rows: 5 supported, 0 unsupported, 0 disabled",
+        "Input rows: 7 supported, 0 unsupported, 0 disabled, 0 not applicable",
+        "Output rows: 5 supported, 0 unsupported, 0 disabled, 0 not applicable",
     ] {
         assert!(report.lines().any(|l| l == line), "{report}");
     }

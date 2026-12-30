@@ -30,6 +30,21 @@ and zbus license files for the applicable notices.
   [RUSTSEC-2026-0740](https://github.com/RustSec/advisory-db/blob/main/crates/zbus/RUSTSEC-2026-0740.md)
   and [RUSTSEC-2026-0741](https://github.com/RustSec/advisory-db/blob/main/crates/zvariant/RUSTSEC-2026-0741.md).
   Recordbox itself uses the patched zbus 6 series.
+- Rewire the runtime features of `accesskit_unix`. Upstream's `async-io`
+  feature switches `zbus/async-io`, `atspi/async-std` and
+  `accesskit_atspi_common` together, and its `tokio` feature switches all three
+  to Tokio. Here `zbus` is always built with `async-io` and `atspi` with
+  `async-std` (both `default-features = false`), and the local `async-io`
+  feature only adds the executor crates. The local `tokio` feature still pulls
+  in `tokio` and `tokio-stream` and compiles the `cfg(feature = "tokio")` code,
+  but no longer moves `zbus` or `atspi` to Tokio, so it is **inconsistent and
+  unsupported**. Recordbox builds the default `async-io` feature only (through
+  eframe); do not enable `tokio` without restoring the upstream wiring.
+- The zbus 5 path these adapters need still brings `zvariant` 5.15.2,
+  `zbus_names` 4.3.5 and `zvariant_derive` 5.15.1, which cargo-audit lists as
+  informational *unmaintained* advisories (RUSTSEC-2026-0370, -0371 and -0372;
+  raised in the 0.11.13 review, #315). They do not fail the advisory gate and
+  are not vulnerabilities; they go away with these overrides.
 - Review the two local crates separately when updating dependencies. Remove
   both overrides together when the UI stack accepts the newer adapters.
   Check the lockfile, compile Linux with accessibility enabled, and test a

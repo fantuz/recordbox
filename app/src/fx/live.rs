@@ -1,4 +1,5 @@
-//! UI producer and audio consumer for the live rack (#171).
+//! Producers (the UI, and the Beat FX switch owner for controller presses, #117) and the
+//! audio consumer for the live rack (#171).
 //!
 //! Only audio mutates running DSP. The UI tracks what it has *sent*, including
 //! work waiting for a callback, so requesting two effects on one slot never
@@ -17,6 +18,9 @@ use std::sync::atomic::{
 use std::time::{Duration, Instant};
 
 pub(crate) static MAIL: Mailbox = Mailbox::new();
+/// The longest the interface waits for the switch owner's turn before trying again with its
+/// next frame (#117). The owner holds it for microseconds, or while it prepares a new effect.
+const PRODUCER_WAIT: Duration = Duration::from_millis(2);
 const EDGES: usize = 8;
 
 #[derive(Clone, Copy)]
@@ -365,6 +369,46 @@ struct Stage {
     additions: Vec<Addition>,
     samples: SampleUpdates,
     installed_samples: bool,
+    /// The interface's last route with what composing it needs, so the switch owner can
+    /// submit a controller's Beat FX ON, effect or beat without a frame (#117).
+    last: Option<Last>,
+}
+
+/// The interface's last route as it sent it (switch fields not yet composed), with its edits
+/// the owner had not taken yet: the owner's composition puts those on top, so a controller
+/// press composed before the owner reads them never drops an interface edit already sent.
+#[derive(Clone)]
+struct Last {
+    route: Route,
+    inputs: super::switches::FrameInputs,
+    pads: [bool; 4],
+    master: bool,
+    rate: u32,
+    session: u64,
+    pending: Vec<super::switches::Pending>,
+}
+
+/// One interface frame's inputs and its switch edits the owner may not have taken yet.
+#[derive(Clone, Copy)]
+pub(crate) struct Overlay<'a> {
+    pub session: u64,
+    pub inputs: super::switches::FrameInputs,
+    pub pending: &'a [super::switches::Pending],
+    /// The interface's own view, used until the owner has published anything.
+    pub local: [super::switches::FxCore; 2],
+}
+
+impl Overlay<'_> {
+    /// The switches to compose with.
+    fn owned(&self) -> [super::switches::FxCore; 2] {
+        match super::switches::SWITCHES
+            .snapshot()
+            .filter(|p| p.session == self.session)
+        {
+            Some(published) => published.with(self.pending),
+            None => self.local,
+        }
+    }
 }
 
 impl Default for Stage {
@@ -379,6 +423,7 @@ impl Default for Stage {
             additions: Vec::new(),
             samples: SampleUpdates::default(),
             installed_samples: false,
+            last: None,
         }
     }
 }
@@ -520,6 +565,11 @@ pub(crate) struct Prepared {
 }
 
 pub(crate) struct Mailbox {
+    /// Serialises the two producers: the interface (which never waits for it: it tries and
+    /// submits again with its next frame) and the Beat FX switch owner (#117).
+    producer: Mutex<()>,
+    /// A repair that found the stage away with a producer, applied when it comes back.
+    repair: Mutex<Option<(Inventory, Option<usize>)>>,
     stage: Mutex<Option<Stage>>,
     pending: AtomicBool,
     retired: AtomicBool,
@@ -529,6 +579,8 @@ pub(crate) struct Mailbox {
 impl Mailbox {
     const fn new() -> Self {
         Self {
+            producer: Mutex::new(()),
+            repair: Mutex::new(None),
             stage: Mutex::new(None),
             pending: AtomicBool::new(false),
             retired: AtomicBool::new(false),
@@ -557,13 +609,27 @@ impl Mailbox {
         Some(stage)
     }
 
-    fn publish(&self, stage: Stage) {
+    fn reset(stage: &mut Stage, inventory: Inventory, target_rate: Option<usize>) {
+        stage.edges.clear();
+        stage.inventory = inventory;
+        stage.target_rate = target_rate;
+        stage.failed = None;
+    }
+
+    fn publish(&self, mut stage: Stage) {
         let mut slot = self.stage.lock();
+        if let Some((inventory, target_rate)) = self.repair.lock().take() {
+            Self::reset(&mut stage, inventory, target_rate);
+            self.retired.store(true, Release);
+        }
         self.pending.store(!stage.edges.is_empty(), Release);
         *slot = Some(stage);
     }
 
     pub(crate) fn collect(&self) {
+        let Some(_producer) = self.producer.try_lock_for(PRODUCER_WAIT) else {
+            return;
+        };
         if self.retired.load(Acquire) {
             if let Some(stage) = self.take() {
                 self.publish(stage);
@@ -573,13 +639,44 @@ impl Mailbox {
 
     pub(crate) fn submit(
         &self,
+        mut route: Route,
+        overlay: Option<Overlay<'_>>,
+        pads: [bool; 4],
+        master: bool,
+        rate: u32,
+        samples: SampleUpdates,
+    ) -> Result<Prepared, SampleUpdates> {
+        // The switch owner is submitting a controller press: send again with the next frame
+        // (the MERGE FX samples come back for that).
+        let Some(_producer) = self.producer.try_lock_for(PRODUCER_WAIT) else {
+            return Err(samples);
+        };
+        let mut stage = self.take().unwrap_or_default();
+        if let Some(overlay) = overlay {
+            let owned = overlay.owned();
+            stage.last = Some(Last {
+                route,
+                inputs: overlay.inputs,
+                pads,
+                master,
+                rate,
+                session: overlay.session,
+                pending: overlay.pending.to_vec(),
+            });
+            (route.settings, route.enabled) = super::switches::compose(&overlay.inputs, &owned);
+        }
+        Ok(self.submit_staged(stage, route, pads, master, rate, samples))
+    }
+
+    fn submit_staged(
+        &self,
+        mut stage: Stage,
         route: Route,
         pads: [bool; 4],
         master: bool,
         rate: u32,
         samples: SampleUpdates,
     ) -> Prepared {
-        let mut stage = self.take().unwrap_or_default();
         let complete = stage.prepare(&route, pads, master, rate);
         stage.samples.collect(samples);
         if stage.inventory.rate != 0 {
@@ -602,17 +699,121 @@ impl Mailbox {
         prepared
     }
 
-    pub(crate) fn idle(&self, performance: bool, cancel: [u32; 2]) {
-        let Some(mut stage) = self.take() else { return };
-        stage.enqueue(Change::Idle {
-            performance,
-            cancel,
-        });
+    /// Nothing in use. With `last` (the route the frame would have sent), the switch owner can
+    /// still bring a unit in without a frame; and if the owner has already switched one on,
+    /// that route is sent instead of going idle. False: try again with the next frame.
+    pub(crate) fn idle(
+        &self,
+        performance: bool,
+        cancel: [u32; 2],
+        last: Option<(Route, Overlay<'_>, [bool; 4], bool, u32)>,
+    ) -> bool {
+        let Some(_producer) = self.producer.try_lock_for(PRODUCER_WAIT) else {
+            return false;
+        };
+        let existing = self.take();
+        if existing.is_none() && last.is_none() {
+            return true;
+        }
+        // (The first frames may be idle: keep the route for the owner all the same.)
+        let had_stage = existing.is_some();
+        let mut stage = existing.unwrap_or_default();
+        if let Some((mut route, overlay, pads, master, rate)) = last {
+            let owned = overlay.owned();
+            stage.last = Some(Last {
+                route,
+                inputs: overlay.inputs,
+                pads,
+                master,
+                rate,
+                session: overlay.session,
+                pending: overlay.pending.to_vec(),
+            });
+            (route.settings, route.enabled) = super::switches::compose(&overlay.inputs, &owned);
+            if route.enabled || route.merge.is_some() || pads.contains(&true) {
+                self.submit_staged(stage, route, pads, master, rate, SampleUpdates::default());
+                return true;
+            }
+        }
+        if had_stage {
+            stage.enqueue(Change::Idle {
+                performance,
+                cancel,
+            });
+        }
         self.publish(stage);
+        true
     }
 
-    /// `absorbed`: the newest controller message the interface had handled (#117).
-    pub(crate) fn knobs(&self, knobs: Knobs, absorbed: crate::audio::live_fx_controls::Handled) {
+    /// The switch owner (#117), after a controller press: compose the interface's last route
+    /// with the switches (and the interface edits it carried that the owner has not taken yet)
+    /// and submit it. Runs on the owner's thread, which may wait here for the interface's brief
+    /// turn and prepares (allocates) what a new effect needs.
+    pub(crate) fn recompose(&self) {
+        let _producer = self.producer.lock();
+        let Some(published) = super::switches::SWITCHES.snapshot() else {
+            return;
+        };
+        let Some(mut stage) = self.take() else { return };
+        let Some(last) = stage
+            .last
+            .clone()
+            .filter(|l| l.session == published.session)
+        else {
+            self.publish(stage);
+            return;
+        };
+        let mut route = last.route;
+        (route.settings, route.enabled) =
+            super::switches::compose(&last.inputs, &published.with(&last.pending));
+        if route.enabled || route.merge.is_some() || last.pads.contains(&true) {
+            self.submit_staged(
+                stage,
+                route,
+                last.pads,
+                last.master,
+                last.rate,
+                SampleUpdates::default(),
+            );
+        } else {
+            stage.enqueue(Change::Idle {
+                performance: route.performance,
+                cancel: route.cancel,
+            });
+            self.publish(stage);
+        }
+    }
+
+    /// `absorbed`: the newest controller message the interface had handled (#117). With an
+    /// overlay the knobs are read from the composed settings, so a switch the owner holds (a
+    /// beat value, a single-mode knob) is never put back by a frame that has not seen it.
+    /// False: try again with the next frame.
+    pub(crate) fn knobs(
+        &self,
+        knobs: Knobs,
+        overlay: Option<Overlay<'_>>,
+        absorbed: crate::audio::live_fx_controls::Handled,
+    ) -> bool {
+        let Some(_producer) = self.producer.try_lock_for(PRODUCER_WAIT) else {
+            return false;
+        };
+        let knobs = match overlay {
+            Some(overlay) => {
+                let owned = overlay.owned();
+                if let Some(last) = self.stage.lock().as_mut().and_then(|s| s.last.as_mut()) {
+                    last.inputs = overlay.inputs;
+                    last.route.absorbed = absorbed;
+                    last.pending = overlay.pending.to_vec();
+                }
+                Knobs::read(&super::switches::compose(&overlay.inputs, &owned).0)
+            }
+            None => knobs,
+        };
+        self.knobs_locked(knobs, absorbed);
+        true
+    }
+
+    fn knobs_locked(&self, knobs: Knobs, absorbed: crate::audio::live_fx_controls::Handled) {
         if self.pending.load(Acquire) {
             let mut slot = self.stage.lock();
             if let Some(Change::Route(last)) = slot.as_mut().and_then(|s| s.edges.back_mut()) {
@@ -654,13 +855,19 @@ impl Mailbox {
     /// Drop queued work prepared against the previous inventory on the next
     /// producer pass, after the live rack guard has been released.
     pub(crate) fn repaired(&self, live: Option<&Rack>) {
-        if let Some(stage) = self.stage.lock().as_mut() {
-            stage.edges.clear();
-            stage.inventory = live.map(Inventory::of).unwrap_or_default();
-            stage.target_rate = live.map(|r| r.rate_capacity);
-            stage.failed = None;
-            self.retired.store(true, Release);
+        let inventory = live.map(Inventory::of).unwrap_or_default();
+        let target_rate = live.map(|r| r.rate_capacity);
+        let mut slot = self.stage.lock();
+        match slot.as_mut() {
+            Some(stage) => {
+                Self::reset(stage, inventory, target_rate);
+                self.retired.store(true, Release);
+            }
+            // The switch owner has the stage while it prepares (#117). Never wait for it
+            // here, with the rack held: it applies this when it hands the stage back.
+            None => *self.repair.lock() = Some((inventory, target_rate)),
         }
+        drop(slot);
         CONTROLS.discard();
         self.pending.store(false, Release);
         *self.status.lock() = None;
@@ -680,6 +887,22 @@ impl Mailbox {
                 active: rack.active(),
             });
         }
+    }
+
+    /// Hold the producer lock as the switch owner does while it prepares a press.
+    #[cfg(test)]
+    pub(crate) fn hold_producer(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.producer.lock()
+    }
+
+    /// Report MERGE FX feedback as the audio thread would after a period.
+    #[cfg(test)]
+    pub(crate) fn report_merge(&self, feedback: Feedback) {
+        self.status
+            .lock()
+            .as_mut()
+            .expect("a period has published the rack's status")
+            .merge = Some(feedback);
     }
 
     #[cfg(test)]

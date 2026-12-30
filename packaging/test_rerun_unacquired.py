@@ -57,11 +57,60 @@ class DecisionTests(unittest.TestCase):
         self.assertIn(str(rerun.CAP), reason)
 
 
+RUN_42 = {"id": 42, "event": "pull_request", "head_sha": "a" * 40, "head_branch": "feature", "workflow_id": 9,
+          "pull_requests": [{"number": 320, "head": {"sha": "a" * 40}}]}
+WAITING = [job(200, "Package (macos-arm64)", "cancelled"), job(201, "Build and security checks", "failure", 5)]
+
+
+class HeadTests(unittest.TestCase):
+    """#315: a rerun must still build the current head."""
+
+    def run_main(self, run, extra):
+        pages = {"/repos/fantuz/recordbox/actions/runs/42": run,
+                 "/repos/fantuz/recordbox/actions/runs/42/attempts/3/jobs?per_page=100&page=1": {"total_count": 2, "jobs": WAITING},
+                 "/repos/fantuz/recordbox/check-runs/200/annotations?per_page=50": [NOT_ACQUIRED], **extra}
+        posted = []
+        with redirect_stdout(io.StringIO()) as out:
+            code = rerun.main(["--repository", "fantuz/recordbox", "--run-id", "42", "--attempt", "3"],
+                              get=pages.__getitem__, post=posted.append)
+        return code, posted, out.getvalue()
+
+    def test_a_pull_request_run_is_rerun_only_at_the_current_head(self):
+        code, posted, out = self.run_main(RUN_42, {"/repos/fantuz/recordbox/pulls/320": {"head": {"sha": "a" * 40}}})
+        self.assertEqual((code, posted), (0, ["/repos/fantuz/recordbox/actions/runs/42/rerun-failed-jobs"]))
+        code, posted, out = self.run_main(RUN_42, {"/repos/fantuz/recordbox/pulls/320": {"head": {"sha": "b" * 40}}})
+        self.assertEqual((code, posted), (0, []))
+        self.assertIn(f"pull request #320 is now at {'b' * 40}", out)
+
+    def test_a_branch_run_is_rerun_only_while_it_is_the_newest(self):
+        push = {"id": 42, "event": "push", "head_sha": "a" * 40, "head_branch": "main", "workflow_id": 9,
+                "pull_requests": []}
+        latest = "/repos/fantuz/recordbox/actions/workflows/9/runs?branch=main&event=push&per_page=1"
+        for label, newest, expected in (
+                ("itself", {"id": 42, "head_sha": "a" * 40}, 1),
+                ("a rerun-free newer run of the same commit", {"id": 43, "head_sha": "a" * 40}, 1),
+                ("a newer commit", {"id": 44, "head_sha": "c" * 40}, 0)):
+            with self.subTest(newest=label):
+                code, posted, out = self.run_main(push, {latest: {"workflow_runs": [newest]}})
+                self.assertEqual((code, len(posted)), (0, expected), out)
+        # A Homebrew pin (workflow_run) or a tag build is compared the same way, on its own branch and event.
+        pin = dict(push, event="workflow_run")
+        code, posted, _ = self.run_main(pin, {latest.replace("event=push", "event=workflow_run"):
+                                              {"workflow_runs": [{"id": 50, "head_sha": "d" * 40}]}})
+        self.assertEqual((code, posted), (0, []))
+
+    def test_an_unreadable_head_never_reruns(self):
+        code, posted, _ = self.run_main(dict(RUN_42, head_sha=""), {})
+        self.assertEqual((code, posted), (1, []))
+
+
 class MainTests(unittest.TestCase):
     def test_reads_every_page_and_reruns_only_the_failed_jobs(self):
         first = [job(i, f"Check {i}", "success", 3) for i in range(100)]
         second = [job(200, "Package (macos-arm64)", "cancelled"), job(201, "Build and security checks", "failure", 5)]
-        pages = {"/repos/fantuz/recordbox/actions/runs/42/attempts/2/jobs?per_page=100&page=1": {"total_count": 102, "jobs": first},
+        pages = {"/repos/fantuz/recordbox/actions/runs/42": RUN_42,
+                 "/repos/fantuz/recordbox/pulls/320": {"head": {"sha": "a" * 40}},
+                 "/repos/fantuz/recordbox/actions/runs/42/attempts/2/jobs?per_page=100&page=1": {"total_count": 102, "jobs": first},
                  "/repos/fantuz/recordbox/actions/runs/42/attempts/2/jobs?per_page=100&page=2": {"total_count": 102, "jobs": second},
                  "/repos/fantuz/recordbox/check-runs/200/annotations?per_page=50": [NOT_ACQUIRED],
                  "/repos/fantuz/recordbox/check-runs/201/annotations?per_page=50": []}

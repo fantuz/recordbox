@@ -1,98 +1,27 @@
-//! DDJ-800/1000 E1 Pad and Effect sections. Match the declared bank, deck, and
-//! physical page/shift address before assigning a numbered imported control.
+//! DDJ-800/1000 E1 Effect section: the DDJ-1000's Beat FX slot lamps. The numbered Pad
+//! section follows the Pad Editor's assignment (`flx_controls::layout_for`).
 
-use super::{flx_controls::Layout, registry};
 use crate::midi_csv::{Entry, Kind};
 
 pub(super) fn alias(model: Option<&str>, e: &Entry) -> Option<&'static str> {
-    let model = model.filter(|m| matches!(*m, "DDJ-800" | "DDJ-1000"))?;
-    if e.deck == 0 {
-        let slot = match (model, e.name.as_str(), e.kind, e.code) {
-            ("DDJ-1000", "DDJFX1-1State", Kind::Indicator, 0x944d) => "FX1-1On",
-            ("DDJ-1000", "DDJFX1-2State", Kind::Indicator, 0x944e) => "FX1-2On",
-            ("DDJ-1000", "DDJFX1-3State", Kind::Indicator, 0x944f) => "FX1-3On",
-            _ => return None,
-        };
-        return Some(slot);
-    }
-    if e.deck > 4 {
+    if e.deck != 0 {
         return None;
     }
-    let (name, shift) = e
-        .name
-        .strip_suffix("+Shift")
-        .map_or((e.name.as_str(), false), |name| (name, true));
-    let (control, suffix) = name.rsplit_once("PadMode")?;
-    let [bank @ b'1'..=b'8'] = *suffix.as_bytes() else {
-        return None;
-    };
-    let bank = bank - b'1';
-    let deck = e.deck - 1;
-    let (status, note) = match (control, e.kind) {
-        ("", Kind::Button) if !shift => (
-            0x90 + deck,
-            [0x1b, 0x1e, 0x20, 0x22, 0x69, 0x6b, 0x6d, 0x6f][usize::from(bank)],
-        ),
-        ("PageLeft_", Kind::Button) if !shift => (0x90 + deck, 0x24 + bank),
-        ("PageRight_", Kind::Button) if !shift => (0x90 + deck, 0x2c + bank),
-        (s, Kind::Pad(_)) => {
-            let n = s
-                .strip_prefix("PAD")?
-                .strip_suffix('_')?
-                .parse::<u8>()
-                .ok()?;
-            if !(1..=16).contains(&n) {
-                return None;
-            }
-            let note = bank * 16 + n - 1;
-            let status = 0x97 + deck * 2 + u8::from(shift);
-            if e.code != u16::from_be_bytes([status, note]) {
-                return None;
-            }
-            // Both exports repeat the same eight jump or sampler keys on page two.
-            // The sampler's shifted rows explicitly request stop for their slot.
-            let slot = 1 + (n - 1) % 8;
-            let repeated = match bank {
-                2 => Some("BeatJump"),
-                3 if shift => Some("Sampler+Shift"),
-                3 => Some("Sampler"),
-                4 if !shift => Some("Keyboard"),
-                7 if !shift => Some("KeyShift"),
-                _ => None,
-            };
-            if let Some(mode) = repeated {
-                return registry()
-                    .by_name(&format!("PAD{slot}_{mode}"))
-                    .map(|f| f.name.as_str());
-            }
-            // Shift repeats these momentary Pad FX. Beat Loop's shift is unassigned.
-            if shift && matches!(bank, 1 | 5) {
-                return named_tag(name);
-            }
-            // Recordbox can currently set and clear hot cues A–H from its UI.
-            if bank == 0 && n > 8 {
-                return None;
-            }
-            (status, note)
-        }
-        _ => return None,
-    };
-    if e.code != u16::from_be_bytes([status, note]) {
-        return None;
+    match (model?, e.name.as_str(), e.kind, e.code) {
+        ("DDJ-1000", "DDJFX1-1State", Kind::Indicator, 0x944d) => Some("FX1-1On"),
+        ("DDJ-1000", "DDJFX1-2State", Kind::Indicator, 0x944e) => Some("FX1-2On"),
+        ("DDJ-1000", "DDJFX1-3State", Kind::Indicator, 0x944f) => Some("FX1-3On"),
+        _ => None,
     }
-    named_tag(&e.name)
-}
-
-fn named_tag(name: &str) -> Option<&'static str> {
-    let reg = registry();
-    let tag = Layout::default().tag(reg, name)?;
-    Some(reg.get(tag)?.name.as_str())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::midi::{feedback::Codec, imported_action, input_acts, mapped_output_acts, Device};
+    use crate::midi::{
+        feedback::Codec, flx_controls::layout_for, imported_action, input_acts, mapped_output_acts,
+        registry, Device,
+    };
     use crate::midi_csv::{CsvFile, Opts, PadType};
     use crate::midi_map::{MidiMap, Val};
 
@@ -141,7 +70,7 @@ mod tests {
     }
 
     #[test]
-    fn native_numbered_banks_resolve_on_original_model_deck_layer_and_wire_only() {
+    fn numbered_banks_follow_the_pad_editor_on_primary_ports_only() {
         let mut e = Entry {
             name: "PAD2_PadMode2+Shift".into(),
             function: String::new(),
@@ -152,29 +81,36 @@ mod tests {
             comment: String::new(),
             user: false,
         };
+        // The numbered rows have no fixed alias: the port's Pad Editor layout resolves them.
         for model in ["DDJ-800", "MIDIIN (DDJ-1000)"] {
-            assert_eq!(imported_action(model, &e), Some("PAD2_PadFx1"));
+            assert_eq!(imported_action(model, &e), None);
+            assert!(layout_for(model).is_some(), "{model}");
         }
-        assert_eq!(imported_action("DDJ-1000SRT", &e), None);
-        e.code = 0x9c10;
-        assert_eq!(imported_action("DDJ-800", &e), None, "remapped note");
-        e.name = "PAD1_PadMode7+Shift".into();
-        e.code = 0x9c60;
-        assert_eq!(
-            imported_action("DDJ-800", &e),
-            None,
-            "unassigned shift in beat loop"
-        );
-        for (name, code, expected) in [
-            ("PAD9_PadMode3+Shift", 0x9c28, "PAD1_BeatJump"),
-            ("PAD16_PadMode4", 0x9b3f, "PAD8_Sampler"),
-            ("PAD16_PadMode4+Shift", 0x9c3f, "PAD8_Sampler+Shift"),
-            ("PAD9_PadMode5", 0x9b48, "PAD1_Keyboard"),
-            ("PAD10_PadMode8", 0x9b79, "PAD2_KeyShift"),
+        for other in ["DDJ-1000SRT", "MIDIIN2 (DDJ-1000)", "DDJ-1000:MIDI 2 24:1"] {
+            assert!(layout_for(other).is_none(), "{other}");
+        }
+        let reg = registry();
+        let layout = layout_for("DDJ-1000").unwrap();
+        for (row, expected) in [
+            ("PAD2_PadMode2+Shift", Some("PAD2_PadFx1+Shift")),
+            ("PAD9_PadMode1", Some("PAD9_HotCue")),
+            ("PAD9_PadMode1+Shift", Some("PAD9_HotCue+Shift")),
+            ("PAD9_PadMode3+Shift", Some("PAD1_BeatJump+Shift")),
+            ("PAD16_PadMode4", Some("PAD8_Sampler")),
+            ("PAD16_PadMode4+Shift", Some("PAD8_Sampler+Shift")),
+            ("PAD9_PadMode5", Some("PAD1_Keyboard")),
+            ("PAD3_PadMode5+Shift", Some("PAD3_Keyboard+Shift")),
+            ("PAD15_PadMode5+Shift", Some("Parameter1Left_Keyboard")),
+            ("PAD10_PadMode8", Some("PAD2_KeyShift")),
+            ("PAD8_PadMode8+Shift", Some("Parameter1Right_KeyShift")),
+            ("PageLeft_PadMode1", Some("FlxLeftHotCuePage")),
+            ("PageRight_PadMode4", Some("Parameter1Right_Sampler")),
+            ("PAD1_PadMode7+Shift", None),
+            ("PAD3_PadMode8+Shift", None),
         ] {
-            e.name = name.into();
-            e.code = code;
-            assert_eq!(imported_action("DDJ-1000", &e), Some(expected));
+            let tag = expected.map_or(0, |name| reg.tag(name));
+            assert!(expected.is_none() || tag != 0, "{row}");
+            assert_eq!(layout.tag(reg, row), Some(tag), "{row}");
         }
         e.name = "CFX2On".into();
         e.deck = 0;
@@ -190,7 +126,7 @@ mod tests {
         e.code = 0x944e;
         assert_eq!(imported_action("DDJ-1000", &e), Some("FX1-2On"));
         // Native rows go through the same mapper, tag indexing and release path used on a real port.
-        let native = b"@file,1,DDJ-800\nPAD2_PadMode2+Shift,Test,Pad,,,,9C11,,,,,9C11,,,,\nFX1Assign.CH2,Channel 2,Button,9411,,,,,,,,,,,\n";
+        let native = b"@file,1,DDJ-800\nPAD2_PadMode2+Shift,Test,Pad,,,,9C11,,,,,9C11,,,,\nPAD9_PadMode1,Test,Pad,,,,9B08,,,,,9B08,,,,\nFX1Assign.CH2,Channel 2,Button,9411,,,,,,,,,,,\n";
         let d = Device::mapped(
             "DDJ-800",
             "fixture".into(),
@@ -209,11 +145,18 @@ mod tests {
             .iter()
             .any(|(packet, _)| packet == &[0x9c, 0x11, 0]));
         let press = m.handle(&[0x9c, 0x11, 127], 0.0).unwrap();
-        assert_eq!(press.tag, registry().tag("PAD2_PadFx1"));
+        // Shift repeats the momentary Pad FX of the same slot.
+        assert_eq!(
+            reg.get(press.tag).unwrap().act,
+            reg.by_name("PAD2_PadFx1").unwrap().act
+        );
         assert!(matches!(press.val, Val::On(true, _)));
         assert!(matches!(
             m.handle(&[0x8c, 0x11, 127], 1.0).unwrap().val,
             Val::On(false, _)
         ));
+        // Hot cue I on page two of deck 3.
+        let cue = m.handle(&[0x9b, 0x08, 127], 2.0).unwrap();
+        assert_eq!((cue.deck, cue.tag), (3, reg.tag("PAD9_HotCue")));
     }
 }

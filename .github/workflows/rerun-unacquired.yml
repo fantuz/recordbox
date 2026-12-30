@@ -23,6 +23,8 @@ jobs:
     permissions:
       actions: write
       checks: read
+      # Read the pull request's current head: an obsolete head is never rerun (#315).
+      pull-requests: read
     concurrency:
       group: rerun-unacquired-${{ github.event.workflow_run.id }}
       cancel-in-progress: false

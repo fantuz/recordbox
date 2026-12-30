@@ -162,8 +162,12 @@ def tree_payload_digest(root: Path) -> str:
 
 
 def verify_evidence(path: Path, installer: Path, archive: Path, commit: str, version: str,
-                    platform: str, architecture: str) -> dict:
-    """Bind native installer evidence to these exact installer and archive bytes."""
+                    platform: str, architecture: str, *, require_macos_developer_id: bool = False) -> dict:
+    """Bind native installer evidence to these exact installer and archive bytes.
+
+    With `require_macos_developer_id` a disk image must also record a Developer ID signature and an
+    accepted, stapled notarization (#315), as its archive must.
+    """
     require(path.is_file() and not path.is_symlink(), f"Missing native installer evidence for {installer.name}")
     report = load_json(path)
     require(isinstance(report, dict) and type(report.get("schema")) is int and report["schema"] == 1
@@ -180,6 +184,16 @@ def verify_evidence(path: Path, installer: Path, archive: Path, commit: str, ver
     if platform == "macos":
         require(report.get("payload_sha256") == zip_payload_digest(archive, "Recordbox.app"),
                 f"The app on the disk image differs from {archive.name}")
+        notarization = report.get("notarization")
+        if require_macos_developer_id:
+            require(report.get("signature") == "developer-id" and isinstance(notarization, dict)
+                    and notarization.get("status") == "Accepted" and notarization.get("stapled") is True
+                    and isinstance(notarization.get("id"), str)
+                    and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", notarization["id"]),
+                    f"{installer.name} has no Developer ID signature with an accepted, stapled notarization")
+        else:
+            require(notarization is None and report.get("signature") in (None, "unsigned"),
+                    f"Unexpected signature evidence for {installer.name} in a release without the Developer ID")
     return report
 
 

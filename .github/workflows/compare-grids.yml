@@ -1,6 +1,8 @@
 name: Compare released grids
 on:
   pull_request:
+    # Linux only, so draft pull requests run it too; ready_for_review runs it on a change of state.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/compare-grids.yml'
       - 'app/src/analysis.rs'

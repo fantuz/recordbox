@@ -2,6 +2,10 @@ name: Homebrew source install
 
 on:
   pull_request:
+    # Every job here needs a macOS runner, so a draft pull request skips the install; marking it
+    # ready for review runs it. Tap promotion calls this workflow from a workflow_run event, which
+    # the draft check never skips.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'Formula/recordbox.rb'
       - 'Casks/recordbox-app.rb'
@@ -24,6 +28,7 @@ concurrency:
 
 jobs:
   install:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: Install and test the formula (${{ (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) && !inputs.revision && matrix.retry_runner || matrix.runner }})
     strategy:
       fail-fast: false

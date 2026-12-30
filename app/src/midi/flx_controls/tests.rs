@@ -195,6 +195,10 @@ fn numbered_banks_are_limited_to_primary_flx10_inputs_and_user_assignments() {
         ("PAD9_PadMode4", "PAD1_Sampler"),
         ("PAD9_PadMode3+Shift", "PAD1_BeatJump+Shift"),
         ("PAD16_PadMode6+Shift", "PAD16_PadFx2+Shift"),
+        // Shift follows the rows rekordbox resolves the numbers to on eight-pad models.
+        ("PAD1_PadMode5+Shift", "PAD1_Keyboard+Shift"),
+        ("PAD15_PadMode5+Shift", "Parameter1Left_Keyboard"),
+        ("PAD8_PadMode8+Shift", "Parameter1Right_KeyShift"),
     ] {
         assert_ne!(reg.tag(canonical), 0);
         assert_eq!(default.tag(reg, row), Some(reg.tag(canonical)), "{row}");
@@ -202,9 +206,8 @@ fn numbered_banks_are_limited_to_primary_flx10_inputs_and_user_assignments() {
     for row in [
         "PAD17_PadMode1",
         "PAD0_PadMode4",
-        "PAD1_PadMode5+Shift",
         "PAD9_PadMode7+Shift",
-        "PAD8_PadMode8+Shift",
+        "PAD3_PadMode8+Shift",
     ] {
         assert_eq!(default.tag(reg, row), Some(0), "{row}");
     }

@@ -32,6 +32,14 @@ class PackageError(ValueError):
 
 
 MACOS_ENTRYPOINT = "Contents/MacOS/recordbox"
+# The app bundle's entitlements under the hardened runtime (Developer ID, and CI's ad-hoc launch
+# check): Apple Events, so Load iTunes can ask the Music app for its library (#315). Only the app
+# bundle carries them; the helper and the prolink companion send no Apple Events.
+MACOS_ENTITLEMENTS = Path(__file__).resolve().with_name("recordbox.entitlements")
+MACOS_APPLE_EVENTS = "com.apple.security.automation.apple-events"
+# Shown by macOS the first time Recordbox asks the Music app (NSAppleEventsUsageDescription).
+MACOS_APPLE_EVENTS_USAGE = ("Recordbox asks the Music app for your library when you choose Load iTunes. "
+                            "It only reads the track list and playlists.")
 MACOS_SEAL = "Contents/_CodeSignature/CodeResources"
 GITHUB_RELEASE_BODY_LIMIT = 125_000
 # SHA-256 of the GPLv3 text that gnu.org publishes, which an ASIO archive carries.
@@ -100,6 +108,34 @@ def macos_codesign(path: Path, identity: MacosIdentity | None = None, *, hardene
 
 def verify_macos_developer_id(path: Path, identity: MacosIdentity) -> None:
     run_tool("/usr/bin/codesign", "--verify", "--strict", f"-R={identity.requirement}", str(path))
+
+
+def _apple_events_granted(xml: str) -> bool:
+    """Whether a property list grants exactly the Apple Events entitlement. Read as text, because the
+    packager must run on Pythons without a working expat (see encode_macos_plist)."""
+    xml = re.sub(r"<!--.*?-->", "", xml, flags=re.S)
+    body = re.search(r"<plist[^>]*>(.*?)</plist>", xml, re.S)
+    return bool(body) and re.fullmatch(
+        rf"\s*<dict>\s*<key>{re.escape(MACOS_APPLE_EVENTS)}</key>\s*<true\s*/>\s*</dict>\s*", body.group(1)) is not None
+
+
+def macos_bundle_entitlement_options() -> tuple[str, ...]:
+    """codesign's options for the app bundle's entitlements, checked before codesign gets them."""
+    try:
+        text = MACOS_ENTITLEMENTS.read_text(encoding="utf-8")
+    except OSError as error:
+        raise PackageError(f"Unreadable macOS entitlements {MACOS_ENTITLEMENTS.name}: {error}") from None
+    if not _apple_events_granted(text):
+        raise PackageError(f"{MACOS_ENTITLEMENTS.name} must grant exactly {MACOS_APPLE_EVENTS}")
+    return ("--entitlements", str(MACOS_ENTITLEMENTS))
+
+
+def verify_macos_bundle_entitlements(bundle: Path) -> None:
+    """The sealed app's own entitlements, as codesign reads them back."""
+    # codesign writes "Executable=..." to stderr, which run_tool merges with the XML on stdout.
+    shown = run_tool("/usr/bin/codesign", "--display", "--entitlements", "-", "--xml", str(bundle))
+    if not _apple_events_granted(shown):
+        raise PackageError(f"The sealed app does not carry the {MACOS_APPLE_EVENTS} entitlement")
 
 
 def cuda_platforms(version):
@@ -742,7 +778,8 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
             plist = {"CFBundleName": "Recordbox", "CFBundleDisplayName": "Recordbox", "CFBundleIdentifier": "io.github.adamsardo.recordbox",
                      "CFBundleExecutable": "recordbox", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": numeric_version,
                      "CFBundleVersion": numeric_version, "LSMinimumSystemVersion": info.minimum_macos,
-                     "LSApplicationCategoryType": "public.app-category.music", "NSHighResolutionCapable": True}
+                     "LSApplicationCategoryType": "public.app-category.music", "NSHighResolutionCapable": True,
+                     "NSAppleEventsUsageDescription": MACOS_APPLE_EVENTS_USAGE}
             write_file(bundle / "Contents/Info.plist", encode_macos_plist(plist))
             write_file(bundle / "Contents/PkgInfo", b"APPL????")
         if platform == "linux":
@@ -863,16 +900,20 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
             metadata["target"]["audio"] = "asio"
         write_file(resources / "runtime-manifest.json", (json.dumps(metadata, indent=2, sort_keys=True) + "\n").encode())
         if macos_ad_hoc_sign:
-            run_tool("/usr/bin/codesign", "--force", *macos_ad_hoc_options(macos_hardened_runtime), str(bundle))
+            entitlements = macos_bundle_entitlement_options() if macos_hardened_runtime else ()
+            run_tool("/usr/bin/codesign", "--force", *macos_ad_hoc_options(macos_hardened_runtime), *entitlements, str(bundle))
             verify_macos_ad_hoc_signature(bundle)
             if macos_hardened_runtime and not re.search(
                     r"^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*\bruntime\b",
                     run_tool("/usr/bin/codesign", "--display", "--verbose=4", str(bundle)), re.M):
                 raise PackageError("The ad-hoc seal does not carry the hardened runtime")
+            if macos_hardened_runtime:
+                verify_macos_bundle_entitlements(bundle)
         elif macos_identity is not None:
             run_tool("/usr/bin/codesign", "--force", "--sign", macos_identity.fingerprint, "--keychain", str(macos_identity.keychain),
-                     "--options", "runtime", "--timestamp", str(bundle))
+                     "--options", "runtime", "--timestamp", *macos_bundle_entitlement_options(), str(bundle))
             verify_macos_signature(bundle, macos_identity)
+            verify_macos_bundle_entitlements(bundle)
         archive = staging / archive_name; archive_bundle(bundle, archive, platform)
         checksum = sha256(archive)
         shutil.move(str(bundle), output / bundle_name); archive.replace(output / archive_name)

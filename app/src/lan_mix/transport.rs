@@ -129,7 +129,22 @@ impl Shared {
     }
 
     fn set_phase(&self, phase: Phase) {
-        self.phase.store(phase as u8, Ordering::Release);
+        if self.phase.swap(phase as u8, Ordering::AcqRel) != phase as u8 {
+            self.phase_changed();
+        }
+    }
+
+    /// The other-version hint belongs to the wait it was seen in (#315): a datagram from
+    /// before a session, or one that arrived during it, says nothing after a later drop.
+    fn phase_changed(&self) {
+        self.other_version.store(0, Ordering::Relaxed);
+    }
+
+    /// Record another LAN Mix wire format's datagram (#307), only while waiting for a peer.
+    fn saw_other_version(&self, version: u8) {
+        if self.phase.load(Ordering::Acquire) == Phase::Waiting as u8 {
+            self.other_version.store(version, Ordering::Relaxed);
+        }
     }
 
     fn status(&self) -> Status {
@@ -565,19 +580,20 @@ impl Network<'_> {
             .shared
             .previously_connected
             .swap(true, Ordering::Relaxed);
-        self.shared.other_version.store(0, Ordering::Relaxed);
         self.shared.set_phase(Phase::Connected);
         let label = if again { "reconnected" } else { "paired" };
         crate::applog::info(format!("LAN Mix {:?}: {label}", self.role));
     }
 
     fn wait_for_peer(&self, reason: &str) {
-        if self
+        let previous = self
             .shared
             .phase
-            .swap(Phase::Waiting as u8, Ordering::AcqRel)
-            == Phase::Connected as u8
-        {
+            .swap(Phase::Waiting as u8, Ordering::AcqRel);
+        if previous != Phase::Waiting as u8 {
+            self.shared.phase_changed();
+        }
+        if previous == Phase::Connected as u8 {
             crate::applog::info(format!(
                 "LAN Mix {:?}: {reason}; waiting for the peer",
                 self.role
@@ -604,9 +620,11 @@ impl Network<'_> {
                             // about a packet that failed the normal authentication.
                             self.shared.unverified_hello.store(true, Ordering::Relaxed);
                         } else if let Some(version) = foreign_version(&input[..len]) {
-                            // Another LAN Mix release (#307). Also a local hint only: no reply,
-                            // and nothing about this session goes back.
-                            self.shared.other_version.store(version, Ordering::Relaxed);
+                            // Another LAN Mix wire format (#307): a future release, as no
+                            // released version differs yet. A local hint only, while waiting:
+                            // no reply, and nothing about this session goes back. A host never
+                            // answers such a datagram, so only the host side shows it.
+                            self.shared.saw_other_version(version);
                         }
                     }
                     Ok(_) => {}
@@ -1572,7 +1590,10 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_reports_a_host_of_another_lan_mix_version() {
+    fn a_guest_facing_a_host_of_another_version_keeps_waiting_without_a_hint() {
+        // A host never answers a datagram it cannot authenticate, and a hello in another wire
+        // format is one, so a guest never hears from a host of another version (#315). Only
+        // the host side can show the hint.
         let old_host = UdpSocket::bind(local()).unwrap();
         old_host
             .set_read_timeout(Some(Duration::from_secs(2)))
@@ -1583,12 +1604,59 @@ mod tests {
         };
         let code = "00".repeat(16);
         let guest = Session::guest(None, host_addr, &code, AudioBridge::new(Role::Guest)).unwrap();
-        // The guest's own hello tells the old host where to answer.
         let mut hello = [0; MAX_PACKET + 1];
-        let (_, from) = old_host.recv_from(&mut hello).unwrap();
-        old_host.send_to(&foreign_hello(b'9'), from).unwrap();
-        wait_until(|| guest.status().other_version == Some(b'9'));
-        assert_eq!(guest.status().phase, Phase::Waiting);
+        let (len, _) = old_host.recv_from(&mut hello).unwrap();
+        assert_eq!(&hello[..4], MAGIC, "the guest sends its own format's hello");
+        assert!(len > 4);
+        thread::sleep(Duration::from_millis(150));
+        let status = guest.status();
+        assert_eq!(status.phase, Phase::Waiting);
+        assert_eq!(status.other_version, None);
+    }
+
+    #[test]
+    fn the_other_version_hint_is_kept_only_while_waiting() {
+        // #315: a stray datagram of another version during a session must not leave a hint
+        // that shows up after a later drop, and a hint from before the session must not either.
+        let host_port = AudioBridge::new(Role::Host);
+        let host = Session::host(local(), Arc::clone(&host_port)).unwrap();
+        let code = host.pairing_code().unwrap().to_string();
+        let stranger = UdpSocket::bind(local()).unwrap();
+        stranger
+            .send_to(&foreign_hello(b'1'), host.local_addr())
+            .unwrap();
+        wait_until(|| host.status().other_version == Some(b'1'));
+        let guest = Session::guest(
+            None,
+            host.local_addr(),
+            &code,
+            AudioBridge::new(Role::Guest),
+        )
+        .unwrap();
+        wait_until(|| host.status().phase == Phase::Connected);
+        assert_eq!(
+            host.status().other_version,
+            None,
+            "cleared when the phase changes"
+        );
+        // During the session the host ignores another version's datagram for the hint.
+        stranger
+            .send_to(&foreign_hello(b'3'), host.local_addr())
+            .unwrap();
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(host.status().other_version, None);
+        drop(guest);
+        wait_until(|| host.status().phase == Phase::Waiting);
+        assert_eq!(
+            host.status().other_version,
+            None,
+            "no stale hint after the drop"
+        );
+        // Waiting again, a new datagram of another version is reported as before.
+        stranger
+            .send_to(&foreign_hello(b'4'), host.local_addr())
+            .unwrap();
+        wait_until(|| host.status().other_version == Some(b'4'));
     }
 
     #[test]

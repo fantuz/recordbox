@@ -100,6 +100,16 @@ limit, and with status 2 when the capture has no idle updates. `--json` adds the
 same aggregates under `repaint_causes`. Older captures without these columns
 still work without `--repaint-causes`.
 
+Screenshot runs (`--screenshot`) ask for a frame on every update, so a capture
+taken in screenshot mode counts those frames as idle and fails `--max-idle-fps`.
+Trim them, or measure idle in a normal start. Inside a screenshot run,
+`PREPDECK_IDLE_PROBE=<seconds>` stops forcing frames at frame 150, counts the
+frames drawn with nothing asking for that many seconds, prints
+`idle: N frames drawn in S s …` with the last repaint causes and exits. It
+accepts 0 to 60 seconds; a larger or invalid value is ignored silently and the
+run keeps forcing frames, so it measures forced redraws instead of idle
+([#317](https://github.com/fantuz/recordbox/issues/317)).
+
 `egui-0.31.1/src/context.rs` after input is egui's own request for one more
 update after any input event. A label in `src/app.rs` near `repaint_playback` is
 the playback schedule, which asks once per frame at the redraw cap.

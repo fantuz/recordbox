@@ -2,12 +2,13 @@
 # Converted by recordbox from the Mixxx mapping "Hercules DJControl Starlight.midi.xml" (Hercules DJControl Starlight).
 # Mixxx mapping authors: DJ Phatso for Hercules Technical Support, contributions by Kerrick Staley. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
 # GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
-# Script bindings mapped by their component name: 0. Not converted: 14 other script bindings (jog wheels, shift layers, LED scripts).
+# Script bindings mapped by their component name: 0. Not converted: 8 other script bindings (jog wheels, shift layers, LED scripts).
 
 PlayPause,Play / pause,Button,,9107,9207,,,,9107,9207,,,Fast;,
 Cue,Cue,Button,,9106,9206,,,,9106,9206,,,Fast;,
 Sync,Sync,Button,,9105,9205,,,,9105,9205,,,,
 HeadphoneCue,Headphones cue,Button,,910C,920C,,,,910C,920C,,,,
+JogTouch,Platter touch,JogTouch,,9108,9208,,,,,,,,,
 JumpToTrackStart,Jump to track start,Button,,9406,9506,,,,,,,,,
 PAD1_HotCue,Hot cue 1,Pad,,9600,9700,,,,9600,9700,,,Fast;,
 PAD2_HotCue,Hot cue 2,Pad,,9601,9701,,,,9601,9701,,,Fast;,
@@ -23,4 +24,6 @@ ChannelFader,Channel fader,KnobSlider,,B100,B200,,,,,,,,Fast;,
 EQLow,Low EQ,KnobSlider,,B102,B202,,,,,,,,Fast;,
 CFXParameterCH1,Deck 1 color knob,KnobSlider,B101,,,,,,,,,,,
 TempoSlider,Tempo,KnobSliderHiRes,,B108,B208,,,,,,,,Fast;,
+JogScratch,Jog platter,JogRotate,,B10A,B20A,,,,,,,,JogSigned;,
+JogPitchBend,Jog ring,JogRotate,,B109,B209,,,,,,,,JogSigned;,
 CFXParameterCH2,Deck 2 color knob,KnobSlider,B201,,,,,,,,,,,

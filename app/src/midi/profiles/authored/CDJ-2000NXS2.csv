@@ -36,6 +36,12 @@ Browse,Browser encoder,Rotary,,B04F,B14F,B24F,B34F,,,,,,Value=0;,
 VinylAdjustBrake,Vinyl brake,KnobSlider,,B01E,B11E,,,,,,,,,
 VinylAdjustStart,Vinyl start,KnobSlider,,B01F,B11F,,,,,,,,,
 SlipReverse,Slip reverse,Button,,903B,913B,923B,933B,,,,,,,
+# Needle search, TIME/A.CUE and the screen's BEAT JUMP pair (p. 38). The jump buttons carry
+# no distance, so they jump by the loop length currently set in Recordbox.
+XDJNeedlePosition,Needle search,RawValue,,B01C,B11C,B21C,B31C,,,,,,,
+TimeMode,Time mode,Button,,900E,910E,920E,930E,,,,,,,
+BeatJumpFwd,Beat jump forward,Button,,9038,9138,9238,9338,,,,,,,
+BeatJumpBack,Beat jump reverse,Button,,9039,9139,9239,9339,,,,,,,
 BeatLoop1_3,Beat loop 1/3,Button,,9022,9122,9222,9322,,,,,,,
 BeatLoop3_4,Beat loop 3/4,Button,,9023,9123,9223,9323,,,,,,,
 BeatLoop1_16,Beat loop 1/16,Button,,9024,9124,9224,9324,,,,,,,

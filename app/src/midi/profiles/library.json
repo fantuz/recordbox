@@ -173,7 +173,7 @@
       "origin": "authored",
       "licence": "MIT",
       "source": "recordbox, generated from AlphaTheta's DDJ-1000SRT List of MIDI messages",
-      "tip": "Connect the DDJ-1000SRT by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+      "tip": "Connect the DDJ-1000SRT by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Check the pad modes, both FX units and the loop buttons on hardware; controls the published list doesn't confirm are left for MIDI Learn."
     },
     {
       "model": "DDJ-FLX10",
@@ -201,7 +201,7 @@
       "origin": "authored",
       "licence": "MIT",
       "source": "recordbox, generated from AlphaTheta's DDJ-RR List of MIDI messages",
-      "tip": "Connect the DDJ-RR by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+      "tip": "Connect the DDJ-RR by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Check the pad modes, both FX units and the loop buttons on hardware; controls the published list doesn't confirm are left for MIDI Learn. If the controller's own mixer carries the audio, check that the faders and crossfader are not applied twice."
     },
     {
       "model": "DDJ-RX",
@@ -215,7 +215,7 @@
       "origin": "authored",
       "licence": "MIT",
       "source": "recordbox, generated from AlphaTheta's DDJ-RX List of MIDI messages",
-      "tip": "Connect the DDJ-RX by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+      "tip": "Connect the DDJ-RX by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Check the pad modes, both FX units and the loop buttons on hardware; controls the published list doesn't confirm are left for MIDI Learn."
     },
     {
       "model": "DDJ-RZ",
@@ -229,7 +229,7 @@
       "origin": "authored",
       "licence": "MIT",
       "source": "recordbox, generated from AlphaTheta's DDJ-RZ List of MIDI messages",
-      "tip": "Connect the DDJ-RZ by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+      "tip": "Connect the DDJ-RZ by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Check the pad modes, both FX units and the loop buttons on hardware; controls the published list doesn't confirm are left for MIDI Learn. If the controller's own mixer carries the audio, check that the faders and crossfader are not applied twice."
     },
     {
       "model": "DDJ-RZX",
@@ -243,7 +243,7 @@
       "origin": "authored",
       "licence": "MIT",
       "source": "recordbox, generated from AlphaTheta's DDJ-RZX List of MIDI messages",
-      "tip": "Connect the DDJ-RZX by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+      "tip": "Connect the DDJ-RZX by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Check the pad modes, both FX units and the loop buttons on hardware; controls the published list doesn't confirm are left for MIDI Learn. If the controller's own mixer carries the audio, check that the faders and crossfader are not applied twice."
     },
     {
       "model": "DDJ-SR",
@@ -257,7 +257,7 @@
       "origin": "authored",
       "licence": "MIT",
       "source": "recordbox, generated from AlphaTheta's DDJ-SR List of MIDI messages",
-      "tip": "Connect the DDJ-SR by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+      "tip": "Connect the DDJ-SR by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Check the pad modes, both FX units and the loop buttons on hardware; controls the published list doesn't confirm are left for MIDI Learn."
     },
     {
       "model": "DDJ-SR2",
@@ -271,7 +271,7 @@
       "origin": "authored",
       "licence": "MIT",
       "source": "recordbox, generated from AlphaTheta's DDJ-SR2 List of MIDI messages",
-      "tip": "Connect the DDJ-SR2 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+      "tip": "Connect the DDJ-SR2 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Check the pad modes, both FX units and the loop buttons on hardware; controls the published list doesn't confirm are left for MIDI Learn."
     },
     {
       "model": "DDJ-SX2",
@@ -285,7 +285,7 @@
       "origin": "authored",
       "licence": "MIT",
       "source": "recordbox, generated from AlphaTheta's DDJ-SX2 List of MIDI messages",
-      "tip": "Connect the DDJ-SX2 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+      "tip": "Connect the DDJ-SX2 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Check the pad modes, both FX units and the loop buttons on hardware; controls the published list doesn't confirm are left for MIDI Learn."
     },
     {
       "model": "DDJ-SX3",
@@ -299,7 +299,7 @@
       "origin": "authored",
       "licence": "MIT",
       "source": "recordbox, generated from AlphaTheta's DDJ-SX3 List of MIDI messages",
-      "tip": "Connect the DDJ-SX3 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+      "tip": "Connect the DDJ-SX3 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Check the pad modes, both FX units and the loop buttons on hardware; controls the published list doesn't confirm are left for MIDI Learn."
     },
     {
       "model": "DDJ-SZ",
@@ -313,7 +313,7 @@
       "origin": "authored",
       "licence": "MIT",
       "source": "recordbox, generated from AlphaTheta's DDJ-SZ List of MIDI messages",
-      "tip": "Connect the DDJ-SZ by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+      "tip": "Connect the DDJ-SZ by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Check the pad modes, both FX units and the loop buttons on hardware; controls the published list doesn't confirm are left for MIDI Learn."
     },
     {
       "model": "DDJ-SZ2",
@@ -327,7 +327,155 @@
       "origin": "authored",
       "licence": "MIT",
       "source": "recordbox, generated from AlphaTheta's DDJ-SZ2 List of MIDI messages",
-      "tip": "Connect the DDJ-SZ2 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+      "tip": "Connect the DDJ-SZ2 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Check the pad modes, both FX units and the loop buttons on hardware; controls the published list doesn't confirm are left for MIDI Learn."
+    },
+    {
+      "model": "DDJ-SX",
+      "labels": [
+        "DDJ-SX",
+        "Pioneer DDJ-SX",
+        "Pioneer DJ DDJ-SX"
+      ],
+      "file": "authored/DDJ-SX.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DDJ-SX List of MIDI messages",
+      "tip": "Use USB and a four-deck layout for decks 3 and 4. Check the pads in Hot Cue, Slicer and Sampler modes and both FX units. Roll and Cue Loop pads and SHIFT layers need MIDI Learn."
+    },
+    {
+      "model": "DDJ-SB3",
+      "labels": [
+        "DDJ-SB3",
+        "Pioneer DDJ-SB3",
+        "Pioneer DJ DDJ-SB3"
+      ],
+      "file": "authored/DDJ-SB3.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DDJ-SB3 List of MIDI messages",
+      "tip": "Use USB and two decks. Check the Hot Cue, Sampler, Beat Jump and Slicer pads, Auto Loop, Loop 1/2X and 2X, and the FX buttons. Pad Scratch, FX Fade, Roll, Trans and SHIFT layers need MIDI Learn."
+    },
+    {
+      "model": "DDJ-SP1",
+      "labels": [
+        "DDJ-SP1",
+        "Pioneer DDJ-SP1",
+        "Pioneer DJ DDJ-SP1"
+      ],
+      "file": "authored/DDJ-SP1.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DDJ-SP1 List of MIDI messages",
+      "tip": "A pad and FX sub-controller: use it beside a deck controller with four decks. Check the Hot Cue, Slicer and Sampler pads and both FX units. It has no transport or mixer."
+    },
+    {
+      "model": "DDJ-XP1",
+      "labels": [
+        "DDJ-XP1",
+        "Pioneer DDJ-XP1",
+        "Pioneer DJ DDJ-XP1"
+      ],
+      "file": "authored/DDJ-XP1.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DDJ-XP1 List of MIDI messages",
+      "tip": "A 16-pad sub-controller for four decks. The pads use pad mode numbers 1 to 8; check each bank and its SHIFT layer, and the loop, quantize and sync buttons, on hardware."
+    },
+    {
+      "model": "DDJ-XP2",
+      "labels": [
+        "DDJ-XP2",
+        "Pioneer DDJ-XP2",
+        "AlphaTheta DDJ-XP2",
+        "Pioneer DJ DDJ-XP2"
+      ],
+      "file": "authored/DDJ-XP2.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DDJ-XP2 List of MIDI messages",
+      "tip": "A 16-pad sub-controller for four decks. The pads use pad mode numbers 1 to 8 and are numbered in MIDI note order, which differs from the printed pad numbers; check each bank on hardware."
+    },
+    {
+      "model": "DJM-S7",
+      "labels": [
+        "DJM-S7",
+        "Pioneer DJM-S7",
+        "AlphaTheta DJM-S7",
+        "Pioneer DJ DJM-S7"
+      ],
+      "file": "authored/DJM-S7.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DJM-S7 List of MIDI messages",
+      "tip": "Software mixer only: use a separate audio output to avoid applying both mixers' controls. Check trim, EQ, faders, crossfader, master and headphones. The list prints no pad mode for the pads, so they need MIDI Learn."
+    },
+    {
+      "model": "DJM-S9",
+      "labels": [
+        "DJM-S9",
+        "Pioneer DJM-S9",
+        "Pioneer DJ DJM-S9"
+      ],
+      "file": "authored/DJM-S9.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DJM-S9 List of MIDI messages",
+      "tip": "Software mixer only: use a separate audio output to avoid applying both mixers' controls. Check trim, EQ, faders, crossfader and browse. The published pad channels are inconsistent (8/8/10/11), so the pads need MIDI Learn."
+    },
+    {
+      "model": "DJM-S11",
+      "labels": [
+        "DJM-S11",
+        "Pioneer DJM-S11",
+        "AlphaTheta DJM-S11",
+        "Pioneer DJ DJM-S11"
+      ],
+      "file": "authored/DJM-S11.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DJM-S11 List of MIDI messages",
+      "tip": "Software mixer only: use a separate audio output to avoid applying both mixers' controls. Check trim, EQ, faders, crossfader and browse. Touch-screen deck controls and the pads need MIDI Learn."
+    },
+    {
+      "model": "XDJ-RX",
+      "labels": [
+        "XDJ-RX",
+        "Pioneer XDJ-RX",
+        "Pioneer DJ XDJ-RX"
+      ],
+      "file": "authored/XDJ-RX.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's XDJ-RX List of MIDI messages",
+      "tip": "Select the PC control mode on the unit and two decks. Check transport, loops, hot cues and browse. The mixer rows apply only in a software mixer mode; check that faders are not applied twice."
+    },
+    {
+      "model": "XDJ-RX2",
+      "labels": [
+        "XDJ-RX2",
+        "Pioneer XDJ-RX2",
+        "Pioneer DJ XDJ-RX2",
+        "Pioneer DJ XDJ-RX2 MIDI"
+      ],
+      "file": "authored/XDJ-RX2.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's XDJ-RX2 List of MIDI messages",
+      "tip": "Select PC control and the software mixer mode. Check transport, hot cue and beat jump pads, Beat FX and browse. Check that the mixer controls are not applied twice with the internal mixer."
+    },
+    {
+      "model": "XDJ-RR",
+      "labels": [
+        "XDJ-RR",
+        "Pioneer XDJ-RR",
+        "Pioneer DJ XDJ-RR",
+        "Pioneer DJ XDJ-RR MIDI"
+      ],
+      "file": "authored/XDJ-RR.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's XDJ-RR List of MIDI messages",
+      "tip": "Select PC control and the software mixer mode. Check transport, hot cue and beat jump pads, Beat FX and browse. Check that the mixer controls are not applied twice with the internal mixer."
     },
     {
       "model": "Korg nanoKONTROL2",
@@ -667,7 +815,7 @@
       "origin": "mixxx",
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Hercules DJControl Starlight.midi.xml by DJ Phatso for Hercules Technical Support, contributions by Kerrick Staley",
-      "tip": "Connect the Hercules DJControl Starlight by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+      "tip": "Connect the Hercules DJControl Starlight by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog and platter touch are mapped; not all Shift/mode layers are included."
     },
     {
       "model": "DJControl Inpulse 300",
@@ -1041,19 +1189,6 @@
       "tip": "Connect the Pioneer CDJ-850 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
     },
     {
-      "model": "DDJ-SX",
-      "labels": [
-        "DDJ-SX",
-        "Pioneer DDJ-SX",
-        "Pioneer DJ DDJ-SX"
-      ],
-      "file": "mixxx/DDJ-SX.csv",
-      "origin": "mixxx",
-      "licence": "GPL-2.0-or-later",
-      "source": "Mixxx Pioneer DDJ-SX.midi.xml by Maximilian Beiersdorfer, DJMaxergy",
-      "tip": "Connect the Pioneer DDJ-SX by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
-    },
-    {
       "model": "DDJ-SB",
       "labels": [
         "DDJ-SB",
@@ -1078,19 +1213,6 @@
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Pioneer-DDJ-SB2.midi.xml by Be, Michael Stahl (DG3NEC)",
       "tip": "Connect the Pioneer DDJ-SB2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog and platter touch are mapped; not all Shift/mode layers are included."
-    },
-    {
-      "model": "DDJ-SB3",
-      "labels": [
-        "DDJ-SB3",
-        "Pioneer DDJ-SB3",
-        "Pioneer DJ DDJ-SB3"
-      ],
-      "file": "mixxx/DDJ-SB3.csv",
-      "origin": "mixxx",
-      "licence": "GPL-2.0-or-later",
-      "source": "Mixxx Pioneer-DDJ-SB3.midi.xml by Dancephy.com",
-      "tip": "Connect the Pioneer DDJ-SB3 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
     },
     {
       "model": "Jockey 3 ME",
@@ -1272,6 +1394,16 @@
       "licence": "MIT",
       "source": "Recordbox layout based on Korg SQ-1 MIDI Implementation and SQ-1 FAQ",
       "tip": "USB MIDI input only. Set lane A to channel 1 (B is 2), use the SQ-1 internal clock, and tune steps to MIDI notes 48–55. Lane A triggers sampler slots 1–8, lane B 9–16. Use SLOT 16 for both lanes; no MIDI clock sync.",
+      "template": true
+    },
+    {
+      "model": "Korg NTS-3",
+      "labels": [],
+      "file": "authored/Korg NTS-3.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox layout based on Korg NTS-3 kaosspad kit MIDI Implementation v1.00",
+      "tip": "USB MIDI input only, channel 1. Touch the pad to put Beat FX 1 on the master while touched; pad Y sets its level/depth. Turn Beat FX 1 on first. The NTS-3 also processes its own audio: keep it out of the chain or turn its input mute on. Not yet checked on hardware.",
       "template": true
     },
     {
