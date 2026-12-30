@@ -69,6 +69,8 @@ mod opus_tests;
 mod performance;
 #[cfg(test)]
 mod pioneer_usb_tests;
+#[cfg(test)]
+mod profile_depth_tests;
 #[cfg(any(feature = "rmx-hid", feature = "x1-usb", test))]
 mod reader_retry;
 #[cfg(feature = "rmx-hid")]

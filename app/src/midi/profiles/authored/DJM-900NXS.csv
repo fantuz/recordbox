@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Recordbox-authored USB MIDI map, based on Pioneer DJM-900NXS Operating Instructions, MIDI Messages (pp. 21–22): https://www.manualowl.com/m/Pioneer/DJM-900NXS/Manual/258651?page=21
 # MIDI channel 1; set Trigger for cue buttons. Input-only; no MIDI output rows.
-# Software mixer controls only. Hardware DSP and audio routes are not changed.
+# Software mixer and software FX controls only. Hardware DSP and audio routes are not changed.
 Gain,Trim,KnobSlider,,B001,B006,B00C,B050,,,,,,,
 EQHigh,High EQ,KnobSlider,,B002,B007,B00E,B051,,,,,,Fast;,
 EQMid,Mid EQ,KnobSlider,,B003,B008,B00F,B05C,,,,,,Fast;,
@@ -15,3 +15,42 @@ MasterLevel,Master level,KnobSlider,B018,,,,,,,,,,,
 MasterCue,Master cue,Button,B04A,,,,,,,,,,,
 HeadphonesVolume,Headphones level,KnobSlider,B01A,,,,,,,,,,,
 HeadphonesMix,Headphones mix,KnobSlider,B01B,,,,,,,,,,,
+# Sound Color FX (p. 22): each channel's COLOR knob sets that deck's software Color FX amount.
+# The buttons choose the software effect; GATE/COMP (CC 6A) has no software equivalent.
+CFXParameterCH1,CH1 COLOR,KnobSlider,B005,,,,,,,,,,Fast;,
+CFXParameterCH2,CH2 COLOR,KnobSlider,B00A,,,,,,,,,,Fast;,
+CFXParameterCH3,CH3 COLOR,KnobSlider,B016,,,,,,,,,,Fast;,
+CFXParameterCH4,CH4 COLOR,KnobSlider,B053,,,,,,,,,,Fast;,
+CFXSelect.NOISE,NOISE,Button,B055,,,,,,,,,,,
+CFXSelect.SPACE,SPACE,Button,B069,,,,,,,,,,,
+CFXSelect.DUBECHO,DUB ECHO,Button,B06B,,,,,,,,,,,
+CFXSelect.CRUSH,CRUSH,Button,B056,,,,,,,,,,,
+CFXSelect.FILTER,FILTER,Button,B057,,,,,,,,,,,
+# BEAT EFFECTS (p. 22) drive software FX unit 1, slot 1. The selector sends ON for the new
+# position and OFF for the old one. MELODIC (CC 3D) and SND/RTN (CC 3E) have no software effect.
+FX1-1Select.DELAY,EFFECT SELECT DELAY,Button,B02A,,,,,,,,,,,
+FX1-1Select.ECHO,EFFECT SELECT ECHO,Button,B037,,,,,,,,,,,
+FX1-1Select.SPIRAL,EFFECT SELECT SPIRAL,Button,B02B,,,,,,,,,,,
+FX1-1Select.REVERB,EFFECT SELECT REVERB,Button,B036,,,,,,,,,,,
+FX1-1Select.TRANS,EFFECT SELECT TRANS,Button,B035,,,,,,,,,,,
+FX1-1Select.FILTER,EFFECT SELECT FILTER,Button,B03B,,,,,,,,,,,
+FX1-1Select.FLANGER,EFFECT SELECT FLANGER,Button,B032,,,,,,,,,,,
+FX1-1Select.PHASER,EFFECT SELECT PHASER,Button,B039,,,,,,,,,,,
+FX1-1Select.ROBOT,EFFECT SELECT ROBOT,Button,B033,,,,,,,,,,,
+FX1-1Select.SLIPROLL,EFFECT SELECT SLIP ROLL,Button,B03A,,,,,,,,,,,
+FX1-1Select.ROLL,EFFECT SELECT ROLL,Button,B02E,,,,,,,,,,,
+FX1-1Select.REVROLL,EFFECT SELECT REV ROLL,Button,B02F,,,,,,,,,,,
+# CH SELECT 1-4 and MASTER assign the unit while their position is held. MIC, CF.A and
+# CF.B (CC 26-28) have no software target and leave the unit unassigned.
+FX1Assign.CH1,CH SELECT 1,Button,B022,,,,,,,,,,,
+FX1Assign.CH2,CH SELECT 2,Button,B023,,,,,,,,,,,
+FX1Assign.CH3,CH SELECT 3,Button,B024,,,,,,,,,,,
+FX1Assign.CH4,CH SELECT 4,Button,B025,,,,,,,,,,,
+FX1Assign.MASTER,CH SELECT MASTER,Button,B029,,,,,,,,,,,
+FX1-1BeatDown,BEAT left,Button,B04C,,,,,,,,,,,
+FX1-1BeatUp,BEAT right,Button,B04D,,,,,,,,,,,
+FX1TapBeatWithLongPress,TAP,Button,B04E,,,,,,,,,,,
+FX1-1,LEVEL/DEPTH,KnobSlider,B05B,,,,,,,,,,Fast;,
+FX1-1On,BEAT EFFECTS ON/OFF,Button,B072,,,,,,,,,,,
+# LINK CUE (p. 21) toggles the software headphone preview.
+LinkCue,LINK CUE,Button,B073,,,,,,,,,,,

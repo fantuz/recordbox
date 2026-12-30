@@ -1,0 +1,99 @@
+//! Controls added to shipped profiles from their cited public sources. Each table
+//! entry is a published wire; replaying it must reach the named Recordbox action.
+use super::*;
+use crate::midi_csv::trial_profile;
+
+fn loaded(port: &str) -> MidiMap {
+    let profile = trial_profile(port).unwrap_or_else(|| panic!("no profile for {port}"));
+    let mut map = MidiMap::load(port, Some(profile.csv()), None).unwrap();
+    assert_eq!(map.rejected, 0, "{port}");
+    map.tag_inputs(|name| registry().tag(name));
+    map
+}
+
+fn reaches(map: &mut MidiMap, msg: [u8; 3], name: &str, deck: u8) -> Val {
+    let tag = registry().tag(name);
+    assert_ne!(tag, 0, "{name}");
+    let event = map
+        .handle(&msg, 1.0)
+        .unwrap_or_else(|| panic!("{msg:02x?} is unmapped, expected {name}"));
+    assert_eq!((event.tag, event.deck), (tag, deck), "{msg:02x?} {name}");
+    event.val
+}
+
+/// DJM-900NXS operating instructions, List of MIDI Messages (pp. 21–22), MIDI channel 1.
+#[test]
+fn djm900nxs_color_and_beat_fx_reach_the_software_units() {
+    let mut map = loaded("MIDIIN (Pioneer DJM-900NXS)");
+    for (cc, name) in [
+        (0x05, "CFXParameterCH1"),
+        (0x0a, "CFXParameterCH2"),
+        (0x16, "CFXParameterCH3"),
+        (0x53, "CFXParameterCH4"),
+        (0x5b, "FX1-1"),
+    ] {
+        assert_eq!(reaches(&mut map, [0xb0, cc, 0], name, 0).unit(), Some(0.0));
+        assert_eq!(
+            reaches(&mut map, [0xb0, cc, 127], name, 0).unit(),
+            Some(1.0)
+        );
+    }
+    for (cc, name) in [
+        (0x55, "CFXSelect.NOISE"),
+        (0x69, "CFXSelect.SPACE"),
+        (0x6b, "CFXSelect.DUBECHO"),
+        (0x56, "CFXSelect.CRUSH"),
+        (0x57, "CFXSelect.FILTER"),
+        (0x2a, "FX1-1Select.DELAY"),
+        (0x37, "FX1-1Select.ECHO"),
+        (0x2b, "FX1-1Select.SPIRAL"),
+        (0x36, "FX1-1Select.REVERB"),
+        (0x35, "FX1-1Select.TRANS"),
+        (0x3b, "FX1-1Select.FILTER"),
+        (0x32, "FX1-1Select.FLANGER"),
+        (0x39, "FX1-1Select.PHASER"),
+        (0x33, "FX1-1Select.ROBOT"),
+        (0x3a, "FX1-1Select.SLIPROLL"),
+        (0x2e, "FX1-1Select.ROLL"),
+        (0x2f, "FX1-1Select.REVROLL"),
+        (0x22, "FX1Assign.CH1"),
+        (0x23, "FX1Assign.CH2"),
+        (0x24, "FX1Assign.CH3"),
+        (0x25, "FX1Assign.CH4"),
+        (0x29, "FX1Assign.MASTER"),
+        (0x4c, "FX1-1BeatDown"),
+        (0x4d, "FX1-1BeatUp"),
+        (0x4e, "FX1TapBeatWithLongPress"),
+        (0x72, "FX1-1On"),
+        (0x73, "LinkCue"),
+    ] {
+        assert_eq!(
+            reaches(&mut map, [0xb0, cc, 127], name, 0),
+            Val::On(true, 127)
+        );
+        assert_eq!(reaches(&mut map, [0xb0, cc, 0], name, 0), Val::On(false, 0));
+    }
+    // CH SELECT is a rotary switch: an assignment lasts while its position is held.
+    for (name, target) in [
+        ("FX1Assign.CH2", 1),
+        ("FX1Assign.MASTER", crate::fx::MASTER as u8),
+    ] {
+        assert_eq!(
+            registry().by_name(name).unwrap().act,
+            Act::FxAssignHold(0, target)
+        );
+    }
+    // GATE/COMP, MELODIC, SND/RTN, MIC, CF.A, CF.B, the absolute TIME pair, AUTO/TAP,
+    // the Beat FX CUE, X-PAD, booth, balance and the curve switches stay unbound.
+    for cc in [
+        0x6a, 0x3d, 0x3e, 0x26, 0x27, 0x28, 0x0d, 0x2d, 0x45, 0x4b, 0x74, 0x19, 0x17, 0x5e, 0x5f,
+        0x21,
+    ] {
+        assert!(
+            map.handle(&[0xb0, cc, 127], 2.0).is_none(),
+            "CC {cc:02X} has no software equivalent"
+        );
+    }
+    assert!(map.handle(&[0x90, 0x76, 127], 2.0).is_none(), "QUANTIZE");
+    assert!(map.handle(&[0xb1, 0x72, 127], 2.0).is_none(), "channel 2");
+}

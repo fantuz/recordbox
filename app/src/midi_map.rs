@@ -2447,7 +2447,8 @@ mod tests {
         for (model, strips, master_cue, expected_inputs) in [
             ("DJM-750MK2", 4, true, 33),
             ("DJM-850", 4, true, 33),
-            ("DJM-900NXS", 4, true, 33),
+            // The original nexus also maps its Color FX, Beat FX and LINK CUE (see profile_depth_tests).
+            ("DJM-900NXS", 4, true, 65),
             ("DJM-900NXS2", 4, true, 33),
             ("DJM-250MK2", 2, false, 16),
             ("DJM-450", 2, true, 17),
@@ -2531,8 +2532,11 @@ mod tests {
                     "{model}: note {note:02X}"
                 );
             }
-            for msg in [[0xb1, 0x46, 127], [0xb0, 0x72, 127], [0xb0, 0x73, 127]] {
-                assert!(map.handle(&msg, 2.0).is_none(), "{model}: {msg:02x?}");
+            assert!(map.handle(&[0xb1, 0x46, 127], 2.0).is_none(), "{model}");
+            if model != "DJM-900NXS" {
+                for msg in [[0xb0, 0x72, 127], [0xb0, 0x73, 127]] {
+                    assert!(map.handle(&msg, 2.0).is_none(), "{model}: {msg:02x?}");
+                }
             }
             for status in [0xf8, 0xfa, 0xfc] {
                 assert!(
