@@ -2,9 +2,9 @@
 cask "recordbox-app" do
   arch arm: "arm64", intel: "x86_64"
 
-  version "0.11.9"
-  sha256 arm:   "ee4a62ee897767039918f5bd9007019ba1d1c5e37f3a16347386928e888aac60",
-         intel: "32a93abf32c01d653146a5f975b590c8fdc3ef26881d4dd56706acaadf26f3e9"
+  version "0.11.13"
+  sha256 arm:   "deb02aa5d5f16539f23a584554c1d192dece1832e9709c50d8480ecaac6426d2",
+         intel: "2291cc3375c6ce7dc28aa7cae3c1488960599215d0a16a37897e2f9b5b0a0473"
 
   url "https://github.com/fantuz/recordbox/releases/download/v#{version}/Recordbox-#{version}-macos-#{arch}.zip"
   name "Recordbox"
@@ -29,6 +29,4 @@ cask "recordbox-app" do
     "~/Library/Preferences/io.github.adamsardo.recordbox.plist",
     "~/Library/Saved Application State/io.github.adamsardo.recordbox.savedState",
   ]
-
-  caveats "Recordbox is ad-hoc signed and not notarized. macOS may ask for approval on first launch."
 end
