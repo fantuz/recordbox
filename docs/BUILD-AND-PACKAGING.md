@@ -230,12 +230,17 @@ and the run fails through its gate. Each Mac package and signing job then asks f
 its other image on even-numbered attempts (Apple Silicon: macOS 26 and 15; Intel:
 macOS 15 and 26). **Rerun jobs that got no runner**
 ([rerun-unacquired.yml](../.github/workflows/rerun-unacquired.yml)) reruns the
-failed jobs of **Build and package**, **Homebrew source install** and **Pin
-Homebrew to the published release** by itself when every failed job is one that
-got no runner, or the gate, up to 15 attempts per run. Any other failure waits for
-a person. A rerun of `macos_sign` asks the reviewer to approve again. The 0.11.13
-release build (run 52680129821) shows it working: attempts 2 and 3 were started by
-the workflow after "not acquired" cancellations.
+failed jobs of **Build and package**, **Homebrew source install**, **Pin
+Homebrew to the published release** and **rekordbox-db-helper** (its Apple Silicon
+job, #325) by itself when every failed job is one that got no runner, or the gate,
+up to 15 attempts per run. Any other failure waits for a person. It never reruns a
+run whose head has moved on: a pull request run must still match the pull request's
+head, and any other run must still be the newest run of its workflow for its branch
+and event. The database helper's workflow runs only for changes to its paths, so a
+later `main` commit that does not touch them leaves its newest run current. A rerun
+of `macos_sign` asks the reviewer to approve again. The 0.11.13 release build (run
+52680129821) shows it working: attempts 2 and 3 were started by the workflow after
+"not acquired" cancellations.
 
 Runner capacity alone does not hold a pull request. When the only missing results
 are Mac jobs that got no hosted runner, and the pull request's Apple Silicon package

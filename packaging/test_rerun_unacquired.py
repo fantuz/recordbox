@@ -49,6 +49,19 @@ class DecisionTests(unittest.TestCase):
             with self.subTest(case=case):
                 self.assertFalse(rerun.decide(jobs, self.annotations(table), attempt=1)[0])
 
+    def test_a_workflow_without_a_gate_is_rerun_too(self):
+        # rekordbox-db-helper (#325): a target job and a matrix, no gate. Run 52805854114's Apple
+        # Silicon job got no runner on attempts 1 and 2 while Linux and Windows passed.
+        jobs = [job(1, "Choose the targets", "success", 3), job(2, "Test and package (windows-x86_64)", "success", 4),
+                job(3, "Test and package (linux-x86_64)", "success", 5), job(4, "Test and package (macos-arm64)", "cancelled")]
+        wanted, reason = rerun.decide(jobs, self.annotations({4: [NOT_ACQUIRED]}), attempt=1)
+        self.assertTrue(wanted, reason)
+        self.assertIn("Test and package (macos-arm64)", reason)
+        jobs[2] = job(3, "Test and package (linux-x86_64)", "failure", 5)
+        wanted, reason = rerun.decide(jobs, self.annotations({4: [NOT_ACQUIRED]}), attempt=1)
+        self.assertFalse(wanted)
+        self.assertIn("Test and package (linux-x86_64)", reason)
+
     def test_the_attempts_are_capped(self):
         jobs = [job(1, "Install and test the formula (macos-26)", "cancelled")]
         self.assertTrue(rerun.decide(jobs, self.annotations({1: [NOT_ACQUIRED]}), attempt=rerun.CAP - 1)[0])
@@ -98,6 +111,26 @@ class HeadTests(unittest.TestCase):
         code, posted, _ = self.run_main(pin, {latest.replace("event=push", "event=workflow_run"):
                                               {"workflow_runs": [{"id": 50, "head_sha": "d" * 40}]}})
         self.assertEqual((code, posted), (0, []))
+
+    def test_a_path_filtered_workflow_compares_its_own_newest_run(self):
+        # rekordbox-db-helper runs only for changes to its paths (#325). A later main commit that does
+        # not touch them starts no run of it, so the newest run is still this one and the rerun builds
+        # the helper's current source. A later commit that touches them starts a newer run.
+        push = {"id": 42, "event": "push", "head_sha": "a" * 40, "head_branch": "main", "workflow_id": 11,
+                "pull_requests": []}
+        latest = "/repos/fantuz/recordbox/actions/workflows/11/runs?branch=main&event=push&per_page=1"
+        code, posted, out = self.run_main(push, {latest: {"workflow_runs": [{"id": 42, "head_sha": "a" * 40}]}})
+        self.assertEqual((code, len(posted)), (0, 1), out)
+        code, posted, out = self.run_main(push, {latest: {"workflow_runs": [{"id": 45, "head_sha": "e" * 40}]}})
+        self.assertEqual((code, posted), (0, []))
+        self.assertIn(f"main has a newer push run at {'e' * 40}", out)
+        # A pull request run whose pull request list GitHub has emptied (after a merge) is compared the
+        # same way, on its branch and event.
+        emptied = dict(RUN_42, workflow_id=11, pull_requests=[])
+        latest = "/repos/fantuz/recordbox/actions/workflows/11/runs?branch=feature&event=pull_request&per_page=1"
+        code, posted, out = self.run_main(emptied, {latest: {"workflow_runs": [{"id": 46, "head_sha": "f" * 40}]}})
+        self.assertEqual((code, posted), (0, []))
+        self.assertIn(f"feature has a newer pull_request run at {'f' * 40}", out)
 
     def test_an_unreadable_head_never_reruns(self):
         code, posted, _ = self.run_main(dict(RUN_42, head_sha=""), {})

@@ -326,7 +326,9 @@ class RerunUnacquiredWorkflowTests(unittest.TestCase):
     def test_it_watches_the_runs_that_wait_for_mac_runners(self):
         names = set(re.findall(r"(?m)^name: (.+)$", "\n".join(p.read_text(encoding="utf-8") for p in WORKFLOWS.glob("*.yml"))))
         watched = re.search(r"workflows: \[(.+)\]", self.rerun).group(1)
-        for name in ("Build and package", "Homebrew source install", "Pin Homebrew to the published release"):
+        # rekordbox-db-helper's Apple Silicon job waits for the same runners (#325).
+        for name in ("Build and package", "Homebrew source install", "Pin Homebrew to the published release",
+                     "rekordbox-db-helper"):
             with self.subTest(workflow=name):
                 self.assertIn(f"'{name}'", watched)
                 self.assertIn(name, names)
