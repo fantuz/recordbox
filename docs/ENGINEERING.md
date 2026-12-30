@@ -171,7 +171,7 @@ the window is minimised, hidden, covered or stalled:
 | Worker, as before | PLAY/PAUSE, CUE, STOP, hot cues, sampler pads, mixer faders and EQ, TEMPO, master level, jog, drum pads, headphones |
 | Worker, new in 0.11.10 | LOOP IN, LOOP OUT, RELOOP/EXIT, RE-TRIGGER, AUTO and 4-BEAT LOOP, BEAT LOOP buttons and pads, LOOP 1/2, x2 and the loop size rotary, Beat Jump pads, pages and banks and fixed jumps (playing, stopped or with a loop), BEAT SYNC with the follower's tempo and its jump onto the master's beat, MASTER, and the COLOR knob of deck channels 1–4 |
 | Worker, new in 0.11.11 | Beat FX LEVEL/DEPTH, as a ride the next audio period plays ([below](#beat-fx-level-without-a-frame)) |
-| Worker, through the switch owner (after 0.11.13) | Beat FX ON, effect select and beat select ([below](#beat-fx-on-effect-and-beat-without-a-frame)) |
+| Worker, through the switch owner (from 0.11.14) | Beat FX ON, effect select and beat select ([below](#beat-fx-on-effect-and-beat-without-a-frame)) |
 | Interface | TAP and Release FX, COLOR on the master and sampler channels, CFX select, Q, SLIP, REVERSE, key shift and KEY SYNC, tempo range and reset, PAD FX, SLICER, memory cues, LOAD, library and panel controls |
 
 One code path serves both threads. [`deck_actions`](../app/src/deck_actions.rs) holds the
@@ -386,7 +386,7 @@ The rules below are a review checklist for changes that touch the audio callback
 
 | Thread | Priority | May block? | Exchanges data through |
 |---|---|---|---|
-| Audio callback (cpal) | Real-time: MMCSS "Pro Audio" on Windows (also for WASAPI exclusive and low-latency shared output) and the CoreAudio I/O thread on macOS. On Linux the ALSA worker asks for `SCHED_FIFO` on its first callback, then RealtimeKit, and otherwise stays at normal priority ([#131](https://github.com/fantuz/recordbox/issues/131)) | **Never** | Commands in through lock-free queues or atomics; state out through atomics and seqlocks |
+| Audio callback (cpal) | Real-time: MMCSS "Pro Audio" on Windows (also for WASAPI exclusive and low-latency shared output) and the CoreAudio I/O thread on macOS. On Linux the ALSA worker asks for `SCHED_FIFO` on its first callback, then RealtimeKit, and otherwise stays at normal priority. It asks only on hardware-like PCMs: on PipeWire's or PulseAudio's `default` device the callback runs at `SCHED_OTHER`, nice 0 ([#131](https://github.com/fantuz/recordbox/issues/131), [#317](https://github.com/fantuz/recordbox/issues/317)) | **Never** | Commands in through lock-free queues or atomics; state out through atomics and seqlocks |
 | MIDI and HID input/output | Above normal, below audio. On Linux this includes midir's ALSA input thread, raised on its first message | Never on anything the UI or a worker holds | Engine commands; published snapshots |
 | Interface (egui) | Normal | Never on file, network or database I/O; locks shared with audio only with a time limit | Commands to the engine and workers; reads published state |
 | Workers (decode, analysis, STEMS, artwork, database writes, backups) | Below normal (`jobs::lower_background_priority`). Analysis and background separation (key detection) use `lower_compute_priority`, which adds EcoQoS on Windows. A separation started from a deck holds `jobs::deck_compute`: below normal without EcoQoS, for its thread and its STFT helpers. Rayon's global pool and Candle's workers, which run CPU STEMS, are bounded and lowered; they leave EcoQoS while a deck separation runs | Yes | Channels whose results the interface polls within a time budget |
@@ -436,7 +436,9 @@ rules.
 
 **Work per buffer**
 - [ ] **Work is bounded by the buffer length.** No searches or loops that depend on the size
-  of the library, the track or a queue.
+  of the library, the track or a queue. Known exception: keylock's grain search is bounded per
+  20 ms hop, not per buffer, and at 192 kHz one search takes 2.2–2.7 ms on CI's runners
+  ([#317](https://github.com/fantuz/recordbox/issues/317) item 1).
 
 **Numbers**
 - [ ] **Every result is finite.** Sanitise samples where they enter (decode, STEMS, effect

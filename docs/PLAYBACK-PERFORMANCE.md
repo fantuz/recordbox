@@ -114,6 +114,12 @@ did.
 | 96 kHz, 44.1 kHz files at +2.4 to +8.9 % or the key up 0.4 to 1.5 semitones (short and full kernels blending) | 1.6 % | 11.2 % |
 | 192 kHz, 44.1 kHz files | 2.4–3.3 % | 14.7–16 % |
 
+The table counts the resampling reads only. Keylock's grain search (`Stretch::pick`) comes on
+top: it runs once per 20 ms hop inside the callback it lands in, 79–190 µs per grain at 48 kHz
+and 2.2–2.7 ms at 192 kHz on CI's x86 runners, about 11–13 % of a core per key-locked deck at
+192 kHz. At 192 kHz with 512-frame buffers (2.67 ms) one grain can fill most of the callback it
+lands in. STEMS decks are not counted. [#317](https://github.com/fantuz/recordbox/issues/317)
+
 Recordings are converted to 16 bits by rounding to nearest with TPDF dither of ±1 LSB
 (`recorder::Pcm16`): no offset (JUCE's conversion, which rekordbox uses, sat half an LSB
 low), a noise floor of -96.3 dBFS, and tones below one LSB kept (a -100 dBFS tone came out
@@ -700,7 +706,7 @@ The growth is process memory, not GPU memory. It follows the number of frames dr
 
 What recordbox asks of the driver each frame was counted on Linux (0.11.4, Mesa, 1280 × 960, a demo track playing): about 300 `glBufferData` calls carrying 0.9–1.0 MiB of vertices and indices, about 150 draws, and no texture uploads or new textures. egui re-specifies one vertex buffer and one index buffer for every mesh. From 0.11.10 Recordbox joins most of those meshes ([fewer meshes per frame](#fewer-meshes-per-frame-01110)). The memory kept per frame on the NVIDIA laptop (0.11 MB with an empty library, 0.6 MB playing in PERFORMANCE) is of the same order as these uploads. NVIDIA's forum has reports of the same leak in `nvoglv64.dll` under per-frame buffer uploads on workstation GPUs, the RTX A2000 Laptop among them, from driver 572.83 on, still present on 595.97; creating a debug context or enabling debug output stops it there ([NVIDIA developer forum](https://forums.developer.nvidia.com/t/quadro-card-memory-leak-under-per-frame-vbo-churn/349313)).
 
-That does not settle #97: the standalone WGL program above kept nothing, and the A2000 laptop still grew by 24 MB/s while minimised at about 4 frames a second, which per-frame uploads cannot explain.
+That does not settle #97: the standalone WGL program above kept nothing. An earlier build on the A2000 laptop grew by 24 MB/s while minimised at about 4 frames a second, which per-frame uploads could not explain. With 0.11.13 (30 Dec 2026, driver 621.47) that did not reproduce: minimised at about 4 frames a second the same laptop grew by 0.02 MB/s with mesh joining and 0.44 MB/s without, so the growth followed the frames drawn. Playing in the window it kept 27.6–27.8 KB per frame (2.0 MB/s at 73 frames/s), about a fifth of the 0.6 MB per frame seen before; the difference is not explained (older build, other deck content).
 
 **The NVIDIA OpenGL memory workaround** is therefore off by default. On Windows, **Preferences → View → Graphics → NVIDIA OpenGL memory workaround** chooses it from the next start; `RECORDBOX_GL_DEBUG_OUTPUT` (any case) overrides the saved choice for one session:
 
@@ -710,7 +716,7 @@ That does not settle #97: the standalone WGL program above kept nothing, and the
 | Debug output, unfiltered | `unfiltered`, `on`, `1`, `true` | `glEnable(GL_DEBUG_OUTPUT)` with no filter and no callback: what the forum reports |
 | Debug output, notifications muted | `muted` | Debug output with notifications disabled and a callback that counts errors and warnings; the app log reports new counts once a minute |
 
-Either mode applies only when GL_VENDOR or GL_RENDERER names NVIDIA; on another driver the log says it was not applied. When the environment variable sets the mode, Preferences shows the choice disabled with "Set by RECORDBOX_GL_DEBUG_OUTPUT for this session". CI runs the muted mode once on Mesa with `RECORDBOX_GL_WORKAROUND_ANY_DRIVER=1`, a switch for that check only, so the callback setup stays covered. The startup log names the choice (`renderer: NVIDIA OpenGL memory workaround on: …`). When the private-memory growth warning fires while NVIDIA's OpenGL driver draws the window and the workaround is off, the warning points to this setting and to Direct3D 12. Its cost on NVIDIA has not been measured.
+Either mode applies only when GL_VENDOR or GL_RENDERER names NVIDIA; on another driver the log says it was not applied. When the environment variable sets the mode, Preferences shows the choice disabled with "Set by RECORDBOX_GL_DEBUG_OUTPUT for this session". CI runs the muted mode once on Mesa with `RECORDBOX_GL_WORKAROUND_ANY_DRIVER=1`, a switch for that check only, so the callback setup stays covered. The startup log names the choice (`renderer: NVIDIA OpenGL memory workaround on: …`). When the private-memory growth warning fires while NVIDIA's OpenGL driver draws the window and the workaround is off, the warning points to this setting and to Direct3D 12. Measured on two NVIDIA laptops with 0.11.13, neither mode reduced the growth (table below). On the RTX A2000 Laptop neither had a visible CPU cost: 25, 22 and 24 % of a core with off, unfiltered and muted during paced playback.
 
 **Measuring it on the A2000 laptop** (same extracted build, same frame cap, pagefile on, nothing else running):
 
@@ -729,7 +735,7 @@ Then run the three again with the window minimised: start the command, wait for 
 | Windows Optimus laptop, CUDA12 build | Draws on the NVIDIA GPU by default, so it grows |
 | Windows Optimus laptop, standard build | Drew on Intel graphics by default |
 | Windows, Intel OpenGL driver | Measured: no growth |
-| Windows, NVIDIA OpenGL with the workaround on (either mode) | Not measured yet (see above) |
+| Windows, NVIDIA OpenGL with the workaround on (either mode) | Measured, no effect. Paced KB per frame, off / unfiltered / muted: Quadro P2000 (582.99) 30.9 / 31.5 / 31.3; RTX A2000 Laptop (621.47) 27.7 / 27.8 / 27.7 (0.11.13) |
 | Linux, Mesa llvmpipe, a deck playing | Measured: no growth (0.9.20 and 0.11.4, 120 s; CI checks each build) |
 | Windows AMD, Windows on Arm, Linux NVIDIA | Not measured |
 | macOS | No NVIDIA OpenGL driver |
@@ -872,3 +878,12 @@ Measured on TIM-N683 (Quadro P2000, driver 582.99, Windows build 26300, released
 | Either renderer, normal start left idle | flat | (no frames) |
 
 So on this driver the growth follows the buffer uploads per frame, mesh joining divides it by five, and the debug-output workaround does not help. Direct3D 12 commits about 800 MB (about 250 MB resident) but does not grow.
+
+Measured again with the released 0.11.13 on 30 Dec 2026, OpenGL put on the NVIDIA GPU for Recordbox's process only (`SHIM_MCCOMPAT=0x800000001`), a deck playing at the display rate for up to 60 s:
+
+| Laptop | OpenGL on NVIDIA, paced | Workaround on (either mode) | Direct3D 12 |
+|---|---|---|---|
+| TIM-N683, Quadro P2000, driver 582.99, 60 Hz | 30.9–31.5 KB per frame, 1.8 MB/s | no change | flat, 780–830 MB private |
+| TIM-N785, RTX A2000 Laptop, driver 621.47 | 27.6–27.8 KB per frame, 2.0 MB/s at 73 frames/s | no change | flat, 626 MB private while playing |
+
+Forced redraws keep the same amount per frame (30.5–31.3 KB on the P2000). OpenGL on either laptop's Intel graphics kept nothing. Left playing for an hour, NVIDIA's OpenGL driver would keep about 6.5–7 GB, so Direct3D 12 remains the advice on these GPUs.

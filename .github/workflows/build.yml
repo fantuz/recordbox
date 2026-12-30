@@ -203,7 +203,7 @@ jobs:
           mkdir -p reports/fx-bench
           cargo test --manifest-path app/Cargo.toml --locked --bin recordbox fx::fx_quality::fx_ab_bench -- --ignored --exact --nocapture --test-threads=1 2>&1 | tee reports/fx-bench/fx-bench.txt
           python packaging/fx_bench_report.py reports/fx-bench/fx-bench.txt --expect 36 --json reports/fx-bench/fx-bench.json --markdown reports/fx-bench/fx-bench.md
-          { echo '### FX benchmark'; echo 'Debug test build on a shared runner: timings are indicative. Sound metrics are deterministic and gated by fx_quality_matches_the_committed_baseline.'; echo; cat reports/fx-bench/fx-bench.md; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '### FX benchmark'; echo 'Test build (opt-level 2, dependencies 3, debug assertions) on a shared runner: timings are indicative. Sound metrics are deterministic and gated by fx_quality_matches_the_committed_baseline.'; echo; cat reports/fx-bench/fx-bench.md; } >> "$GITHUB_STEP_SUMMARY"
       - name: Replay opt-in controller diagnostic fixtures
         run: |
           cargo test --locked --manifest-path app/Cargo.toml --features cdj-hid-probe --bin recordbox-cdj-hid-probe
