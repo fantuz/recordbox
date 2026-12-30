@@ -815,7 +815,7 @@
       "origin": "mixxx",
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Hercules DJControl Starlight.midi.xml by DJ Phatso for Hercules Technical Support, contributions by Kerrick Staley",
-      "tip": "Connect the Hercules DJControl Starlight by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+      "tip": "Connect the Hercules DJControl Starlight by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog and platter touch are mapped; not all Shift/mode layers are included."
     },
     {
       "model": "DJControl Inpulse 300",

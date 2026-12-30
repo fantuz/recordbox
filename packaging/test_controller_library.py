@@ -84,6 +84,21 @@ class ControllerLibraryTests(unittest.TestCase):
         self.assertIsNone(jog_binding(source, touch, "B1", "08", 1, opts))
         self.assertIsNone(jog_binding(source, wheel, "B4", "09", 1, opts))
 
+    def test_starlight_adds_only_the_unshifted_signed_wheels_and_touch(self):
+        sys.path.insert(0, str(ROOT / "tools/controllers"))
+        from mixxx_import import jog_binding
+        source = "Hercules DJControl Starlight.midi.xml"
+        opts = {"script-binding"}
+        self.assertEqual(jog_binding(source, "DJCStarlight.scratchWheel", "B1", "0A", 1, opts),
+                         ("JogScratch", "Jog platter", "J", "JogSigned;"))
+        self.assertEqual(jog_binding(source, "DJCStarlight.bendWheel", "B2", "09", 2, opts)[0], "JogPitchBend")
+        self.assertEqual(jog_binding(source, "DJCStarlight.wheelTouch", "91", "08", 1, opts)[0], "JogTouch")
+        self.assertIsNone(jog_binding(source, "DJCStarlight.scratchWheelShift", "B4", "0A", 1, opts))
+        self.assertIsNone(jog_binding(source, "DJCStarlight.wheelTouchShift", "94", "08", 1, opts))
+        self.assertIsNone(jog_binding(source, "DJCStarlight.scratchWheel", "B4", "0A", 1, opts))
+        self.assertIsNone(jog_binding(source, "DJCStarlight.scratchWheel", "91", "0A", 1, opts))
+        self.assertIsNone(jog_binding(source, "DJCStarlight.bendWheel", "B1", "0A", 1, opts))
+
     def test_gpl_profiles_carry_their_notice_and_licence_text(self):
         mixxx = PROFILES / "mixxx"
         notice = (mixxx / "NOTICE.md").read_text(encoding="utf-8")

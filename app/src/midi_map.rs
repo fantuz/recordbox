@@ -1631,6 +1631,8 @@ pub fn jog_counts(device: &str) -> f64 {
         605.0
     } else if has(&["DJCONTROL INPULSE 500"]) {
         720.0
+    } else if has(&["DJCONTROL STARLIGHT"]) {
+        248.0
     } else if has(&["MIXTRACK PLATINUM FX"]) {
         1024.0
     } else if has(&["DJ-505"]) {
@@ -4081,6 +4083,41 @@ mod tests {
             learn_jog_code_for_port("DJ Console Rmx2", "LearnJogCentered", [0xb0, 0x2f, 0x40]),
             None
         );
+    }
+
+    #[test]
+    fn starlight_touch_and_signed_wheels_follow_the_mixxx_script() {
+        let port = "Hercules DJControl Starlight";
+        let profile = crate::midi_csv::trial_profile(port).unwrap();
+        let mut map = MidiMap::load(port, Some(profile.csv()), None).unwrap();
+        // DJCStarlight._scratchEnable: 248 counts per turn.
+        assert_eq!(jog_counts(port), 248.0);
+        for deck in 1..=2u8 {
+            assert_eq!(
+                map.handle(&[0x90 + deck, 8, 127], 0.0).unwrap().val,
+                Val::On(true, 127)
+            );
+            for (cc, name) in [(9, "JogPitchBend"), (10, "JogScratch")] {
+                assert_eq!(
+                    map.input_at(u16::from_be_bytes([0xb0 + deck, cc]))
+                        .unwrap()
+                        .name,
+                    name
+                );
+                // 0x01 is one step clockwise and 0x7F one step back.
+                for (value, delta) in [(1, 1), (127, -1)] {
+                    let ev = map.handle(&[0xb0 + deck, cc, value], 1.0).unwrap();
+                    assert_eq!(ev.deck, deck);
+                    assert!(
+                        matches!(ev.val, Val::Jog { delta: d, .. } if d == delta),
+                        "{cc} {value}"
+                    );
+                }
+            }
+        }
+        // The SHIFT wheel and touch on channels 4 and 5 stay with MIDI Learn.
+        assert!(map.handle(&[0xb4, 10, 1], 2.0).is_none());
+        assert!(map.handle(&[0x94, 8, 127], 2.0).is_none());
     }
 
     #[test]

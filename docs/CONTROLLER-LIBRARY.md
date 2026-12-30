@@ -15,7 +15,7 @@ On OPUS-QUAD, the deck number for Tempo Reset and Reverse lamps must match
 the MIDI channel. A mismatched entry is ignored, including when clearing lamps.
 
 Profiles converted from Mixxx cover buttons, faders, knobs, browsing and the lamps Mixxx drives
-directly. Five profiles also include source-checked jog bindings. Other script-only controls
+directly. Six profiles also include source-checked jog bindings. Other script-only controls
 are not translated automatically. See [Jog wheels](CONTROLLER-JOGS.md) for the supported
 MIDI Learn formats and how to test HID and direct USB separately. These profiles are GPL-2.0-or-later: see
 [the notice](../app/src/midi/profiles/mixxx/NOTICE.md). These CSVs are separate runtime data

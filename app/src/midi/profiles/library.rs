@@ -582,7 +582,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         model: "DJControl Starlight",
         labels: &["DJControl Starlight", "Hercules DJControl Starlight"],
         data: ProfileData::External("DJControl Starlight.csv"),
-        tip: "Connect the Hercules DJControl Starlight by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
+        tip: "Connect the Hercules DJControl Starlight by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog and platter touch are mapped; not all Shift/mode layers are included.",
         source: "Mixxx Hercules DJControl Starlight.midi.xml by DJ Phatso for Hercules Technical Support, contributions by Kerrick Staley",
         licence: "GPL-2.0-or-later",
         template: false,
