@@ -97,3 +97,56 @@ fn djm900nxs_color_and_beat_fx_reach_the_software_units() {
     assert!(map.handle(&[0x90, 0x76, 127], 2.0).is_none(), "QUANTIZE");
     assert!(map.handle(&[0xb1, 0x72, 127], 2.0).is_none(), "channel 2");
 }
+
+/// CDJ-2000NXS2 operating instructions, List of MIDI Messages (p. 38).
+#[test]
+fn cdj2000nxs2_needle_time_mode_and_beat_jump_reach_each_deck() {
+    let mut map = loaded("MIDIIN (Pioneer CDJ-2000NXS2)");
+    for n in 0..4u8 {
+        let deck = n + 1;
+        assert_eq!(
+            reaches(&mut map, [0xb0 + n, 0x1c, 64], "XDJNeedlePosition", deck),
+            Val::Raw(64)
+        );
+        assert_eq!(
+            reaches(&mut map, [0xb0 + n, 0x1c, 0], "XDJNeedlePosition", deck),
+            Val::Raw(0)
+        );
+        for (note, name) in [
+            (0x0e, "TimeMode"),
+            (0x38, "BeatJumpFwd"),
+            (0x39, "BeatJumpBack"),
+        ] {
+            assert_eq!(
+                reaches(&mut map, [0x90 + n, note, 127], name, deck),
+                Val::On(true, 127)
+            );
+            assert_eq!(
+                reaches(&mut map, [0x80 + n, note, 64], name, deck),
+                Val::On(false, 0)
+            );
+        }
+        // HOT CUE CALL/DELETE and EJECT have no Recordbox action.
+        for note in [0x13, 0x2f] {
+            assert!(map.handle(&[0x90 + n, note, 127], 2.0).is_none());
+        }
+    }
+}
+
+/// The XDJ-700, XDJ-1000 and XDJ-1000MK2 input charts list TIME/AUTO CUE on note 0E.
+#[test]
+fn xdj_players_time_mode_reaches_each_deck() {
+    for model in ["XDJ-700", "XDJ-1000", "XDJ-1000MK2"] {
+        let mut map = loaded(&format!("MIDIIN (Pioneer {model})"));
+        for n in 0..4u8 {
+            assert_eq!(
+                reaches(&mut map, [0x90 + n, 0x0e, 127], "TimeMode", n + 1),
+                Val::On(true, 127)
+            );
+            assert_eq!(
+                reaches(&mut map, [0x80 + n, 0x0e, 64], "TimeMode", n + 1),
+                Val::On(false, 0)
+            );
+        }
+    }
+}
