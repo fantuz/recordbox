@@ -66,10 +66,8 @@ Author credits below come from the upstream mapping metadata; collective credit 
 | Party Mix | [Numark-Party-Mix.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Numark-Party-Mix.midi.xml) | olaf |
 | DJ2GO2 Touch | [Numark_DJ2GO2_Touch.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Numark_DJ2GO2_Touch.midi.xml) | tandy1000 |
 | CDJ-850 | [Pioneer CDJ-850.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Pioneer%20CDJ-850.midi.xml) | Ilkka Tuohela &lt;hile@iki.fi&gt; |
-| DDJ-SX | [Pioneer DDJ-SX.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Pioneer%20DDJ-SX.midi.xml) | Maximilian Beiersdorfer, DJMaxergy |
 | DDJ-SB | [Pioneer-DDJ-SB.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Pioneer-DDJ-SB.midi.xml) | Joan Ardiaca Jové |
 | DDJ-SB2 | [Pioneer-DDJ-SB2.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Pioneer-DDJ-SB2.midi.xml) | Be, Michael Stahl (DG3NEC) |
-| DDJ-SB3 | [Pioneer-DDJ-SB3.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Pioneer-DDJ-SB3.midi.xml) | Dancephy.com |
 | Jockey 3 ME | [Reloop Jockey 3 ME.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Reloop%20Jockey%203%20ME.midi.xml) | Chris2000SP |
 | Terminal Mix 2/4 | [Reloop Terminal Mix 2-4.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Reloop%20Terminal%20Mix%202-4.midi.xml) | Sean M. Pappalardo (1.11), ronso0 (2.1 update) |
 | Beatmix 2/4 MK2 | [Reloop-Beatmix-2-4-MK2.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Reloop-Beatmix-2-4-MK2.midi.xml) | Sébastien Blaisot &lt;sebastien@blaisot.org&gt; |
