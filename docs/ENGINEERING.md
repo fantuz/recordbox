@@ -260,11 +260,17 @@ index each effect was left at and single mode's snapshots) belong to one owner, 
   the fields that changed, in order (`exchange`), and shows the owner's state. Until the owner
   has taken an edit, the interface's own submissions put it on top, so its frames stay as
   immediate as before. One channel, consumed in order, gives one order: a controller edit and
-  an interface edit are both kept, in the order they were made; on the same field the later
-  one wins.
+  an interface edit are both kept, in the order they reach the owner; on the same field the
+  later arrival wins. Interface edits leave at the next frame's `exchange`, so a mouse change
+  and a controller press on the same field within one frame end with the mouse's value. FX
+  unit presses that only the interface handles (FX MODE, select kind, the unit BEAT buttons
+  and rotary) also wait for the frame, so one of them and a Beat FX ON pressed within the same
+  frame can apply in the other order (#324).
 - The mailbox has two producers. The owner takes the producer lock only after a controller
-  press, and may wait for the interface's brief turn; the interface waits at most 2 ms for the
-  owner and otherwise submits again with its next frame. Every submission composes under that
+  press, and may wait for the interface's brief turn; the interface waits at most 2 ms each
+  time it needs the lock (collect, then submit, idle or knobs: up to 4 ms in one frame) and
+  otherwise submits again with its next frame. A MERGE FX drop seen in a frame whose
+  submission waits still stops its deck in that frame. Every submission composes under that
   lock from the owner's latest state, so a route never carries an older switch than one
   already queued, and the stored route keeps the interface's edits the owner has not taken
   yet, so composing a press never drops one. A repair that finds the stage away with

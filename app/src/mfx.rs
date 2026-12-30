@@ -1575,6 +1575,22 @@ pub(crate) struct Feedback {
     source: [(u8, u32); 2],
 }
 
+impl Feedback {
+    /// Feedback after MERGE FX unit `unit` dropped on `deck`, for the interface's tests.
+    #[cfg(test)]
+    pub(crate) fn dropped_for_test(unit: usize, deck: u8, cancel: u32) -> Self {
+        let mut feedback = Self {
+            phase: [Phase::Idle; 2],
+            knob: 0.0,
+            dropped: [0; 2],
+            source: [(0, 0); 2],
+        };
+        feedback.dropped[unit] = 1;
+        feedback.source[unit] = (deck, cancel);
+        feedback
+    }
+}
+
 impl UnitUi {
     fn observe_drop(&mut self, feedback: Feedback, u: usize) -> Option<usize> {
         if feedback.dropped[u] == self.seen {

@@ -889,6 +889,22 @@ impl Mailbox {
         }
     }
 
+    /// Hold the producer lock as the switch owner does while it prepares a press.
+    #[cfg(test)]
+    pub(crate) fn hold_producer(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.producer.lock()
+    }
+
+    /// Report MERGE FX feedback as the audio thread would after a period.
+    #[cfg(test)]
+    pub(crate) fn report_merge(&self, feedback: Feedback) {
+        self.status
+            .lock()
+            .as_mut()
+            .expect("a period has published the rack's status")
+            .merge = Some(feedback);
+    }
+
     #[cfg(test)]
     pub(crate) fn stall_producer(&self, pause: impl FnOnce()) {
         let _stage = self.stage.lock();

@@ -528,3 +528,36 @@ fn minimised_beat_fx_on_effect_and_beat_apply_without_a_frame_and_replay_nothing
     );
     assert_eq!(app.px.fx[0].params.slots[0].value, unit.slots[0].value);
 }
+
+#[test]
+fn merge_fx_stops_the_deck_after_its_drop_while_the_switch_owner_holds_the_mailbox() {
+    const TEST: &str = "midi::hidden_replay_tests::merge_fx_stops_the_deck_after_its_drop_while_the_switch_owner_holds_the_mailbox";
+    let Some((mut app, hub)) = super::tests::isolated_performance(TEST) else {
+        return;
+    };
+    two_playing_decks(&mut app, &hub);
+    // "Stop playing the operating deck after MERGE FX finishes" (on by default), deck 1.
+    app.deck_options.disable_play = false;
+    app.prefs.fx.mfx.enabled = true;
+    assert!(app.prefs.fx.mfx.stop_deck && app.prefs.fx.mfx.deck(0) == 0);
+    crate::ui_fx::sync(&mut app);
+    // One audio period publishes the rack's status; then unit 1 drops on deck 1.
+    crate::fx::live::MAIL.receive(&mut crate::fx::RACK.lock());
+    let cancel = app.px.fxx.mfx.units[0].cancel;
+    crate::fx::live::MAIL.report_merge(crate::mfx::Feedback::dropped_for_test(0, 0, cancel));
+    assert!(hub.decks[0].lock().playing);
+    // The switch owner holds the mailbox for longer than the interface waits: this frame's
+    // route goes with the next frame, but the drop it saw must still stop the deck.
+    {
+        let _owner = crate::fx::live::MAIL.hold_producer();
+        crate::ui_fx::sync(&mut app);
+    }
+    assert!(
+        !hub.decks[0].lock().playing,
+        "the deck kept playing after MERGE FX dropped"
+    );
+    assert!(hub.decks[1].lock().playing, "only the operating deck stops");
+    // The next frame sends the route and does not toggle the deck back on.
+    crate::ui_fx::sync(&mut app);
+    assert!(!hub.decks[0].lock().playing);
+}

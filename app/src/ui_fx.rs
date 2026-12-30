@@ -1818,7 +1818,9 @@ pub fn sync(app: &mut App) {
         Ok(prepared) => prepared,
         Err(samples) => {
             // The switch owner was submitting: keep the samples and send with the next frame.
+            // `commands` has already taken the drop, so its deck stop happens now.
             app.px.fxx.stashed_samples = Some(samples);
+            stop_after_merge(app, stop);
             return;
         }
     };
@@ -1830,7 +1832,11 @@ pub fn sync(app: &mut App) {
     if prepared.complete && prepared.reduced.is_none() && !app.px.fxx.mfx.is_unavailable() {
         app.px.fxx.rack_sync.applied(state);
     }
-    // MERGE FX has dropped: "Stop playing the operating deck after MERGE FX finishes".
+    stop_after_merge(app, stop);
+}
+
+/// MERGE FX has dropped: "Stop playing the operating deck after MERGE FX finishes".
+fn stop_after_merge(app: &mut App, stop: Vec<usize>) {
     for d in stop {
         if (d as u8) < app.deck_count() {
             app.with_deck(d as u8, |a| {
