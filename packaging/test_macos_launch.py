@@ -25,7 +25,7 @@ class FinderLaunchTests(unittest.TestCase):
                         "--app", str(self.app), "--sha256", launch.sha256(self.archive),
                         "--cdhash", "A" * 40]
         self.pid = self.enterContext(patch.object(launch, "executable", return_value=self.direct))
-        self.seal = self.enterContext(patch.object(launch, "verify_macos_ad_hoc_signature", return_value="a" * 40))
+        self.seal = self.enterContext(patch.object(launch, "verify_macos_signature", return_value=("ad-hoc", "a" * 40)))
         self.enterContext(patch.object(launch.platform, "mac_ver", return_value=("15.8.4", (), "")))
         self.enterContext(patch.object(launch.sys, "platform", "darwin"))
         self.xattr = self.enterContext(patch.object(launch.os, "getxattr", create=True, return_value=b"private metadata"))
@@ -70,13 +70,25 @@ class FinderLaunchTests(unittest.TestCase):
         self.pid.assert_not_called()
         self.archive.write_bytes(b"the original image")
         self.pid.return_value = self.mount
-        self.seal.return_value = "b" * 40
+        self.seal.return_value = ("ad-hoc", "b" * 40)
         self.failure("CDHash")
-        self.seal.return_value = "a" * 40
+        self.seal.return_value = ("ad-hoc", "a" * 40)
         self.mount.write_bytes(b"replacement")
         self.failure("different SHA-256")
         self.seal.side_effect = launch.PackageError("private signing output")
         self.failure("bundle seal")
+
+    def test_reports_which_signature_both_copies_carry(self):
+        # #80: notarized releases carry a Developer ID seal; earlier ones an ad-hoc seal.
+        for kind in ("ad-hoc", "developer-id"):
+            self.seal.return_value = (kind, "a" * 40)
+            with self.subTest(kind=kind), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(launch.main(self.command), 0)
+                report = json.loads(out.getvalue())
+                self.assertEqual((report["signature"], report["seals_verified"]), (kind, True))
+        self.pid.return_value = self.mount
+        self.seal.side_effect = lambda bundle: ("developer-id" if bundle == self.app else "ad-hoc", "a" * 40)
+        self.failure("different signatures")
 
     def test_rejects_other_processes_and_exits_during_inspection(self):
         self.pid.return_value = self.archive

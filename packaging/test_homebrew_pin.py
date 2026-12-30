@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 import homebrew_pin as pin
 
@@ -84,6 +85,9 @@ class PinTests(unittest.TestCase):
         self.mock = patch.object(pin, "command", side_effect=command)
         self.mock.start()
         self.addCleanup(self.mock.stop)
+        # Fake digests: the Mac archives' own signature is tested in MacosDistributionTests.
+        self.notarized = False
+        self.enterContext(patch.object(pin, "macos_notarized", side_effect=lambda tag, checksums: self.notarized))
         self.messages = io.StringIO()
         self.enterContext(contextlib.redirect_stdout(self.messages))
 
@@ -148,6 +152,17 @@ class PinTests(unittest.TestCase):
             pin.render_cask(new, {k: v for k, v in digests(new).items() if "arm64" not in k}, previous)
         current_formula = pin.with_pin(self.original.replace("v1.2.0", old), new, self.src)
         self.assertIn('tag:      "v0.11.0"', current_formula)
+
+    def test_the_cask_says_what_the_release_archives_carry(self):
+        candidate = self.staged()
+        self.assertIn('caveats "Recordbox is ad-hoc signed and not notarized.', self.git("show", f"{candidate}:{pin.CASK}"))
+        tag, _, checksums = pin.latest()
+        notarized = pin.render_cask(tag, checksums, notarized=True)
+        self.assertNotIn("caveats", notarized)
+        self.assertNotIn("ad-hoc", notarized)
+        # The same version never changes its cask, whatever the archives say.
+        with self.assertRaisesRegex(pin.PinError, "contents differ"):
+            pin.render_cask(tag, checksums, pin.render_cask(tag, checksums), notarized=True)
 
     def test_older_release_does_not_bootstrap_a_cask(self):
         self.assertIsNone(pin.render_cask("v0.10.5", {}))
@@ -280,6 +295,61 @@ class PinTests(unittest.TestCase):
             pin.with_pin(self.original.replace("fantuz/recordbox", "other/project"), self.tag, self.src)
         with self.assertRaisesRegex(pin.PinError, "one official"):
             pin.with_pin(self.original * 2, self.tag, self.src)
+
+
+class MacosDistributionTests(unittest.TestCase):
+    """#80: the cask follows the signature recorded inside both verified Mac archives."""
+
+    TAG = "v1.2.3"
+
+    def archives(self, work, distributions, tamper=None):
+        files, checksums = {}, {}
+        for platform, architecture, variant, name in pin.release_archives(self.TAG[1:]):
+            if platform != "macos" or variant:
+                continue
+            path = work / "source" / name
+            path.parent.mkdir(exist_ok=True)
+            manifest = {"schema": 1, "product": "Recordbox", "distribution": distributions[architecture]}
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("Recordbox.app/Contents/Resources/runtime-manifest.json", json.dumps(manifest))
+            files[name] = path
+            checksums[name] = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+            if tamper == architecture:
+                checksums[name] = "sha256:" + "0" * 64
+        return files, checksums
+
+    def notarized(self, distributions, tamper=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            files, checksums = self.archives(work, distributions, tamper)
+            fetched = []
+
+            def download(tag, name, directory):
+                fetched.append((tag, name))
+                target = directory / name
+                target.write_bytes(files[name].read_bytes())
+                return target
+
+            result = pin.macos_notarized(self.TAG, checksums, download=download)
+            self.assertEqual(sorted(name for _, name in fetched), sorted(files))
+            return result
+
+    def test_both_developer_id_archives_mean_notarized(self):
+        signed = pin.build_archive.MACOS_DEVELOPER_ID_DISTRIBUTION
+        self.assertTrue(self.notarized({"arm64": signed, "x86_64": signed}))
+
+    def test_both_ad_hoc_archives_keep_the_caveat(self):
+        ad_hoc = pin.build_archive.MACOS_AD_HOC_DISTRIBUTION
+        self.assertFalse(self.notarized({"arm64": ad_hoc, "x86_64": ad_hoc}))
+
+    def test_mixed_unknown_or_changed_archives_are_refused(self):
+        signed, ad_hoc = pin.build_archive.MACOS_DEVELOPER_ID_DISTRIBUTION, pin.build_archive.MACOS_AD_HOC_DISTRIBUTION
+        with self.assertRaisesRegex(pin.PinError, "one known signature"):
+            self.notarized({"arm64": signed, "x86_64": ad_hoc})
+        with self.assertRaisesRegex(pin.PinError, "one known signature"):
+            self.notarized({"arm64": {"signature": "something"}, "x86_64": {"signature": "something"}})
+        with self.assertRaisesRegex(pin.PinError, "differs from the checksum manifest"):
+            self.notarized({"arm64": signed, "x86_64": signed}, tamper="x86_64")
 
 
 if __name__ == "__main__":

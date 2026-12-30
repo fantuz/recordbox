@@ -11,7 +11,7 @@ LAN Mix sends one stereo program feed from a guest to a host over a trusted loca
 
 LAN audio stays idle until you start a session. Opening the window allocates no audio buffer, opens no network socket and keeps no audio device awake. Selecting **Start hosting** starts listening. The application connects the audio callback only after a guest and host pair successfully. The guest's feed is taken from the master output and excludes the separate cue signal. The host's local cue keeps its normal timing.
 
-The session uses private or link-local IPv4 and a random pairing code. Audio packets are authenticated and sent in clear text. Reconnection is automatic while the same host keeps listening. A newly started host shows a new pairing code. Changing or losing the audio output ends the session. The panel shows which local address was selected and whether the session is waiting, paired or reconnecting. If pairing stalls, check the host's IPv4 address and UDP port, both computers' firewall permissions and the current code.
+The session uses private or link-local IPv4 and a random pairing code. Audio packets are authenticated and sent in clear text. Reconnection is automatic while the same host keeps listening. A newly started host shows a new pairing code. Changing or losing the audio output ends the session. The panel shows which local address was selected and whether the session is waiting, paired or reconnecting. If pairing stalls, check the host's IPv4 address and UDP port, both computers' firewall permissions and the current code. From 0.11.13, if the other computer runs a Recordbox release with a different LAN Mix version, the waiting panel says so instead; install the same Recordbox release on both.
 
 ## Choose a receive buffer
 

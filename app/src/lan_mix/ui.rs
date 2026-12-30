@@ -1,6 +1,6 @@
 use super::{
     bridge::AudioBridge,
-    transport::{Phase, Session},
+    transport::{other_version_hint, Phase, Session},
     ReceiveBuffer, Role,
 };
 use crate::audio::Player;
@@ -375,7 +375,9 @@ impl Panel {
             (Role::Guest, Phase::Connected) => "Sending master audio",
             (_, Phase::Stopped | Phase::Failed) => "Session stopped",
         });
-        if status.phase == Phase::Waiting {
+        if let (Phase::Waiting, Some(version)) = (status.phase, status.other_version) {
+            ui.weak(other_version_hint(version));
+        } else if status.phase == Phase::Waiting {
             let hint = match running.role {
                 Role::Host if status.unverified_hello => "A join request could not be authenticated. Copy the current pairing code to the guest again.",
                 Role::Host => "Use this address and code on the guest. If it cannot connect, allow recordbox on the host’s private network and check the UDP port.",

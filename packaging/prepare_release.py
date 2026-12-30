@@ -154,8 +154,15 @@ def checks_extracted_permissions():
     return os.name != "nt"
 
 
+def require_macos_distribution(manifest, platform, *, require_developer_id):
+    """A release built with Developer ID signing wanted (#80) must ship only notarized Mac archives."""
+    if platform == "macos" and require_developer_id:
+        require(isinstance(manifest, dict) and manifest.get("distribution") == build_archive.MACOS_DEVELOPER_ID_DISTRIBUTION,
+                "This release requires Developer ID signed and notarized macOS archives")
+
+
 def verify_package(archive, destination, source, version, commit, platform, architecture, variant="", *,
-                   require_macos_ad_hoc_signature=False):
+                   require_macos_ad_hoc_signature=False, require_macos_developer_id=False):
     root = "Recordbox.app" if platform == "macos" else f"Recordbox-{version}-{platform}-{architecture}"
     if variant:
         root += "-" + variant
@@ -179,6 +186,7 @@ def verify_package(archive, destination, source, version, commit, platform, arch
     if platform == "macos" and require_macos_ad_hoc_signature:
         # Ad-hoc, or Developer ID once the owner has added the Apple secrets (BUILD-AND-PACKAGING.md).
         require(signature_files, "Missing the required macOS bundle signature (ad-hoc or Developer ID)")
+    require_macos_distribution(manifest, platform, require_developer_id=require_macos_developer_id)
     provenance, target = manifest.get("source"), manifest.get("target")
     require(isinstance(provenance, dict) and provenance.get("commit") == commit and isinstance(target, dict)
             and target.get("platform") == platform and target.get("architecture") == architecture, "Mixed source or target provenance")
@@ -347,7 +355,8 @@ def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, m
     if db_helper_kit.released(version, ("windows", "arm64")):
         docs = f"{base}/blob/{quote(tag, safe='')}/docs"
         if macos_notarized:
-            macos_note = "The app is signed with a Developer ID and notarized by Apple, so it opens without a Gatekeeper prompt."
+            macos_note = ("The app is signed with a Developer ID and notarized by Apple, so macOS only asks once to confirm "
+                          "opening an app downloaded from the internet.")
         else:
             macos_note = ("The app is ad-hoc signed and lacks Developer ID signing and notarization."
                           if macos_ad_hoc_signed else "The app lacks Developer ID signing and notarization.")
@@ -472,7 +481,8 @@ def validate_release_notes_template(notes, repository, tag):
     return body
 
 
-def prepare_release(input_root, output, source, commit, tag, repository, *, require_macos_ad_hoc_signature=False):
+def prepare_release(input_root, output, source, commit, tag, repository, *, require_macos_ad_hoc_signature=False,
+                    require_macos_developer_id=False):
     require(re.fullmatch(r"[0-9a-f]{40}", commit) is not None, "Require a full lowercase source commit SHA")
     version = build_archive.read_release_version(source)
     require(tag == "v" + version, "Tag, VERSION and Cargo versions must agree")
@@ -495,7 +505,8 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
             require((packages / (name + ".sha256")).read_text(encoding="utf-8") == f"{checksum}  {name}\n", "Native archive checksum sidecar mismatch")
             unpacked = Path(temporary) / name
             manifest = verify_package(archive, unpacked, source, version, commit, platform, arch, variant,
-                                      require_macos_ad_hoc_signature=require_macos_ad_hoc_signature)
+                                      require_macos_ad_hoc_signature=require_macos_ad_hoc_signature,
+                                      require_macos_developer_id=require_macos_developer_id)
             if not variant:
                 standard_manifests[platform, arch] = manifest
             # Windows on Arm has no screenshot smoke: its own job checks that the extracted ZIP starts.
@@ -593,10 +604,14 @@ def main():
                         action="store_true",
                         help="Require each macOS archive to carry a native-verified bundle signature: ad-hoc, or "
                              "Developer ID with an accepted, stapled notarization (the old name is kept for older workflows)")
+    parser.add_argument("--require-macos-developer-id", action="store_true",
+                        help="Refuse any macOS archive that is not Developer ID signed and notarized: the build asked "
+                             "for Developer ID signing (#80), so an ad-hoc package must not ship in its place")
     args = parser.parse_args()
     try:
         prepare_release(args.input, args.output, args.source_root, args.source_commit, args.tag, args.repository,
-                        require_macos_ad_hoc_signature=args.require_macos_signature)
+                        require_macos_ad_hoc_signature=args.require_macos_signature,
+                        require_macos_developer_id=args.require_macos_developer_id)
     except (OSError, ValueError, KeyError, TypeError, struct.error, zipfile.BadZipFile, tarfile.TarError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Release verification failed: {error}\n")
 

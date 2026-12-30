@@ -9,6 +9,11 @@ ad-hoc seal and nothing here runs.
                      twice: in the app and as the standalone ZIP, which must stay identical).
   notarize DIST      Submit the one Recordbox ZIP in DIST, staple the ticket to DIST/Recordbox.app,
                      check Gatekeeper accepts it and rewrite the ZIP and its .sha256 with the ticket.
+  pack-input         In the package job: put the tested app binary, rekordbox-db-helper and prolink
+                     companion with their SHA-256 and deployment target into one TAR for the signing job.
+  unpack-input TAR DEST
+                     In the protected signing job, before the keychain exists: check that TAR holds
+                     exactly that build, for this architecture and commit, and unpack it into DEST.
 
 The identity comes from --macos-developer-id/--macos-team-id/--macos-keychain or from
 RECORDBOX_MACOS_SIGN_ID, RECORDBOX_MACOS_TEAM_ID and RECORDBOX_MACOS_KEYCHAIN.
@@ -17,11 +22,14 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import tarfile
 import uuid
 import zipfile
 
@@ -32,6 +40,80 @@ from build_archive import MACOS_STAPLED_TICKET, MacosIdentity, PackageError, run
 NOTARY_PROFILE = "recordbox-notary"
 NOTARY_TIMEOUT_MINUTES = 30
 XCRUN = "/usr/bin/xcrun"
+
+
+# The tested build that the protected signing job repackages (#80). Nothing else may travel.
+INPUT_MANIFEST = "signing-input.json"
+INPUT_EXECUTABLES = ("recordbox", "rekordbox-db-helper", "prolink-companion/prolink")
+INPUT_NAME = re.compile(r"recordbox|rekordbox-db-helper|prolink-companion/[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def pack_input(binary: Path, db_helper: Path, companion: Path, deployment_target: str, arch: str, commit: str,
+               output: Path) -> Path:
+    """Write the package job's tested macOS build into one TAR with a manifest of its SHA-256."""
+    if arch not in {"arm64", "x86_64"} or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise PackageError("pack-input needs arm64 or x86_64 and a full lowercase commit")
+    if not re.fullmatch(r"\d+\.\d+(\.\d+)?", deployment_target):
+        raise PackageError("The deployment target must look like 11.0")
+    files = {"recordbox": binary, "rekordbox-db-helper": db_helper}
+    for name in build_archive.PROLINK_FILES:
+        files[f"prolink-companion/{name}"] = companion / name
+    payload = {}
+    for name, path in files.items():
+        if path.is_symlink() or not path.is_file():
+            raise PackageError(f"Missing signing input: {name}")
+        payload[name] = path.read_bytes()
+    manifest = {"schema": 1, "architecture": arch, "source_commit": commit, "deployment_target": deployment_target,
+                "files": {name: hashlib.sha256(data).hexdigest() for name, data in sorted(payload.items())}}
+    with tarfile.open(output, "x", format=tarfile.PAX_FORMAT) as archive:
+        for name, data in [(INPUT_MANIFEST, (json.dumps(manifest, indent=2) + "\n").encode())] + sorted(payload.items()):
+            info = tarfile.TarInfo(name)
+            info.size, info.mtime, info.mode = len(data), 0, 0o755 if name in INPUT_EXECUTABLES else 0o644
+            archive.addfile(info, io.BytesIO(data))
+    return output
+
+
+def unpack_input(archive: Path, destination: Path, arch: str, commit: str, *, github_env: Path | None = None) -> dict:
+    """Check that `archive` holds exactly the tested build for `arch` and `commit`, then unpack it."""
+    if destination.exists() or destination.is_symlink():
+        raise PackageError(f"{destination} already exists")
+    contents = {}
+    with tarfile.open(archive) as source:
+        for info in source.getmembers():
+            if not info.isfile() or info.name in contents or not (
+                    info.name == INPUT_MANIFEST or INPUT_NAME.fullmatch(info.name)):
+                raise PackageError(f"Unexpected or unsafe member in the signing input: {info.name!r}")
+            contents[info.name] = source.extractfile(info).read()
+    try:
+        manifest = json.loads(contents.pop(INPUT_MANIFEST))
+    except (KeyError, ValueError):
+        raise PackageError("The signing input has no readable manifest") from None
+    if not isinstance(manifest, dict) or manifest.get("schema") != 1 or not isinstance(manifest.get("files"), dict):
+        raise PackageError("Unexpected signing input manifest")
+    if manifest.get("architecture") != arch:
+        raise PackageError(f"The signing input was built for another architecture: {manifest.get('architecture')!r}")
+    if manifest.get("source_commit") != commit:
+        raise PackageError("The signing input comes from another commit")
+    target = manifest.get("deployment_target")
+    if not isinstance(target, str) or not re.fullmatch(r"\d+\.\d+(\.\d+)?", target):
+        raise PackageError("The signing input has no valid deployment target")
+    expected = manifest["files"]
+    required = {"recordbox", "rekordbox-db-helper"} | {f"prolink-companion/{n}" for n in build_archive.PROLINK_FILES}
+    if set(expected) != required or set(contents) != required:
+        raise PackageError("Unexpected or missing files in the signing input")
+    for name, data in contents.items():
+        if hashlib.sha256(data).hexdigest() != expected[name]:
+            raise PackageError(f"{name} does not match the tested build")
+    destination.mkdir(parents=True)
+    for name, data in sorted(contents.items()):
+        path = destination / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(data)
+        path.chmod(0o755 if name in INPUT_EXECUTABLES else 0o644)
+    if github_env is not None:
+        with github_env.open("a", encoding="utf-8", newline="\n") as stream:
+            stream.write(f"MACOSX_DEPLOYMENT_TARGET={target}\n")
+    return manifest
 
 
 def add_identity_arguments(parser: argparse.ArgumentParser) -> None:
@@ -157,7 +239,34 @@ def main(argv: list[str] | None = None) -> int:
     notarize.add_argument("--evidence", type=Path, help="Write the accepted submission to this new JSON file")
     for command in (sign, notarize):
         add_identity_arguments(command)
+    pack = commands.add_parser("pack-input", help="Keep the tested build for the protected signing job")
+    pack.add_argument("--binary", type=Path, required=True)
+    pack.add_argument("--db-helper", type=Path, required=True)
+    pack.add_argument("--prolink-companion", type=Path, required=True)
+    pack.add_argument("--deployment-target", required=True)
+    pack.add_argument("--arch", required=True)
+    pack.add_argument("--source-commit", required=True)
+    pack.add_argument("--output", type=Path, required=True)
+    unpack = commands.add_parser("unpack-input", help="Check and unpack the tested build in the signing job")
+    unpack.add_argument("archive", type=Path)
+    unpack.add_argument("destination", type=Path)
+    unpack.add_argument("--arch", required=True)
+    unpack.add_argument("--source-commit", required=True)
+    unpack.add_argument("--github-env", type=Path, help="Append MACOSX_DEPLOYMENT_TARGET to this file")
     args = parser.parse_args(argv)
+    try:
+        if args.command == "pack-input":
+            print(pack_input(args.binary, args.db_helper, args.prolink_companion, args.deployment_target, args.arch,
+                             args.source_commit, args.output))
+            return 0
+        if args.command == "unpack-input":
+            manifest = unpack_input(args.archive, args.destination, args.arch, args.source_commit,
+                                    github_env=args.github_env)
+            print(f"Signing input for {manifest['architecture']} at {manifest['source_commit']}: "
+                  f"{len(manifest['files'])} files match the tested build")
+            return 0
+    except (OSError, ValueError, tarfile.TarError) as error:
+        parser.exit(1, f"macOS signing input failed: {error}\n")
     if sys.platform != "darwin":
         parser.exit(1, "Developer ID signing needs macOS\n")
     try:

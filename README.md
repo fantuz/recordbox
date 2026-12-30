@@ -60,7 +60,7 @@ The deck layouts and preparation controls draw on rekordbox’s visual style and
 ## Running it
 
 Choose your package from the **Downloads** table on the latest release. Check its SHA-256 digest against `SHA256SUMS`, then extract the whole archive or run the installer.
-From 0.11.5 each release also offers a Windows x64 Setup (per user, no administrator rights, upgrades in place and keeps your library) and a disk image for each Mac. They install the same tested app as the ZIPs. The macOS downloads currently ship without Developer ID signing or Apple notarization. Windows downloads, including Setup, are unsigned, so SmartScreen may warn. [Latest release and downloads](https://github.com/fantuz/recordbox/releases/latest) · [Installers](docs/INSTALLERS.md) · [Runtime requirements and verification](docs/BUILD-AND-PACKAGING.md)
+From 0.11.5 each release also offers a Windows x64 Setup (per user, no administrator rights, upgrades in place and keeps your library) and a disk image for each Mac. They install the same tested app as the ZIPs. Mac downloads up to 0.11.12 carry an ad-hoc seal without Apple notarization; from 0.11.13 a release can be [Developer ID signed and notarized](docs/APPLE-SIGNING.md), and its notes say which. Windows downloads, including Setup, are unsigned, so SmartScreen may warn. [Latest release and downloads](https://github.com/fantuz/recordbox/releases/latest) · [Installers](docs/INSTALLERS.md) · [Runtime requirements and verification](docs/BUILD-AND-PACKAGING.md)
 
 | Platform | Start recordbox | STEMS processing |
 | --- | --- | --- |
@@ -111,7 +111,7 @@ brew tap fantuz/recordbox https://github.com/fantuz/recordbox
 brew install --cask fantuz/recordbox/recordbox-app
 ```
 
-The binary cask downloads the release ZIP for your Mac and installs `Recordbox.app` in Applications. It is ad-hoc signed, not notarized; the usual [macOS first-launch guidance](docs/MACOS-FIRST-LAUNCH.md) still applies.
+The binary cask downloads the release ZIP for your Mac and installs `Recordbox.app` in Applications. It installs that app unchanged, ad-hoc signed or notarized as the release is; for an ad-hoc build the usual [macOS first-launch guidance](docs/MACOS-FIRST-LAUNCH.md) applies.
 
 Already installed from a ZIP? If your app is identical to the cask's published bundle, use [Homebrew's adoption option](https://docs.brew.sh/Tips-and-Tricks#adopt-a-manually-installed-app-as-a-cask):
 

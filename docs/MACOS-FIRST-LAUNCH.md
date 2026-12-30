@@ -1,6 +1,6 @@
 # Open recordbox on macOS
 
-The GitHub ZIP contains a standalone `Recordbox.app`. It runs without Homebrew, Xcode or Rust. From 0.9.16, ZIPs carry an **ad-hoc bundle signature** so macOS can verify the bundle seal. They ship without an Apple Developer ID signature or notarization ticket. macOS may still block the first launch of a browser download. [Official recordbox releases](https://github.com/fantuz/recordbox/releases)
+The GitHub ZIP contains a standalone `Recordbox.app`. It runs without Homebrew, Xcode or Rust. From 0.9.16 to 0.11.12, ZIPs carry an **ad-hoc bundle signature** so macOS can verify the bundle seal. They ship without an Apple Developer ID signature or notarization ticket, and macOS may block the first launch of a browser download. From 0.11.13 a release can be [Developer ID signed and notarized](APPLE-SIGNING.md); its release notes say which. macOS then only asks once whether to open an app downloaded from the internet, and the steps below for a blocked app do not apply. [Official recordbox releases](https://github.com/fantuz/recordbox/releases)
 
 ## Verify your download
 
@@ -36,7 +36,8 @@ python3 packaging/check_macos_launch.py --pid 12345 \
 Use the original DMG instead of the ZIP for a disk-image install. The default
 copy is `/Applications/Recordbox.app`. Supply `--app` for another location.
 The check reads the [process executable path](https://github.com/apple-oss-distributions/xnu/blob/main/libsyscall/wrappers/libproc/libproc.h),
-verifies the ad-hoc seals and compares executable digests. It leaves the app,
+verifies the bundle seals (ad-hoc, or Developer ID in a notarized release),
+reports which one the app carries and compares executable digests. It leaves the app,
 quarantine and trust settings untouched. Share the JSON with the release
 version. Paths, PIDs and quarantine contents are omitted.
 
@@ -61,4 +62,4 @@ A valid bundle seal confirms the files match the signature. Gatekeeper can still
 
 ## Homebrew installation
 
-The Homebrew **cask** installs the same prebuilt, ad-hoc signed app as the GitHub ZIP. The **formula** builds tagged source on your Mac and signs that local build ad hoc. Neither route adds Apple notarization. Apple-issued publisher identification and notarization require separate steps. [Homebrew installation instructions](../README.md#homebrew-on-macos)
+The Homebrew **cask** installs the same prebuilt app as the GitHub ZIP, unchanged: ad-hoc signed, or notarized when that release is. The **formula** builds tagged source on your Mac and signs that local build ad hoc; it is never notarized. Apple-issued publisher identification and notarization require separate steps. [Homebrew installation instructions](../README.md#homebrew-on-macos)
