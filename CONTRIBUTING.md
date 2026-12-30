@@ -58,15 +58,19 @@ blocking. Do not suppress findings just to make a check green.
 
 ## What CI covers
 
-**Draft pull requests run no CI.** Every workflow with a pull request trigger skips
-its jobs while the pull request is a draft, so drafts use no GitHub-hosted runners.
-Mark the pull request **Ready for review** to run CI; that event starts the full
-run for the current head, and later pushes to a ready pull request run as before.
-Pushes to `main`, version tags and manual runs are unaffected. A draft's skipped
-**Build and security checks** gate does not mean the change passed; GitHub refuses
-to merge a draft, and the run started by marking it ready decides. Rerunning a run
-that started while the pull request was a draft skips again, because the rerun
-keeps the original event; mark the pull request ready (or push) instead.
+**Draft pull requests run the Linux and Windows x86_64 jobs only.** While a pull
+request is a draft, CI requests no macOS runner and no ARM runner (Apple Silicon,
+Intel Mac or Windows on Arm): the Linux tests, lint and audit, the Linux and
+Windows x64 packages and the Linux and Windows database helper run; the Mac and
+Windows on Arm packages, the Intel Tahoe check, release verification and the
+Homebrew install wait. Mark the pull request **Ready for review** to run every
+job; that event starts the full run for the current head, and later pushes to a
+ready pull request run as before. Pushes to `main`, version tags and manual runs
+are unaffected. A draft's **Build and security checks** gate passes when its
+Linux and Windows jobs pass, which is not a full result; GitHub refuses to merge a
+draft, and the run started by marking it ready decides. Rerunning a run that
+started while the pull request was a draft repeats the draft subset, because the
+rerun keeps the original event; mark the pull request ready (or push) instead.
 
 The full serial application suite and Clippy run on Linux. All four native
 package jobs (macOS ARM64/Intel, Windows x64 and Linux x64) compile in release

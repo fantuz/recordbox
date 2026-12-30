@@ -5,6 +5,7 @@ guard's shell script with a stand-in `gh`.
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,8 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+
+import ci_targets
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
@@ -60,9 +63,12 @@ class RunnerFallbackTests(unittest.TestCase):
         cache = re.search(r"shared-key: package-\$\{\{ (.+?) \}\}-\$\{\{ matrix\.arch \}\}", packages).group(1)
         # The Rust cache follows the image the job actually runs on.
         self.assertEqual(cache, runs_on)
-        self.assertIn("{os: macos-26, retry_os: macos-15, platform: macos, arch: arm64", packages)
+        self.assertIn("include: ${{ fromJSON(needs.version.outputs.package_targets) }}", packages)
+        self.assertIn({"os": "macos-26", "retry_os": "macos-15", "platform": "macos", "arch": "arm64",
+                       "binary": "recordbox"}, ci_targets.PACKAGES)
         # #308: the Intel package has a second image too.
-        self.assertIn("{os: macos-15-intel, retry_os: macos-26-intel, platform: macos, arch: x86_64", packages)
+        self.assertIn({"os": "macos-15-intel", "retry_os": "macos-26-intel", "platform": "macos", "arch": "x86_64",
+                       "binary": "recordbox"}, ci_targets.PACKAGES)
         sign = job(self.build, "macos_sign")
         sign_runs_on = re.search(r"(?m)^    runs-on: \$\{\{ (.+) \}\}$", sign).group(1)
         self.assertIn("{os: macos-26, retry_os: macos-15, arch: arm64}", sign)
@@ -337,7 +343,7 @@ class RerunUnacquiredWorkflowTests(unittest.TestCase):
                       '--run-id "$RUN_ID" --attempt "$ATTEMPT"', self.rerun)
 
 
-# --- Draft pull requests use no runners -------------------------------------------------------------
+# --- Draft pull requests run no macOS or ARM job ------------------------------------------------------
 
 PR_TYPES = "types: [opened, synchronize, reopened, ready_for_review]"
 DRAFT_CHECK = "github.event_name != 'pull_request' || !github.event.pull_request.draft"
@@ -489,15 +495,8 @@ def simulate(workflow: str, github: dict, *, inputs=None, variables=None, output
         info = jobs[name]
         needs = {n: {"result": result(n), "outputs": (outputs or {}).get(n, {}) if result(n) == "success" else {}}
                  for n in info["needs"]}
-        functions = {
-            "success": lambda: all(n["result"] == "success" for n in needs.values()),
-            "failure": lambda: any(n["result"] == "failure" for n in needs.values()),
-            "always": lambda: True,
-            "cancelled": lambda: False,
-            "startswith": lambda a, b: str(a or "").lower().startswith(str(b or "").lower()),
-            "endswith": lambda a, b: str(a or "").lower().endswith(str(b or "").lower()),
-            "contains": lambda a, b: str(b or "").lower() in str(a or "").lower(),
-        }
+        functions = dict(FUNCTIONS, success=lambda: all(n["result"] == "success" for n in needs.values()),
+                         failure=lambda: any(n["result"] == "failure" for n in needs.values()))
         condition = info["if"] or "success()"
         if not any(f in condition for f in STATUS_FUNCTIONS):
             condition = f"success() && ({condition})"
@@ -510,6 +509,52 @@ def simulate(workflow: str, github: dict, *, inputs=None, variables=None, output
     return results
 
 
+FUNCTIONS = {
+    "always": lambda: True,
+    "cancelled": lambda: False,
+    "startswith": lambda a, b: str(a or "").lower().startswith(str(b or "").lower()),
+    "endswith": lambda a, b: str(a or "").lower().endswith(str(b or "").lower()),
+    "contains": lambda a, b: str(b or "").lower() in str(a or "").lower(),
+    "fromjson": lambda text: json.loads(text),
+}
+
+# The pinned reusable grid comparison runs on ubuntu-24.04 only (rekordbox-beatgrid-reconstruction
+# ffc9e56, grid-regression.yml); it cannot be read from here.
+REUSABLE_RUNNERS = {("compare-grids.yml", "compare"): {"ubuntu-24.04"}}
+
+
+def runners(workflow_name: str, workflow: str, results: dict, github: dict, outputs: dict) -> set[str]:
+    """Every runner label the jobs that run would request, matrix entries expanded."""
+    labels = set()
+    for name, info in workflow_jobs(workflow).items():
+        if results[name] != "success":
+            continue
+        body = info["body"]
+        if re.search(r"(?m)^    uses: ", body):
+            labels |= REUSABLE_RUNNERS[(workflow_name, name)]
+            continue
+        runs_on = re.search(r"(?m)^    runs-on: (.+)$", body).group(1).strip()
+        include = re.search(r"(?m)^        include: \$\{\{ (.+) \}\}$", body)
+        needs = {n: {"result": results[n], "outputs": outputs.get(n, {})} for n in info["needs"]}
+        contexts = {"github": github, "needs": needs, "inputs": {}}
+        if re.search(r"(?m)^    strategy:\n", body):
+            if not include:
+                raise AssertionError(f"{workflow_name} {name}: a running matrix job must take its targets from ci_targets")
+            entries = evaluate_expression(include.group(1), contexts, FUNCTIONS)
+        else:
+            entries = [{}]
+        for entry in entries:
+            if runs_on.startswith("${{"):
+                labels.add(evaluate_expression(runs_on[3:].rsplit("}}", 1)[0], dict(contexts, matrix=entry), FUNCTIONS))
+            else:
+                labels.add(runs_on)
+    return labels
+
+
+def mac_or_arm_label(label: str) -> bool:
+    return label.startswith("macos") or "-arm" in label or label.endswith("arm64")
+
+
 def pull_request(action: str, draft: bool) -> dict:
     return {"event_name": "pull_request", "ref": "refs/pull/320/merge", "run_attempt": "1",
             "event": {"action": action, "pull_request": {"draft": draft, "number": 320, "head": {"sha": "a" * 40}}}}
@@ -520,26 +565,61 @@ PUSH_TAG = {"event_name": "push", "ref": "refs/tags/v0.11.14", "run_attempt": "1
 DISPATCH = {"event_name": "workflow_dispatch", "ref": "refs/heads/main", "run_attempt": "1", "event": {}}
 
 
+def is_draft(github: dict) -> bool:
+    return github["event_name"] == "pull_request" and bool(github["event"]["pull_request"]["draft"])
+
+
+def job_outputs(github: dict, *, reuse: str = "", version_changed: str = "false") -> dict:
+    targets = ci_targets.outputs(is_draft(github))
+    version = {"reuse_run_id": reuse, "macos_developer_id": "false", "version_changed": version_changed,
+               "draft": targets["draft"], "package_targets": targets["package_targets"],
+               "windows_targets": targets["windows_targets"]}
+    return {"version": version, "targets": {"matrix": targets["db_helper_targets"]}}
+
+
 class DraftPullRequestTests(unittest.TestCase):
-    """Draft pull requests start no job on any runner; ready ones, pushes, tags and manual runs run as before."""
+    """Draft pull requests run Linux and Windows x86_64 jobs and request no macOS or ARM runner; ready ones,
+    pushes, tags and manual runs run everything as before."""
 
     PR_WORKFLOWS = ("build.yml", "compare-grids.yml", "db-helper.yml", "homebrew.yml", "practice-links.yml")
+    DRAFT_RUNNERS = {"build.yml": {"ubuntu-22.04", "windows-2022"}, "db-helper.yml": {"ubuntu-22.04", "windows-2022"},
+                     "compare-grids.yml": {"ubuntu-24.04"}, "practice-links.yml": {"ubuntu-24.04"},
+                     "homebrew.yml": set()}
 
     @classmethod
     def setUpClass(cls):
         cls.texts = {p.name: p.read_text(encoding="utf-8") for p in sorted(WORKFLOWS.glob("*.yml"))}
         cls.build = cls.texts["build.yml"]
-        cls.version_outputs = {"version": {"reuse_run_id": "", "macos_developer_id": "false", "version_changed": "false"}}
 
     def test_the_evaluator_follows_github_semantics(self):
-        functions = {"always": lambda: True}
         github = {"event_name": "push", "event": {}}
-        self.assertTrue(evaluate_expression(DRAFT_CHECK, {"github": github}, functions))
-        self.assertTrue(evaluate_expression(DRAFT_CHECK, {"github": pull_request("ready_for_review", False)}, functions))
-        self.assertFalse(evaluate_expression(DRAFT_CHECK, {"github": pull_request("synchronize", True)}, functions))
-        self.assertTrue(evaluate_expression("needs.version.outputs.reuse_run_id == ''", {"needs": {}}, functions))
-        self.assertEqual(evaluate_expression("'a' && 'b' || 'c'", {}, functions), "b")
-        self.assertTrue(evaluate_expression("'Push' == 'push'", {}, functions))
+        self.assertTrue(evaluate_expression(DRAFT_CHECK, {"github": github}, FUNCTIONS))
+        self.assertTrue(evaluate_expression(DRAFT_CHECK, {"github": pull_request("ready_for_review", False)}, FUNCTIONS))
+        self.assertFalse(evaluate_expression(DRAFT_CHECK, {"github": pull_request("synchronize", True)}, FUNCTIONS))
+        self.assertTrue(evaluate_expression("needs.version.outputs.reuse_run_id == ''", {"needs": {}}, FUNCTIONS))
+        self.assertEqual(evaluate_expression("'a' && 'b' || 'c'", {}, FUNCTIONS), "b")
+        self.assertTrue(evaluate_expression("'Push' == 'push'", {}, FUNCTIONS))
+        self.assertEqual(evaluate_expression("fromJSON('[]')", {}, FUNCTIONS), [])
+
+    def test_the_target_tables_drop_every_mac_and_arm_runner_for_drafts(self):
+        for label, expected in (("macos-26", True), ("macos-15-intel", True), ("windows-11-arm", True),
+                                ("ubuntu-24.04-arm", True), ("windows-2022", False), ("ubuntu-22.04", False)):
+            with self.subTest(runner=label):
+                self.assertEqual(ci_targets.mac_or_arm({"os": label}), expected)
+                self.assertEqual(mac_or_arm_label(label), expected)
+        for name, targets in ci_targets.MATRICES.items():
+            with self.subTest(matrix=name):
+                self.assertEqual(ci_targets.select(targets, False), list(targets))
+                kept = ci_targets.select(targets, True)
+                self.assertFalse(any(ci_targets.mac_or_arm(t) for t in kept))
+                self.assertEqual(len(kept), sum(not ci_targets.mac_or_arm(t) for t in targets))
+        draft = ci_targets.outputs(True)
+        self.assertEqual([t["platform"] for t in json.loads(draft["package_targets"])], ["windows", "linux"])
+        self.assertEqual(json.loads(draft["windows_targets"]), [])
+        script = subprocess.run(["python3", "-I", str(ROOT / "packaging/ci_targets.py"), "--draft", "true"],
+                                capture_output=True, text=True, check=True).stdout
+        self.assertEqual(script.splitlines()[0], "draft=true")
+        self.assertIn(f"package_targets={draft['package_targets']}", script.splitlines())
 
     def test_every_pull_request_trigger_also_runs_when_a_draft_becomes_ready(self):
         found = set()
@@ -554,37 +634,58 @@ class DraftPullRequestTests(unittest.TestCase):
                 self.assertIn(PR_TYPES, trigger)
         self.assertEqual(found, set(self.PR_WORKFLOWS))
 
-    def test_a_draft_pull_request_starts_no_job(self):
+    def test_a_draft_pull_request_requests_no_mac_or_arm_runner(self):
         for name in self.PR_WORKFLOWS:
             for action in ("opened", "synchronize", "reopened"):
                 with self.subTest(workflow=name, action=action):
-                    results = simulate(self.texts[name], pull_request(action, True), outputs=self.version_outputs)
-                    self.assertEqual({j for j, r in results.items() if r != "skipped"}, set())
+                    github = pull_request(action, True)
+                    outputs = job_outputs(github, version_changed="true")
+                    results = simulate(self.texts[name], github, outputs=outputs)
+                    labels = runners(name, self.texts[name], results, github, outputs)
+                    self.assertEqual(labels, self.DRAFT_RUNNERS[name])
 
-    def test_root_jobs_and_always_gates_carry_the_draft_check(self):
-        # Other jobs skip because what they need skipped; the simulation above checks that.
-        for name in self.PR_WORKFLOWS:
-            for job_name, info in workflow_jobs(self.texts[name]).items():
-                if not info["needs"] or "always()" in (info["if"] or ""):
-                    with self.subTest(workflow=name, job=job_name):
-                        self.assertIn(DRAFT_CHECK, info["if"] or "")
-
-    def test_ready_pull_requests_run_every_workflow_job(self):
-        for name in self.PR_WORKFLOWS:
+    def test_ready_pull_requests_request_every_runner_again(self):
+        github = pull_request("ready_for_review", False)
+        outputs = job_outputs(github)
+        expected = {"build.yml": {"ubuntu-22.04", "windows-2022", "macos-26", "macos-15-intel", "windows-11-arm"},
+                    "db-helper.yml": {"ubuntu-22.04", "windows-2022", "macos-15"}}
+        for name, labels in expected.items():
             with self.subTest(workflow=name):
-                results = simulate(self.texts[name], pull_request("ready_for_review", False), outputs=self.version_outputs)
-                expected = {"build.yml": {"publish", "macos_sign", "macos_intel_tahoe"}}.get(name, set())
-                self.assertEqual({j for j, r in results.items() if r == "skipped"}, expected)
+                results = simulate(self.texts[name], github, outputs=outputs)
+                self.assertEqual(runners(name, self.texts[name], results, github, outputs), labels)
 
-    def gate(self, results: dict, *, reuse: str = "", github: dict) -> int:
+    def gate(self, results: dict, *, github: dict, reuse: str = "", draft: str = "false") -> int:
         required = job(self.build, "required")
         script = textwrap.dedent(required.split("        run: |\n", 1)[1])
         environment = {**os.environ, "VERSION_CHECK": results["version"], "TESTS": results["tests"],
                        "AUDIT": results["audit"], "PACKAGES": results["packages"],
                        "WINDOWS_TARGETS": results["windows_targets"], "MACOS_SIGN": results["macos_sign"],
                        "MACOS_DEVELOPER_ID": "false", "RELEASE_ASSETS": results["release_assets"],
-                       "REUSE_RUN_ID": reuse, "GITHUB_EVENT_NAME": github["event_name"], "GITHUB_REF": github["ref"]}
+                       "REUSE_RUN_ID": reuse, "DRAFT": draft, "GITHUB_EVENT_NAME": github["event_name"],
+                       "GITHUB_REF": github["ref"]}
         return subprocess.run(["bash", "-e", "-c", script], env=environment, capture_output=True, text=True).returncode
+
+    def test_a_draft_runs_the_linux_and_windows_jobs_and_passes_its_gate(self):
+        for changed in ("false", "true"):
+            with self.subTest(version_changed=changed):
+                github = pull_request("synchronize", True)
+                results = simulate(self.build, github, outputs=job_outputs(github, version_changed=changed))
+                self.assertEqual({j for j, r in results.items() if r == "skipped"},
+                                 {"windows_targets", "macos_sign", "macos_intel_tahoe", "release_assets", "publish"})
+                self.assertEqual(results["required"], "success")
+                self.assertEqual(self.gate(results, github=github, draft="true"), 0)
+
+    def test_the_draft_gate_still_fails_a_failed_linux_or_windows_job(self):
+        github = pull_request("synchronize", True)
+        results = simulate(self.build, github, outputs=job_outputs(github))
+        for broken, value in (("version", "failure"), ("tests", "failure"), ("audit", "failure"),
+                              ("packages", "failure"), ("packages", "cancelled"), ("packages", "skipped"),
+                              ("windows_targets", "success"), ("release_assets", "success")):
+            with self.subTest(job=broken, result=value):
+                self.assertNotEqual(self.gate({**results, broken: value}, github=github, draft="true"), 0)
+        # Only a pull request takes the draft path: a push with a forged output still needs the full set.
+        self.assertNotEqual(self.gate(results, github=PUSH_MAIN, draft="true"), 0)
+        self.assertNotEqual(self.gate(results, github=github, draft="false"), 0)
 
     def test_the_build_gate_passes_for_ready_pull_requests_pushes_tags_and_manual_runs(self):
         cases = (("ready pull request", pull_request("ready_for_review", False), "", {"publish"}),
@@ -595,30 +696,42 @@ class DraftPullRequestTests(unittest.TestCase):
                  ("tag building afresh", PUSH_TAG, "", set()))
         for label, github, reuse, skipped in cases:
             with self.subTest(case=label):
-                outputs = {"version": {**self.version_outputs["version"], "reuse_run_id": reuse}}
-                results = simulate(self.build, github, outputs=outputs)
+                results = simulate(self.build, github, outputs=job_outputs(github, reuse=reuse))
                 self.assertEqual({j for j, r in results.items() if r == "skipped"},
                                  skipped | {"macos_sign", "macos_intel_tahoe"})
                 self.assertEqual(results["required"], "success")
                 self.assertEqual(self.gate(results, reuse=reuse, github=github), 0)
 
-    def test_the_draft_check_leaves_the_gate_strict_once_it_runs(self):
-        # The gate still fails a ready pull request whose jobs were skipped or failed.
-        results = simulate(self.build, pull_request("ready_for_review", False), outputs=self.version_outputs)
+    def test_the_gate_stays_strict_once_a_pull_request_is_ready(self):
+        github = pull_request("ready_for_review", False)
+        results = simulate(self.build, github, outputs=job_outputs(github))
         for broken in ("version", "tests", "audit", "packages", "windows_targets", "release_assets"):
             with self.subTest(job=broken):
-                self.assertNotEqual(self.gate({**results, broken: "skipped"}, github=pull_request("ready_for_review", False)), 0)
+                self.assertNotEqual(self.gate({**results, broken: "skipped"}, github=github), 0)
 
-    def test_homebrew_promotion_still_installs_through_workflow_call(self):
+    def test_the_intel_tahoe_check_runs_for_a_ready_release_candidate_only(self):
+        for github, expected in ((pull_request("synchronize", True), "skipped"),
+                                 (pull_request("ready_for_review", False), "success")):
+            results = simulate(self.build, github, outputs=job_outputs(github, version_changed="true"))
+            self.assertEqual(results["macos_intel_tahoe"], expected)
+
+    def test_homebrew_needs_macos_so_drafts_skip_it_and_promotion_still_installs(self):
+        install = workflow_jobs(self.texts["homebrew.yml"])["install"]
+        self.assertEqual(install["if"], DRAFT_CHECK)
         caller = {"event_name": "workflow_run", "ref": "refs/heads/main", "run_attempt": "1", "event": {}}
         results = simulate(self.texts["homebrew.yml"], caller, inputs={"revision": "b" * 40})
         self.assertEqual(results, {"install": "success"})
         self.assertIn("uses: ./.github/workflows/homebrew.yml", self.texts["homebrew-pin.yml"])
 
-    def test_the_stale_rerun_guard_is_unchanged_for_ready_pull_requests(self):
+    def test_the_version_job_chooses_the_targets_and_still_starts_with_the_stale_rerun_guard(self):
         version = job(self.build, "version")
-        self.assertIn(f"    if: {DRAFT_CHECK}\n", version)
+        self.assertNotIn("\n    if:", version.split("    steps:\n", 1)[0])
         self.assertEqual(version.split("    steps:\n", 1)[1].splitlines()[0], f"      - name: {STALE_STEP}")
+        choose = step(version, "Choose the native targets (a draft pull request runs no macOS or ARM job)")
+        self.assertIn("DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}", choose)
+        self.assertIn('python3 -I packaging/ci_targets.py --draft "$DRAFT" | tee -a "$GITHUB_OUTPUT"', choose)
+        for output in ("draft", "package_targets", "windows_targets"):
+            self.assertIn(f"      {output}: ${{{{ steps.targets.outputs.{output} }}}}\n", version)
 
 
 if __name__ == "__main__":

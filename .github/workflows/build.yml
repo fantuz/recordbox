@@ -2,8 +2,8 @@ name: Build and package
 
 on:
   pull_request:
-    # Draft pull requests use no runners: their jobs skip (see the version job). Marking the pull
-    # request ready for review starts the full run.
+    # Draft pull requests run the Linux and Windows x86_64 jobs only: no macOS and no ARM runner
+    # (packaging/ci_targets.py). Marking the pull request ready for review starts the full run.
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
@@ -49,9 +49,6 @@ env:
 jobs:
   version:
     name: Version and release metadata
-    # Every other job needs this one, so skipping it on a draft pull request skips the whole run
-    # without a runner. Pushes, tags, manual runs and pull requests ready for review are unchanged.
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     permissions:
@@ -65,6 +62,9 @@ jobs:
       version_changed: ${{ steps.candidate.outputs.version_changed }}
       macos_developer_id: ${{ steps.signing.outputs.wanted }}
       stems_changed: ${{ steps.stems.outputs.changed }}
+      draft: ${{ steps.targets.outputs.draft }}
+      package_targets: ${{ steps.targets.outputs.package_targets }}
+      windows_targets: ${{ steps.targets.outputs.windows_targets }}
     steps:
       - name: Stop a rerun of a pull request head that has moved on
         # Every other job needs this one, so failing here skips the whole matrix within seconds and
@@ -118,6 +118,14 @@ jobs:
           if [ -n "$RELEASE_TAG" ]; then
             git merge-base --is-ancestor "$GITHUB_SHA" "origin/$RELEASE_DEFAULT_BRANCH"
           fi
+
+      - name: Choose the native targets (a draft pull request runs no macOS or ARM job)
+        # A job-level if cannot read matrix, so the matrices come from here and a draft never
+        # requests a Mac or ARM runner. Ready pull requests, pushes, tags and manual runs get all.
+        id: targets
+        env:
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+        run: python3 -I packaging/ci_targets.py --draft "$DRAFT" | tee -a "$GITHUB_OUTPUT"
 
       - name: Does this pull request change VERSION?
         # A release candidate also smoke-tests the Intel package on macOS Tahoe (#80). Pushes never do.
@@ -386,11 +394,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: macos-26, retry_os: macos-15, platform: macos, arch: arm64, binary: recordbox}
-          - {os: macos-15-intel, retry_os: macos-26-intel, platform: macos, arch: x86_64, binary: recordbox}
-          - {os: windows-2022, platform: windows, arch: x86_64, binary: recordbox.exe}
-          - {os: ubuntu-22.04, platform: linux, arch: x86_64, binary: recordbox}
+        # macOS arm64 and x86_64, Windows x86_64 and Linux x86_64 (packaging/ci_targets.py PACKAGES);
+        # a draft pull request gets the Windows and Linux entries only.
+        include: ${{ fromJSON(needs.version.outputs.package_targets) }}
     # Both macOS images are free native Apple Silicon runners. Alternate queues on each retry.
     runs-on: ${{ (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) && matrix.retry_os || matrix.os }}
     timeout-minutes: ${{ matrix.platform == 'macos' && 60 || 100 }}
@@ -1547,7 +1553,7 @@ jobs:
     # runs, so it starts the archive the release would ship.
     needs: [version, packages, macos_sign]
     if: >-
-      ${{ !cancelled() && needs.packages.result == 'success' &&
+      ${{ !cancelled() && needs.packages.result == 'success' && needs.version.outputs.draft != 'true' &&
           (needs.macos_sign.result == 'success' || needs.macos_sign.result == 'skipped') &&
           ((github.event_name == 'workflow_dispatch' && inputs.macos_intel_tahoe) || needs.version.outputs.version_changed == 'true') }}
     runs-on: macos-26-intel
@@ -1592,12 +1598,13 @@ jobs:
     # A tag that reuses a main build takes the archive from it, like the four standard packages.
     name: Package (windows-${{ matrix.label }})
     needs: version
-    if: needs.version.outputs.reuse_run_id == ''
+    # A draft pull request has no target here (all ARM), so the job skips without a runner.
+    if: needs.version.outputs.reuse_run_id == '' && needs.version.outputs.windows_targets != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {label: arm64, os: windows-11-arm, arch: arm64, rust_target: aarch64-pc-windows-msvc, triplet: arm64-windows, vc_host: Hostarm64, vc_target: arm64, vc_component: Microsoft.VisualStudio.Component.VC.Tools.ARM64, features: 'rmx-hid,x1-usb', audio: '', artifact: recordbox-windows-arm64}
+        # Windows on Arm (packaging/ci_targets.py WINDOWS_TARGETS).
+        include: ${{ fromJSON(needs.version.outputs.windows_targets) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 100
     env:
@@ -1833,8 +1840,9 @@ jobs:
   release_assets:
     name: Verify release assets
     needs: [version, tests, audit, packages, windows_targets, macos_sign]
+    # A draft pull request builds no Mac or ARM archive, so there is no release set to verify.
     if: >-
-      ${{ !cancelled() && needs.version.result == 'success' &&
+      ${{ !cancelled() && needs.version.result == 'success' && needs.version.outputs.draft != 'true' &&
           needs.tests.result == 'success' && needs.audit.result == 'success' &&
           ((needs.version.outputs.reuse_run_id == '' && needs.packages.result == 'success' &&
             needs.windows_targets.result == 'success' &&
@@ -1910,8 +1918,7 @@ jobs:
 
   required:
     name: Build and security checks
-    # A draft pull request skips this gate with everything else instead of failing on the skipped jobs.
-    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    if: always()
     needs: [version, tests, audit, packages, windows_targets, macos_sign, release_assets]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -1927,7 +1934,16 @@ jobs:
           MACOS_DEVELOPER_ID: ${{ needs.version.outputs.macos_developer_id }}
           RELEASE_ASSETS: ${{ needs.release_assets.result }}
           REUSE_RUN_ID: ${{ needs.version.outputs.reuse_run_id }}
+          DRAFT: ${{ needs.version.outputs.draft }}
         run: |
+          if [ "$DRAFT" = true ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # A draft pull request: the Linux and Windows x86_64 jobs must pass; the Mac and ARM
+            # jobs and release verification are skipped, and run once the pull request is ready.
+            test "$VERSION_CHECK" = success && test "$TESTS" = success && test "$AUDIT" = success &&
+              test "$PACKAGES" = success && test "$WINDOWS_TARGETS" = skipped && test "$MACOS_SIGN" = skipped &&
+              test "$RELEASE_ASSETS" = skipped && test -z "$REUSE_RUN_ID" || exit 1
+            exit 0
+          fi
           test "$VERSION_CHECK" = success && test "$TESTS" = success && test "$AUDIT" = success && test "$RELEASE_ASSETS" = success || exit 1
           if [ -n "$REUSE_RUN_ID" ]; then
             test "$GITHUB_EVENT_NAME" = push && [[ "$GITHUB_REF" == refs/tags/v* ]] &&

@@ -1,7 +1,7 @@
 name: Compare released grids
 on:
   pull_request:
-    # Draft pull requests skip both jobs; marking one ready for review runs them.
+    # Linux only, so draft pull requests run it too; ready_for_review runs it on a change of state.
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/compare-grids.yml'
@@ -25,7 +25,6 @@ permissions:
 jobs:
   full-model-phase:
     name: Compare Auto and Dynamic on independent phase changes
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -74,7 +73,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   compare:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     uses: fantuz/rekordbox-beatgrid-reconstruction/.github/workflows/grid-regression.yml@ffc9e56c995dc6d5be7ea764c22ceba88d3b563a
     with:
       harness_ref: 8aac14115ed7cb66cdd3dcb75344d0bd0028cd17
