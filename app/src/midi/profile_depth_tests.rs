@@ -222,3 +222,29 @@ fn inpulse_200_shift_layer_and_fx_pads_reach_both_decks() {
         );
     }
 }
+
+/// Every row of the deepened profiles is routed in each direction it declares.
+#[test]
+fn deepened_profiles_route_every_declared_row() {
+    let inpulse = TrialProfile::Inpulse200;
+    for port in [
+        "MIDIIN (Pioneer DJM-900NXS)".to_string(),
+        "MIDIIN (Pioneer CDJ-2000NXS2)".into(),
+        "MIDIIN (Pioneer XDJ-700)".into(),
+        "MIDIIN (Pioneer XDJ-1000)".into(),
+        "MIDIIN (Pioneer XDJ-1000MK2)".into(),
+        "MIDIIN (Pioneer DJ XDJ-XZ (1))".into(),
+        "XDJ-AZ".into(),
+        format!("{}:{} MIDI 1 31:0", inpulse.model(), inpulse.model()),
+        "MIDIIN (Numark Party Mix II)".into(),
+    ] {
+        let profile = trial_profile(&port).unwrap_or_else(|| panic!("{port}"));
+        let csv = crate::midi_csv::CsvFile::parse(profile.csv()).unwrap();
+        for row in csv.rows() {
+            if row.input.iter().any(Option::is_some) {
+                assert!(mapped_input_acts(&port, row), "{port} input {}", row.name);
+            }
+            assert!(mapped_output_acts(&port, row), "{port} output {}", row.name);
+        }
+    }
+}
