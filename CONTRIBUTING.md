@@ -147,8 +147,10 @@ and available for the target repository before activation.
 
 Keep Dependabot alerts, security updates and CodeQL enabled in repository
 settings. The committed Dependabot schedule and workflow do not enable those
-settings themselves. Build jobs remain read-only; only the gated release
-publisher receives narrowly scoped write permissions.
+settings themselves. Build jobs remain read-only. Two jobs receive narrowly
+scoped write permissions: the gated release publisher (`contents: write`) and
+the automatic rerun of jobs that got no runner (`actions: write`, which reruns
+failed jobs and nothing else).
 
 Follow the [release process](docs/BUILD-AND-PACKAGING.md#fork-release-process) for
 version changes, notes, immutable tags and verified native packages. Disclose

@@ -333,7 +333,8 @@ class RerunUnacquiredWorkflowTests(unittest.TestCase):
 
     def test_it_holds_only_what_a_rerun_needs(self):
         self.assertIn("permissions: {}", self.rerun)
-        self.assertIn("      actions: write\n      checks: read\n    concurrency:", self.rerun)
+        self.assertIn("      actions: write\n      checks: read\n      # Read the pull request's current head: an obsolete head is "
+                      "never rerun (#315).\n      pull-requests: read\n    concurrency:", self.rerun)
         self.assertIn("github.event.workflow_run.head_repository.full_name == github.repository", self.rerun)
         # The checkout is the default branch's: no ref of the run under inspection.
         self.assertNotIn("ref:", self.rerun)
@@ -484,8 +485,8 @@ def workflow_jobs(workflow: str) -> dict[str, dict]:
     return jobs
 
 
-def simulate(workflow: str, github: dict, *, inputs=None, variables=None, outputs=None) -> dict[str, str]:
-    """Which jobs GitHub would run, assuming every job that runs succeeds."""
+def simulate(workflow: str, github: dict, *, inputs=None, variables=None, outputs=None, fail=()) -> dict[str, str]:
+    """Which jobs GitHub would run, assuming every job that runs succeeds except those in `fail`."""
     jobs = workflow_jobs(workflow)
     results: dict[str, str] = {}
 
@@ -501,7 +502,8 @@ def simulate(workflow: str, github: dict, *, inputs=None, variables=None, output
         if not any(f in condition for f in STATUS_FUNCTIONS):
             condition = f"success() && ({condition})"
         contexts = {"github": github, "inputs": inputs or {}, "vars": variables or {}, "needs": needs}
-        results[name] = "success" if truthy(evaluate_expression(condition, contexts, functions)) else "skipped"
+        runs = truthy(evaluate_expression(condition, contexts, functions))
+        results[name] = ("failure" if name in fail else "success") if runs else "skipped"
         return results[name]
 
     for name in jobs:
@@ -569,9 +571,9 @@ def is_draft(github: dict) -> bool:
     return github["event_name"] == "pull_request" and bool(github["event"]["pull_request"]["draft"])
 
 
-def job_outputs(github: dict, *, reuse: str = "", version_changed: str = "false") -> dict:
+def job_outputs(github: dict, *, reuse: str = "", version_changed: str = "false", developer_id: str = "false") -> dict:
     targets = ci_targets.outputs(is_draft(github))
-    version = {"reuse_run_id": reuse, "macos_developer_id": "false", "version_changed": version_changed,
+    version = {"reuse_run_id": reuse, "macos_developer_id": developer_id, "version_changed": version_changed,
                "draft": targets["draft"], "package_targets": targets["package_targets"],
                "windows_targets": targets["windows_targets"]}
     return {"version": version, "targets": {"matrix": targets["db_helper_targets"]}}
@@ -732,6 +734,52 @@ class DraftPullRequestTests(unittest.TestCase):
         self.assertIn('python3 -I packaging/ci_targets.py --draft "$DRAFT" | tee -a "$GITHUB_OUTPUT"', choose)
         for output in ("draft", "package_targets", "windows_targets"):
             self.assertIn(f"      {output}: ${{{{ steps.targets.outputs.{output} }}}}\n", version)
+
+
+class ReleaseGateEvaluationTests(unittest.TestCase):
+    """#315: the signing job's needs and the release_assets condition, evaluated rather than string-matched."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.build = (WORKFLOWS / "build.yml").read_text(encoding="utf-8")
+
+    def run_build(self, github, *, developer_id="false", reuse="", fail=()):
+        outputs = job_outputs(github, reuse=reuse, developer_id=developer_id)
+        return simulate(self.build, github, outputs=outputs, fail=fail)
+
+    def test_signing_waits_for_the_tests_and_the_audit(self):
+        self.assertIn("    needs: [version, tests, audit, packages]\n", job(self.build, "macos_sign"))
+        self.assertEqual(self.run_build(PUSH_MAIN, developer_id="true")["macos_sign"], "success")
+        for failed in ("tests", "audit", "packages"):
+            with self.subTest(failed=failed):
+                results = self.run_build(PUSH_MAIN, developer_id="true", fail={failed})
+                # No reviewer is asked to approve signing a build that has already failed.
+                self.assertEqual(results["macos_sign"], "skipped")
+                self.assertEqual(results["release_assets"], "skipped")
+                self.assertEqual(results["required"], "success")  # it runs, and its script fails
+
+    def test_the_release_assets_condition(self):
+        tag = PUSH_TAG
+        cases = (
+            ("push, ad-hoc", PUSH_MAIN, "false", "", (), "success"),
+            ("push, signed", PUSH_MAIN, "true", "", (), "success"),
+            ("push, signing failed", PUSH_MAIN, "true", "", {"macos_sign"}, "skipped"),
+            ("push, tests failed", PUSH_MAIN, "false", "", {"tests"}, "skipped"),
+            ("push, audit failed", PUSH_MAIN, "false", "", {"audit"}, "skipped"),
+            ("push, a package failed", PUSH_MAIN, "false", "", {"packages"}, "skipped"),
+            ("push, Windows on Arm failed", PUSH_MAIN, "false", "", {"windows_targets"}, "skipped"),
+            ("push, version failed", PUSH_MAIN, "false", "", {"version"}, "skipped"),
+            ("tag reusing a main build", tag, "false", "123", (), "success"),
+            ("tag reusing a signed main build", tag, "true", "123", (), "success"),
+            ("tag building afresh", tag, "false", "", (), "success"),
+            ("branch push with a reuse id", PUSH_MAIN, "false", "123", (), "skipped"),
+            ("ready pull request", pull_request("ready_for_review", False), "false", "", (), "success"),
+            ("draft pull request", pull_request("synchronize", True), "false", "", (), "skipped"),
+        )
+        for label, github, developer_id, reuse, fail, expected in cases:
+            with self.subTest(case=label):
+                self.assertEqual(self.run_build(github, developer_id=developer_id, reuse=reuse,
+                                                fail=fail)["release_assets"], expected)
 
 
 if __name__ == "__main__":

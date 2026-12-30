@@ -397,7 +397,8 @@ jobs:
         # macOS arm64 and x86_64, Windows x86_64 and Linux x86_64 (packaging/ci_targets.py PACKAGES);
         # a draft pull request gets the Windows and Linux entries only.
         include: ${{ fromJSON(needs.version.outputs.package_targets) }}
-    # Both macOS images are free native Apple Silicon runners. Alternate queues on each retry.
+    # Each Mac target has two native images: macos-26 and macos-15 for Apple Silicon, macos-15-intel
+    # and macos-26-intel for Intel. Alternate queues on each retry (#300, #308).
     runs-on: ${{ (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) && matrix.retry_os || matrix.os }}
     timeout-minutes: ${{ matrix.platform == 'macos' && 60 || 100 }}
     env:
@@ -844,7 +845,8 @@ jobs:
           path: ${{ runner.temp }}/macos-signing-input.tar
           if-no-files-found: error
           overwrite: true
-          retention-days: 3
+          # The apple-signing reviewer may approve up to 30 days after the job is queued (#315).
+          retention-days: 31
       - name: Create and seal the macOS app bundle
         if: runner.os == 'macOS'
         shell: bash
@@ -1408,7 +1410,9 @@ jobs:
     # reviewer approves each run. It repackages the build the package job tested, with the Developer
     # ID and the hardened runtime, notarizes and staples the app and its disk image, starts the app
     # again and replaces that target's archive and smoke artifacts. docs/APPLE-SIGNING.md.
-    needs: [version, packages]
+    # It also waits for the tests and the advisory audit, so a reviewer is never asked to approve
+    # signing a build that has already failed (#315).
+    needs: [version, tests, audit, packages]
     if: needs.version.outputs.macos_developer_id == 'true'
     environment: apple-signing
     runs-on: ${{ (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) && matrix.retry_os || matrix.os }}
