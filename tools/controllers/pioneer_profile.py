@@ -191,6 +191,8 @@ XDJ_MIXER_DECK = [
     ("HeadphoneCue", "Channel cue", "Button", r"CH\s+CUE", ""),
     ("CFXParameterCH{d}", "Color FX", "KnobSlider", r"COLOR", ""),
 ]
+# CH SELECT is a rotary switch whose positions send ON while selected and OFF when left: the
+# FX1Assign functions follow such a switch (FX1SelectTarget suits buttons).
 XDJ_MIXER = [
     ("CrossFader", "Crossfader", "KnobSlider", "CC", [11], False, r"CROSS\s?FADER(?!\s+ASSIGN)", False, "Fast;", "near"),
     ("MasterLevel", "Master level", "KnobSlider", "CC", [24], False, r"MASTER\s+LEVEL", False, "", "near"),
@@ -201,9 +203,9 @@ XDJ_MIXER = [
     ("FX1TapBeat", "Beat FX tap", "Button", "CC", [78], False, r"\bTAP\b", True, "", "near"),
     ("FX1-1", "Beat FX level / depth", "KnobSlider", "CC", [91], False, r"LEVEL\s*/?\s*DEPTH", False, "", "near"),
     ("FX1-1On", "Beat FX on", "Button", "CC", [64], False, r"BEAT\s+EFFECT\s+ON|FX\s+ON", True, "", "near"),
-    ("FX1SelectTarget.CH1", "Beat FX channel 1", "Button", "CC", [34], False, r"CH\s+SELECT\s+CH\s?1", False, "", "near"),
-    ("FX1SelectTarget.CH2", "Beat FX channel 2", "Button", "CC", [35], False, r"CH\s+SELECT\s+CH\s?2", False, "", "near"),
-    ("FX1SelectTarget.MASTER", "Beat FX master", "Button", "CC", [41], False, r"CH\s+SELECT\s+MASTER", False, "", "near"),
+    ("FX1Assign.CH1", "Beat FX channel 1", "Button", "CC", [34], False, r"CH\s+SELECT\s+CH\s?1", False, "", "near"),
+    ("FX1Assign.CH2", "Beat FX channel 2", "Button", "CC", [35], False, r"CH\s+SELECT\s+CH\s?2", False, "", "near"),
+    ("FX1Assign.MASTER", "Beat FX master", "Button", "CC", [41], False, r"CH\s+SELECT\s+MASTER", False, "", "near"),
 ]
 XDJ_PAD_CHANNELS = [6, 7, 8, 9]
 

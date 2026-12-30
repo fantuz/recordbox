@@ -1,6 +1,6 @@
 # Built-in controller library
 
-The source manifest lists 118 entries (105 device profiles and 13 templates), separate from the hand-made profiles below.
+The source manifest lists 119 entries (105 device profiles and 14 templates), separate from the hand-made profiles below.
 
 recordbox loads one of these profiles when a controller with a matching MIDI port name connects
 and no AlphaTheta factory mapping or user mapping is available (**MIDI → Controller setup →
@@ -37,9 +37,16 @@ Pioneer DJ profiles marked "generated" come from AlphaTheta's published *List of
 messages* for each model (on pioneerdj.com, and collected at
 [pestrela/ddj](https://github.com/pestrela/ddj)). `tools/controllers/pioneer_profile.py`
 keeps a row only when the model's list confirms its MIDI channels, number, SHIFT state and
-control name, so these profiles cover the decks, jogs, mixer, browser and hot cue pads
-without guessing; map the remaining controls with MIDI Learn. Checked against the hand-made
-DDJ-200, DDJ-400, DDJ-800 and DDJ-FLX6 profiles, the generator gives no disagreements.
+control name, and where the list prints both, that the decimal and hex numbers agree. Pad
+rows also need the pad mode printed beside them for every pad of the bank. These profiles
+cover the decks, jogs, mixer, browser, loop buttons, both FX units, sampler volume and the
+pad banks the list names (Hot Cue, Pad FX, Slicer, Sampler, Beat Jump and others; the
+DDJ-XP1 and XP2 banks by pad mode number) without guessing. SHIFT layers the list doesn't
+name are left for MIDI Learn. `tools/controllers/pioneer_batch.py` regenerates them all, adds
+missing confirmed rows to the hand-made DDJ-400, DDJ-800 and DDJ-1000 profiles without
+rebinding a code, and stops on any disagreement. Checked against the hand-made DDJ-200,
+DDJ-400, DDJ-800, DDJ-1000, DDJ-FLX6, DDJ-FLX10, XDJ-XZ and XDJ-RX3 profiles, the generator
+gives no disagreements. These are generated, not hardware-checked: each tip says what to try.
 
 See [FLX2, XDJ-AZ and T10 qualification](studies/FLX2-XDJ-AZ-T10.md) for USB maps and hardware checks.
 
@@ -50,6 +57,8 @@ See [CDJ USB MIDI profiles](CDJ-MIDI.md) for the separately authored player maps
 See [Pioneer DJM mixers](DJM-MIDI.md) for model-specific software mixer profiles and setup.
 
 See [Korg SQ-1](SQ-1-MIDI.md) for the opt-in USB sampler template and setup.
+
+See [Korg NTS-3 kaoss pad kit](NTS-3-MIDI.md) for the opt-in Beat FX touch template.
 
 **Templates** require explicit selection. In the MIDI window, select the connection
 and choose **Template**. Stop the template to restore the previous map. The choice
@@ -223,6 +232,7 @@ hand-made profiles with Mixxx's mappings for the same models
 | Yaeltex MiniMixxx | Yaeltex MiniMixxx | Mixxx Yaeltex MiniMixxx.midi.xml by Owen Williams | GPL-2.0-or-later |
 | DJM-750 | DJM-750, Pioneer DJM-750, Pioneer DJ DJM-750, DJM-750 MIDI, Pioneer DJM-750 MIDI, DJM-750-K, DJM-750-S, Pioneer DJM-750-K, Pioneer DJM-750-S | Recordbox, from Pioneer DJM-750 operating instructions DRI1125A | MIT |
 | Korg SQ-1 | template (applied by hand) | Recordbox layout based on Korg SQ-1 MIDI Implementation and SQ-1 FAQ | MIT |
+| Korg NTS-3 | template (applied by hand) | Recordbox layout based on Korg NTS-3 kaosspad kit MIDI Implementation v1.00 | MIT |
 | DJM-750MK2 | DJM-750MK2, Pioneer DJM-750MK2, Pioneer DJ DJM-750MK2, DJM-750MK2 MIDI, DJM-750 MK2 | Recordbox, from Pioneer DJM-750MK2 List of MIDI Messages v1.00 | MIT |
 | DJM-850 | DJM-850, Pioneer DJM-850, Pioneer DJ DJM-850, DJM-850 MIDI, DJM-850-K, DJM-850-S, DJM-850-W | Recordbox, from Pioneer DJM-850 Operating Instructions, MIDI Messages (pp. 22–23) | MIT |
 | DJM-900NXS | DJM-900NXS, Pioneer DJM-900NXS, Pioneer DJ DJM-900NXS, DJM-900NXS MIDI, DJM-900nexus, Pioneer DJM-900nexus, DJM-900NXS-M, DJM-900NXS-W | Recordbox, from Pioneer DJM-900NXS Operating Instructions, MIDI Messages (pp. 21–22) | MIT |

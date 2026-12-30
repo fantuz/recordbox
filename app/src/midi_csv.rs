@@ -1213,6 +1213,61 @@ fn sq1_template_replays_two_sampler_lanes_but_ignores_transport() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn nts3_template_holds_the_master_beat_fx_while_the_pad_is_touched() {
+    use crate::midi::{mapped_input_acts, registry, Act};
+    use crate::midi_map::{MidiMap, Val};
+
+    let name = "Korg NTS-3";
+    let profile = TrialProfile::templates()
+        .find(|p| p.model() == name)
+        .unwrap();
+    assert_eq!(profile.template_menu_label(), "Korg NTS-3 · Recordbox");
+    for port in [
+        name,
+        "NTS-3 kaoss pad kit",
+        "NTS-3",
+        "MIDIIN (NTS-3 kaoss pad kit)",
+        "NTS-3 kaoss pad kit:NTS-3 kaoss pad kit MIDI 1 32:0",
+    ] {
+        assert!(trial_profile(port).is_none(), "{port} must not auto-claim");
+    }
+    let csv = CsvFile::parse(profile.csv()).unwrap();
+    assert!(csv.rows().all(|row| mapped_input_acts(name, row)));
+    let mut map = MidiMap::load(name, Some(profile.csv()), None).unwrap();
+    map.tag_inputs(|name| registry().tag(name));
+    assert_eq!(map.rejected, 0);
+    assert_eq!(map.live_inputs().count(), 2);
+    assert!(map.outputs.is_empty());
+
+    // Total FX touch, CC 102: on while touched, off when released.
+    for (value, pressed) in [(127, true), (0, false)] {
+        let edge = map.handle(&[0xb0, 102, value], 1.0).unwrap();
+        assert_eq!(
+            registry().get(edge.tag).unwrap().act,
+            Act::FxAssignHold(0, crate::fx::MASTER as u8)
+        );
+        assert_eq!(edge.val, Val::On(pressed, value));
+    }
+    // Total FX pad Y, CC 13 with its LSB on CC 45: Beat FX 1 level/depth.
+    let _ = map.handle(&[0xb0, 13, 0x40], 2.0);
+    let edge = map.handle(&[0xb0, 45, 0], 2.0).unwrap();
+    assert_eq!(registry().get(edge.tag).unwrap().act, Act::FxLevel(0, 0));
+    // Pad X, freeze, depth, the FX 1-4 controls, other channels and notes stay unmapped.
+    for msg in [
+        [0xb0, 12, 64],
+        [0xb0, 103, 127],
+        [0xb0, 14, 64],
+        [0xb0, 80, 32],
+        [0xb0, 106, 127],
+        [0xb1, 102, 127],
+        [0x90, 102, 127],
+    ] {
+        assert!(map.handle(&msg, 3.0).is_none(), "{msg:02x?}");
+    }
+}
+
 /// The MIDI port names a library profile claims (empty for the hand-made profiles).
 pub(crate) fn library_labels(profile: TrialProfile) -> &'static [&'static str] {
     profile.library().map_or(&[], |p| p.labels)

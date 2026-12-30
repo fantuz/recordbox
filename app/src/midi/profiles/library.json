@@ -353,7 +353,7 @@
       "origin": "authored",
       "licence": "MIT",
       "source": "recordbox, generated from AlphaTheta's DDJ-SB3 List of MIDI messages",
-      "tip": "Use USB and two decks. Check Hot Cue and Sampler pads, Auto Loop, Loop 1/2X and 2X, and the FX buttons. Pad Scratch, Fade Mix and SHIFT layers need MIDI Learn."
+      "tip": "Use USB and two decks. Check the Hot Cue, Sampler, Beat Jump and Slicer pads, Auto Loop, Loop 1/2X and 2X, and the FX buttons. Pad Scratch, FX Fade, Roll, Trans and SHIFT layers need MIDI Learn."
     },
     {
       "model": "DDJ-SP1",
@@ -379,7 +379,7 @@
       "origin": "authored",
       "licence": "MIT",
       "source": "recordbox, generated from AlphaTheta's DDJ-XP1 List of MIDI messages",
-      "tip": "A 16-pad sub-controller for four decks. The pads use pad mode numbers 1 to 8; check each bank and its SHIFT layer, and the loop and beat jump buttons, on hardware."
+      "tip": "A 16-pad sub-controller for four decks. The pads use pad mode numbers 1 to 8; check each bank and its SHIFT layer, and the loop, quantize and sync buttons, on hardware."
     },
     {
       "model": "DDJ-XP2",
@@ -407,7 +407,7 @@
       "origin": "authored",
       "licence": "MIT",
       "source": "recordbox, generated from AlphaTheta's DJM-S7 List of MIDI messages",
-      "tip": "Software mixer only: use a separate audio output to avoid applying both mixers' controls. Check trim, EQ, faders, crossfader and filters. The list prints no pad mode for the pads, so they need MIDI Learn."
+      "tip": "Software mixer only: use a separate audio output to avoid applying both mixers' controls. Check trim, EQ, faders, crossfader, master and headphones. The list prints no pad mode for the pads, so they need MIDI Learn."
     },
     {
       "model": "DJM-S9",
@@ -434,7 +434,7 @@
       "origin": "authored",
       "licence": "MIT",
       "source": "recordbox, generated from AlphaTheta's DJM-S11 List of MIDI messages",
-      "tip": "Software mixer only: use a separate audio output to avoid applying both mixers' controls. Check trim, EQ, faders and crossfader. Touch-screen deck controls and the pads need MIDI Learn."
+      "tip": "Software mixer only: use a separate audio output to avoid applying both mixers' controls. Check trim, EQ, faders, crossfader and browse. Touch-screen deck controls and the pads need MIDI Learn."
     },
     {
       "model": "XDJ-RX",
@@ -1394,6 +1394,16 @@
       "licence": "MIT",
       "source": "Recordbox layout based on Korg SQ-1 MIDI Implementation and SQ-1 FAQ",
       "tip": "USB MIDI input only. Set lane A to channel 1 (B is 2), use the SQ-1 internal clock, and tune steps to MIDI notes 48–55. Lane A triggers sampler slots 1–8, lane B 9–16. Use SLOT 16 for both lanes; no MIDI clock sync.",
+      "template": true
+    },
+    {
+      "model": "Korg NTS-3",
+      "labels": [],
+      "file": "authored/Korg NTS-3.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox layout based on Korg NTS-3 kaosspad kit MIDI Implementation v1.00",
+      "tip": "USB MIDI input only, channel 1. Touch the pad to put Beat FX 1 on the master while touched; pad Y sets its level/depth. Turn Beat FX 1 on first. The NTS-3 also processes its own audio: keep it out of the chain or turn its input mute on. Not yet checked on hardware.",
       "template": true
     },
     {

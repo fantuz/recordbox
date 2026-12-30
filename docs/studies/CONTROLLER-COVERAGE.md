@@ -69,6 +69,29 @@ and [Pioneer community discussion](https://forums.pioneerdj.com/hc/en-us/communi
 distinguish deck control from the mixer port. A recognized port or a mapped
 lamp address alone does not demonstrate that a physical LED or screen responds.
 
+## Pioneer profiles generated from the published lists
+
+`tools/controllers/pioneer_profile.py` writes these from AlphaTheta's *List of MIDI
+messages* for each model, collected at [pestrela/ddj](https://github.com/pestrela/ddj),
+and `tools/controllers/pioneer_batch.py` regenerates all of them. A row is kept only when
+the list prints its channel, NOTE/CC, number, SHIFT state and control name; pad rows also
+need the pad mode printed beside every pad of the bank. None has been tested on hardware.
+
+| Models | Controls to try | Limits or setup |
+| --- | --- | --- |
+| DDJ-RR, RX, RZ, RZX, SR, SR2, SX, SX2, SX3, SZ, SZ2, 1000SRT | Transport, jogs, tempo, mixer, loop in/out, Auto Loop, loop halve/double, slip, key lock, both FX units (three knobs and buttons, beat), sampler volume, browse and load, and the pad banks the list names: Hot Cue, Pad FX 1 and 2, Slicer and Slicer Loop, Sampler, Velocity Sampler with pressure, Beat Jump and Sequence Call. | Four-deck PERFORMANCE layout for decks 3 and 4. The older SX and SR lists name Serato modes (Roll, Cue Loop, Saved Loop); those banks need MIDI Learn. On the RR, RZ and RZX check that the faders and crossfader are not applied twice when the controller's own mixer carries the audio. |
+| DDJ-SB3 | Two decks, transport, jogs, mixer, Auto Loop, loop halve/double, Hot Cue, Sampler, Beat Jump and Slicer pads, FX buttons, browse and load. | Replaces the thin Mixxx conversion. Pad Scratch, FX Fade, Roll, Trans and the SHIFT layers (Mixxx put loop in/out and slip there) need MIDI Learn. |
+| DDJ-SP1 | Hot Cue, Slicer and Sampler pads and mode buttons, both FX units, slip, sync, sampler volume, browse and load for four decks. | A sub-controller: no transport or mixer. Roll and the unnamed banks need MIDI Learn. |
+| DDJ-XP1, DDJ-XP2 | 16 pads per deck in eight banks named by pad mode number (`PADn_PadMode1` to `PADn_PadMode8`) with SHIFT; sync, quantize, browse and load, and on the XP1 loop in/out, key lock and slip reverse. | The banks are numbered as rekordbox numbers them. XP2 pads follow MIDI note order, not the printed pad numbers. Recordbox routes these rows once pad-mode-number routing lands. |
+| XDJ-RX, XDJ-RX2, XDJ-RR | Transport, cue memory, loops, tempo, jog, browse, time mode and Auto Cue, hot cue and beat jump pads, the channel 5 mixer and Beat FX (beat, level/depth, on, channel switch). | Select PC control and the software mixer mode; check that the mixer is not applied twice. Beat loop pads print no lengths and are left out. The RX2 list's channel switch names CH1 and CH2, which recordbox follows. |
+| DJM-S7, DJM-S9, DJM-S11 | Trim, EQ, faders, crossfader, master and headphones, loop halve/double and sampler volume; browse on the S9 and S11. | Software mixer only, as in [Pioneer DJM mixers](../DJM-MIDI.md). The lists print no pad mode for the pads (the S9 list's pad channels read 8/8/10/11), so the pads need MIDI Learn. |
+
+Rows from the same lists were added to the hand-made DDJ-400, DDJ-800 and DDJ-1000 profiles
+only for functions they did not name, on codes they did not bind. The DDJ-1000 list is filed
+as "DDJ-1000RB" in the collection. Lists for the DDJ-FLX2, FLX4, GRV6, RB and REV1 are not in
+the collection, so those profiles were not extended this way. The DDJ-T1 list is a scanned
+TRAKTOR document and the DJM-T1 list a TRAKTOR note table; neither is generated.
+
 ## Other connections
 
 - The [standalone XDJ profiles](../XDJ-PLAYERS.md) map USB MIDI input for
