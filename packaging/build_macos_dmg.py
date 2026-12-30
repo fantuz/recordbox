@@ -67,7 +67,7 @@ def build_dmg(
     platform: str = sys.platform,
     archive: Path | None = None,
     evidence: Path | None = None,
-    finalize: Callable[[Path], None] | None = None,
+    finalize: Callable[[Path], str | None] | None = None,
 ) -> None:
     if evidence is not None and (archive is None or evidence.exists() or evidence.is_symlink()
                                  or not evidence.parent.is_dir()):
@@ -93,6 +93,7 @@ def build_dmg(
     # The release ZIP's app as recorded in the archive itself, independent of extraction.
     expected_payload = installers.zip_payload_digest(archive, app.name) if archive is not None else None
     mounted_payload = None
+    submission = None
     # The temporary output shares the destination filesystem, so publishing the
     # exact verified image with a hard link is atomic and never overwrites a file.
     tmp = Path(tempfile.mkdtemp(prefix=".recordbox-dmg-", dir=output.parent))
@@ -136,19 +137,23 @@ def build_dmg(
                     raise OSError(f"Could not detach {mount}; staging left in {tmp}.") from error
                 safe_to_remove = True
         if finalize is not None:
-            # Signing and stapling add to the image, not to its file system.
-            finalize(image)
+            # Signing and stapling add to the image, not to its file system. A notarizing finalize
+            # returns Apple's accepted submission ID for the evidence (#315).
+            submission = finalize(image)
             runner((HDIUTIL, "verify", str(image)))
         os.link(image, output)
     finally:
         if safe_to_remove:
             shutil.rmtree(tmp)
     if evidence is not None:
-        write_evidence(evidence, app, output, archive, mounted_payload)
+        write_evidence(evidence, app, output, archive, mounted_payload, submission)
 
 
-def write_evidence(evidence: Path, app: Path, image: Path, archive: Path, payload: str) -> None:
-    """Record what this native run verified, for prepare_release.py."""
+def write_evidence(evidence: Path, app: Path, image: Path, archive: Path, payload: str,
+                   submission: str | None = None) -> None:
+    """Record what this native run verified, for prepare_release.py. With `submission` the image was
+    Developer ID signed, notarized under that accepted submission and stapled (macos_signing.notarize_image),
+    which release verification requires when the build wanted the Developer ID (#315)."""
     manifest = json.loads((app / "Contents/Resources/runtime-manifest.json").read_text(encoding="utf-8"))
     report = {
         "schema": 1,
@@ -163,7 +168,10 @@ def write_evidence(evidence: Path, app: Path, image: Path, archive: Path, payloa
         "payload_sha256": payload,
         # Each was required above before the image was published.
         "checks": {check: True for check in installers.CHECKS["macos"]},
+        "signature": "developer-id" if submission else "unsigned",
     }
+    if submission:
+        report["notarization"] = {"status": "Accepted", "id": submission, "stapled": True}
     with evidence.open("x", encoding="utf-8", newline="\n") as stream:
         json.dump(report, stream, indent=2)
         stream.write("\n")

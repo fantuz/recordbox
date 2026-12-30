@@ -538,7 +538,8 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
             installers.verify_format(installer, platform)
             # Built from, and natively checked against, the archive verified above.
             installers.verify_evidence(smoke / f"smoke-{platform}-{arch}-{commit}" / installers.EVIDENCE, installer,
-                                       packages / standard[platform, arch], commit, version, platform, arch)
+                                       packages / standard[platform, arch], commit, version, platform, arch,
+                                       require_macos_developer_id=require_macos_developer_id)
             verified[name] = checksum
     require(len(macos_signatures) == 1, "macOS archives have different bundle signature policies")
     macos_ad_hoc_signed = macos_signatures == {"ad-hoc"}

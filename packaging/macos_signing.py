@@ -13,7 +13,9 @@ ad-hoc seal and nothing here runs.
                      companion with their SHA-256 and deployment target into one TAR for the signing job.
   unpack-input TAR DEST
                      In the protected signing job, before the keychain exists: check that TAR holds
-                     exactly that build, for this architecture and commit, and unpack it into DEST.
+                     exactly the files its manifest lists, intact, for this architecture and commit, and
+                     unpack it into DEST. The manifest is inside the same TAR, so this proves integrity,
+                     not provenance: the TAR is trusted because the job downloads this run's own artifact.
 
 The identity comes from --macos-developer-id/--macos-team-id/--macos-keychain or from
 RECORDBOX_MACOS_SIGN_ID, RECORDBOX_MACOS_TEAM_ID and RECORDBOX_MACOS_KEYCHAIN.
@@ -74,7 +76,8 @@ def pack_input(binary: Path, db_helper: Path, companion: Path, deployment_target
 
 
 def unpack_input(archive: Path, destination: Path, arch: str, commit: str, *, github_env: Path | None = None) -> dict:
-    """Check that `archive` holds exactly the tested build for `arch` and `commit`, then unpack it."""
+    """Check that `archive` holds exactly the files its manifest lists, intact, for `arch` and `commit`,
+    then unpack it. Integrity only: the manifest travels in the same TAR (#315)."""
     if destination.exists() or destination.is_symlink():
         raise PackageError(f"{destination} already exists")
     contents = {}

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import plistlib
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -24,17 +25,33 @@ CDHASH = "c0" * 20
 SUBMISSION = "2f8f6a4e-7a7e-4c1b-9a0e-3d6c1f1b2a77"
 
 
+def signed_entitlements(args) -> bytes | None:
+    """The entitlements file a codesign call passes, read as codesign would embed it."""
+    if "--entitlements" not in args:
+        return None
+    return Path(args[args.index("--entitlements") + 1]).read_bytes()
+
+
+def entitlements_shown(path: Path, embedded: bytes | None) -> str:
+    """`codesign --display --entitlements - --xml`: the stderr line, then the XML (nothing if none)."""
+    return f"Executable={path}/Contents/MacOS/recordbox\n" + (embedded.decode() if embedded else "")
+
+
 class FakeApple:
     """codesign, stapler and spctl for one test, recording every call."""
 
     def __init__(self, *, team=TEAM, runtime=True, gatekeeper="accepted\nsource=Notarized Developer ID\n"):
         self.calls = []
         self.team, self.runtime, self.gatekeeper = team, runtime, gatekeeper
+        self.entitlements = {}
 
     def __call__(self, tool, *args, input=None):
         self.calls.append((tool, *args))
         path = Path(args[-1])
+        if tool == "/usr/bin/codesign" and args[:2] == ("--display", "--entitlements"):
+            return entitlements_shown(path, self.entitlements.get(path))
         if tool == "/usr/bin/codesign" and args[0] == "--force":
+            self.entitlements[path] = signed_entitlements(args)
             if path.suffix == ".app":
                 seal = path / package.MACOS_SEAL
                 seal.parent.mkdir(exist_ok=True)
@@ -114,10 +131,15 @@ class DeveloperIdPackagingTests(unittest.TestCase):
         bundle = Path(result["bundle"])
         identity = self.identity()
         expected = ("--sign", FINGERPRINT, "--keychain", str(identity.keychain), "--options", "runtime", "--timestamp")
-        for suffix in ("Recordbox.app/Contents/Resources/extras/prolink/prolink", "/Recordbox.app"):
+        entitlements = ("--entitlements", str(package.MACOS_ENTITLEMENTS))
+        # Only the app bundle carries the Apple Events entitlement (#315); the companion sends none.
+        for suffix, extra in (("Recordbox.app/Contents/Resources/extras/prolink/prolink", ()),
+                              ("/Recordbox.app", entitlements)):
             with self.subTest(path=suffix):
                 [call] = apple.signed(suffix)
-                self.assertEqual(call[2:-1], expected)
+                self.assertEqual(call[2:-1], expected + extra)
+        self.assertIn(("/usr/bin/codesign", "--display", "--entitlements", "-", "--xml", str(Path(apple.signed("/Recordbox.app")[0][-1]))),
+                      apple.calls)
         # The helper was signed once before packaging; the app and the standalone ZIP share it.
         packaged_helper = bundle / "Contents/Resources/extras/rekordbox-db-helper/rekordbox-db-helper"
         self.assertEqual(apple.signed("extras/rekordbox-db-helper/rekordbox-db-helper"), [])
@@ -233,10 +255,16 @@ class DeveloperIdPackagingTests(unittest.TestCase):
         # hardened runtime that Developer ID builds always have (#80).
         calls = []
 
+        embedded = {}
+
         def apple(tool, *args, input=None):
             calls.append((tool, *args))
+            if args[:2] == ("--display", "--entitlements"):
+                return entitlements_shown(Path(args[-1]), embedded.get(Path(args[-1])))
             if args[0] == "--display":
                 return f"CodeDirectory v=20500 size=1 flags=0x10002(adhoc,runtime) hashes=1+7\nCDHash={CDHASH}\nSignature=adhoc\n"
+            if args[0] == "--force":
+                embedded[Path(args[-1])] = signed_entitlements(args)
             return ad_hoc_tool(tool, *args, input=input)
 
         helper = self.add_db_helper_sources()
@@ -245,9 +273,11 @@ class DeveloperIdPackagingTests(unittest.TestCase):
                                 prolink_companion=self.companion())
         signs = [call for call in calls if call[1:3] == ("--force", "--sign")]
         targets = [Path(call[-1]).as_posix() for call in signs]
-        for suffix in ("extras/prolink/prolink", "extras/rekordbox-db-helper/rekordbox-db-helper", "/Recordbox.app"):
+        hardened = ("--sign", "-", "--options", "runtime", "--timestamp=none")
+        for suffix, extra in (("extras/prolink/prolink", ()), ("extras/rekordbox-db-helper/rekordbox-db-helper", ()),
+                              ("/Recordbox.app", ("--entitlements", str(package.MACOS_ENTITLEMENTS)))):
             [call] = [c for c, t in zip(signs, targets) if t.endswith(suffix)]
-            self.assertEqual(call[2:-1], ("--sign", "-", "--options", "runtime", "--timestamp=none"))
+            self.assertEqual(call[2:-1], hardened + extra)
         # Still the ordinary ad-hoc package as far as release checks are concerned.
         self.assertEqual(result["manifest"]["distribution"], package.MACOS_AD_HOC_DISTRIBUTION)
 
@@ -261,6 +291,45 @@ class DeveloperIdPackagingTests(unittest.TestCase):
         with patch.object(package, "run_tool", side_effect=ad_hoc_tool), \
                 self.assertRaisesRegex(package.PackageError, "hardened runtime"):
             self.build(macos_ad_hoc_sign=True, macos_hardened_runtime=True, db_helper=helper)
+
+    def test_the_app_asks_for_apple_events_and_explains_why(self):
+        # #315: Load iTunes asks the Music app through osascript; under the hardened runtime that
+        # needs the entitlement, and macOS shows the usage string the first time it asks.
+        self.assertEqual(plistlib.loads(package.MACOS_ENTITLEMENTS.read_bytes()), {package.MACOS_APPLE_EVENTS: True})
+        self.assertEqual(package.macos_bundle_entitlement_options(), ("--entitlements", str(package.MACOS_ENTITLEMENTS)))
+        itunes = (Path(__file__).resolve().parents[1] / "app/src/itunes.rs").read_text(encoding="utf-8")
+        self.assertIn('Command::new("/usr/bin/osascript")', itunes)
+        self.assertIn("Application('Music')", itunes)
+        helper = self.add_db_helper_sources()
+        with patch.object(package, "run_tool", side_effect=ad_hoc_tool):
+            result = self.build(macos_ad_hoc_sign=True, db_helper=helper)
+        info = plistlib.loads((Path(result["bundle"]) / "Contents/Info.plist").read_bytes())
+        self.assertEqual(info["NSAppleEventsUsageDescription"], package.MACOS_APPLE_EVENTS_USAGE)
+        self.assertIn("Music app", package.MACOS_APPLE_EVENTS_USAGE)
+
+    def test_a_seal_without_the_entitlement_or_a_wider_file_is_refused(self):
+        apple = FakeApple()
+        helper = self.add_db_helper_sources()
+
+        def dropped(tool, *args, input=None):
+            if args[:2] == ("--display", "--entitlements"):
+                return entitlements_shown(Path(args[-1]), None)
+            return apple(tool, *args, input=input)
+
+        with patch.object(package, "run_tool", side_effect=dropped), \
+                self.assertRaisesRegex(package.PackageError, "does not carry the com.apple.security.automation.apple-events"):
+            self.build(macos_identity=self.identity(), db_helper=helper, prolink_companion=self.companion())
+        wider = self.root / "wider.entitlements"
+        wider.write_bytes(plistlib.dumps({package.MACOS_APPLE_EVENTS: True,
+                                                  "com.apple.security.cs.disable-library-validation": True}))
+        with patch.object(package, "MACOS_ENTITLEMENTS", wider), \
+                self.assertRaisesRegex(package.PackageError, "must grant exactly"):
+            package.macos_bundle_entitlement_options()
+        # The ordinary ad-hoc seal (no hardened runtime) stays as it was: no entitlements.
+        plain = []
+        with patch.object(package, "run_tool", side_effect=lambda tool, *a, input=None: plain.append(a) or ad_hoc_tool(tool, *a, input=input)):
+            self.build(macos_ad_hoc_sign=True, db_helper=helper)
+        self.assertFalse(any("--entitlements" in call for call in plain))
 
     def test_ad_hoc_bundles_cannot_be_notarized(self):
         helper = self.add_db_helper_sources()
@@ -353,6 +422,37 @@ class SigningInputTests(unittest.TestCase):
                 macos_signing.unpack_input(changed, destination, "arm64", self.COMMIT)
             self.assertFalse(destination.exists())
 
+    def test_a_duplicate_or_hard_link_member_is_refused_before_anything_is_written(self):
+        # #315: a second copy of a listed file, or a hard link standing in for one, must not
+        # replace the bytes the manifest describes.
+        import tarfile
+
+        archive = self.pack()
+
+        def duplicate(members):
+            members = list(members)
+            info, data = next((i, d) for i, d in members if i.name == "recordbox")
+            copy = tarfile.TarInfo("recordbox")
+            copy.size = len(b"second recordbox")
+            return members + [(copy, b"second recordbox")]
+
+        def same_bytes_twice(members):
+            members = list(members)
+            return members + [next((i, d) for i, d in members if i.name == "rekordbox-db-helper")]
+
+        def hard_link(members):
+            kept = [(i, d) for i, d in members if i.name != "rekordbox-db-helper"]
+            link = tarfile.TarInfo("rekordbox-db-helper")
+            link.type, link.linkname, link.size = tarfile.LNKTYPE, "recordbox", 0
+            return kept + [(link, b"")]
+
+        for name, change in (("duplicate", duplicate), ("same bytes twice", same_bytes_twice),
+                             ("hard link", hard_link)):
+            destination = self.root / name.replace(" ", "-")
+            with self.subTest(name), self.assertRaisesRegex(package.PackageError, "Unexpected or unsafe member"):
+                macos_signing.unpack_input(self.rewrite(archive, change), destination, "arm64", self.COMMIT)
+            self.assertFalse(destination.exists())
+
 
 def ad_hoc_tool(tool, *args, input=None):
     path = Path(args[-1])
@@ -416,6 +516,12 @@ class DeveloperIdReleaseTests(unittest.TestCase):
         for manifest in (ad_hoc, {"distribution": package.UNSIGNED_DISTRIBUTION}, {}):
             with self.subTest(manifest=manifest), self.assertRaisesRegex(package.PackageError, "requires Developer ID"):
                 release.require_macos_distribution(manifest, "macos", require_developer_id=True)
+
+    def test_release_verification_also_holds_the_disk_images_to_the_developer_id(self):
+        # #315: the --require-macos-developer-id check reaches installer.json, not only the ZIPs.
+        import inspect
+        call = inspect.getsource(release).split("installers.verify_evidence(", 1)[1].split(")\n", 1)[0]
+        self.assertIn("require_macos_developer_id=require_macos_developer_id", call)
 
     def test_notarized_release_notes_drop_the_gatekeeper_warning(self):
         notes = "# Recordbox 0.11.11\n"

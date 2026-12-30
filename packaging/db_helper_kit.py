@@ -93,7 +93,10 @@ def start_here(platform: str) -> str:
             lines.append("The first check starts immediately when you install the macOS agent.")
             lines.append("    ./schedule-macos.sh install")
             lines.append("    (status shows it, run runs it once now, uninstall removes it)")
-            lines += ["", "If macOS blocks the helper, run once:  xattr -d com.apple.quarantine rekordbox-db-helper"]
+            # A Developer ID release signs the helper with the same bytes as its notarized app; an
+            # ad-hoc build is the case Gatekeeper blocks (#315). Not yet checked on a Mac either way.
+            lines += ["", "If macOS blocks the helper (ad-hoc signed builds; Developer ID releases are signed),",
+                      "run once:  xattr -d com.apple.quarantine rekordbox-db-helper"]
     return "\n".join(lines) + "\n"
 
 
