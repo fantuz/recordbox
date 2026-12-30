@@ -747,7 +747,9 @@ def merge(rows, profile, source):
     for row in rows:
         c = row.split(",")
         ins = {x.upper() for x in c[3:8] if x}
-        if c[0] in names or ins & codes:
+        # Hand-made profiles name their pads by function (PADn_HotCue ...); numbered banks
+        # (PADn_PadModeM) belong to a different pad scheme and are not merged into them.
+        if c[0] in names or ins & codes or re.search(r"_PadMode\d", c[0]):
             continue
         added.append(row)
         names.add(c[0])

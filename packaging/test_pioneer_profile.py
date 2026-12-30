@@ -144,9 +144,10 @@ class GeneratorGroupsTest(unittest.TestCase):
             path.write_bytes(b"@file,1,X\r\nPlayPause,Play,Button,,900B,910B,,,,,,,,,\r\n")
             rows = ["PlayPause,Play,Button,,900B,910B,,,,,,,,,",       # already named
                     "HotCue,Mode,Button,,900B,,,,,,,,,,",              # code already bound
-                    "Slip,Slip,Button,,9040,9140,,,,,,,,,"]            # new
+                    "Slip,Slip,Button,,9040,9140,,,,,,,,,",            # new
+                    "PAD1_PadMode2,Pad,Pad,,9710,9910,,,,,,,,,"]       # numbered bank: not merged
             merged, added = pp.merge(rows, path, "a list")
-            self.assertEqual(added, rows[2:])
+            self.assertEqual(added, rows[2:3])
             self.assertTrue(merged.startswith("@file,1,X\r\nPlayPause,Play,Button,,900B,910B,,,,,,,,,\r\n# Rows below"))
             self.assertTrue(merged.endswith("Slip,Slip,Button,,9040,9140,,,,,,,,,\r\n"))
 

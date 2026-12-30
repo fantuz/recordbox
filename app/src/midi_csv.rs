@@ -1034,8 +1034,15 @@ fn templates_claim_no_port_and_load() {
         }
         let map = crate::midi_map::MidiMap::load(model, Some(profile.csv()), None)
             .unwrap_or_else(|()| panic!("{model}"));
+        // Converted surfaces need several controls to be worth a template; an authored template
+        // can be as small as the device's useful controls (the NTS-3 pad has two).
+        let least = if profile.library().is_some_and(|p| p.licence == "MIT") {
+            2
+        } else {
+            6
+        };
         assert!(
-            map.rejected == 0 && map.live_inputs().count() >= 6,
+            map.rejected == 0 && map.live_inputs().count() >= least,
             "{model}"
         );
     }
@@ -1266,6 +1273,41 @@ fn nts3_template_holds_the_master_beat_fx_while_the_pad_is_touched() {
     ] {
         assert!(map.handle(&msg, 3.0).is_none(), "{msg:02x?}");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn generated_pioneer_profiles_route_their_rows() {
+    use crate::midi::mapped_input_acts;
+
+    let mut checked = 0;
+    for profile in library::LIBRARY {
+        let library::ProfileData::Authored(bytes) = profile.data else {
+            continue;
+        };
+        if !profile.source.contains("generated from AlphaTheta") {
+            continue;
+        }
+        let csv = CsvFile::parse(bytes).unwrap();
+        for row in csv.rows() {
+            if row.input.iter().all(Option::is_none) {
+                continue;
+            }
+            // Numbered pad banks and velocity-sampler pressure are routed by the pad-mode
+            // work; every other generated row must reach an action already.
+            if row.name.contains("_PadMode") || row.name.ends_with("+Velocity") {
+                continue;
+            }
+            assert!(
+                mapped_input_acts(profile.model, row),
+                "{}: {}",
+                profile.model,
+                row.name
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 1500, "{checked}");
 }
 
 /// The MIDI port names a library profile claims (empty for the hand-made profiles).
@@ -1645,9 +1687,13 @@ fn trial_accepts_only_unambiguous_primary_inputs() {
             );
         }
     }
+    // The original XDJ-RX and the RX2 have their own generated profiles, never the RX3's.
+    for name in ["XDJ-RX", "XDJ-RX2"] {
+        let profile = trial_profile(name).unwrap_or_else(|| panic!("{name}"));
+        assert_ne!(profile, TrialProfile::Rx3, "{name}");
+        assert_eq!(profile.model(), name);
+    }
     for name in [
-        "XDJ-RX",
-        "XDJ-RX2",
         "XDJ-RX30",
         "OPUS-QUAD 2",
         "OPUS-QUAD PRO",
