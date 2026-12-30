@@ -233,7 +233,15 @@ macOS 15 and 26). **Rerun jobs that got no runner**
 failed jobs of **Build and package**, **Homebrew source install** and **Pin
 Homebrew to the published release** by itself when every failed job is one that
 got no runner, or the gate, up to 15 attempts per run. Any other failure waits for
-a person. A rerun of `macos_sign` asks the reviewer to approve again.
+a person. A rerun of `macos_sign` asks the reviewer to approve again. The 0.11.13
+release build (run 52680129821) shows it working: attempts 2 and 3 were started by
+the workflow after "not acquired" cancellations.
+
+Runner capacity alone does not hold a pull request. When the only missing results
+are Mac jobs that got no hosted runner, and the pull request's Apple Silicon package
+has passed, a maintainer may merge: the push build on `main` builds and tests both
+Mac packages again, and a release cannot publish without them, because release
+verification and the tag build require every native package.
 
 If a tag build cannot acquire a runner, maintainers can run **Publish a
 validated release bundle** from the default branch with the existing tag. It
