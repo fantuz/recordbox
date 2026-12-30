@@ -70,19 +70,26 @@ jobs:
         # Every other job needs this one, so failing here skips the whole matrix within seconds and
         # leaves the obsolete commit's run red. Push and tag runs are not affected. If the API does not
         # answer, the rerun goes ahead: it can no longer cancel the current head's run (see concurrency).
+        # A rerun keeps its first attempt's event, so rerunning a run from the draft period repeats the
+        # draft subset after the pull request is marked ready: it goes ahead with a warning (#316).
         if: github.event_name == 'pull_request' && github.run_attempt != '1'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           RUN_HEAD: ${{ github.event.pull_request.head.sha }}
+          RUN_DRAFT: ${{ github.event.pull_request.draft }}
         run: |
-          if ! current=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha); then
+          if ! answer=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.head.sha + " " + (.draft | tostring)'); then
             echo "::warning::Could not read the current head of pull request #$PR_NUMBER; running this attempt anyway."
             exit 0
           fi
+          read -r current draft <<< "$answer"
           if [ "$current" != "$RUN_HEAD" ]; then
             echo "::error::Attempt $GITHUB_RUN_ATTEMPT reruns $RUN_HEAD, but pull request #$PR_NUMBER is now at $current. Rerun the current head's run instead."
             exit 1
+          fi
+          if [ "$RUN_DRAFT" = true ] && [ "$draft" = false ]; then
+            echo "::warning::Attempt $GITHUB_RUN_ATTEMPT repeats the draft subset (Linux and Windows x86_64): a rerun keeps the event of its first attempt, when pull request #$PR_NUMBER was a draft. For the Mac and ARM jobs, rerun the run that marking it ready started for $RUN_HEAD (ready_for_review), or push."
           fi
           echo "Rerunning the current head $RUN_HEAD of pull request #$PR_NUMBER."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1368,7 +1375,8 @@ jobs:
             dist/*.sha256
           if-no-files-found: error
           overwrite: true
-          retention-days: 14
+          # Release verification reads it after a signing approval, which can wait 30 days (#316).
+          retention-days: ${{ needs.version.outputs.macos_developer_id == 'true' && 31 || 14 }}
       - name: Preserve smoke evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1380,7 +1388,7 @@ jobs:
             smoke/*.json
           if-no-files-found: warn
           overwrite: true
-          retention-days: 14
+          retention-days: ${{ needs.version.outputs.macos_developer_id == 'true' && 31 || 14 }}
 
       # Compare after packaging so only the archived current build can ship.
       # The comparison also runs on demand with the full Windows test option.
@@ -1538,7 +1546,8 @@ jobs:
             dist/*.sha256
           if-no-files-found: error
           overwrite: true
-          retention-days: 14
+          # As long as the other archives of a build that asks for signing (#316).
+          retention-days: 31
       - name: Replace the target's smoke evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1549,7 +1558,7 @@ jobs:
             smoke/*.json
           if-no-files-found: error
           overwrite: true
-          retention-days: 14
+          retention-days: 31
 
   macos_intel_tahoe:
     name: Smoke-test the Intel package on macOS Tahoe
@@ -1839,7 +1848,8 @@ jobs:
             windows-dist/*.zip.sha256
           if-no-files-found: error
           overwrite: true
-          retention-days: 14
+          # Release verification reads it after a signing approval, which can wait 30 days (#316).
+          retention-days: ${{ needs.version.outputs.macos_developer_id == 'true' && 31 || 14 }}
 
   release_assets:
     name: Verify release assets

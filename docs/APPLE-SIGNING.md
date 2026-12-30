@@ -52,8 +52,10 @@ environment with a reviewer, and sign in a job of its own.
 `macos_sign` also waits for the tests and the advisory audit, so the reviewer is
 never asked to approve signing a build that has already failed. The signing input
 is kept for 31 days, longer than the 30 days an `apple-signing` approval can wait.
-The other package artifacts are kept for 14 days: after an approval later than
-that, rerun the whole `main` build.
+In a build that asks for signing, the `recordbox-*` and `smoke-*` artifacts that
+release verification reads after the approval are kept for 31 days too, so a late
+approval still finds them (#316); other runs keep them for 14 days. If the
+approval lapses, run the whole `main` build again.
 
 **Entitlements.** The app bundle requests one entitlement,
 `com.apple.security.automation.apple-events` (`packaging/recordbox.entitlements`).
