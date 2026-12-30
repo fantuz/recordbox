@@ -143,11 +143,52 @@ pub(super) fn color_alias(port: &str, entry: &crate::midi_csv::Entry) -> Option<
         (0x9604, 0x960c, "CFXSelect.NOISE"),
         (0x9605, 0x960d, "CFXSelect.FILTER"),
     ];
+    // The panel order of the older mixers' SOUND COLOR FX buttons, with their regular and
+    // shifted addresses (DDJ-RX: list of MIDI messages, front panel 22–25).
+    const DDJ_RX: &[Control] = &[
+        (0x9600, 0x9600, "CFXSelect.NOISE"),
+        (0x9601, 0x9601, "CFXSelect.CRUSH"),
+        (0x9602, 0x9602, "CFXSelect.PITCH"),
+        (0x9603, 0x9603, "CFXSelect.FILTER"),
+    ];
+    const DDJ_RZ: &[Control] = &[
+        (0x9600, 0x9608, "CFXSelect.SPACE"),
+        (0x9601, 0x9609, "CFXSelect.JET"),
+        (0x9602, 0x960a, "CFXSelect.PITCH"),
+        (0x9603, 0x960b, "CFXSelect.FILTER"),
+    ];
+    const DDJ_RZX: &[Control] = &[
+        (0x9600, 0x9608, "CFXSelect.SPACE"),
+        (0x9601, 0x9609, "CFXSelect.DUBECHO"),
+        (0x9602, 0x960a, "CFXSelect.CRUSH"),
+        (0x9603, 0x960b, "CFXSelect.SWEEP"),
+        (0x9624, 0x9634, "CFXSelect.PITCH"),
+        (0x9625, 0x9635, "CFXSelect.FILTER"),
+    ];
+    const XDJ_RX: &[Control] = &[
+        (0xb455, 0xb47c, "CFXSelect.NOISE"),
+        (0xb46a, 0xb47f, "CFXSelect.GATECOMP"),
+        (0xb456, 0xb47d, "CFXSelect.CRUSH"),
+        (0xb457, 0xb47e, "CFXSelect.FILTER"),
+    ];
+    const XDJ_R1: &[Control] = &[
+        (0x9451, 0x946d, "CFXSelect.NOISE"),
+        (0x944f, 0x946b, "CFXSelect.PITCH"),
+        (0x9450, 0x946c, "CFXSelect.CRUSH"),
+        (0x944e, 0x946a, "CFXSelect.FILTER"),
+    ];
     let (_, bank) = [
         ("XDJ-RX3", RX3),
         ("Pioneer DJ XDJ-RR", RR),
         ("Pioneer DJ XDJ-RX2", RX2),
         ("DDJ-FLX10", FLX10),
+        ("DDJ-RX", DDJ_RX),
+        ("DDJ-RX 2IN2OUT", DDJ_RX),
+        ("DDJ-RZ", DDJ_RZ),
+        ("DDJ-RZX", DDJ_RZX),
+        ("PIONEER XDJ-RX", XDJ_RX),
+        ("PIONEER XDJ-RX MIDI", XDJ_RX),
+        ("PIONEER XDJ-R1", XDJ_R1),
     ]
     .into_iter()
     .find(|(model, _)| crate::midi_csv::factory_matches(port, model))?;
@@ -241,6 +282,8 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
         ("NOISE", 3),
         ("CRUSH", 2),
         ("FILTER", 0),
+        ("JET", 1),
+        ("GATECOMP", 8),
     ] {
         row(
             Tab::Fx,
@@ -541,6 +584,31 @@ mod tests {
         assert_eq!(color_alias("XDJ-RX3", &e), Some("CFXSelect.DUBECHO"));
         e.code = 0x9609;
         assert_eq!(color_alias("DDJ-FLX10", &e), Some("CFXSelect.DUBECHO"));
+        // The older mixers' panels, regular and shifted.
+        for (port, code, expected) in [
+            ("DDJ-RX", 0x9601, Some("CFXSelect.CRUSH")),
+            ("DDJ-RX", 0x9609, None),
+            ("DDJ-RZ", 0x9609, Some("CFXSelect.JET")),
+            ("DDJ-RZX", 0x9609, Some("CFXSelect.DUBECHO")),
+            ("PIONEER XDJ-RX", 0xb47f, Some("CFXSelect.GATECOMP")),
+            ("DDJ-RZ", 0x9624, None),
+            ("PIONEER XDJ-R1", 0x946b, Some("CFXSelect.PITCH")),
+        ] {
+            e.code = code;
+            assert_eq!(color_alias(port, &e), expected, "{port}");
+            assert!(expected.is_none_or(|name| registry().by_name(name).is_some()));
+        }
+        e.name = "CFX6On".into();
+        e.code = 0x9635;
+        assert_eq!(color_alias("DDJ-RZX", &e), Some("CFXSelect.FILTER"));
+        assert_eq!(color_alias("DDJ-RZ", &e), None);
+        e.name = "CFX2On".into();
+        e.code = 0xb47f;
+        assert_eq!(
+            color_alias("PIONEER XDJ-RX MIDI", &e),
+            Some("CFXSelect.GATECOMP")
+        );
+        e.code = 0x9609;
         e.kind = Kind::Value;
         assert_eq!(color_alias("DDJ-FLX10", &e), None);
         e.kind = Kind::Button;
