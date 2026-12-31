@@ -98,7 +98,7 @@ For lower output latency on Linux, run `./tools/recordbox-linux-audio-check.sh` 
 
 ### App log
 
-Open **Help → Open the App Log Folder** to find `logs/recordbox.log` under `%APPDATA%\Recordbox` on Windows, `~/Library/Application Support/Recordbox` on macOS or `~/.local/share/Recordbox` on Linux. Review panic and device details before attaching a log to a bug report.
+Open **Help → Open the App Log Folder** (**About recordbox** shows the folder too) to find `logs/recordbox.log` under `%APPDATA%\Recordbox` on Windows, `~/Library/Application Support/Recordbox` on macOS or `~/.local/share/Recordbox` on Linux. Review panic and device details before attaching a log to a bug report.
 
 The log records startup, audio outputs, deck loads by track ID, stem separations, controllers, errors and memory use every minute. When available, startup details include the build's Git revision, CPU, usable RAM and Windows build. Each deck's start and stop is logged when it happens, and while anything plays a `state:` line follows every 30 seconds with the playing decks, the output's rate and buffer, and the overruns and lock timeouts since the previous line. With the NVIDIA OpenGL memory workaround in its muted mode, errors and warnings reported by the OpenGL driver are counted and logged once a minute. The logger keeps up to five files of 5 MiB each (25 MiB in all). It syncs ordinary entries to disk about once a second and warnings and errors at once. Queued messages can still be lost during a crash or power cut.
 

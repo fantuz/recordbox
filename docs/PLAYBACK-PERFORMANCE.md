@@ -769,6 +769,10 @@ A machine without a sound card cannot run the output callback, and ALSA's `null`
 
 On a 2-core Linux VM with Mesa llvmpipe, 0.11.4 and 0.9.20 both played the synthetic track for 120 s at 48 kHz with 1024-frame callbacks and kept their anonymous memory flat (+0.02 MB, 0.02 KB per frame at about 9 drawn frames per second).
 
+### Measure several renderers and settings at once (Windows)
+
+The [Windows performance kit](../packaging/perf-kit/README.md) runs these measurements unattended from a released Windows ZIP, in Windows Sandbox or on the PC itself, with a double-click: idle, paced playback (only the app's own redraw schedule, 20–60 s) and the forced 900-frame bench, for Direct3D 12 and OpenGL, with and without mesh joining. `run-host-nvgl.cmd` draws OpenGL on an Optimus laptop's NVIDIA GPU (`SHIM_MCCOMPAT=0x800000001` in Recordbox's environment only) and measures each NVIDIA OpenGL memory workaround mode. `packaging/perf-kit/analyze_kit.py` reports MB/s and KB per drawn frame as `memory_growth.py` does, frame pacing through `analyze_frame_stats.py`, and CPU. The kit replaces your user folder, user name and computer name in the files it writes; attach the one results folder (without `data`, `tmp` and `cache`) to [#97](https://github.com/fantuz/recordbox/issues/97). An earlier copy of the kit made the 30 Dec 2026 measurements on two NVIDIA laptops. The copy in the repository adds those replacements and has not yet run on Windows; its analyser is tested on synthetic results.
+
 ### Compare renderers during the Windows crash investigation
 
 Use the same extracted build on the Intel renderer and on NVIDIA OpenGL, and

@@ -56,7 +56,8 @@ for separate deck, sampler and effects recovery.
 
 ## Session log (#94)
 
-Use the log folder in Preferences to find `logs/recordbox.log`. The current
+Use **Help → Open the App Log Folder**, or the folder shown in **About recordbox**,
+to find `logs/recordbox.log`. The current
 file and four archives hold up to 5 MiB each. During normal operation, the
 log worker writes queued diagnostics and requests a sync about once a second,
 with an immediate sync attempt for each warning or error. A burst of ordinary

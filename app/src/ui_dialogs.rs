@@ -1699,17 +1699,115 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
     }
     if app.dialogs.about {
         let mut open = true;
-        kit::dialog(ctx, "About recordbox").open(&mut open).resizable(true).scroll([true, true]).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
-            kit::apply_style(ui);
-            ui.set_width(380.0);
-            // The logo (mark and wordmark) instead of the name in text.
-            ui.add(crate::brand::logo_image(WHITE.c(), 22.0));
-            ui.add_space(2.0);
-            ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).size(11.0).color(DIM));
-            ui.add_space(6.0);
-            kit::message(ui, "Library management, track analysis, set preparation and USB export for CDJ/XDJ players.");
-            kit::message_note(ui, "Everything stays on this Mac. Your music files and any existing rekordbox library are never modified.");
-        });
+        let mut open_logs = false;
+        let log_folder = crate::applog::folder();
+        kit::dialog(ctx, "About recordbox")
+            .open(&mut open)
+            .resizable(true)
+            .scroll([true, true])
+            .anchor(center, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                open_logs = about_contents(ui, &log_folder);
+            });
         app.dialogs.about = open;
+        if open_logs {
+            crate::menus::handle(app, "open_logs");
+        }
+    }
+}
+
+/// The About dialog's contents. Returns whether the DJ asked to open the app log folder.
+fn about_contents(ui: &mut egui::Ui, log_folder: &std::path::Path) -> bool {
+    kit::apply_style(ui);
+    ui.set_width(380.0);
+    // The logo (mark and wordmark) instead of the name in text.
+    ui.add(crate::brand::logo_image(WHITE.c(), 22.0));
+    ui.add_space(2.0);
+    ui.label(
+        RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
+            .size(11.0)
+            .color(DIM),
+    );
+    ui.add_space(6.0);
+    kit::message(
+        ui,
+        "Library management, track analysis, set preparation and USB export for CDJ/XDJ players.",
+    );
+    kit::message_note(ui, "Everything stays on this Mac. Your music files and any existing rekordbox library are never modified.");
+    // The app log (#94), for a bug report.
+    ui.add_space(10.0);
+    kit::message_note(
+        ui,
+        &format!(
+            "App log: recordbox.log in {}. Review it before attaching it to a bug report.",
+            log_folder.display()
+        ),
+    );
+    ui.add_space(4.0);
+    ui.add(kit::btn("Open the App Log Folder")).clicked()
+}
+
+#[cfg(test)]
+mod about_tests {
+    use super::*;
+
+    #[test]
+    fn about_names_the_app_log_folder_and_opens_it_on_request() {
+        // #94: the log folder is shown in About, beside Help → Open the App Log Folder.
+        let ctx = Context::default();
+        crate::theme::apply(&ctx);
+        let folder = std::path::Path::new("/synthetic/Recordbox/logs");
+        let mut press = None;
+        let mut clicked = Vec::new();
+        for frame in 0..5 {
+            let mut input = egui::RawInput::default();
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            match (frame, press) {
+                (1, Some(at)) => input.events.push(egui::Event::PointerMoved(at)),
+                (2, Some(at)) => input.events.push(button(at, true)),
+                (3, Some(at)) => input.events.push(button(at, false)),
+                _ => {}
+            }
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| clicked.push(about_contents(ui, folder)));
+            });
+            let texts: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) => {
+                        Some((t.galley.text().to_owned(), t.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                texts
+                    .iter()
+                    .any(|(text, _)| text.contains("/synthetic/Recordbox/logs")
+                        && text.contains("recordbox.log")),
+                "{texts:?}"
+            );
+            let button = texts
+                .iter()
+                .find(|(text, _)| text == "Open the App Log Folder");
+            press = Some(
+                button
+                    .unwrap_or_else(|| panic!("no log folder button in {texts:?}"))
+                    .1
+                    .center(),
+            );
+        }
+        assert_eq!(
+            clicked,
+            [false, false, false, true, false],
+            "one click opens the folder once"
+        );
     }
 }

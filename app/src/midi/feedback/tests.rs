@@ -723,6 +723,67 @@ fn a_faulty_lamp_mapping_only_pauses_its_own_feedback() {
     );
 }
 
+/// #128: the wire MIDI feedback worker (`midi-out`) restarts after a contained panic, sends the
+/// newest lamp state rather than replaying the packet that failed, and stops retrying a fault
+/// that repeats. The X1 and Rmx lamp workers share `guard_feedback`, but their tests need the
+/// optional `x1-usb` and `rmx-hid` features; this one runs in every build.
+#[test]
+fn a_panicking_midi_out_worker_restarts_without_replaying_and_gives_up_on_a_persistent_fault() {
+    let dev = controller(
+        "Test",
+        b"@file,1,Test\nChannelLevel,ChannelLevel,Indicator,,,,,,B003,0,1,,,RO;,\n",
+    );
+    dev.out.lock().queue = Default::default();
+    dev.out.lock().queue.push([0x90, 0x0b, 0], 0);
+    let before = crate::midi::CONTROLLER_PANICS.load(Relaxed);
+    let (mut attempts, mut waits, mut sent) = (0, 0, Vec::new());
+    dev.guard_feedback(
+        || {
+            attempts += 1;
+            let first = attempts == 1;
+            dev.run_output_with_pacing(
+                |packet| {
+                    if first {
+                        // A newer state for the same lamp is queued while this send fails.
+                        dev.out.lock().queue.push([0x90, 0x0b, 127], 0);
+                        panic!("injected midi-out fault");
+                    }
+                    sent.push(*packet);
+                    // Unplugged after the send: the worker ends normally.
+                    dev.alive.store(false, Relaxed);
+                    dev.out.lock().clear_on_close.clear();
+                    Ok(())
+                },
+                |_| {},
+            );
+        },
+        |_| waits += 1,
+    );
+    assert_eq!((attempts, waits), (2, 1), "one restart after one fault");
+    assert_eq!(sent, [[0x90, 0x0b, 127]], "newest state, no replay");
+    assert!(crate::midi::CONTROLLER_PANICS.load(Relaxed) > before);
+
+    // A fault on every attempt: eight tries, then the worker stops and says so once.
+    dev.alive.store(true, Relaxed);
+    let (mut attempts, mut waits) = (0, 0);
+    dev.guard_feedback(
+        || {
+            attempts += 1;
+            panic!("persistent midi-out fault")
+        },
+        |_| waits += 1,
+    );
+    assert_eq!((attempts, waits), (8, 7));
+    assert!(crate::midi::FEEDBACK_STOPPED.swap(false, Relaxed));
+
+    // An unplugged controller is never retried.
+    dev.alive.store(false, Relaxed);
+    dev.guard_feedback(
+        || panic!("injected fault after unplug"),
+        |_| panic!("retried after unplug"),
+    );
+}
+
 #[test]
 fn a_busy_deck_does_not_delay_the_other_decks_feedback() {
     let dev = controller(
