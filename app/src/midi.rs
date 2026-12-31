@@ -2883,6 +2883,8 @@ fn worker_press(act: Act) -> bool {
             | Act::FxBeat(..)
             | Act::FxUnitBeat(..)
             | Act::FxUnitBeatRot(_)
+            | Act::FxMode(_)
+            | Act::FxSelectKind(..)
             | Act::BeatJumpPage(_)
             | Act::Performance(performance::Action::JumpBank(_))
     )
@@ -5620,6 +5622,8 @@ impl Hub {
         let Some(single) = self.snap.lock().fx_single[unit] else {
             return false;
         };
+        // FX MODE reaches the switch owner without a frame: follow its mode.
+        let single = crate::fx::switches::SWITCHES.single(unit).unwrap_or(single);
         let row = match (single, slot) {
             (true, 0) => 3,
             (true, _) => return true,
@@ -6166,6 +6170,12 @@ impl Hub {
                 self.fx_switch(route, unit, crate::fx::switches::Op::Beat(slot, dir))
             }
             Act::FxUnitBeat(..) | Act::FxUnitBeatRot(_) => self.fx_unit_beat(route, f.act, val),
+            Act::FxMode(unit) if press => {
+                self.fx_switch(route, unit, crate::fx::switches::Op::Mode)
+            }
+            Act::FxSelectKind(unit, slot, index) if press => {
+                self.fx_switch(route, unit, crate::fx::switches::Op::Kind { slot, index })
+            }
             Act::SamplerPad(pad, velocity) => {
                 if !self.playback_enabled {
                     return true;
@@ -8279,8 +8289,11 @@ fn apply_event(
         }
         Act::FxLevel(u, s) => {
             if let Some(p) = unit {
+                // (In the mode the sound has: a controller's FX MODE may have reached the
+                // switch owner ahead of this frame, #117.)
+                let single = crate::ui_fx::switch_view(app)[u as usize % 2].params.single;
                 let fx = &mut app.px.fx[u as usize % 2];
-                if fx.params.single {
+                if single {
                     if s == 0 {
                         fx.params.one.level = p;
                     }
@@ -8339,10 +8352,13 @@ fn apply_event(
                 fx.store(&core);
             }
         }
+        // (Also sent to the switch owner by the worker when it can, #117.)
         Act::FxMode(u) => {
-            if press {
-                let p = &mut app.px.fx[u as usize % 2].params;
-                p.single = !p.single;
+            if press && !fast_done {
+                let fx = &mut app.px.fx[u as usize % 2];
+                let mut core = fx.core();
+                core.toggle_mode();
+                fx.store(&core);
             }
         }
         Act::FxAuto(u) => {
@@ -8762,15 +8778,13 @@ fn apply_event(
                 app.midi.tap_held[u] = None;
             }
         }
+        // (Also sent to the switch owner by the worker when it can, #117.)
         Act::FxSelectKind(u, sl, i) => {
-            if press {
+            if press && !fast_done {
                 let fx = &mut app.px.fx[u as usize % 2];
-                let single = fx.params.single;
-                let k = crate::fx::INFO[(i as usize).min(crate::fx::INFO.len() - 1)].kind;
-                // (Only an effect the mode's list has; in single mode the unit's one effect.)
-                if crate::fx::list(single).any(|x| x.kind == k) && (!single || sl == 0) {
-                    fx.set_kind(if single { 3 } else { sl as usize % 3 }, k);
-                }
+                let mut core = fx.core();
+                core.select_kind(sl, i);
+                fx.store(&core);
             }
         }
         Act::XfAssignKnob => {

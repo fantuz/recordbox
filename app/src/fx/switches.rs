@@ -22,7 +22,7 @@
 
 use super::{Kind, LiveDepthLimit, LiveSound, SlotParams, UnitParams, CHANNELS};
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 /// A single-mode snapshot: knob 1, knob 2, button 1, button 2 (`ui_fx::Snap`).
@@ -259,6 +259,22 @@ impl FxCore {
         }
     }
 
+    /// FX MODE: single mode or the three multi slots.
+    pub(crate) fn toggle_mode(&mut self) {
+        self.params.single = !self.params.single;
+    }
+
+    /// An effect chosen by name for button `s` (`FX1-1Select.ECHO`, engine index `index`): only
+    /// one the mode's list has, and in single mode only on the first button. It comes in
+    /// switched off, at the beat it was left at.
+    pub(crate) fn select_kind(&mut self, s: u8, index: u8) {
+        let single = self.params.single;
+        let k = super::INFO[usize::from(index).min(super::INFO.len() - 1)].kind;
+        if super::list(single).any(|i| i.kind == k) && (!single || s == 0) {
+            self.set_kind(if single { 3 } else { usize::from(s) % 3 }, k);
+        }
+    }
+
     /// A Beat FX ON press on button `s`. `hardware`: it came from a controller, so it stays
     /// audible with the panel collapsed.
     pub(crate) fn toggle(&mut self, s: u8, hardware: bool) {
@@ -440,6 +456,13 @@ pub(crate) enum Op {
         target: Option<u8>,
         pos: f32,
     },
+    /// FX MODE (`FxCore::toggle_mode`).
+    Mode,
+    /// An effect chosen by name (`FxCore::select_kind`).
+    Kind {
+        slot: u8,
+        index: u8,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -522,6 +545,8 @@ impl State {
                     Op::Beat(s, dir) => core.beat_step(Some(usize::from(s)), dir),
                     Op::UnitBeat { target, dir } => core.unit_beat_step(target, dir),
                     Op::UnitBeatAt { target, pos } => core.unit_beat_at(target, pos),
+                    Op::Mode => core.toggle_mode(),
+                    Op::Kind { slot, index } => core.select_kind(slot, index),
                 }
                 true
             }
@@ -535,6 +560,9 @@ pub(crate) struct Switches {
     tx: OnceLock<crossbeam_channel::Sender<Cmd>>,
     published: Mutex<Option<Published>>,
     seeded: AtomicBool,
+    /// Each unit's mode as last published, for the MIDI worker's LEVEL rides without a lock:
+    /// 0 before the owner has the interface's state, 1 multi, 2 single.
+    single: [AtomicU8; 2],
     /// Batches the owner has finished, its submission included (tests wait on it).
     rounds: AtomicU64,
     /// Commands sent and not yet fully handled (submission included).
@@ -549,6 +577,7 @@ impl Switches {
             tx: OnceLock::new(),
             published: Mutex::new(None),
             seeded: AtomicBool::new(false),
+            single: [const { AtomicU8::new(0) }; 2],
             rounds: AtomicU64::new(0),
             in_flight: AtomicU64::new(0),
         }
@@ -578,6 +607,17 @@ impl Switches {
     /// Whether the owner has the interface's whole state, so a worker press can go to it.
     pub(crate) fn seeded(&self) -> bool {
         self.seeded.load(Ordering::Acquire)
+    }
+
+    /// Whether `unit` is in single mode, as the owner last published it (None before the
+    /// interface has sent its state). FX MODE reaches the owner without a frame, so a LEVEL
+    /// knob turned next must follow this, not the frame's snapshot.
+    pub(crate) fn single(&self, unit: usize) -> Option<bool> {
+        match self.single[unit % 2].load(Ordering::Acquire) {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
     }
 
     pub(crate) fn rounds(&self) -> u64 {
@@ -640,6 +680,14 @@ impl Switches {
             if let Some(owner) = &state {
                 *self.published.lock() = Some(owner.published);
                 self.seeded.store(owner.published.seeded, Ordering::Release);
+                for (cell, unit) in self.single.iter().zip(&owner.published.units) {
+                    let mode = if owner.published.seeded {
+                        1 + u8::from(unit.params.single)
+                    } else {
+                        0
+                    };
+                    cell.store(mode, Ordering::Release);
+                }
             }
             // Only after a controller press: the interface submits its own edits itself, and
             // the owner taking one of them never touches the mailbox (so never delays a frame).
@@ -877,6 +925,67 @@ mod tests {
             },
         );
         assert!(state.published.units[0] == local);
+    }
+
+    #[test]
+    fn fx_mode_and_an_effect_chosen_by_name_follow_the_modes_list() {
+        let mut state = seeded();
+        let info = |single: bool, n: usize| *super::super::list(single).nth(n).unwrap();
+        let index = |k: Kind| super::super::INFO.iter().position(|i| i.kind == k).unwrap() as u8;
+        // Multi mode: the chosen effect goes to its own slot, switched off.
+        apply_for_test(&mut state, 0, Op::On(1));
+        let k = info(false, 3).kind;
+        apply_for_test(
+            &mut state,
+            0,
+            Op::Kind {
+                slot: 1,
+                index: index(k),
+            },
+        );
+        let unit = state.published.units[0];
+        assert_eq!(unit.params.slots[1].kind, k);
+        assert!(!unit.params.slots[1].on, "a new effect comes in off");
+        // FX MODE: single mode, where only the first button chooses.
+        apply_for_test(&mut state, 0, Op::Mode);
+        assert!(state.published.units[0].params.single);
+        let one = info(true, 2).kind;
+        apply_for_test(
+            &mut state,
+            0,
+            Op::Kind {
+                slot: 1,
+                index: index(one),
+            },
+        );
+        assert_ne!(
+            state.published.units[0].params.one.kind, one,
+            "only button 1"
+        );
+        apply_for_test(
+            &mut state,
+            0,
+            Op::Kind {
+                slot: 0,
+                index: index(one),
+            },
+        );
+        assert_eq!(state.published.units[0].params.one.kind, one);
+        // An effect the mode's list does not have changes nothing.
+        if let Some(multi_only) = super::super::INFO.iter().find(|i| i.single_id < 0) {
+            let before = state.published.units[0];
+            apply_for_test(
+                &mut state,
+                0,
+                Op::Kind {
+                    slot: 0,
+                    index: index(multi_only.kind),
+                },
+            );
+            assert!(state.published.units[0] == before);
+        }
+        apply_for_test(&mut state, 0, Op::Mode);
+        assert!(!state.published.units[0].params.single);
     }
 
     #[test]
