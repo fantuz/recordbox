@@ -235,6 +235,30 @@ impl FxCore {
         }
     }
 
+    /// The unit's BEAT < or > (`FxUnitBeat`, a relative BEAT rotary): `target` is the multi slot
+    /// a controller's beat target selector chose, if any. Single mode steps its effect and multi
+    /// mode with no target steps every slot, as the interface does.
+    pub(crate) fn unit_beat_step(&mut self, target: Option<u8>, dir: i32) {
+        let target = target.filter(|_| !self.params.single).map(usize::from);
+        self.beat_step(target, dir);
+    }
+
+    /// An absolute BEAT rotary at `pos` (0..=1) picks the beat by position, on the same slots as
+    /// `unit_beat_step`.
+    pub(crate) fn unit_beat_at(&mut self, target: Option<u8>, pos: f32) {
+        let slots = if self.params.single {
+            3..4
+        } else {
+            target.map_or(0..3, |s| usize::from(s) % 3..usize::from(s) % 3 + 1)
+        };
+        for s in slots {
+            let len = super::beat_table(slot(&self.params, s).kind).0.len();
+            if len != 0 {
+                self.set_index(s, ((pos as f64 * len as f64) as usize).min(len - 1));
+            }
+        }
+    }
+
     /// A Beat FX ON press on button `s`. `hardware`: it came from a controller, so it stays
     /// audible with the panel collapsed.
     pub(crate) fn toggle(&mut self, s: u8, hardware: bool) {
@@ -289,6 +313,17 @@ pub(crate) struct FrameInputs {
     /// The parts of the route's `enabled` that do not depend on the units: the panel, a held
     /// RELEASE FX or a COLOR off centre.
     pub enabled_base: bool,
+}
+
+impl FrameInputs {
+    /// Equal but for the channel tempos. The callback takes those from `fx::TEMPO` every
+    /// period, so a moving tempo alone is no reason to send an idle route again (#324).
+    pub(crate) fn same_but_tempo(&self, other: &Self) -> bool {
+        Self {
+            bpm: other.bpm,
+            ..*self
+        } == *other
+    }
 }
 
 /// The settings one unit sends to the audio graph (`FxUi::routed`). Hidden GUI-only slots
@@ -394,6 +429,17 @@ pub(crate) enum Op {
     On(u8),
     Select(u8, i32),
     Beat(u8, i32),
+    /// The unit's BEAT buttons or a relative BEAT rotary, with the beat target the interface
+    /// had published (`FxCore::unit_beat_step`).
+    UnitBeat {
+        target: Option<u8>,
+        dir: i32,
+    },
+    /// An absolute BEAT rotary (`FxCore::unit_beat_at`).
+    UnitBeatAt {
+        target: Option<u8>,
+        pos: f32,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -474,6 +520,8 @@ impl State {
                     Op::On(s) => core.toggle(s, true),
                     Op::Select(s, dir) => core.select(s, dir),
                     Op::Beat(s, dir) => core.beat_step(Some(usize::from(s)), dir),
+                    Op::UnitBeat { target, dir } => core.unit_beat_step(target, dir),
+                    Op::UnitBeatAt { target, pos } => core.unit_beat_at(target, pos),
                 }
                 true
             }
@@ -744,6 +792,117 @@ mod tests {
         let idx = state.published.units[0].idx[2];
         apply_for_test(&mut state, 0, Op::Beat(2, 1));
         assert_eq!(state.published.units[0].idx[2], idx + 1);
+    }
+
+    #[test]
+    fn unit_beat_presses_step_the_target_slot_all_slots_or_single_mode() {
+        let mut state = seeded();
+        let before = state.published.units[0].idx;
+        // Multi mode with a beat target: only that slot.
+        apply_for_test(
+            &mut state,
+            0,
+            Op::UnitBeat {
+                target: Some(1),
+                dir: 1,
+            },
+        );
+        let unit = state.published.units[0];
+        assert_eq!(unit.idx, [before[0], before[1] + 1, before[2]]);
+        // No target: every multi slot, as the interface's BEAT buttons do.
+        apply_for_test(
+            &mut state,
+            0,
+            Op::UnitBeat {
+                target: None,
+                dir: 1,
+            },
+        );
+        assert_eq!(
+            state.published.units[0].idx,
+            [before[0] + 1, before[1] + 2, before[2] + 1]
+        );
+        // Single mode ignores the target and steps its one effect.
+        ui(&mut state, 3, |c| c.params.single = true);
+        let one = state.published.units[0].one_idx;
+        apply_for_test(
+            &mut state,
+            0,
+            Op::UnitBeat {
+                target: Some(2),
+                dir: 1,
+            },
+        );
+        assert_eq!(state.published.units[0].one_idx, one + 1);
+        assert_eq!(
+            state.published.units[0].idx,
+            [before[0] + 1, before[1] + 2, before[2] + 1],
+            "the multi slots are left alone"
+        );
+        // An absolute rotary picks by position: the top of the range is the last beat.
+        let kind = state.published.units[0].params.one.kind;
+        let table = super::super::beat_table(kind).0;
+        apply_for_test(
+            &mut state,
+            0,
+            Op::UnitBeatAt {
+                target: None,
+                pos: 1.0,
+            },
+        );
+        let unit = state.published.units[0];
+        assert_eq!(unit.one_idx, table.len() - 1);
+        assert_eq!(unit.params.one.value, table[table.len() - 1]);
+        // Back in multi mode, a targeted rotary at 0 sets only that slot to the first beat.
+        ui(&mut state, 4, |c| c.params.single = false);
+        apply_for_test(
+            &mut state,
+            0,
+            Op::UnitBeatAt {
+                target: Some(2),
+                pos: 0.0,
+            },
+        );
+        let unit = state.published.units[0];
+        assert_eq!(unit.idx, [before[0] + 1, before[1] + 2, 0]);
+        // The interface steps through the same functions, so both give the same result.
+        let mut local = unit;
+        local.unit_beat_step(Some(0), -1);
+        apply_for_test(
+            &mut state,
+            0,
+            Op::UnitBeat {
+                target: Some(0),
+                dir: -1,
+            },
+        );
+        assert!(state.published.units[0] == local);
+    }
+
+    #[test]
+    fn a_moving_tempo_alone_leaves_the_frame_inputs_the_same() {
+        let inputs = FrameInputs {
+            raw: [UnitParams::new(); 2],
+            held_release: [None; 2],
+            panel: false,
+            perf: true,
+            master_release: false,
+            depth_limit: LiveDepthLimit::default(),
+            live_sound: LiveSound::default(),
+            numark: None,
+            bpm: [[124.0; CHANNELS]; 2],
+            quantize: [true; CHANNELS],
+            enabled_base: false,
+        };
+        let mut nudged = inputs;
+        nudged.bpm[0][1] = 124.37;
+        assert!(nudged != inputs && nudged.same_but_tempo(&inputs));
+        let mut other = nudged;
+        other.quantize[1] = false;
+        assert!(
+            !other.same_but_tempo(&inputs),
+            "any other input still counts"
+        );
     }
 
     #[test]

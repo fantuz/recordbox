@@ -171,8 +171,8 @@ the window is minimised, hidden, covered or stalled:
 | Worker, as before | PLAY/PAUSE, CUE, STOP, hot cues, sampler pads, mixer faders and EQ, TEMPO, master level, jog, drum pads, headphones |
 | Worker, new in 0.11.10 | LOOP IN, LOOP OUT, RELOOP/EXIT, RE-TRIGGER, AUTO and 4-BEAT LOOP, BEAT LOOP buttons and pads, LOOP 1/2, x2 and the loop size rotary, Beat Jump pads, pages and banks and fixed jumps (playing, stopped or with a loop), BEAT SYNC with the follower's tempo and its jump onto the master's beat, MASTER, and the COLOR knob of deck channels 1–4 |
 | Worker, new in 0.11.11 | Beat FX LEVEL/DEPTH, as a ride the next audio period plays ([below](#beat-fx-level-without-a-frame)) |
-| Worker, through the switch owner (from 0.11.14) | Beat FX ON, effect select and beat select ([below](#beat-fx-on-effect-and-beat-without-a-frame)) |
-| Interface | TAP and Release FX, COLOR on the master and sampler channels, CFX select, Q, SLIP, REVERSE, key shift and KEY SYNC, tempo range and reset, PAD FX, SLICER, memory cues, LOAD, library and panel controls |
+| Worker, through the switch owner (from 0.11.14) | Beat FX ON, effect select and beat select; after 0.11.14 also the unit's BEAT buttons and BEAT rotary ([below](#beat-fx-on-effect-and-beat-without-a-frame)) |
+| Interface | TAP and Release FX, COLOR on the master and sampler channels, CFX select, FX MODE, an effect chosen directly (`FX1-1Select.ECHO` and similar), the beat target selectors, Q, SLIP, REVERSE, key shift and KEY SYNC, tempo range and reset, PAD FX, SLICER, memory cues, LOAD, library and panel controls |
 
 One code path serves both threads. [`deck_actions`](../app/src/deck_actions.rs) holds the
 quantize, loop, jump and sync calculations that the interface's own buttons call. The
@@ -249,8 +249,10 @@ Each Beat FX slot's ON, effect and beat (with single mode, the hardware ON marks
 index each effect was left at and single mode's snapshots) belong to one owner, the
 `fx-switches` thread (`fx::switches`). LEVEL stays with the interface and its rides.
 
-- A controller's Beat FX ON, effect select or beat select goes from the MIDI or HID worker to
-  the owner through a bounded, preallocated channel (`try_send`): the worker never waits. The
+- A controller's Beat FX ON, effect select, beat select, unit BEAT button or BEAT rotary
+  (relative or absolute, on the slot a beat target selector chose, all three multi slots
+  without one, or the single-mode effect) goes from the MIDI or HID worker to the owner
+  through a bounded, preallocated channel (`try_send`): the worker never waits. The
   owner applies it, composes the interface's last route with its switches and submits it to
   the live mailbox itself, preparing a new effect's cores on its own thread. The next audio
   period plays it, also while the window is minimised, covered or stalled, and also with the
@@ -262,14 +264,27 @@ index each effect was left at and single mode's snapshots) belong to one owner, 
   immediate as before. One channel, consumed in order, gives one order: a controller edit and
   an interface edit are both kept, in the order they reach the owner; on the same field the
   later arrival wins. Interface edits leave at the next frame's `exchange`, so a mouse change
-  and a controller press on the same field within one frame end with the mouse's value. FX
-  unit presses that only the interface handles (FX MODE, select kind, the unit BEAT buttons
-  and rotary) also wait for the frame, so one of them and a Beat FX ON pressed within the same
-  frame can apply in the other order (#324).
+  and a controller press on the same field within one frame end with the mouse's value.
+  While the owner's channel refuses edits (the owner busy or gone), the interface folds its
+  unsent edits into one per unit, each still carrying only the fields it changed, so a
+  controller press queued ahead of them keeps its own (#324). The backlog is what the channel
+  holds plus one edit per unit; a whole-state edit is sent only to start over after another
+  interface instance took the owner (tests open several).
+- FX unit presses that only the interface applies (FX MODE, an effect chosen directly, the
+  beat target selectors) and worker FX presses the owner refused hold that unit's later worker
+  FX presses (`Routing::fx_hold`), which then go to the interface behind them, until the
+  interface has applied them and sent the owner what they changed (`Hub::fx_ack`, set by
+  `exchange`). FX MODE followed by FX ON therefore toggles the single-mode effect, even within
+  one frame (#324). The hidden-window drain rebuilds these holds from the presses still
+  queued, so one that expired unheard holds nothing.
 - The mailbox has two producers. The owner takes the producer lock only after a controller
   press, and may wait for the interface's brief turn; the interface waits at most 2 ms each
   time it needs the lock (collect, then submit, idle or knobs: up to 4 ms in one frame) and
-  otherwise submits again with its next frame. A MERGE FX drop seen in a frame whose
+  otherwise submits again with its next frame. With Beat FX idle, the interface sends idle
+  again only when something other than the channel tempos changed: those reach the callback
+  through `fx::TEMPO` every period, so a nudged or pitch-bent deck costs no producer pass
+  (#324). `knobs` copies the interface's pending edits before it takes the stage lock, which
+  the callback only tries. A MERGE FX drop seen in a frame whose
   submission waits still stops its deck in that frame. Every submission composes under that
   lock from the owner's latest state, so a route never carries an older switch than one
   already queued, and the stored route keeps the interface's edits the owner has not taken
@@ -278,15 +293,29 @@ index each effect was left at and single mode's snapshots) belong to one owner, 
   held. The audio callback is unchanged: one non-blocking receive per period.
 - The worker refuses, and the interface applies the press as before, outside Performance, with
   an external mixer, while a Numark controller routes FX1, before the interface has sent its
-  state, or if the channel is full.
+  state, behind a held FX unit press, or if the channel is full.
+- The FX ON and FX MODE lamps and the DDJ-GRV6 FX beat indicator show the owner's state: a
+  frame's `leds` reads it with the interface's own newer edits on top
+  (`ui_fx::switch_view`), and while no frame runs the `midi-leds` thread refreshes them from
+  the owner every 33 ms (`fx_switch_lamps`). Lamps that other code draws from the
+  interface's FX state (the beat target lamps, HID controllers) still refresh only with
+  frames.
 
 `fx::switches::tests` covers the field masks, the order of interface and controller edits,
-sessions and the composed routing with the panel hidden;
+sessions, the unit BEAT steps and the composed routing with the panel hidden;
 `midi::hidden_replay_tests::minimised_beat_fx_on_effect_and_beat_apply_without_a_frame_and_replay_nothing`
 presses FX1's ON, effect select, ON and BEAT with no frame and the panel hidden, checks what
 the next audio periods play, that resuming frames shows it and applies nothing twice, and that
 a mouse edit followed by a controller press keeps both. The test fails with the worker path
-disabled. Lamps and pad-to-sound latency on a physical controller are not covered.
+disabled. In the same file, `minimised_unit_beat_buttons_and_rotary_apply_without_a_frame`
+does the same for BEAT >, the relative and absolute BEAT rotary and a beat target;
+`fx_mode_then_fx_on_within_one_frame_apply_in_the_order_pressed` checks the hold;
+`an_fx_backlog_never_overwrites_a_controller_press_queued_ahead_of_it` stalls the owner for 70
+interface frames; `idle_fx_goes_out_only_on_a_real_change_while_the_tempo_moves` counts the
+mailbox's producer passes while a deck's tempo changes every frame; and
+`fx_lamps_follow_the_switch_owner_while_hidden_and_through_the_first_frame` checks the lamps.
+Each of them fails with its fix taken out. These are device-free tests: lamps on a physical
+controller and pad-to-sound latency are **NOT RUN**.
 
 ## Measuring waveform copies on removal
 
