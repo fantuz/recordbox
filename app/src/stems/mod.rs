@@ -1436,7 +1436,22 @@ fn ensure_space(
 /// Store complete 16-bit planar PCM. The live policy determines retention *after* a
 /// successful publish. The actual destination volume always keeps a 10% reserve.
 pub fn save_with_policy(path: &Path, s: &Stems, limit: impl Fn() -> Option<u64>) -> Result<()> {
-    save_checked(path, s, limit, crate::disk_space::on)
+    save_checked(path, s, limit, volume_space)
+}
+
+/// The space on the STEMS cache volume.
+#[cfg(not(test))]
+use crate::disk_space::on as volume_space;
+
+/// Test builds give every save a roomy volume, so a test that saves STEMS does not depend on
+/// the host's free space (#327). The reserve itself is tested with injected volumes
+/// (`cache_tests.rs`), and the real query by `the_real_volume_query_saves_above_the_reserve`.
+#[cfg(test)]
+fn volume_space(_: &Path) -> std::io::Result<crate::disk_space::Space> {
+    Ok(crate::disk_space::Space {
+        capacity: 1 << 40,
+        available: 1 << 39,
+    })
 }
 
 #[cfg(test)]
