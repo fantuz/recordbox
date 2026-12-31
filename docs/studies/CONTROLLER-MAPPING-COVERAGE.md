@@ -139,11 +139,15 @@ The report counts these rows as *not applicable* and gives the reason with each 
 
 ### Remaining gaps
 
-1,349 rows remain unsupported (706 input, 643 output). The functions missing from the most files are:
+On the measurement above, 1,349 rows remained unsupported (706 input, 643 output). Since then recordbox routes three of the families it listed; the table and these counts have not been measured again, because the factory files are not part of this repository:
 
-- `GridAdjust` and `GridSlide`, in 13 files: they need a held jog mode and a grid edit on release ([#321](https://github.com/fantuz/recordbox/issues/321))
+- `GridAdjust` and `GridSlide` (13 files, ten with lamps): held, the button turns the jog into a beat grid control, and its lamp shows it held ([#321](https://github.com/fantuz/recordbox/issues/321), [jog guide](../CONTROLLER-JOGS.md#grid-adjust-and-grid-slide))
+- `EndWarningIndicator` (10 files): lit while a playing deck is within the Track End Warning time of its end, a setting in **Preferences → Controller → Deck** that is off by default ([#322](https://github.com/fantuz/recordbox/issues/322)). recordbox sends it steady; whether rekordbox flashes it, and what the two files' `TriggerEndWarning` rows mean, is not verified on hardware
+- `PAD7_Keyboard+Shift` and `PAD8_Keyboard+Shift` (DDJ-REV5, DDJ-REV7): Shift with Keyboard pads 7 and 8 turns the keyboard page, as the numbered rows and the page buttons do ([#323](https://github.com/fantuz/recordbox/issues/323))
+
+The functions still missing from the most files are:
+
 - device preferences that rekordbox writes to the hardware: fader start (12 files), demo mode (10), crossfader cut lag (9), master mono and master peak limiter (8), back spin length (8), slip flashing (7), auto standby, booth and microphone settings
-- `EndWarningIndicator`, in 10 files: recordbox has no track end warning yet ([#322](https://github.com/fantuz/recordbox/issues/322))
 - the Velocity Sampler pressure rows (`PADn_VelocitySampler+Velocity`), in 10 files, plus the DDJ-RZX's own variant: a separate control change carries the pad pressure; the Velocity Sampler pads themselves are routed
 - `Permission_PadMode1` to `8` lamps (5 files), the Beat FX bank loads and beat multiplier lamps (5), the momentary Beat FX buttons of the DJM-S7, S9, S11 and DDJ-REV5/REV7, and the fixed-effect Beat FX buttons of the XDJ-AERO and XDJ-R1 (`FX1-1On.TRANS` and the like, 192 rows in 3 files)
 
