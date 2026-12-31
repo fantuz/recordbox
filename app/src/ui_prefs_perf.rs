@@ -163,8 +163,7 @@ pub fn page_deck(app: &mut App, ui: &mut Ui) {
     changed |= item(ui, "ControllerTrackEndWarning", 98.0, |it| {
         it.title_tip("Track End Warning", "A playing deck warns when its track nears the end: the remaining time turns red, and a controller with a track end lamp (EndWarningIndicator) lights it.");
         it.hint("How long before the end of the track a playing deck warns. Off by default.");
-        let (sel, names) = end_warning_choice(p.deck.end_warning_secs);
-        let mut sel = sel;
+        let (mut sel, names) = end_warning_choice(p.deck.end_warning_secs);
         if it.choice(52.0, 56.0, 556.0, &mut sel, &names) {
             p.deck.end_warning_secs = END_WARNING_SECS[sel];
         }
