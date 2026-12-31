@@ -10,6 +10,10 @@ pub(crate) struct Space {
 }
 
 pub(crate) fn on(path: &Path) -> io::Result<Space> {
+    #[cfg(test)]
+    if let Some(space) = SIMULATED.get() {
+        return Ok(space);
+    }
     let space = query(path)?;
     if space.capacity == 0 || space.available > space.capacity {
         return Err(io::Error::other(
@@ -17,6 +21,25 @@ pub(crate) fn on(path: &Path) -> io::Result<Space> {
         ));
     }
     Ok(space)
+}
+
+#[cfg(test)]
+thread_local! {
+    static SIMULATED: std::cell::Cell<Option<Space>> = const { std::cell::Cell::new(None) };
+}
+
+/// Test builds: every volume queried from this thread reports `space` while `run` runs, as a
+/// nearly full disk would (#327). Other threads keep the real answer.
+#[cfg(test)]
+pub(crate) fn simulated<T>(space: Space, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Space>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SIMULATED.set(self.0);
+        }
+    }
+    let _restore = Restore(SIMULATED.replace(Some(space)));
+    run()
 }
 
 #[cfg(unix)]

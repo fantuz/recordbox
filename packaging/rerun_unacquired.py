@@ -2,14 +2,16 @@
 
 A hosted macOS job that gets no runner ends as cancelled, never ran on a runner, and carries the
 annotation "The job was not acquired by Runner of type hosted even after multiple attempts". The
-run then fails through its gate job. When every failed job is such a job or a gate, this asks
-GitHub to rerun the failed jobs, up to CAP attempts. Any other failure is left for a person.
+run then fails, through its gate job where it has one (rekordbox-db-helper has none, #325). When
+every failed job is such a job or a gate, this asks GitHub to rerun the failed jobs, up to CAP
+attempts. Any other failure is left for a person.
 
 A run whose head has moved on is never rerun (#315): rerun-failed-jobs does not rerun the version
 job, so build.yml's stale-rerun guard would not fire, and an obsolete commit would compete for
 macOS runners (and, on main, ask for signing approval). A pull request run must still match the
 pull request's head; any other run must still be the newest run of its workflow for its branch
-and event.
+and event. For a workflow filtered by paths (rekordbox-db-helper), a later commit that does not
+touch those paths starts no run, so the newest run still builds that workflow's current source.
 
 Run by .github/workflows/rerun-unacquired.yml with the workflow's token:
     python3 -I packaging/rerun_unacquired.py --repository OWNER/REPO --run-id ID --attempt N

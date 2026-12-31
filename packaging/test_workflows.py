@@ -142,6 +142,8 @@ class RerunConcurrencyTests(unittest.TestCase):
         self.assertIn("if: github.event_name == 'pull_request' && github.run_attempt != '1'", body)
         self.assertIn("RUN_HEAD: ${{ github.event.pull_request.head.sha }}", body)
         self.assertIn("PR_NUMBER: ${{ github.event.pull_request.number }}", body)
+        # The event's draft flag: a rerun keeps its first attempt's event (#316).
+        self.assertIn("RUN_DRAFT: ${{ github.event.pull_request.draft }}", body)
         self.assertIn("      pull-requests: read\n", self.version)
         self.assertNotIn("write", self.version.split("    outputs:\n", 1)[0])
 
@@ -161,7 +163,7 @@ class RerunConcurrencyTests(unittest.TestCase):
                 with self.subTest(job=name):
                     self.assertTrue(reaches_version(name))
 
-    def run_guard(self, gh_script: str):
+    def run_guard(self, gh_script: str, run_draft: str = "false"):
         body = step(self.version, STALE_STEP)
         script = textwrap.dedent(body.split("        run: |\n", 1)[1])
         with tempfile.TemporaryDirectory() as work:
@@ -170,18 +172,36 @@ class RerunConcurrencyTests(unittest.TestCase):
             fake.chmod(0o755)
             environment = {**os.environ, "PATH": f"{work}{os.pathsep}{os.environ['PATH']}", "GH_TOKEN": "token",
                            "GITHUB_REPOSITORY": "owner/recordbox", "GITHUB_RUN_ATTEMPT": "3",
-                           "PR_NUMBER": "299", "RUN_HEAD": "a" * 40}
+                           "PR_NUMBER": "299", "RUN_HEAD": "a" * 40, "RUN_DRAFT": run_draft}
             return subprocess.run(["bash", "-e", "-c", script], env=environment, capture_output=True, text=True)
 
     def test_a_rerun_of_the_current_head_goes_ahead(self):
-        result = self.run_guard(f'test "$1 $2" = "api repos/owner/recordbox/pulls/299" && echo {"a" * 40}\n')
+        result = self.run_guard(f'test "$1 $2" = "api repos/owner/recordbox/pulls/299" && echo "{"a" * 40} false"\n')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Rerunning the current head", result.stdout)
+        self.assertNotIn("::warning::", result.stdout)
 
     def test_a_rerun_of_an_older_head_stops(self):
-        result = self.run_guard(f"echo {'b' * 40}\n")
+        result = self.run_guard(f"echo '{'b' * 40} false'\n")
         self.assertEqual(result.returncode, 1)
         self.assertIn(f"pull request #299 is now at {'b' * 40}", result.stdout)
+        self.assertNotIn(" false", result.stdout)
+
+    def test_a_rerun_of_a_draft_run_points_to_the_ready_run(self):
+        # #316: a rerun keeps the event of its first attempt, so a run from the draft period repeats the
+        # draft subset after the pull request is marked ready. It goes ahead, with a warning.
+        answers = {"a ready pull request": ("false", True), "a pull request still in draft": ("true", False)}
+        for label, (draft_now, warned) in answers.items():
+            with self.subTest(label):
+                result = self.run_guard(
+                    'case "$*" in *.draft*) ;; *) echo "no draft field asked" >&2; exit 1;; esac\n'
+                    f'echo "{"a" * 40} {draft_now}"\n', run_draft="true")
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                self.assertIn("Rerunning the current head", result.stdout)
+                self.assertEqual("::warning::" in result.stdout, warned, result.stdout)
+                if warned:
+                    self.assertIn("repeats the draft subset", result.stdout)
+                    self.assertIn("ready", result.stdout)
 
     def test_an_unanswered_api_request_lets_the_rerun_continue(self):
         result = self.run_guard("echo 'HTTP 502' >&2\nexit 1\n")
@@ -277,6 +297,43 @@ class DeveloperIdWorkflowTests(unittest.TestCase):
                 self.assertIn("overwrite: true", body)
                 self.assertIn(name.replace("macos-${{ matrix.arch }}", "${{ matrix.platform }}-${{ matrix.arch }}"), self.packages)
 
+    def uploads(self):
+        """(job, artifact name, retention-days value) of every artifact upload in build.yml."""
+        jobs = re.findall(r"(?m)^  ([a-z_]+):\n", self.build.split("\njobs:\n", 1)[1])
+        found = []
+        for name in jobs:
+            for block in job(self.build, name).split("uses: actions/upload-artifact@")[1:]:
+                block = block.split("\n      - ", 1)[0]
+                artifact = re.search(r"(?m)^          name: (.+)$", block).group(1)
+                retention = re.search(r"(?m)^          retention-days: (.+)$", block).group(1)
+                found.append((name, artifact, retention))
+        return found
+
+    def test_what_release_verification_reads_outlasts_a_signing_approval(self):
+        # #316: the apple-signing reviewer may approve up to 30 days after macos_sign is queued; release
+        # verification then reads every recordbox-* and smoke-* artifact of the run. In a build that asks
+        # for signing they are kept as long as the signing input; other runs keep 14 days.
+        signing_input = [r for _, a, r in self.uploads() if a.startswith("macos-signing-input-")]
+        self.assertEqual(signing_input, ["31"])
+        release = job(self.build, "release_assets")
+        self.assertIn("pattern: recordbox-*-${{ github.sha }}", release)
+        self.assertIn("pattern: smoke-*-${{ github.sha }}", release)
+        read = [(j, a, r) for j, a, r in self.uploads()
+                if re.match(r"(recordbox|smoke)-.*-\$\{\{ github\.sha \}\}$", a) or a == "${{ matrix.artifact }}-${{ github.sha }}"]
+        self.assertEqual(sorted({j for j, _, _ in read}), ["macos_sign", "packages", "windows_targets"])
+        self.assertEqual(len(read), 5, read)
+        for upload_job, artifact, retention in read:
+            with self.subTest(job=upload_job, artifact=artifact):
+                if upload_job == "macos_sign":
+                    # The job runs only when signing is wanted.
+                    self.assertEqual(retention, "31")
+                else:
+                    self.assertEqual(retention, "${{ needs.version.outputs.macos_developer_id == 'true' && 31 || 14 }}")
+        # Development evidence that release verification does not read keeps 14 days.
+        others = {upload[2] for upload in self.uploads()
+                  if upload not in read and not upload[1].startswith("macos-signing-input-")}
+        self.assertEqual(others, {"14"})
+
     def test_the_intel_tahoe_check_starts_what_the_release_ships(self):
         tahoe = job(self.build, "macos_intel_tahoe")
         self.assertIn("needs: [version, packages, macos_sign]", tahoe)
@@ -326,7 +383,9 @@ class RerunUnacquiredWorkflowTests(unittest.TestCase):
     def test_it_watches_the_runs_that_wait_for_mac_runners(self):
         names = set(re.findall(r"(?m)^name: (.+)$", "\n".join(p.read_text(encoding="utf-8") for p in WORKFLOWS.glob("*.yml"))))
         watched = re.search(r"workflows: \[(.+)\]", self.rerun).group(1)
-        for name in ("Build and package", "Homebrew source install", "Pin Homebrew to the published release"):
+        # rekordbox-db-helper's Apple Silicon job waits for the same runners (#325).
+        for name in ("Build and package", "Homebrew source install", "Pin Homebrew to the published release",
+                     "rekordbox-db-helper"):
             with self.subTest(workflow=name):
                 self.assertIn(f"'{name}'", watched)
                 self.assertIn(name, names)

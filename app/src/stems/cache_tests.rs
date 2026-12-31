@@ -194,3 +194,60 @@ fn clearing_a_busy_cache_returns_immediately_and_failed_publication_discards_its
     assert!(!old.exists());
     Ok(())
 }
+
+/// A nearly full volume: 5 GiB free of 100 GiB, under the 10 % reserve.
+const NEARLY_FULL: Space = Space {
+    capacity: 100 << 30,
+    available: 5 << 30,
+};
+
+#[test]
+fn saving_in_a_test_does_not_depend_on_the_hosts_free_space() -> Result<()> {
+    // #327: tests that save STEMS failed with "Insufficient disk space" on a host whose
+    // temporary volume had less than 10 % free. Test builds now give every save a roomy volume;
+    // only the reserve tests above and the real query below look at a volume.
+    let dir = tempfile::tempdir()?;
+    let dest = dir.path().join(NAME);
+    crate::disk_space::simulated(NEARLY_FULL, || -> Result<()> {
+        let host = crate::disk_space::on(dir.path())?;
+        assert!(
+            host.available < host.capacity.div_ceil(10),
+            "the host now looks full"
+        );
+        let refused = save_checked(&dest, &parts(2, 0.25), || None, crate::disk_space::on)
+            .expect_err("the real check refuses a volume under its reserve");
+        assert!(refused.to_string().contains("10%"), "{refused:#}");
+        save(&dest, &parts(2, 0.25))?;
+        save_with_policy(&dest, &parts(3, 0.5), || Some(0))?;
+        Ok(())
+    })?;
+    assert_eq!(load(&dest)?.len, 3);
+    Ok(())
+}
+
+/// The real volume query on the temporary volume: the one test that depends on the host's
+/// free space, so it is skipped, saying why, when that volume is already within the reserve.
+#[test]
+fn the_real_volume_query_saves_above_the_reserve() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let disk = crate::disk_space::on(dir.path())?;
+    let reserve = disk.capacity.div_ceil(10);
+    let frames = 4096;
+    let bytes = 16 + 16 * frames as u64;
+    if disk.available < reserve.saturating_add(bytes) {
+        eprintln!(
+            "SKIPPED the_real_volume_query_saves_above_the_reserve: the temporary volume at {} \
+             has {} MiB free of {} MiB, within the {} MiB (10 %) reserve. Free some space or set \
+             TMPDIR to a roomier volume to run it.",
+            dir.path().display(),
+            disk.available >> 20,
+            disk.capacity >> 20,
+            reserve.div_ceil(1 << 20)
+        );
+        return Ok(());
+    }
+    let dest = dir.path().join(NAME);
+    save_checked(&dest, &parts(frames, 0.25), || None, crate::disk_space::on)?;
+    assert_eq!(load(&dest)?.len, frames);
+    Ok(())
+}

@@ -59,8 +59,11 @@ the application tests and the advisory gate to succeed. Require this status on
 repository settings, keep Dependabot alerts/security updates and CodeQL enabled;
 the committed Dependabot configuration schedules weekly Cargo and Actions updates.
 Build jobs have read-only contents access, Actions use immutable commits, and
-builds use `--locked`. Reports/development artifacts expire after 14 days;
-published release assets are retained separately. Only the fork's gated release
+builds use `--locked`. Reports/development artifacts expire after 14 days. In a
+build that asks for Developer ID signing, the Mac signing input and the
+`recordbox-*` and `smoke-*` artifacts that release verification reads are kept
+for 31 days, longer than an `apple-signing` approval can wait (#316).
+Published release assets are retained separately. Only the fork's gated release
 publication jobs and the Homebrew pin's promotion job receive contents-write
 access; the dispatched publication may also create a new version tag.
 Automation does not change repository protection settings.
@@ -217,7 +220,9 @@ If discovery finds no complete set or the API is unavailable, every native build
 and smoke job runs as before. Artifact expiry/deletion after selection fails
 publication closed: use **Re-run all jobs** to run selection again and fall back
 to native builds. A failed-jobs-only retry retains the previous selection.
-Artifacts normally expire after 14 days. Waiting for the exact merged `main` run
+Artifacts normally expire after 14 days; a `main` build that asks for Developer
+ID signing keeps its package and smoke artifacts for 31 days, so a tag can reuse
+them for as long. Waiting for the exact merged `main` run
 to turn green before tagging avoids a second Apple Silicon build request; free
 hosted runner availability remains best effort. Existing tags are never moved,
 and this workflow improvement only applies to tags containing it.
@@ -230,12 +235,25 @@ and the run fails through its gate. Each Mac package and signing job then asks f
 its other image on even-numbered attempts (Apple Silicon: macOS 26 and 15; Intel:
 macOS 15 and 26). **Rerun jobs that got no runner**
 ([rerun-unacquired.yml](../.github/workflows/rerun-unacquired.yml)) reruns the
-failed jobs of **Build and package**, **Homebrew source install** and **Pin
-Homebrew to the published release** by itself when every failed job is one that
-got no runner, or the gate, up to 15 attempts per run. Any other failure waits for
-a person. A rerun of `macos_sign` asks the reviewer to approve again. The 0.11.13
-release build (run 52680129821) shows it working: attempts 2 and 3 were started by
-the workflow after "not acquired" cancellations.
+failed jobs of **Build and package**, **Homebrew source install**, **Pin
+Homebrew to the published release** and **rekordbox-db-helper** (its Apple Silicon
+job, #325) by itself when every failed job is one that got no runner, or the gate,
+up to 15 attempts per run. Any other failure waits for a person. It never reruns a
+run whose head has moved on: a pull request run must still match the pull request's
+head, and any other run must still be the newest run of its workflow for its branch
+and event. The database helper's workflow runs only for changes to its paths, so a
+later `main` commit that does not touch them leaves its newest run current. A rerun
+of `macos_sign` asks the reviewer to approve again. The 0.11.13 release build (run
+52680129821) shows it working: attempts 2 and 3 were started by the workflow after
+"not acquired" cancellations.
+
+A rerun keeps the event of its first attempt. Rerunning a run that started while
+the pull request was a draft repeats the draft subset (Linux and Windows x86_64),
+even after the pull request is marked ready, and that attempt's first step warns
+about it. For the Mac and ARM jobs, rerun the run that marking the pull request
+ready started (event `pull_request`, activity `ready_for_review`, same head), or
+push. The automatic rerun never meets this case, because a draft run requests no
+Mac runner.
 
 Runner capacity alone does not hold a pull request. When the only missing results
 are Mac jobs that got no hosted runner, and the pull request's Apple Silicon package
