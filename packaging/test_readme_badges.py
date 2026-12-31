@@ -17,7 +17,9 @@ from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 BADGE = re.compile(r'<a href="([^"]+)"><img src="([^"]+)" alt="([^"]+)"(?: height="20")?></a>')
-ROW = re.compile(r"\| \*\*([^*|]+)\*\* \| ((?:<a [^|]+?</a> ?)+)\|")
+# Each badge is one <a ...><img ...></a> with no "<", ">" or "|" inside a tag, so the group cannot match the same text
+# two ways (CodeQL code scanning alert 15: exponential backtracking).
+ROW = re.compile(r"\| \*\*([^*|]+)\*\* \| ((?:<a [^<>|]*><img [^<>|]*></a> ?)+)\|")
 # The badges the README had before the Status table: the table may restyle them, not drop them.
 KEPT = (
     "actions/workflows/build.yml/badge.svg?branch=main",
@@ -313,6 +315,16 @@ class MarkdownLinkTests(unittest.TestCase):
                     if anchor not in cache.setdefault(target, slugs(text(target))):
                         broken.append(f"{name}: {url}")
         self.assertEqual(broken, [])
+
+    def test_the_row_pattern_does_not_backtrack_on_hostile_input(self):
+        # CodeQL (code scanning alert 15): the badge group must not be able to match the same text two ways.
+        import time
+        hostile = "| **)** | <a " + "{{</a><a " * 40
+        start = time.perf_counter()
+        self.assertIsNone(ROW.fullmatch(hostile))
+        self.assertLess(time.perf_counter() - start, 1.0)
+        row = '| **Build** | <a href="x"><img src="y" alt="z" height="20"></a> <a href="u"><img src="v" alt="w"></a> |'
+        self.assertEqual(ROW.fullmatch(row).group(1), "Build")
 
     def test_slugs_follow_github(self):
         self.assertEqual(slug("Controller presses without a frame ([#117](https://example.com/117))"),
