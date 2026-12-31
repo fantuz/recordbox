@@ -104,7 +104,7 @@ These settings work the same way on every system and change only recordbox.
   margin. Nothing changes until you confirm. After a session with XRUNs, the
   Audio page also suggests one size up.
 - **The log.** **Help → Open the App Log Folder** opens the folder with
-  `recordbox.log` ([where it is](../README.md#app-log)). Two kinds of line
+  `recordbox.log` ([where it is](INSTALL.md#app-log)). Two kinds of line
   matter:
   - `Audio output timing · delivered frames 256 · driver XRUNs 0 · over-budget callbacks 0`
     appears once the output delivers its first blocks, and again when the

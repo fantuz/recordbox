@@ -437,7 +437,7 @@ Two reasons set this order:
 
 PRO DJ LINK and DVS keep their own plans and are not phases here. They share one piece with Phase 4: stable ids and snapshots.
 
-Phase 0 also replaces a stale README sentence. The [README](../../README.md) calls Dropbox and Google Drive "possible future options". It should point to this design instead.
+Phase 0's README change is done: the project scope, now in the [user guide](../USER-GUIDE.md#project-scope), points to this design instead of calling Dropbox and Google Drive "possible future options".
 
 Pull request size is a choice. [CONTRIBUTING.md](../../CONTRIBUTING.md) asks for small reviewable changes. The pull requests can also be grouped into one per phase.
 
