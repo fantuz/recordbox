@@ -296,11 +296,11 @@ The figures come from [CONTROLLER-MAPPING-COVERAGE.md](CONTROLLER-MAPPING-COVERA
 | DDJ-800 | 373 of 421 (89%) | 307 of 364 (84%) | 30 / 28 | 47 |
 | DDJ-FLX10 | 382 of 442 (86%) | 316 of 386 (82%) | 33 / 28 | 69 |
 
-The remaining gaps of these three are mostly device preferences, microphone and booth settings, grid adjust and slide, and the Pad Editor permission lamps. XDJ-RX3 stands at 222 of 226 input rows, and OPUS-QUAD at 61 of 61.
+The remaining gaps of these three were mostly device preferences, microphone and booth settings, grid adjust and slide (since routed, [#321](https://github.com/fantuz/recordbox/issues/321)), and the Pad Editor permission lamps. XDJ-RX3 stands at 222 of 226 input rows, and OPUS-QUAD at 61 of 61.
 
 - **Across the 70 files of a Rekordbox 7.3.0 installation** recordbox routes 11,605 of 12,961 input rows (89.5%) and 8,526 of 9,673 output rows (88.1%); 650 input and 504 output rows are not applicable. On 0.9.20 it was 10,457 (80.7%) and 7,388 (76.4%).
 - **Rows named after a pad mode number were the largest gap** (2,632 of 4,836 unsupported rows). They now follow the Pad Editor's assignment on the DDJ-FLX10, DDJ-800, DDJ-1000, DDJ-XP1, DDJ-XP2, DJM-S7 and DJM-S11, which lifted the XP1, XP2, DJM-S7 and DJM-S11 files from under 50% to 85–89% of their input rows.
-- **Next families, by number of files.** `GridAdjust` and `GridSlide` (13 files, [#321](https://github.com/fantuz/recordbox/issues/321)), hardware preference writes such as fader start (12), the track end warning lamp (10, [#322](https://github.com/fantuz/recordbox/issues/322)) and the Velocity Sampler pressure rows (10).
+- **Next families, by number of files.** Hardware preference writes such as fader start (12 files) and the Velocity Sampler pressure rows (10). `GridAdjust` and `GridSlide` (13 files, [#321](https://github.com/fantuz/recordbox/issues/321)) and the track end warning lamp (10, [#322](https://github.com/fantuz/recordbox/issues/322)) are now routed; the counts have not been measured again.
 - **Rekordbox ships no generic mapping.** All 70 files are for Pioneer DJ and AlphaTheta devices. Other controllers stay on MIDI Learn and on built-in profiles written from public MIDI documentation.
 
 ## HID and direct USB devices

@@ -691,6 +691,20 @@ pub enum QType {
 }
 
 /// The beat value of a stored unit (rekordbox's enum: 1 = 1/32, 2 = 1/16 .. 6 = 1 beat).
+/// Track end warning (#322): a playing deck whose remaining time at the playhead, in track
+/// time as the deck's remaining time display shows it, is at most `warn_secs` (0 = off).
+/// Pure arithmetic on published values: the controller feedback timer and the interface
+/// work it out, never the audio callback. A paused deck, the end itself and an empty deck
+/// give no warning, so a stop, a seek back or a new track clears it.
+pub fn end_warning(playing: bool, position_secs: f64, length_secs: f64, warn_secs: u16) -> bool {
+    warn_secs > 0
+        && playing
+        && length_secs > 0.0
+        && position_secs.is_finite()
+        && position_secs < length_secs
+        && length_secs - position_secs <= f64::from(warn_secs)
+}
+
 pub fn unit_beats(unit: u8) -> f64 {
     match unit {
         1 => 1.0 / 32.0,
@@ -881,6 +895,10 @@ pub struct DeckPrefs {
     pub eq_nxs: bool,
     /// Hot cue countdown on the platter.
     pub hot_cue_countdown: bool,
+    /// Track end warning (#322): seconds before the end of the track at which a playing deck
+    /// warns, on screen and on a controller's `EndWarningIndicator` lamp; 0 is off. Off by
+    /// default until compared with rekordbox's own default.
+    pub end_warning_secs: u16,
     /// Limited sync rate (0.5 .. 1.5 times the own speed) without a motorised controller.
     /// rekordbox has no setting for it (only such a controller switches it on); recordbox
     /// keeps the switch here, off by default, so the rule can be used and tested.
@@ -909,6 +927,7 @@ impl Default for DeckPrefs {
             headroom: 4,
             eq_nxs: false,
             hot_cue_countdown: true,
+            end_warning_secs: 0,
             limited_sync: false,
             player_quantize: [true; 4],
             player_sync: [false; 4],
@@ -2160,6 +2179,25 @@ mod tests {
     use std::sync::Arc;
 
     const SR: u32 = 44100;
+
+    #[test]
+    fn track_end_warning_enters_before_the_end_and_clears_when_stopped_or_away() {
+        // Off unless set.
+        assert!(!end_warning(true, 95.0, 100.0, 0));
+        // A playing deck enters the warning at the set time before its end and keeps it.
+        assert!(!end_warning(true, 69.9, 100.0, 30));
+        assert!(end_warning(true, 70.0, 100.0, 30));
+        assert!(end_warning(true, 99.99, 100.0, 30));
+        // A seek back clears it; paused or stopped, nothing warns.
+        assert!(!end_warning(true, 10.0, 100.0, 30));
+        assert!(!end_warning(false, 90.0, 100.0, 30));
+        // At the end, an empty deck and an unknown position give no warning.
+        assert!(!end_warning(true, 100.0, 100.0, 30));
+        assert!(!end_warning(true, 0.0, 0.0, 30));
+        assert!(!end_warning(true, f64::NAN, 100.0, 30));
+        // A track shorter than the warning warns from its start.
+        assert!(end_warning(true, 0.0, 20.0, 30));
+    }
 
     fn set(mut s: PlayState, f: impl FnOnce(&mut PlayState)) -> PlayState {
         f(&mut s);

@@ -57,6 +57,7 @@ mod direct_reader;
 mod flx_controls;
 mod fx_switch;
 pub(crate) use fx_switch::fx_switches_sent;
+mod grid_jog;
 #[cfg(test)]
 mod grv6_groove_tests;
 pub(crate) mod headphones;
@@ -297,7 +298,7 @@ pub fn in_class(k: Kind) -> Option<InClass> {
 pub const PARAMS: [&str; 2] = ["MidiOutInterval", "JogIndicatorInterval"];
 
 /// Outputs that follow the engine and are sent by row name (`Hub::engine_outputs`).
-pub const NAMED_OUTPUTS: [&str; 12] = [
+pub const NAMED_OUTPUTS: [&str; 13] = [
     "JogPlayPauseIndicator",
     "JogPlayPauseIndicatorShort",
     "JogCueMarker",
@@ -310,6 +311,8 @@ pub const NAMED_OUTPUTS: [&str; 12] = [
     "TempoResetIndicator",
     "ReverseIndicator",
     "FX1BeatMultiplier",
+    // The track end warning (#322): steady while it lasts.
+    "EndWarningIndicator",
 ];
 
 /// Segmented controller meters use the louder channel's pre-fader linear peak
@@ -668,6 +671,8 @@ pub enum Act {
     ReTrigger,
     BeatLoop(f64),
     GridHalfDouble(bool),
+    /// GRID ADJUST or GRID SLIDE held: the jog edits the beat grid (#321, `grid_jog`).
+    GridJog(grid_jog::GridEdit),
     KeyShift(i32),
     KeySync,
     KeyReset,
@@ -2420,6 +2425,25 @@ fn build_registry() -> Vec<Func> {
     add(t, "", "", "JogSearch", b, true, A::JogSearch);
     add(t, "", "", "WheelSearch", b, true, A::JogSearch);
     add(t, "", "", "JogTouch", b, true, A::JogTouch);
+    // Held with the jog: the beat grid's interval or position (#321, `grid_jog`).
+    add(
+        t,
+        "",
+        "",
+        "GridAdjust",
+        b,
+        true,
+        A::GridJog(grid_jog::GridEdit::Adjust),
+    );
+    add(
+        t,
+        "",
+        "",
+        "GridSlide",
+        b,
+        true,
+        A::GridJog(grid_jog::GridEdit::Slide),
+    );
     add(t, "", "", "Shift", b, true, A::Shift);
     // Hardware can report a long press of LOOP IN as its own 4-beat loop code.
     add(t, "", "", "4BeatLoopLongPress", b, true, A::Loop4);
@@ -2677,6 +2701,8 @@ pub struct Snapshot {
     /// Per Beat FX unit, the multi slot a controller's beat target selector chose for the unit
     /// BEAT buttons and rotary (`fx_beat_targets`), which the switch owner applies (#117).
     pub fx_beat_target: [Option<u8>; 2],
+    /// Track end warning, seconds before the end (0 = off; `DeckPrefs::end_warning_secs`).
+    pub end_warning_secs: u16,
 }
 
 impl Default for Snapshot {
@@ -2712,6 +2738,7 @@ impl Default for Snapshot {
             worker_seq: 0,
             fx_single: [None; 2],
             fx_beat_target: [None; 2],
+            end_warning_secs: 0,
         }
     }
 }
@@ -2881,6 +2908,7 @@ fn worker_press(act: Act) -> bool {
             | Act::BeatJumpFixed(_)
             | Act::Sync
             | Act::Master
+            | Act::GridJog(_)
             | Act::CfxColor(_)
             | Act::FxLevel(..)
             | Act::FxOn(..)
@@ -3878,6 +3906,8 @@ pub struct Hub {
     overlay: Mutex<VecDeque<PendingParam>>,
     mixer_mirror: Mutex<mixer_mirror::Queue>,
     headphones: Mutex<headphones::Monitor>,
+    /// GRID ADJUST and GRID SLIDE: the held mode and the jog's turn per deck (#321).
+    grid_jogs: Mutex<grid_jog::GridJogs>,
     seq: AtomicU64,
     ui_transport_ack: AtomicU64,
     /// The newest handled message whose Beat FX switch edits the interface has sent to their
@@ -4099,6 +4129,7 @@ impl Hub {
             born: Instant::now(),
             worker: Mutex::new(WorkerState::default()),
             ui_queue: Mutex::new(()),
+            grid_jogs: Mutex::default(),
         };
         (Arc::new(hub), rx)
     }
@@ -6156,6 +6187,11 @@ impl Hub {
                 }
                 self.master_press(route, n, seq)
             }
+            // GRID ADJUST and GRID SLIDE hold the jog (#321): always the worker's.
+            Act::GridJog(edit) => {
+                self.grid_hold(route, n, edit, val);
+                true
+            }
             Act::CfxColor(ch) => self.colour_press(ch, val, seq),
             Act::FxLevel(unit, slot) => self.fx_level_ride(unit, slot, val, seq),
             Act::FxOn(unit, slot) if matches!(val, Val::On(true, _)) => {
@@ -6248,6 +6284,9 @@ impl Hub {
                 true
             }
             Act::JogTouch => {
+                if self.grid_turn(dev, n, val) {
+                    return true;
+                }
                 let Val::On(on, _) = val else { return true };
                 let playing = lock_for_control(&self.decks[n]).playing;
                 let snap = *self.snap.lock();
@@ -6261,6 +6300,9 @@ impl Hub {
                 true
             }
             Act::Jog(scratch_row) => {
+                if self.grid_turn(dev, n, val) {
+                    return true;
+                }
                 if let Val::JogSpeed { speed, t_ms } = val {
                     if !self.playback_enabled {
                         return true;
@@ -6458,10 +6500,15 @@ impl Hub {
             at_end: sample.seconds * sr >= frames.saturating_sub(1) as f64,
             playing: sample.playing,
         };
-        Some((
-            feedback::Deck::from_sample(sample, weak, snap.decks[n], snap.rpm45),
-            view,
-        ))
+        let mut deck = feedback::Deck::from_sample(sample, weak, snap.decks[n], snap.rpm45);
+        // The track end warning from the published position (#322).
+        deck.end_warning = crate::deck::end_warning(
+            sample.playing,
+            sample.seconds,
+            frames as f64 / sr,
+            snap.end_warning_secs,
+        );
+        Some((deck, view))
     }
 
     /// `copy_engine_feedback` under the deck lock, remembering the deck's audio for
@@ -6484,10 +6531,17 @@ impl Hub {
         snap: &Snapshot,
         n: usize,
     ) -> (feedback::Deck, TransportView) {
-        (
-            feedback::Deck::read(state, snap.decks[n], snap.rpm45),
-            TransportView::of(state),
-        )
+        let mut deck = feedback::Deck::read(state, snap.decks[n], snap.rpm45);
+        if let Some(audio) = &state.audio {
+            let sr = f64::from(audio.sr.max(1));
+            deck.end_warning = crate::deck::end_warning(
+                state.playing,
+                state.pos / sr,
+                audio.frames() as f64 / sr,
+                snap.end_warning_secs,
+            );
+        }
+        (deck, TransportView::of(state))
     }
 
     /// Engine feedback from a copy, worked out after the deck lock is released: the preview
@@ -6548,6 +6602,7 @@ impl Hub {
                         ("PlayingState", state.playing),
                         ("TempoResetIndicator", state.original_tempo),
                         ("ReverseIndicator", state.reverse),
+                        ("EndWarningIndicator", state.end_warning),
                     ] {
                         d.set_named(name, deck, |e| d.feedback.switch(e, on));
                     }
@@ -7037,6 +7092,7 @@ fn snapshot(app: &App) -> Snapshot {
                 .then_some(app.px.fx[unit].params.single)
         }),
         fx_beat_target: app.midi.fx_beat_targets.map(|t| t.map(|slot| slot as u8)),
+        end_warning_secs: app.prefs.deck.end_warning_secs,
     }
 }
 
@@ -7194,6 +7250,7 @@ pub fn poll(app: &mut App) {
         app.midi.last_iso[n] = iso;
     }
     apply_pending(app, &hub);
+    grid_jog::apply(app, &hub);
     flx_controls::finish_scratch(app);
     for n in 0..app.deck_count().min(4) as usize {
         if hub.takeover.lock()[n].take_notice() {
@@ -8688,8 +8745,8 @@ fn apply_event(
                 hub.shift[ni].store(press, Relaxed);
             }
         }
-        // The jog is the worker's alone.
-        Act::Jog(_) | Act::JogSearch | Act::JogSeek | Act::JogTouch => {}
+        // The jog is the worker's alone; so are the grid buttons that hold it (`grid_jog`).
+        Act::Jog(_) | Act::JogSearch | Act::JogSeek | Act::JogTouch | Act::GridJog(_) => {}
         Act::LoopMoveRot => {
             if rel != 0 {
                 app.with_deck(n, |a| a.loop_move(rel.signum()));

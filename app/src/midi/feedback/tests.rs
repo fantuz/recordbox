@@ -1047,3 +1047,102 @@ fn native_profiles_follow_ui_cue_edits_fx_and_audio_then_clear_on_detach() {
     assert!(app.list.is_empty());
     assert_eq!(app.db.all_tracks().unwrap().len(), 1);
 }
+
+/// Track end warning (#322): `EndWarningIndicator` lights while a playing deck is within the
+/// set time of its end, and goes out on a seek back, a stop, a new track and with the
+/// setting off. The audio callback's published sample gives the same state.
+#[test]
+fn end_warning_lamp_follows_a_playing_deck_near_its_end() {
+    let name = "End warning test";
+    let csv = format!("@file,1,{name}\nEndWarningIndicator,End,Indicator,,,,,,,9B40,9B41,,,,\n");
+    assert!(crate::midi::output_acts(
+        "EndWarningIndicator",
+        Kind::Indicator
+    ));
+    let d = controller(name, csv.as_bytes());
+    let (hub, _) = Hub::new(
+        std::array::from_fn(|_| Arc::default()),
+        Default::default(),
+        true,
+    );
+    hub.devices.lock().push(d.clone());
+    hub.routing.lock().performance = true;
+    hub.snap.lock().end_warning_secs = 1;
+    // Four seconds of audio at 1 kHz.
+    let track = audio();
+    let set = |pos: f64, playing: bool, audio: &Arc<Decoded>| {
+        let mut s = hub.decks[0].lock();
+        s.audio = Some(audio.clone());
+        s.pos = pos * 1000.0;
+        s.playing = playing;
+    };
+    let lamp = || {
+        hub.engine_outputs();
+        drain(&d)
+            .into_iter()
+            .filter(|p| p[..2] == [0x9b, 0x40])
+            .map(|p| p[2])
+            .collect::<Vec<_>>()
+    };
+    set(2.5, true, &track);
+    assert_eq!(lamp(), [0], "1.5 s left: dark");
+    set(3.2, true, &track);
+    assert_eq!(lamp(), [127], "0.8 s left while playing: lit");
+    assert!(lamp().is_empty(), "sent once");
+    set(1.0, true, &track);
+    assert_eq!(lamp(), [0], "a seek back clears it");
+    set(3.5, true, &track);
+    assert_eq!(lamp(), [127]);
+    set(3.5, false, &track);
+    assert_eq!(lamp(), [0], "a stop clears it");
+    set(3.6, true, &track);
+    assert_eq!(lamp(), [127]);
+    set(0.0, true, &audio());
+    assert_eq!(lamp(), [0], "a new track clears it");
+    set(3.9, true, &track);
+    assert_eq!(lamp(), [127]);
+    hub.snap.lock().end_warning_secs = 0;
+    assert_eq!(lamp(), [0], "the setting off clears it");
+
+    // The published sample of the same deck.
+    hub.snap.lock().end_warning_secs = 1;
+    let snap = *hub.snap.lock();
+    let held = hub.decks[0].lock();
+    hub.locked_feedback(&held, &snap, 0);
+    let mut sample = crate::audio::FeedbackSample {
+        audio: Arc::as_ptr(&track) as usize,
+        seconds: 3.25,
+        tempo: 1.0,
+        level: 0.0,
+        playing: true,
+        looping: false,
+        slipping: false,
+        original_tempo: true,
+        reverse: false,
+        slip_enabled: false,
+        searching: 0,
+        stem_on: [true; 4],
+        pad_detail: false,
+    };
+    assert!(
+        hub.feedback_from_sample(0, &snap, &sample)
+            .unwrap()
+            .0
+            .end_warning
+    );
+    sample.seconds = 2.0;
+    assert!(
+        !hub.feedback_from_sample(0, &snap, &sample)
+            .unwrap()
+            .0
+            .end_warning
+    );
+    sample.seconds = 3.25;
+    sample.playing = false;
+    assert!(
+        !hub.feedback_from_sample(0, &snap, &sample)
+            .unwrap()
+            .0
+            .end_warning
+    );
+}

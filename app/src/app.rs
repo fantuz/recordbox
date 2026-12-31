@@ -7762,6 +7762,27 @@ impl App {
         }
         self.push_grid(g);
     }
+    /// Run one of the grid edits above for a controller's GRID ADJUST or GRID SLIDE hold
+    /// (#321, `midi::grid_jog`). Only the hold's first change records Undo, exactly as one
+    /// click of the grid panel's button does (a tempo change also records the track's BPM);
+    /// later changes keep those entries' earlier state, so a whole hold undoes as that one
+    /// click. False when the edit was refused (a locked grid, no grid, the library busy) or
+    /// changed nothing.
+    pub(crate) fn grid_edit_in_hold(&mut self, first: bool, edit: impl FnOnce(&mut Self)) -> bool {
+        if first {
+            let depth = self.deck.grid_undo.len();
+            edit(self);
+            return self.deck.grid_undo.len() > depth;
+        }
+        // What the edit records goes; the hold's first entries stay (also at the cap).
+        let undo = std::mem::take(&mut self.undo);
+        let grid_undo = std::mem::take(&mut self.deck.grid_undo);
+        edit(self);
+        let changed = !self.deck.grid_undo.is_empty();
+        self.undo = undo;
+        self.deck.grid_undo = grid_undo;
+        changed
+    }
     pub fn grid_set_bpm(&mut self, bpm: f64) {
         if !(40.0..=499.0).contains(&bpm) {
             self.toast_err("BPM value should be between 40 and 499.");

@@ -77,6 +77,19 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
             Action::Page(step),
         );
     }
+    // The DDJ-REV5 and DDJ-REV7 mappings name Shift with pads 7 and 8 by pad: the same page
+    // turns, for imported mappings only (#323).
+    for (n, step) in [(7, -1), (8, 1)] {
+        add(
+            Tab::None,
+            "",
+            "",
+            &format!("PAD{n}_Keyboard+Shift"),
+            T_PAD,
+            true,
+            Act::Keyboard(Action::Page(step)),
+        );
+    }
 }
 
 impl Action {
