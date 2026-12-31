@@ -358,20 +358,26 @@ fn mini_wave(a: &crate::audio::Decoded) -> Vec<u8> {
         .collect()
 }
 
+/// Decode one sampler slot's file (on its loading thread).
+fn load_slot(path: &str) -> Loaded {
+    crate::audio::decode_file(path)
+        .map(|audio| {
+            // "Keep loaded tracks in memory" keeps the pads too, before they can play (#110).
+            // Best effort: a refusal is logged once and the pad loads as usual.
+            crate::memory_pin::pin(&audio.samples);
+            let wave = mini_wave(&audio);
+            LoadedSlot {
+                audio: Arc::new(audio),
+                wave,
+            }
+        })
+        .map_err(|e| e.to_string())
+}
+
 fn decode_in_background(ui: &mut SamplerUi, idx: usize, path: String, ctx: egui::Context) {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(
-            crate::audio::decode_file(&path)
-                .map(|audio| {
-                    let wave = mini_wave(&audio);
-                    LoadedSlot {
-                        audio: Arc::new(audio),
-                        wave,
-                    }
-                })
-                .map_err(|e| e.to_string()),
-        );
+        let _ = tx.send(load_slot(&path));
         // Loading has no animated UI. Wake once when there is a result instead of making the
         // PERFORMANCE window poll the receiver at the monitor's refresh rate.
         ctx.request_repaint_of(egui::ViewportId::ROOT);
@@ -2181,6 +2187,36 @@ fn edit_panel(app: &mut App, ui: &mut Ui, er: Rect, idx: usize, slot_w: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #110: "Keep loaded tracks in memory" keeps the sampler's pads in RAM too, so a pad
+    /// pressed late in a set never waits for pages the system reclaimed. The pin ends when
+    /// the clip's audio is freed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn kept_in_memory_a_loaded_pad_is_locked_until_its_audio_is_freed() {
+        let _serial = crate::memory_pin::TEST_SERIAL.lock();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pad.wav");
+        // One second at 48 kHz: 375 KiB, inside the usual 8 MiB RLIMIT_MEMLOCK.
+        crate::demo::write_wav(&path, 48_000, &vec![0.25; 48_000 * 2]).unwrap();
+        let was_on = crate::memory_pin::enabled();
+        crate::memory_pin::set_enabled(true);
+        let before = crate::memory_pin::pinned_bytes();
+        let slot = load_slot(path.to_str().unwrap());
+        let pinned = crate::memory_pin::pinned_bytes() - before;
+        let bytes = slot
+            .as_ref()
+            .map_or(0, |s| std::mem::size_of_val(&s.audio.samples[..]) as u64);
+        drop(slot);
+        let after = crate::memory_pin::pinned_bytes();
+        crate::memory_pin::set_enabled(was_on);
+        assert_eq!(
+            (bytes, pinned),
+            (48_000 * 2 * 4, bytes),
+            "(clip bytes, locked)"
+        );
+        assert_eq!(after, before, "unlocked when the clip was freed");
+    }
 
     #[test]
     fn a_finished_sampler_decode_wakes_the_root_viewport() {
