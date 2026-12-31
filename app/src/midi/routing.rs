@@ -191,6 +191,7 @@ pub(super) fn momentary(act: Act) -> bool {
             | Act::FxAssignHold(..)
             | Act::Shift
             | Act::JogTouch
+            | Act::GridJog(_)
             | Act::Stub(
                 Stub::PadFx(..) | Stub::SlicerPad(..) | Stub::SlipReverse | Stub::Direction(_)
             )
@@ -417,6 +418,15 @@ impl Hub {
             *owner = Some(dev.clone());
         }
         self.jog_out(n, out, input);
+    }
+
+    /// GRID ADJUST or GRID SLIDE takes deck `n`'s jog (#321): a scratch or bend in progress
+    /// ends and that platter forgets its motion, as when another platter takes over.
+    pub(super) fn hand_jog_to_grid(&self, route: &mut Routing, n: usize) {
+        if let Some(owner) = route.jog_owner[n].take() {
+            self.reset_jog(n);
+            owner.jog.lock()[n].clear_motion();
+        }
     }
 
     fn reset_jog(&self, n: usize) {

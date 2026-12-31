@@ -136,6 +136,41 @@ Set the Rmx sensitivity in its control panel to the default before judging
 feel; the 1/2 and 1/4 settings send fewer counts. Switching between rim bend,
 seek, and touch depends on the controller's actual signals and mapping.
 
+### GRID ADJUST and GRID SLIDE
+
+In PERFORMANCE, a mapping's `GridAdjust` or `GridSlide` button turns the
+deck's jog into a beat grid control while it is held
+([#321](https://github.com/fantuz/recordbox/issues/321)). Thirteen of
+rekordbox 7.3.0's factory mappings declare these buttons, among them the
+DDJ-800, DDJ-1000, DDJ-FLX10, DDJ-RB, DDJ-RR, DDJ-SZ and DDJ-RZX.
+
+- **GRID SLIDE** moves the whole grid: clockwise later (to the right),
+  counter-clockwise earlier.
+- **GRID ADJUST** changes the beat interval: clockwise widens the beats
+  (a lower BPM), counter-clockwise narrows them.
+- One step is one click of the grid panel's buttons, 1 ms or 0.01 BPM, and
+  a full turn of the platter is 100 steps on every controller, whatever its
+  counts per turn. "From the current position" applies as on the panel.
+- On a grid with tempo changes, GRID ADJUST does what the panel's interval
+  buttons do: on the whole grid it leaves one tempo, kept on the beat nearest
+  the playhead; from the current position it keeps the beats before that
+  beat and sets one tempo from it on. GRID SLIDE keeps every beat's spacing.
+- While the button is held, touching or turning the platter neither
+  scratches nor bends the deck; a scratch already in progress ends at the
+  press. The release, or a release the controller never sends (the port
+  goes away, MIDI Learn starts, the mode or deck layout changes), gives the
+  jog back.
+- The edit uses the grid panel's own operations, so a locked grid
+  (Analysis Lock) stays unchanged with the panel's message, and a whole hold
+  is one Undo step. The grid follows the turn frame by frame; turns made
+  while the window is minimised or stalled are applied together when it
+  draws again.
+- The button's lamp, where the mapping has one, is lit while it is held.
+
+Replay tests cover the routing, the held mode, lost releases, the step and
+direction, Undo and a locked grid. Behaviour on a physical controller is
+**NOT RUN**.
+
 ## Import and export
 
 Recordbox writes the same three-field header shape as the Windows

@@ -54,6 +54,7 @@ mod controller_controls;
 #[cfg(any(feature = "rmx-hid", feature = "x1-usb"))]
 mod direct_reader;
 mod flx_controls;
+mod grid_jog;
 #[cfg(test)]
 mod grv6_groove_tests;
 pub(crate) mod headphones;
@@ -663,6 +664,8 @@ pub enum Act {
     ReTrigger,
     BeatLoop(f64),
     GridHalfDouble(bool),
+    /// GRID ADJUST or GRID SLIDE held: the jog edits the beat grid (#321, `grid_jog`).
+    GridJog(grid_jog::GridEdit),
     KeyShift(i32),
     KeySync,
     KeyReset,
@@ -2415,6 +2418,25 @@ fn build_registry() -> Vec<Func> {
     add(t, "", "", "JogSearch", b, true, A::JogSearch);
     add(t, "", "", "WheelSearch", b, true, A::JogSearch);
     add(t, "", "", "JogTouch", b, true, A::JogTouch);
+    // Held with the jog: the beat grid's interval or position (#321, `grid_jog`).
+    add(
+        t,
+        "",
+        "",
+        "GridAdjust",
+        b,
+        true,
+        A::GridJog(grid_jog::GridEdit::Adjust),
+    );
+    add(
+        t,
+        "",
+        "",
+        "GridSlide",
+        b,
+        true,
+        A::GridJog(grid_jog::GridEdit::Slide),
+    );
     add(t, "", "", "Shift", b, true, A::Shift);
     // Hardware can report a long press of LOOP IN as its own 4-beat loop code.
     add(t, "", "", "4BeatLoopLongPress", b, true, A::Loop4);
@@ -2875,6 +2897,7 @@ fn worker_press(act: Act) -> bool {
             | Act::BeatJumpFixed(_)
             | Act::Sync
             | Act::Master
+            | Act::GridJog(_)
             | Act::CfxColor(_)
             | Act::FxLevel(..)
             | Act::FxOn(..)
@@ -3870,6 +3893,8 @@ pub struct Hub {
     overlay: Mutex<VecDeque<PendingParam>>,
     mixer_mirror: Mutex<mixer_mirror::Queue>,
     headphones: Mutex<headphones::Monitor>,
+    /// GRID ADJUST and GRID SLIDE: the held mode and the jog's turn per deck (#321).
+    grid_jogs: Mutex<grid_jog::GridJogs>,
     seq: AtomicU64,
     ui_transport_ack: AtomicU64,
     /// This hub among the session's hubs, for the Beat FX LEVEL rides (#117).
@@ -4087,6 +4112,7 @@ impl Hub {
             born: Instant::now(),
             worker: Mutex::new(WorkerState::default()),
             ui_queue: Mutex::new(()),
+            grid_jogs: Mutex::default(),
         };
         (Arc::new(hub), rx)
     }
@@ -6126,6 +6152,11 @@ impl Hub {
                 }
                 self.master_press(route, n, seq)
             }
+            // GRID ADJUST and GRID SLIDE hold the jog (#321): always the worker's.
+            Act::GridJog(edit) => {
+                self.grid_hold(route, n, edit, val);
+                true
+            }
             Act::CfxColor(ch) => self.colour_press(ch, val, seq),
             Act::FxLevel(unit, slot) => self.fx_level_ride(unit, slot, val, seq),
             Act::FxOn(unit, slot) if matches!(val, Val::On(true, _)) => {
@@ -6217,6 +6248,9 @@ impl Hub {
                 true
             }
             Act::JogTouch => {
+                if self.grid_turn(dev, n, val) {
+                    return true;
+                }
                 let Val::On(on, _) = val else { return true };
                 let playing = lock_for_control(&self.decks[n]).playing;
                 let snap = *self.snap.lock();
@@ -6230,6 +6264,9 @@ impl Hub {
                 true
             }
             Act::Jog(scratch_row) => {
+                if self.grid_turn(dev, n, val) {
+                    return true;
+                }
                 if let Val::JogSpeed { speed, t_ms } = val {
                     if !self.playback_enabled {
                         return true;
@@ -7199,6 +7236,7 @@ pub fn poll(app: &mut App) {
         app.midi.last_iso[n] = iso;
     }
     apply_pending(app, &hub);
+    grid_jog::apply(app, &hub);
     flx_controls::finish_scratch(app);
     for n in 0..app.deck_count().min(4) as usize {
         if hub.takeover.lock()[n].take_notice() {
@@ -8701,8 +8739,8 @@ fn apply_event(
                 hub.shift[ni].store(press, Relaxed);
             }
         }
-        // The jog is the worker's alone.
-        Act::Jog(_) | Act::JogSearch | Act::JogSeek | Act::JogTouch => {}
+        // The jog is the worker's alone; so are the grid buttons that hold it (`grid_jog`).
+        Act::Jog(_) | Act::JogSearch | Act::JogSeek | Act::JogTouch | Act::GridJog(_) => {}
         Act::LoopMoveRot => {
             if rel != 0 {
                 app.with_deck(n, |a| a.loop_move(rel.signum()));

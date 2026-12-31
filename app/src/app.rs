@@ -7762,6 +7762,24 @@ impl App {
         }
         self.push_grid(g);
     }
+    /// Run one of the grid edits above for a controller's GRID ADJUST or GRID SLIDE hold
+    /// (#321, `midi::grid_jog`). Only the hold's first change records Undo; later changes
+    /// keep that step's earlier grid, so a whole hold is one Undo step, as rekordbox commits
+    /// it on release. False when the edit was refused (a locked grid, no grid, the library
+    /// busy) or changed nothing.
+    pub(crate) fn grid_edit_in_hold(&mut self, first: bool, edit: impl FnOnce(&mut Self)) -> bool {
+        let depth = self.deck.grid_undo.len();
+        edit(self);
+        let changed = self.deck.grid_undo.len() > depth;
+        if changed && !first {
+            self.deck.grid_undo.pop();
+            if matches!(self.undo.last(), Some(Edit::Grid { track, .. }) if Some(*track) == self.deck.track)
+            {
+                self.undo.pop();
+            }
+        }
+        changed
+    }
     pub fn grid_set_bpm(&mut self, bpm: f64) {
         if !(40.0..=499.0).contains(&bpm) {
             self.toast_err("BPM value should be between 40 and 499.");

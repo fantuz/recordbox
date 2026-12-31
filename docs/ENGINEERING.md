@@ -174,6 +174,13 @@ the window is minimised, hidden, covered or stalled:
 | Worker, through the switch owner (from 0.11.14) | Beat FX ON, effect select and beat select ([below](#beat-fx-on-effect-and-beat-without-a-frame)) |
 | Interface | TAP and Release FX, COLOR on the master and sampler channels, CFX select, Q, SLIP, REVERSE, key shift and KEY SYNC, tempo range and reset, PAD FX, SLICER, memory cues, LOAD, library and panel controls |
 
+GRID ADJUST and GRID SLIDE ([#321](https://github.com/fantuz/recordbox/issues/321)) are held
+on the worker: while one is held, the deck's jog counts go to [`grid_jog`](../app/src/midi/grid_jog.rs)
+instead of the record, so no scratch or bend starts, with or without a frame. The grid edit
+writes the library, so the interface applies the counted turn in its next frame with the grid
+panel's operations (one Undo step per hold, a locked grid refused); a minimised window applies
+it when frames resume. A lost release goes through the same momentary hold as CUE.
+
 One code path serves both threads. [`deck_actions`](../app/src/deck_actions.rs) holds the
 quantize, loop, jump and sync calculations that the interface's own buttons call. The
 interface publishes the inputs those calculations read in each frame's snapshot: Q, the
