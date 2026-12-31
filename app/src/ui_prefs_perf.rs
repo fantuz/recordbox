@@ -160,6 +160,16 @@ pub fn page_deck(app: &mut App, ui: &mut Ui) {
         it.pill_h(52.0, 56.0, 38.0, &mut p.rb.auto_play, "Automatically load tracks in a list\nand have them play continuously one after another.");
         it.changed
     });
+    changed |= item(ui, "ControllerTrackEndWarning", 98.0, |it| {
+        it.title_tip("Track End Warning", "A playing deck warns when its track nears the end: the remaining time turns red, and a controller with a track end lamp (EndWarningIndicator) lights it.");
+        it.hint("How long before the end of the track a playing deck warns. Off by default.");
+        let (sel, names) = end_warning_choice(p.deck.end_warning_secs);
+        let mut sel = sel;
+        if it.choice(52.0, 56.0, 556.0, &mut sel, &names) {
+            p.deck.end_warning_secs = END_WARNING_SECS[sel];
+        }
+        it.changed
+    });
     changed |= sync_type_item(ui, p);
     changed |= hot_cue_item(ui, p);
     changed |= item(ui, "ControllerAutoBeatLoop", 98.0, |it| {
@@ -183,6 +193,32 @@ pub fn page_deck(app: &mut App, ui: &mut Ui) {
     if changed {
         app.save_prefs();
     }
+}
+
+/// Track End Warning's choices in seconds (0 = off; `DeckPrefs::end_warning_secs`, #322).
+const END_WARNING_SECS: [u16; 8] = [0, 10, 15, 20, 30, 45, 60, 90];
+
+/// The choice shown for a stored value: the nearest listed time, so a hand-edited value
+/// still shows as on.
+fn end_warning_choice(secs: u16) -> (usize, [&'static str; 8]) {
+    let names = [
+        "Off",
+        "10 seconds",
+        "15 seconds",
+        "20 seconds",
+        "30 seconds",
+        "45 seconds",
+        "60 seconds",
+        "90 seconds",
+    ];
+    let sel = if secs == 0 {
+        0
+    } else {
+        (1..END_WARNING_SECS.len())
+            .min_by_key(|&i| END_WARNING_SECS[i].abs_diff(secs))
+            .unwrap_or(0)
+    };
+    (sel, names)
 }
 
 /// BEAT/BPM SYNC (Controller > Deck, and Advanced > Others in Export mode).

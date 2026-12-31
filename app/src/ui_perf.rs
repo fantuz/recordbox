@@ -296,6 +296,18 @@ pub(crate) fn deck(
     } else {
         (dim_time, bright_time)
     };
+    // Track end warning (#322): the remaining time turns red near the end of a playing track.
+    let remain_color = if loaded
+        && crate::deck::end_warning(
+            app.playing(),
+            pos,
+            app.deck.duration,
+            app.prefs.deck.end_warning_secs,
+        ) {
+        CAUTION_TX
+    } else {
+        remain_color
+    };
     let time_font = lay::arial(g.time_f);
     p.text(
         pos2(x0 + w - g.elapsed_r, y0 + g.time_y),

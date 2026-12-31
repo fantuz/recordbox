@@ -290,7 +290,7 @@ pub fn in_class(k: Kind) -> Option<InClass> {
 pub const PARAMS: [&str; 2] = ["MidiOutInterval", "JogIndicatorInterval"];
 
 /// Outputs that follow the engine and are sent by row name (`Hub::engine_outputs`).
-pub const NAMED_OUTPUTS: [&str; 12] = [
+pub const NAMED_OUTPUTS: [&str; 13] = [
     "JogPlayPauseIndicator",
     "JogPlayPauseIndicatorShort",
     "JogCueMarker",
@@ -303,6 +303,8 @@ pub const NAMED_OUTPUTS: [&str; 12] = [
     "TempoResetIndicator",
     "ReverseIndicator",
     "FX1BeatMultiplier",
+    // The track end warning (#322): steady while it lasts.
+    "EndWarningIndicator",
 ];
 
 /// Segmented controller meters use the louder channel's pre-fader linear peak
@@ -2667,6 +2669,8 @@ pub struct Snapshot {
     /// Per Beat FX unit, whether it is in single mode, where the worker may ride its LEVEL
     /// knobs (#117): Performance with the internal mixer, and no other controller routing it.
     pub fx_single: [Option<bool>; 2],
+    /// Track end warning, seconds before the end (0 = off; `DeckPrefs::end_warning_secs`).
+    pub end_warning_secs: u16,
 }
 
 impl Default for Snapshot {
@@ -2701,6 +2705,7 @@ impl Default for Snapshot {
             auto_loop_beats: 4.0,
             worker_seq: 0,
             fx_single: [None; 2],
+            end_warning_secs: 0,
         }
     }
 }
@@ -6422,10 +6427,15 @@ impl Hub {
             at_end: sample.seconds * sr >= frames.saturating_sub(1) as f64,
             playing: sample.playing,
         };
-        Some((
-            feedback::Deck::from_sample(sample, weak, snap.decks[n], snap.rpm45),
-            view,
-        ))
+        let mut deck = feedback::Deck::from_sample(sample, weak, snap.decks[n], snap.rpm45);
+        // The track end warning from the published position (#322).
+        deck.end_warning = crate::deck::end_warning(
+            sample.playing,
+            sample.seconds,
+            frames as f64 / sr,
+            snap.end_warning_secs,
+        );
+        Some((deck, view))
     }
 
     /// `copy_engine_feedback` under the deck lock, remembering the deck's audio for
@@ -6448,10 +6458,17 @@ impl Hub {
         snap: &Snapshot,
         n: usize,
     ) -> (feedback::Deck, TransportView) {
-        (
-            feedback::Deck::read(state, snap.decks[n], snap.rpm45),
-            TransportView::of(state),
-        )
+        let mut deck = feedback::Deck::read(state, snap.decks[n], snap.rpm45);
+        if let Some(audio) = &state.audio {
+            let sr = f64::from(audio.sr.max(1));
+            deck.end_warning = crate::deck::end_warning(
+                state.playing,
+                state.pos / sr,
+                audio.frames() as f64 / sr,
+                snap.end_warning_secs,
+            );
+        }
+        (deck, TransportView::of(state))
     }
 
     /// Engine feedback from a copy, worked out after the deck lock is released: the preview
@@ -6512,6 +6529,7 @@ impl Hub {
                         ("PlayingState", state.playing),
                         ("TempoResetIndicator", state.original_tempo),
                         ("ReverseIndicator", state.reverse),
+                        ("EndWarningIndicator", state.end_warning),
                     ] {
                         d.set_named(name, deck, |e| d.feedback.switch(e, on));
                     }
@@ -7023,6 +7041,7 @@ fn snapshot(app: &App) -> Snapshot {
             (app.performance() && !app.prefs.rb.mixer_external && !routed)
                 .then_some(app.px.fx[unit].params.single)
         }),
+        end_warning_secs: app.prefs.deck.end_warning_secs,
     }
 }
 
