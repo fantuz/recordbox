@@ -356,53 +356,65 @@ mod tests {
         };
         let queue = app.midi.rx.as_ref().unwrap().clone();
         let master = hub.decks[0].lock().volume;
-        shift_turn(0x32, 2);
+        // Report byte 7 belongs to the LOOP encoders. Neither layer should
+        // be converted to a fader or browser step by the new default.
+        for (cc, side) in [(0x32, 1), (0x33, 2)] {
+            turn(cc, 1);
+            shift_turn(cc, -1);
+            for expected in [Act::LoopSize, Act::LoopMoveRot] {
+                assert!(
+                    matches!(queue.try_recv(), Ok(UiEvent::Control { tag, deck, .. })
+                    if deck == side && registry().get(tag).unwrap().act == expected)
+                );
+            }
+        }
+        shift_turn(0x30, 2);
         assert!(
             matches!(queue.try_recv(), Ok(UiEvent::Control { tag, val: super::super::Val::Rel(2), .. })
             if registry().get(tag).unwrap().act == Act::Browse)
         );
         hub.snap.lock().active = 1;
-        turn(0x32, 4);
-        turn(0x33, -1);
+        turn(0x30, 4);
+        turn(0x31, -1);
         level(1, 0.66);
         hub.snap.lock().active = 0;
-        turn(0x33, -5);
+        turn(0x31, -5);
         level(0, 0.3);
         apply_pending(&mut app, &hub);
         assert!((app.px.mix[0].fader - 0.3).abs() < 1e-5);
         assert!((app.px.mix[1].fader - 0.66).abs() < 1e-5);
         choose(X1Browse::Side);
-        turn(0x33, -2);
+        turn(0x31, -2);
         level(1, 0.62);
         for _ in 0..10 {
-            turn(0x32, 7);
-            turn(0x33, -7);
+            turn(0x30, 7);
+            turn(0x31, -7);
         }
         level(0, 1.0);
         level(1, 0.0);
-        turn(0x32, -1);
-        turn(0x33, 1);
+        turn(0x30, -1);
+        turn(0x31, 1);
         level(0, 0.98);
         level(1, 0.02);
         apply_pending(&mut app, &hub);
         assert_eq!(hub.decks[0].lock().volume, master);
         hub.routing.lock().external_mixer = true;
-        turn(0x32, -3);
+        turn(0x30, -3);
         level(0, 0.98);
         assert!(queue.is_empty());
         hub.routing.lock().external_mixer = false;
         choose(X1Browse::ShiftSelected);
-        turn(0x32, 1);
+        turn(0x30, 1);
         assert!(matches!(queue.try_recv(), Ok(UiEvent::Control { tag, .. })
             if registry().get(tag).unwrap().act == Act::Browse));
-        shift_turn(0x33, -2);
+        shift_turn(0x31, -2);
         level(0, 0.94);
         choose(X1Browse::ShiftSide);
-        shift_turn(0x33, 2);
+        shift_turn(0x31, 2);
         level(1, 0.06);
         apply_pending(&mut app, &hub);
         choose(X1Browse::Beat);
-        shift_turn(0x32, 1);
+        shift_turn(0x30, 1);
         assert!(matches!(queue.try_recv(), Ok(UiEvent::Control { tag, .. })
             if registry().get(tag).unwrap().act == Act::FxUnitBeatRot(0)));
         level(0, 0.94);

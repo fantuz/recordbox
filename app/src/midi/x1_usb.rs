@@ -90,8 +90,15 @@ const B_FX1: u8 = 0x27;
 const HOTCUE: u8 = 0x28;
 /// The buttons of report bytes 1 to 5.
 const BUTTON_BITS: [u8; 5] = [0x0f, 0xf3, 0xff, 0xff, 0xff];
+const BROWSE_A: u8 = 0x30;
+const BROWSE_B: u8 = 0x31;
 /// (Report byte, nibble shift, code) of the encoders: browse A and B, then loop A and B.
-const ENCODERS: [(usize, u32, u8); 4] = [(6, 0, 0x30), (6, 4, 0x31), (7, 0, 0x32), (7, 4, 0x33)];
+const ENCODERS: [(usize, u32, u8); 4] = [
+    (6, 0, BROWSE_A),
+    (6, 4, BROWSE_B),
+    (7, 0, 0x32),
+    (7, 4, 0x33),
+];
 /// Knob i of the report is code 0x40 + i.
 const KNOB: u8 = 0x40;
 /// In HOTCUE mode these are hot cues 1 to 8 of deck A, then of deck B.
@@ -153,7 +160,7 @@ pub(super) fn wheel_event(
     mut ev: super::Event,
 ) -> Option<super::Event> {
     use super::X1Browse::*;
-    if !matches!(cc, 0x32 | 0x33)
+    if !matches!(cc, BROWSE_A | BROWSE_B)
         || !matches!(layer, NORMAL | SHIFTED)
         || !matches!(ev.val, Val::Rel(_))
         || !is_device(dev)
@@ -169,7 +176,7 @@ pub(super) fn wheel_event(
         let target = if matches!(mode, Selected | ShiftSelected) {
             0
         } else {
-            cc - 0x32 + 1
+            cc - BROWSE_A + 1
         };
         ev.deck = hub.deck_ix(target)? as u8 + 1;
         ev.tag = super::registry().tag("ChannelFader");
