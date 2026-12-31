@@ -31,9 +31,40 @@ its FX on/off switches send their state, which Recordbox's toggle buttons
 would not follow. Use MIDI Learn for these. The template sends nothing back
 to the NTS-3 and does not change its settings.
 
-Hardware check **NOT RUN**: the USB port name, the transmitted values and
-the feel of the touch have not been tried on a real NTS-3. Synthetic replay
-tests cover the two mapped controls and the unmapped ones.
+## If the pad behaves unexpectedly
+
+- **The effect stays on after lifting.** Select **Stop template** on the
+  original input. This releases its touch assignment even if the lift message
+  was lost. Disconnecting that input also releases it. To switch ports, stop
+  the old template before applying it to the new input. Selecting another
+  device in the MIDI editor alone leaves the first connection active.
+- **Touch works but depth does not move.** Check that the input sends both
+  CC 13 and CC 45 on channel 1. CC 13 stores the coarse position. Recordbox
+  keeps the previous depth until a fine byte arrives on CC 45. A later CC 45
+  can adjust the last position on that connection. After reconnecting, a
+  lone CC 45 is ignored until a fresh CC 13 arrives. Y movement alone never
+  assigns the effect to the master.
+
+## Software replay
+
+The [template tests](../app/src/midi/profile_depth_tests.rs) replay these
+channel 1 messages in hexadecimal through Recordbox's MIDI input and FX state.
+
+| Message | Expected result |
+| --- | --- |
+| `B0 66 7F` | Hold Beat FX 1 on the master alone |
+| `B0 0D 40` | Keep the previous depth and store the coarse position |
+| `B0 2D 00` | Set depth to 8192 on the 0–16383 scale, the exact midpoint |
+| `B0 66 00` | Release the master assignment |
+
+An in-memory comparison checks 128 distinct positions from 128 single CC 13
+messages with a test-only 7-bit mapping. The included template checks 16,384
+positions from 16,384 complete CC 13/45 pairs. Each pair yields one depth
+update. These counts describe decoder precision. They do not measure USB
+throughput, touch latency or the resolution actually sent by the device.
+
+**Hardware check pending.** The USB port name, values and timing on a real
+NTS-3, and the feel and audible response of the pad still need verification.
 
 Source: Korg, *NTS-3 kaosspad kit MIDI Implementation*, version 1.00
 (2024-09-02), transmitted data, distributed on [korg.com](https://www.korg.com/)
