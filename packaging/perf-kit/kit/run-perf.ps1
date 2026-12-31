@@ -37,7 +37,12 @@ param(
     [ValidateRange(20, 60)][int]$PlaySeconds = 35,
     # OpenGL only: paced playback and the forced bench once per NVIDIA OpenGL memory workaround
     # mode (RECORDBOX_GL_DEBUG_OUTPUT off, unfiltered, muted) instead of the joining comparison.
-    [switch]$GlModes
+    [switch]$GlModes,
+    # Only the paced play-* runs: no idle run, no forced bench and no normal start.
+    [switch]$PlayOnly,
+    # Minimise the Recordbox window this many seconds after its start (0 = never). run.json records
+    # when it was minimised (minimized_s); the analyser measures such a run from then on (#97).
+    [ValidateRange(0, 60)][int]$MinimizeAfterS = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -233,11 +238,16 @@ public static class RbProcMem {
         if (!GetProcessMemoryInfo(process, ref c, c.cb)) { return null; }
         return new ulong[] { c.PageFaultCount, c.PrivateUsage.ToUInt64(), c.WorkingSetSize.ToUInt64(), c.PeakWorkingSetSize.ToUInt64() };
     }
+    // -MinimizeAfterS: SW_MINIMIZE (6) on the main window, and whether it is minimised.
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")]
+    public static extern bool IsIconic(IntPtr window);
 }
 '@
         $script:MemReader = $true
     } catch {
-        Note "No psapi reader ($($_.Exception.Message)); memory from Get-Process, no page faults"
+        Note "No psapi reader ($($_.Exception.Message)); memory from Get-Process, no page faults, no minimising"
     }
 
     # ------------------------------------------------------------ the synthetic track
@@ -347,6 +357,8 @@ function Invoke-Run {
     $closeSent = $null
     $forced = $false
     $lastSample = -1.0
+    $minimized = $null
+    $minimizeTries = 0
     while (-not $p.HasExited) {
         $el = ((Get-Date) - $t0).TotalSeconds
         if ($null -eq $firstCsv -and (Test-Path -LiteralPath $csv)) { $firstCsv = $el }
@@ -365,6 +377,21 @@ function Invoke-Run {
                         $el, ($priv / 1MB), ($ws / 1MB), ($peak / 1MB), $faults, $p.TotalProcessorTime.TotalSeconds,
                         $p.HandleCount, $p.Threads.Count))
             } catch { }
+        }
+        if ($MinimizeAfterS -gt 0 -and $script:MemReader -and $null -eq $minimized -and $minimizeTries -lt 20 -and
+            $el -ge $MinimizeAfterS) {
+            # The main window can appear late: try again on the next passes, at most 20 times.
+            $minimizeTries++
+            $p.Refresh()
+            $window = $p.MainWindowHandle
+            if ($window -ne [IntPtr]::Zero) {
+                [void][RbProcMem]::ShowWindow($window, 6)
+                Start-Sleep -Milliseconds 300
+                if ([RbProcMem]::IsIconic($window)) {
+                    $minimized = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
+                    Note (F 'Run {0}: window minimised at {1} s' @($Name, $minimized))
+                }
+            }
         }
         if ($CloseAfterS -gt 0 -and $null -eq $closeSent -and $el -ge $CloseAfterS) {
             # Graceful close: WM_CLOSE to the main window; Recordbox saves the frame stats on exit.
@@ -390,6 +417,11 @@ function Invoke-Run {
     $run.first_frame_stats_s = $firstCsv
     $run.close_sent_s = $closeSent
     $run.forced_stop = $forced
+    if ($MinimizeAfterS -gt 0) {
+        # Requested and when it happened (null: the window was never minimised).
+        $run.minimize_after_s = $MinimizeAfterS
+        $run.minimized_s = $minimized
+    }
     # The app's own lines: startup time, idle probe, bench summary, saved frame stats.
     $err = Join-Path $dir 'stderr.txt'
     if (Test-Path -LiteralPath $err) {
@@ -426,6 +458,8 @@ $PlayS = [string]$PlaySeconds
 $PlayTo = $PlaySeconds + 115
 $BudgetS = 13 * 60 + 4 * [math]::Max(0, $PlaySeconds - 35) + $(if ($GlModes) { 6 * 60 } else { 0 })
 if ($Extra.Count -gt 0) { Note ('Extra environment for every run: ' + (($Extra.Keys | ForEach-Object { $_ + '=' + $Extra[$_] }) -join ' ')) }
+if ($PlayOnly) { Note 'Paced play-* runs only (-PlayOnly)' }
+if ($MinimizeAfterS -gt 0) { Note "Each Recordbox window is minimised $MinimizeAfterS s after its start (-MinimizeAfterS)" }
 if (-not $Failed) {
     foreach ($r in $Renderers) {
         if ($r -eq 'd3d12') { $alt = '1'; $altName = 'joined' } else { $alt = '0'; $altName = 'nobatch' }
@@ -447,6 +481,7 @@ if (-not $Failed) {
             $plan += @{ n = "play-$r-$altName"; v = $altv; t = $true; to = $PlayTo; k = 'paced' }
             $plan += @{ n = "bench-$r"; v = $bench.Clone(); t = $true; to = 150; k = 'forced' }
         }
+        if ($PlayOnly) { $plan = @($plan | Where-Object { $_.n -like 'play-*' }) }
         foreach ($item in $plan) {
             if (((Get-Date) - $KitStart).TotalSeconds -gt $BudgetS) { Note "Time budget reached; skipping $($item.n)"; continue }
             try {
@@ -456,7 +491,7 @@ if (-not $Failed) {
             }
         }
     }
-    if ($Mode -eq 'sandbox' -and ((Get-Date) - $KitStart).TotalSeconds -le $BudgetS) {
+    if ($Mode -eq 'sandbox' -and -not $PlayOnly -and ((Get-Date) - $KitStart).TotalSeconds -le $BudgetS) {
         # A normal start in a front window: demo import and background analysis, then idle.
         # Sandbox only: on a real PC a normal start could do more than this test should.
         try {

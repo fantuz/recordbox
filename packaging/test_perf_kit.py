@@ -92,6 +92,31 @@ def results(root: Path) -> Path:
     return out
 
 
+def minimised_run(out, minimized_s):
+    """A paced run whose window was minimised at 20 s: 30 frames a second and 2 MB/s before,
+    4 frames a second and 0.1 MB/s after, as the kit's -MinimizeAfterS records it."""
+    run_dir = out / "runs" / "play-opengl"
+    (run_dir / "logs").mkdir(parents=True)
+    (run_dir / "run.json").write_text(json.dumps({
+        "name": "play-opengl", "kind": "paced", "screenshot_mode": True, "exit_code": 0,
+        "vars": {"PREPDECK_BENCH": "36000", "PREPDECK_IDLE_PROBE": "60"}, "minimized_s": minimized_s,
+    }), encoding="utf-8")
+    lines, t = [HEADER], 0.0
+    while t < 60:
+        fps = 30 if t < 20 else 4
+        t += 1 / fps
+        playing = int(t >= 3)
+        lines.append(f'{t:.4f},{1000 / fps:.3f},4.0,3.0,"ui_perf::performance(app, ui)",2.0,{playing},1,0,'
+                     f'{30 if playing else ""},0,0,0,src/ui_player.rs:120,0,0,12.5,512,48000')
+    (run_dir / "frame-stats.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    memory = ["t_s,private_mb,working_set_mb,peak_working_set_mb,page_faults,cpu_s,handles,threads"]
+    for i in range(1, 61):
+        mb = 300 + 2.0 * i if i <= 20 else 340 + 0.1 * (i - 20)
+        memory.append(f"{i:.1f},{mb:.2f},150,300,0,{0.2 * i:.3f},400,40")
+    (run_dir / "memory.csv").write_text("\n".join(memory) + "\n", encoding="utf-8")
+    return run_dir
+
+
 class AnalyserTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -160,6 +185,30 @@ class AnalyserTests(unittest.TestCase):
         self.assertIn("Idle updates", text)
         # The results folder is left as it was.
         self.assertFalse(list(out.rglob("*.after-probe.csv")))
+
+    def test_a_minimised_run_is_labelled_and_measured_only_while_minimised(self):
+        # #97: memory growth while minimised (few frames) must not be compared with growth while
+        # the window is shown, nor be diluted by the seconds before the window was minimised.
+        out = self.root / "out-host-nvgl-min"
+        run = kit.summarize_run(minimised_run(out, 20.4))
+        self.assertEqual(run["kind"], "paced, minimised at 20 s")
+        memory = run["memory"]
+        self.assertAlmostEqual(memory["private_growth_mb_per_s"], 0.1, places=3)
+        self.assertAlmostEqual(memory["frames_per_s"], 4.0, delta=0.2)
+        self.assertAlmostEqual(memory["kb_per_frame"], 0.1 * 1024 / 4, delta=1.0)
+        text, _ = kit.report([out], brief=True)
+        self.assertIn("| play-opengl | paced, minimised at 20 s | 0 |", text)
+
+    def test_a_run_the_kit_could_not_minimise_keeps_its_kind_and_window(self):
+        out = self.root / "out-host-nvgl-min"
+        run_dir = minimised_run(out, None)
+        run = kit.summarize_run(run_dir)
+        self.assertEqual(run["kind"], "paced")
+        self.assertGreater(run["memory"]["private_growth_mb_per_s"], 0.1)
+        # Asked for but never minimised (the window did not appear): said so, measured as shown.
+        recorded = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+        (run_dir / "run.json").write_text(json.dumps(dict(recorded, minimize_after_s=20)), encoding="utf-8")
+        self.assertEqual(kit.summarize_run(run_dir)["kind"], "paced, not minimised")
 
     def test_brief_report_skips_the_frame_analyser(self):
         text, summary = kit.report([results(self.root)], brief=True)
@@ -247,7 +296,9 @@ def balance_problem(script: str):
 
 
 class KitFileTests(unittest.TestCase):
-    FILES = ("README.md", "rb-perf.wsb", "run-host.cmd", "run-host-nvgl.cmd", "kit/run-perf.ps1", "analyze_kit.py")
+    FILES = ("README.md", "rb-perf.wsb", "run-host.cmd", "run-host-nvgl.cmd", "run-nvgl-followup.cmd",
+             "kit/run-perf.ps1", "analyze_kit.py")
+    LAUNCHERS = ("run-host.cmd", "run-host-nvgl.cmd", "run-nvgl-followup.cmd")
 
     def test_the_kit_names_no_user_or_home_folder(self):
         # A profile path (C:\\Users\\NAME, /home/NAME) or a user's Desktop: the kit must work from any
@@ -267,12 +318,51 @@ class KitFileTests(unittest.TestCase):
         self.assertNotIn("Start-Transcript", script)
         for written in ("Note", "exe = (Hide-Private $Exe)", "Hide-PrivateFile $file", "Hide-Private ([string]$_)"):
             self.assertIn(written, script)
+        # Paced runs only, and a window minimised after N s (0 = never), recorded as minimized_s.
+        for part in ("[switch]$PlayOnly", "[ValidateRange(0, 60)][int]$MinimizeAfterS = 0",
+                     "$plan = @($plan | Where-Object { $_.n -like 'play-*' })",
+                     "public static extern bool ShowWindow(IntPtr window, int command);",
+                     "public static extern bool IsIconic(IntPtr window);", "$run.minimized_s"):
+            self.assertIn(part, script)
         self.assertIsNone(balance_problem(script))
 
     def test_balance_check_finds_a_missing_brace(self):
         self.assertIsNone(balance_problem("if ($a) { '}' } # }\n@'\n)\n'@\n"))
         self.assertIn("unclosed", balance_problem("if ($a) { $b = @(1, 2)\n"))
         self.assertIn("unmatched", balance_problem("$a = (1, 2]"))
+
+    def test_launchers_use_only_options_the_runner_has_and_the_readme_explains(self):
+        script = (KIT / "kit" / "run-perf.ps1").read_text(encoding="utf-8")
+        params = script[script.index("param("):script.index("$ErrorActionPreference")]
+        readme = (KIT / "README.md").read_text(encoding="utf-8")
+        for name in self.LAUNCHERS:
+            for line in (KIT / name).read_text(encoding="utf-8").splitlines():
+                if "run-perf.ps1" not in line or not line.startswith("powershell.exe"):
+                    continue
+                for option in re.findall(r" -([A-Z][A-Za-z]+)", line.split("run-perf.ps1", 1)[1]):
+                    with self.subTest(name=name, option=option):
+                        self.assertRegex(params, r"\$" + option + r"\b")
+                        self.assertIn(f"-{option}", readme)
+            self.assertIn(f"`{name}`", readme)
+
+    def test_the_follow_up_runs_paced_opengl_on_the_nvidia_gpu_three_ways(self):
+        text = (KIT / "run-nvgl-followup.cmd").read_text(encoding="utf-8")
+        runs = [line for line in text.splitlines() if line.startswith("powershell.exe")]
+        self.assertEqual(len(runs), 3)
+        for line in runs:
+            for part in ('-File "%~dp0kit\\run-perf.ps1" -Mode host', "-Renderers opengl", "-PlaySeconds 60",
+                         "-PlayOnly", '-ExtraEnv "SHIM_MCCOMPAT=0x800000001"'):
+                self.assertIn(part, line)
+        paced, join, minimised = runs
+        self.assertIn("-OutName host-nvgl-paced", paced)
+        self.assertIn("-GlModes", paced)
+        self.assertIn("-OutName host-nvgl-join", join)
+        self.assertNotIn("-GlModes", join)
+        self.assertIn("-OutName host-nvgl-min", minimised)
+        self.assertIn("-MinimizeAfterS 20", minimised)
+        self.assertNotIn("-MinimizeAfterS", paced + join)
+        self.assertIn("timeout /t 30 /nobreak >nul", text)
+        self.assertIn("*.cmd text eol=crlf", (KIT / ".gitattributes").read_text(encoding="utf-8"))
 
     def test_launchers_run_the_runner_and_the_nvidia_variant_picks_the_gpu_for_recordbox_only(self):
         wsb = ElementTree.parse(KIT / "rb-perf.wsb").getroot()
