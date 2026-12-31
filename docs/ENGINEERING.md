@@ -509,9 +509,14 @@ rules.
 
 **Work per buffer**
 - [ ] **Work is bounded by the buffer length.** No searches or loops that depend on the size
-  of the library, the track or a queue. Known exception: keylock's grain search is bounded per
-  20 ms hop, not per buffer, and at 192 kHz one search takes 2.2–2.7 ms on CI's runners
-  ([#317](https://github.com/fantuz/recordbox/issues/317) item 1).
+  of the library, the track or a queue. Known exception: keylock's grain search runs once per
+  20 ms hop inside the callback it lands in, so it is bounded per hop, not per buffer. Since
+  [#317](https://github.com/fantuz/recordbox/issues/317) its work is capped near the 48 kHz
+  search's at every rate (coarse first, then fine above it): about 0.1–0.3 ms per grain on a
+  shared 2-core VM's test build, where a 192 kHz grain took 1.6 ms before. Four key-locked
+  decks whose grains meet in one callback still take 1.5–2.6 ms (p99) at 192 kHz: more than a
+  64-frame period there (0.33 ms), and up to the whole of a 512-frame one (2.67 ms) on a
+  loaded machine ([figures](PLAYBACK-PERFORMANCE.md)).
 
 **Numbers**
 - [ ] **Every result is finite.** Sanitise samples where they enter (decode, STEMS, effect

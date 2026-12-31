@@ -728,6 +728,21 @@ impl DLine {
         }
     }
 
+    /// `write` of one frame, as the echo cores call it every frame: the same store without the
+    /// slice loop around it.
+    #[inline]
+    pub(crate) fn write1(&mut self, sample: f32) {
+        if self.size <= 0 {
+            return;
+        }
+        self.valid = (self.valid + 1).min(self.size as usize);
+        self.buf[self.w as usize] = crate::fx::finite_feedback(sample);
+        self.w += 1;
+        if self.w == self.size {
+            self.w = 0;
+        }
+    }
+
     pub(crate) fn write(&mut self, mut xs: &[f32]) {
         self.valid = (self.valid + xs.len()).min(self.size as usize);
         while !xs.is_empty() {

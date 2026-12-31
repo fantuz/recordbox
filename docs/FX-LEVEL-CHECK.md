@@ -59,6 +59,39 @@ centre (`rmx_spiral_law` and `down_dry`). Both windows have a separate
 the fixture. The mixer adds no automatic gain and still permits deliberate
 cuts on other effects.
 
+### Results on 31 December 2026 ([#148](https://github.com/fantuz/recordbox/issues/148))
+
+The matrix at `f5b6f89d` (all 450 cases, both taps) kept every additive
+effect within 0.15 dB of bypass or above it: the settled level moved by −0.02
+to +0.05 dB at 25 %, −0.15 to +0.67 dB at 50 % and −0.13 to +2.5 dB at 75 %,
+and no first 100 ms fell more than 0.38 dB (MT DELAY at 75 %). The two DOWN
+laws at 75 % read −2.3 to −2.9 dB settled, as intended. The Echo plus Reverb
+chain read −0.01, +0.05 and +1.2 dB.
+
+## Every effect on a tone
+
+`fx::fx_quality::fx_engagement_loudness_report` (ignored, a report) switches
+each of the 36 Beat FX on at LEVEL 25 %, 50 % and 75 % over a 440 Hz tone at
+48 kHz and prints the steady output against the dry tone and the quietest
+10 ms in the 200 ms after ON (`FXLOUD` lines). Run it with `--ignored --exact
+--nocapture`. It asserts nothing. A steady tone lines up with an effect's
+repeats, so a figure below 0 dB can be repeats cancelling the tone rather
+than a lower dry gain: REVERB at 75 % (−1.7 dB) and PITCH ECHO, UP ECHO and
+DOWN ECHO at 50 % (−0.9 dB) read lower here but at or above bypass in the
+matrix above.
+
+On 31 December 2026 the larger drops came from effects whose law cuts or
+replaces the dry sound: the TRANS and PAN gates (−2.6 dB at 50 %), the ROLL
+family, the crossfading effects (ROBOT, PITCH, STRETCH, HELIX and VINYL BRAKE,
+−0.5 to −2.5 dB at 50 %: half of the dry tone plus half of an unlike sound is
+up to 3 dB quieter than the tone alone), and the FX+ HPF, BPF and CRUSH ECHO,
+whose output is the input times the dry gain plus the filtered sound times
+the wet gain (HPF ECHO −4.7 dB, CRUSH ECHO −6.2 dB at 50 %). LPF ECHO at 75 %
+dips to −11.6 dB within 200 ms of ON and settles 3.3 dB above the tone once
+its repeats build up. Each follows its effect's law as ported from rekordbox
+7.2.19, so no correction was added. Whether the crossfading effects should
+keep their power at half depth is a sound decision, not a fix.
+
 ## Repeatable Beat FX measurements
 
 The serial CI test `all_beat_fx_depth_positions_and_rapid_turns` writes

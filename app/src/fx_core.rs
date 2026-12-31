@@ -52,8 +52,10 @@ pub struct PitchShifter {
     mute_down_max: bool,
 }
 
-/// Line length: the 30 ms fill, a block and the 3 ms fade at up to 192 kHz.
+/// Line length: the 30 ms fill, a block and the 3 ms fade at up to 192 kHz. A power of two
+/// (`read` masks with it).
 const PS_CAP: usize = 8192;
+const _: () = assert!(PS_CAP.is_power_of_two());
 
 impl PitchShifter {
     pub fn new(rate: f32) -> PitchShifter {
@@ -206,8 +208,10 @@ impl PitchShifter {
         let i = i as isize;
         let cap = PS_CAP as isize;
         let at = |d: isize| {
-            // (`readWithDelaySampleNum`: 1 is the newest frame.)
-            let k = ((self.w as isize - d.clamp(1, cap - 1)).rem_euclid(cap)) as usize * 2;
+            // (`readWithDelaySampleNum`: 1 is the newest frame.) The line's length is a power
+            // of two, so the mask is the Euclidean remainder (one instruction instead of a
+            // signed division's fix-ups, four times a read).
+            let k = ((self.w as isize - d.clamp(1, cap - 1)) & (cap - 1)) as usize * 2;
             (self.buf[k], self.buf[k + 1])
         };
         let (am, a0, a1, a2) = (at(i - 1), at(i), at(i + 1), at(i + 2));
