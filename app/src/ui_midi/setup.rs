@@ -117,6 +117,73 @@ fn direct_input_switch_honours_session_flags_without_overwriting_preferences() {
     assert!(!click(false));
 }
 
+#[cfg(feature = "x1-usb")]
+pub(super) fn x1_assignments(ui: &mut egui::Ui, prefs: &mut midi::MidiPrefs) -> bool {
+    use midi::X1Browse;
+    use midi::X1Button::*;
+    let previous = (prefs.x1_shift, prefs.x1_browse);
+    let wheels = ui.strong("SHIFT + turn BROWSE");
+    ui.horizontal_wrapped(|ui| {
+        for (mode, label) in [
+            (X1Browse::Beat, "Beat FX (default)"),
+            (X1Browse::Selected, "Selected deck volume"),
+            (X1Browse::Side, "A/B volume"),
+        ] {
+            ui.selectable_value(&mut prefs.x1_browse, mode, label)
+                .labelled_by(wheels.id);
+        }
+    });
+    ui.small(match prefs.x1_browse {
+        X1Browse::Beat => "The left wheel changes the beat for FX1 and the right for FX2.",
+        X1Browse::Selected => "Both wheels adjust the selected deck’s channel fader. External mixer mode disables this control.",
+        X1Browse::Side => "The left wheel adjusts deck A’s channel fader and the right adjusts deck B’s. External mixer mode disables these controls.",
+    });
+    ui.small("Turn without SHIFT to browse. SHIFT + push still goes back or forward.");
+    ui.separator();
+    ui.strong("SHIFT + FX buttons");
+    let layout = &mut prefs.x1_shift;
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Both decks");
+        ui.selectable_value(
+            layout,
+            [[Vocal, Inst, Drums, Bass]; 2],
+            "Vocal · Inst · Drums · Bass",
+        );
+        ui.selectable_value(layout, [[Vocal, Inst, Bass, Drums]; 2], "Screen order")
+            .on_hover_text("Vocal · Inst · Bass · Drums");
+        ui.selectable_value(layout, [[Fx; 4]; 2], "Reset to FX");
+    });
+    ui.small("FX restores tap beat on ON and effect selection on 1–3. Without SHIFT the FX controls stay the same.");
+    for (deck, name) in layout.iter_mut().zip(["Deck A · FX1", "Deck B · FX2"]) {
+        let heading = ui.strong(name);
+        for (assignment, button) in
+            deck.iter_mut()
+                .zip(["SHIFT + ON", "SHIFT + 1", "SHIFT + 2", "SHIFT + 3"])
+        {
+            ui.horizontal_wrapped(|ui| {
+                let row = ui.add_sized(
+                    [82.0, ui.spacing().interact_size.y],
+                    egui::Label::new(button),
+                );
+                for (action, label) in [
+                    (Fx, "FX"),
+                    (Vocal, "Vocal"),
+                    (Inst, "Inst"),
+                    (Drums, "Drums"),
+                    (Bass, "Bass"),
+                    (Off, "Off"),
+                ] {
+                    ui.selectable_value(assignment, action, label)
+                        .labelled_by(heading.id)
+                        .labelled_by(row.id);
+                }
+            });
+        }
+    }
+    ui.small("Hold SHIFT to mute or restore one stem at a time. A bright lamp means the part is enabled. These buttons ignore SOLO and keep bass separate from instruments.");
+    (prefs.x1_shift, prefs.x1_browse) != previous
+}
+
 fn show_check(ui: &mut egui::Ui, dev: &midi::Device) {
     let report = dev.input_check_report();
     let remaining = report.remaining(Instant::now());
@@ -303,7 +370,7 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
             {
                 ui.separator();
                 ui.strong("Direct controller input");
-                ui.label("Changes take effect immediately. Direct input uses a fixed mapping.");
+                ui.label("Changes take effect immediately. Direct input uses a built-in map.");
                 let hub = app.midi.hub.as_ref();
                 #[cfg(feature = "rmx-hid")]
                 {
@@ -317,6 +384,9 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
                         "Traktor Kontrol X1 MK1 · USB", hub.map(|h| h.x1_status()));
                     #[cfg(target_os = "windows")]
                     ui.small("The original X1 requires WinUSB. Check its driver in Device Manager.");
+                    ui.collapsing("X1 MK1 · SHIFT assignments", |ui| {
+                        changed |= x1_assignments(ui, prefs);
+                    });
                 }
             }
         });

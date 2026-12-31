@@ -1278,7 +1278,7 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
     let cresp = combo_box(ui, cr, "device", &shown, cur.is_empty(), live, true);
     app.midi.win.at.insert("device".into(), cr.center());
     let source_tip = if hid {
-        "This controller is read straight from USB with a fixed built-in mapping: the original Rmx over HID, the first Traktor Kontrol X1 over its bulk interface. MIDI Learn is available when a controller connects over MIDI."
+        "Direct USB uses a built-in map. For the original Traktor Kontrol X1, edit SHIFT assignments in Controller setup. MIDI Learn is available when a controller connects over MIDI."
     } else if trial {
         "The built-in controller profile is on trial for this connection. Stop the trial to return to your previous mapping."
     } else if selected.as_ref().is_some_and(|d| d.from_rekordbox()) {
@@ -1313,7 +1313,7 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
             ui,
             status(240.0),
             "status_direct",
-            "Direct USB · fixed mapping",
+            "Direct USB · built-in map",
             hex(0xAEB3B6),
         );
     } else if let Some(profile) = selected
@@ -2559,6 +2559,70 @@ impl App {
 mod tests {
     use super::*;
     use crate::midi_csv::{Entry, Kind, Opts};
+
+    #[cfg(feature = "x1-usb")]
+    #[test]
+    fn x1_shift_presets_and_single_buttons_work_offline() {
+        use crate::midi::X1Browse::{Beat, Selected, Side};
+        use crate::midi::X1Button::*;
+        let ctx = egui::Context::default();
+        let mut prefs = crate::midi::MidiPrefs::default();
+        let mut click = |text: &str, index: usize| {
+            let mut pos = egui::Pos2::ZERO;
+            let mut changed = false;
+            for press in [None, Some(true), Some(false)] {
+                let mut input = egui::RawInput::default();
+                if let Some(pressed) = press {
+                    input.events.push(egui::Event::PointerMoved(pos));
+                    input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    });
+                }
+                let frame = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.set_max_width(330.0);
+                        changed |= setup::x1_assignments(ui, &mut prefs);
+                    });
+                });
+                if press.is_none() {
+                    pos = frame
+                        .shapes
+                        .iter()
+                        .filter_map(|shape| match &shape.shape {
+                            egui::Shape::Text(t) if t.galley.text() == text => {
+                                Some(t.visual_bounding_rect().center())
+                            }
+                            _ => None,
+                        })
+                        .nth(index)
+                        .expect("X1 layout button");
+                }
+            }
+            (prefs.x1_shift, prefs.x1_browse, changed)
+        };
+        let stems = [Vocal, Inst, Drums, Bass];
+        let custom = [stems, [Off, Inst, Drums, Bass]];
+        assert_eq!(
+            click("Vocal · Inst · Drums · Bass", 0),
+            ([stems; 2], Beat, true)
+        );
+        assert_eq!(click("Off", 4), (custom, Beat, true));
+        assert_eq!(click("Selected deck volume", 0), (custom, Selected, true));
+        assert_eq!(click("Beat FX (default)", 0), (custom, Beat, true));
+        assert_eq!(click("A/B volume", 0), (custom, Side, true));
+        assert_eq!(
+            click("Screen order", 0),
+            ([[Vocal, Inst, Bass, Drums]; 2], Side, true)
+        );
+        assert_eq!(click("Reset to FX", 0), ([[Fx; 4]; 2], Side, true));
+        assert_eq!(click("Reset to FX", 0), ([[Fx; 4]; 2], Side, false));
+        assert_eq!(click("Beat FX (default)", 0), ([[Fx; 4]; 2], Beat, true));
+        assert_eq!(click("Beat FX (default)", 0), ([[Fx; 4]; 2], Beat, false));
+        assert!(!prefs.x1_usb);
+    }
 
     fn e(name: &str, code: u16, ro: bool) -> Entry {
         Entry {

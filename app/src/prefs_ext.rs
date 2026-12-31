@@ -914,23 +914,24 @@ pub fn stem_click(on: [bool; 4], srcs: &[usize], solo: bool) -> [bool; 4] {
 /// ACTIVE STEM Setting (`Prefs::stem_solo`). The strip calls this with the part's sources.
 #[allow(dead_code)]
 pub fn stem_part_click(app: &mut App, srcs: &[usize]) {
-    let (have, on) = {
-        let s = app.player.state.lock();
-        (s.has_playable_stems(), s.stem_on)
-    };
-    if !have {
-        // rekordbox's status line for a part pressed before its data exists. recordbox also
-        // starts the separation if it is not running yet (it is, when tracks are separated
-        // on load).
-        if app.separating_stems() || app.loading_stems() {
-            app.toast("There is no analysis data for the STEMS function.");
-        } else {
-            app.separate_loaded();
+    stem_part_click_mode(app, srcs, app.prefs.stem_solo);
+}
+
+/// Keep the read and the toggle under one lock so a simultaneous USB mute survives.
+pub(crate) fn stem_part_click_mode(app: &mut App, srcs: &[usize], solo: bool) {
+    {
+        let mut s = app.player.state.lock();
+        if s.has_playable_stems() {
+            s.stem_on = stem_click(s.stem_on, srcs, solo);
+            return;
         }
-        return;
     }
-    let next = stem_click(on, srcs, app.prefs.stem_solo);
-    app.player.state.lock().stem_on = next;
+    // Start separation only when no existing operation can provide the stems.
+    if app.separating_stems() || app.loading_stems() {
+        app.toast("There is no analysis data for the STEMS function.");
+    } else {
+        app.separate_loaded();
+    }
 }
 
 /// Preferences > ACTIVE STEM Setting. Going from MUTE to SOLO brings every part back unless
