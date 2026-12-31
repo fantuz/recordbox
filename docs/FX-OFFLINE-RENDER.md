@@ -32,6 +32,11 @@ currently guaranteed sample-identical across block sizes. These tests do not
 cover every effect, route or controller. The separate ignored
 `performance_fx_callback_latency` test measures the simulated callback on the
 machine that runs it; shared runner timings are not used as a release threshold.
+Its bypassed case switches an effect off after a burst, requires the tail to keep
+ringing, renders silence until it has rung out (printing how long that took), and
+only then requires the callback to skip the FX rack and match the dry render. In
+0.11.14 it failed: it still expected the OFF to cut the tail, which the rack has
+not done since 0.10.10 ([#317](https://github.com/fantuz/recordbox/issues/317)).
 The render tests and that benchmark run with denormals flushed to zero, the same
 floating-point mode the audio callback uses (`rt_fp::DenormalsFlushed`).
 

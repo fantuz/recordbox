@@ -8,7 +8,8 @@
 //!   many were longer than 1.5 frame periods) and, while a deck plays, how evenly the drawn
 //!   position advanced.
 //! - `PREPDECK_IDLE_PROBE=<seconds>`: from frame 150 the run stops asking for frames and counts
-//!   the frames drawn anyway for that long ("idle: ..."), then quits.
+//!   the frames drawn anyway for that long ("idle: ..."), then quits. It takes 0 to 60 seconds;
+//!   another value is refused with a warning on stderr and in the app log (#317).
 
 use crate::app::App;
 use crate::motion;
@@ -54,6 +55,48 @@ pub fn idle_probe() -> bool {
     IDLE_ON.load(Relaxed)
 }
 
+/// A screenshot run asks for every next frame here, so a frame-stats capture labels those
+/// requests `src/feel_selftest.rs` and `packaging/analyze_frame_stats.py` keeps the updates they
+/// cause out of its idle count (#317).
+pub fn force_frame(ctx: &egui::Context) {
+    ctx.request_repaint();
+}
+
+/// `PREPDECK_IDLE_PROBE`: how many seconds to count idle frames, 0 to 60. Anything else is
+/// refused with the reason: the run then keeps forcing frames, so it would measure forced
+/// redraws instead of idle (#317).
+fn idle_probe_seconds(raw: Option<&str>) -> Result<Option<f64>, String> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let ignored = "ignored, so this screenshot run keeps forcing frames and measures forced \
+                   redraws, not idle";
+    match raw.trim().parse::<f64>() {
+        Ok(secs) if secs.is_finite() && (0.0..=60.0).contains(&secs) => Ok(Some(secs)),
+        Ok(_) => Err(format!(
+            "PREPDECK_IDLE_PROBE={raw} is outside 0 to 60 seconds: {ignored}"
+        )),
+        Err(_) => Err(format!(
+            "PREPDECK_IDLE_PROBE={raw:?} is not a number of seconds (0 to 60): {ignored}"
+        )),
+    }
+}
+
+/// The idle probe's length, read once; an invalid value is reported once, at the first frame.
+fn idle_probe_setting() -> Option<f64> {
+    static SECS: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *SECS.get_or_init(
+        || match idle_probe_seconds(env("PREPDECK_IDLE_PROBE").as_deref()) {
+            Ok(secs) => secs,
+            Err(warning) => {
+                eprintln!("warning: {warning}");
+                crate::applog::warn(&warning);
+                None
+            }
+        },
+    )
+}
+
 /// Collect at most 36,000 frame samples per diagnostic run (ten minutes at 60 Hz).
 pub fn bench_frames() -> u32 {
     static COUNT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -76,11 +119,9 @@ pub fn frame_start(app: &mut App, ctx: &egui::Context) {
         return;
     };
     IDLE_COUNT.fetch_add(1, Relaxed);
+    let probe = idle_probe_setting();
     if frame == 150 {
-        if let Some(secs) = env("PREPDECK_IDLE_PROBE")
-            .and_then(|v| v.parse::<f64>().ok())
-            .filter(|v| v.is_finite() && (0.0..=60.0).contains(v))
-        {
+        if let Some(secs) = probe {
             IDLE_ON.store(true, Relaxed);
             IDLE_COUNT.store(0, Relaxed);
             let ctx2 = ctx.clone();
@@ -454,4 +495,26 @@ fn mixer_line(app: &App) -> String {
         "fader 1 {:.3} eq {:?} crossfader {:.3}",
         m.fader, m.eq, app.px.crossfader
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::idle_probe_seconds;
+
+    #[test]
+    fn the_idle_probe_takes_0_to_60_seconds_and_names_what_it_refuses() {
+        assert_eq!(idle_probe_seconds(None), Ok(None));
+        for (raw, secs) in [("0", 0.0), ("25", 25.0), (" 60 ", 60.0), ("2.5", 2.5)] {
+            assert_eq!(idle_probe_seconds(Some(raw)), Ok(Some(secs)), "{raw}");
+        }
+        for raw in ["61", "120", "-1", "inf", "NaN"] {
+            let warning = idle_probe_seconds(Some(raw)).unwrap_err();
+            assert!(
+                warning.contains(raw) && warning.contains("0 to 60") && warning.contains("forced"),
+                "{warning}"
+            );
+        }
+        let warning = idle_probe_seconds(Some("25s")).unwrap_err();
+        assert!(warning.contains("not a number"), "{warning}");
+    }
 }

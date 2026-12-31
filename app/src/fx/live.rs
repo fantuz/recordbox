@@ -574,6 +574,9 @@ pub(crate) struct Mailbox {
     pending: AtomicBool,
     retired: AtomicBool,
     status: Mutex<Option<Status>>,
+    /// Stages published and idle changes queued, which tests count (#324).
+    #[cfg(test)]
+    counts: [std::sync::atomic::AtomicU64; 2],
 }
 
 impl Mailbox {
@@ -585,7 +588,16 @@ impl Mailbox {
             pending: AtomicBool::new(false),
             retired: AtomicBool::new(false),
             status: Mutex::new(None),
+            #[cfg(test)]
+            counts: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
         }
+    }
+
+    /// Stages published by a producer, and idle changes queued, so far.
+    #[cfg(test)]
+    pub(crate) fn counts(&self) -> (u64, u64) {
+        let [published, idle] = &self.counts;
+        (published.load(Acquire), idle.load(Acquire))
     }
 
     fn reclaim(&self, stage: &mut Stage) {
@@ -617,6 +629,8 @@ impl Mailbox {
     }
 
     fn publish(&self, mut stage: Stage) {
+        #[cfg(test)]
+        self.counts[0].fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let mut slot = self.stage.lock();
         if let Some((inventory, target_rate)) = self.repair.lock().take() {
             Self::reset(&mut stage, inventory, target_rate);
@@ -736,6 +750,8 @@ impl Mailbox {
             }
         }
         if had_stage {
+            #[cfg(test)]
+            self.counts[1].fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             stage.enqueue(Change::Idle {
                 performance,
                 cancel,
@@ -800,11 +816,16 @@ impl Mailbox {
         let knobs = match overlay {
             Some(overlay) => {
                 let owned = overlay.owned();
+                // Copy before taking the stage lock, and free the replaced copy after it: the
+                // callback's receive only tries that lock, and skips its period's receive while
+                // it is held (#324).
+                let mut pending = overlay.pending.to_vec();
                 if let Some(last) = self.stage.lock().as_mut().and_then(|s| s.last.as_mut()) {
                     last.inputs = overlay.inputs;
                     last.route.absorbed = absorbed;
-                    last.pending = overlay.pending.to_vec();
+                    std::mem::swap(&mut last.pending, &mut pending);
                 }
+                drop(pending);
                 Knobs::read(&super::switches::compose(&overlay.inputs, &owned).0)
             }
             None => knobs,

@@ -1367,44 +1367,57 @@ mod rack_sync_tests {
 /// (#117). Edits the owner has not taken yet stay on top, so the interface never shows or
 /// submits an older value than its own. Returns the switches as this frame sees them.
 fn exchange(app: &mut App) -> [FxCore; 2] {
+    // Every controller message the interface has handled so far is in its state now.
+    let handled = crate::midi::handled_message(app).seq;
     let current = app.px.fx.each_ref().map(FxUi::core);
     let x = &mut app.px.fxx;
+    let snapshot = SWITCHES.snapshot();
+    if snapshot.is_some_and(|s| s.session != x.switch_session) && x.switch_pending.len() > 64 {
+        // Another interface instance took the owner over (tests open several), so it ignores
+        // this one's partial edits: send the whole state again, as the first frame does. With
+        // one interface this never happens: its backlog stays bounded (below).
+        x.switch_base = None;
+        x.switch_pending.clear();
+    }
     for unit in 0..2 {
         let mask = match &x.switch_base {
             None => crate::fx::switches::ALL,
             Some(base) => current[unit].changes(&base[unit]),
         };
-        if mask != 0 {
-            x.switch_seq += 1;
-            x.switch_pending.push(Pending {
-                session: x.switch_session,
-                seq: x.switch_seq,
-                unit,
-                mask,
-                core: current[unit],
-            });
+        if mask == 0 {
+            continue;
         }
-    }
-    let snapshot = SWITCHES
-        .snapshot()
-        .filter(|s| s.session == x.switch_session);
-    if let Some(s) = &snapshot {
-        x.switch_pending.retain(|p| p.seq > s.ui_seq);
-    }
-    if x.switch_pending.len() > 64 {
-        // The owner is not taking edits: one whole-state edit per unit replaces the backlog.
-        x.switch_pending = (0..2)
-            .map(|unit| {
+        // An edit of this unit that the owner's channel has not accepted yet takes this one
+        // in, as if both had been sent together. So while the owner is busy or gone the backlog
+        // is what the channel holds plus one edit per unit, and an edit still carries only the
+        // fields the interface changed: a controller press queued ahead of it keeps its own
+        // (#324). A whole-state edit replacing the backlog would put the interface's older
+        // view over such a press.
+        let sent = x.switch_sent;
+        match x
+            .switch_pending
+            .iter_mut()
+            .find(|p| p.seq > sent && p.unit == unit)
+        {
+            Some(waiting) => {
+                waiting.core.merge(&current[unit], mask);
+                waiting.mask |= mask;
+            }
+            None => {
                 x.switch_seq += 1;
-                Pending {
+                x.switch_pending.push(Pending {
                     session: x.switch_session,
                     seq: x.switch_seq,
                     unit,
-                    mask: crate::fx::switches::ALL,
+                    mask,
                     core: current[unit],
-                }
-            })
-            .collect();
+                });
+            }
+        }
+    }
+    let snapshot = snapshot.filter(|s| s.session == x.switch_session);
+    if let Some(s) = &snapshot {
+        x.switch_pending.retain(|p| p.seq > s.ui_seq);
     }
     let start = x.switch_sent;
     let mut sent = start;
@@ -1416,6 +1429,7 @@ fn exchange(app: &mut App) -> [FxCore; 2] {
         sent = edit.seq;
     }
     x.switch_sent = sent;
+    let all_sent = x.switch_pending.last().is_none_or(|p| p.seq <= sent);
     let local = match &snapshot {
         Some(s) => s.with(&x.switch_pending),
         None => current,
@@ -1424,7 +1438,32 @@ fn exchange(app: &mut App) -> [FxCore; 2] {
         unit.absorb(owned);
     }
     app.px.fxx.switch_base = Some(local);
+    if all_sent {
+        // What the interface's FX unit presses changed has reached the owner's channel: a
+        // controller's FX press that waited behind one may go to the owner again (#324).
+        crate::midi::fx_switches_sent(app, handled);
+    }
     local
+}
+
+/// The Beat FX switches as the interface shows them now (#117): the owner's latest state, with
+/// this interface's edits it has not taken yet, and those made since the frame's `exchange`,
+/// on top. Controller lamps read this, so a frame never puts back a lamp the owner changed
+/// while the window was hidden.
+pub(crate) fn switch_view(app: &App) -> [FxCore; 2] {
+    let x = &app.px.fxx;
+    let current = app.px.fx.each_ref().map(FxUi::core);
+    let snapshot = SWITCHES
+        .snapshot()
+        .filter(|s| s.session == x.switch_session);
+    let (Some(base), Some(snapshot)) = (&x.switch_base, snapshot) else {
+        return current;
+    };
+    let mut view = snapshot.with(&x.switch_pending);
+    for (unit, view) in view.iter_mut().enumerate() {
+        view.merge(&current[unit], current[unit].changes(&base[unit]));
+    }
+    view
 }
 
 pub fn sync(app: &mut App) {
@@ -1681,7 +1720,15 @@ pub fn sync(app: &mut App) {
             rate,
             decks,
         });
-        if app.px.fxx.rack_sync.matches(state) && app.px.fxx.idle_inputs == Some(inputs) {
+        // Compare first, lock only for a change (#324): the tempo reaches the callback through
+        // `fx::TEMPO` above, so a nudged or pitch-bent deck does not send idle again.
+        if app.px.fxx.rack_sync.matches(state)
+            && app
+                .px
+                .fxx
+                .idle_inputs
+                .is_some_and(|last| last.same_but_tempo(&inputs))
+        {
             return;
         }
         if !app.prefs.fx.mfx.enabled {

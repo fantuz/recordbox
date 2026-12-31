@@ -217,6 +217,9 @@ pub(super) struct Routing {
     pub(super) deferred_transport: [u64; 4],
     /// The newest queued interface press per deck that changes what worker presses read.
     pub(super) input_hold: [u64; 4],
+    /// The newest queued FX unit press per Beat FX unit that the switch owner has not had
+    /// (#324): FX MODE, an effect or beat target chosen directly, or a refused FX press.
+    pub(super) fx_hold: [u64; 2],
 }
 
 impl Routing {

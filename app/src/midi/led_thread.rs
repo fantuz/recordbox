@@ -23,8 +23,11 @@ pub(super) fn spawn(
         Duration::from_millis(FEEDBACK_MS),
         Hub::engine_outputs,
         move |h: &Hub| {
+            // No frame: presses and BEAT SYNC followers stop waiting for one, and the FX
+            // lamps follow the Beat FX switch owner (#117).
             h.drain_hidden(&queue);
             h.refresh_followers();
+            h.fx_switch_lamps();
         },
     )
 }

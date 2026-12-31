@@ -561,3 +561,322 @@ fn merge_fx_stops_the_deck_after_its_drop_while_the_switch_owner_holds_the_mailb
     crate::ui_fx::sync(&mut app);
     assert!(!hub.decks[0].lock().playing);
 }
+
+/// FX1's ON buttons, FX MODE, the unit BEAT buttons and the BEAT rotary (`rotary`: relative or
+/// absolute), with lamps on FX1-1 ON and FX MODE (#117, #324).
+fn fx_unit_controller(name: &str, rotary: Kind) -> Arc<Device> {
+    let mut map = MidiMap::new(name);
+    for (row, kind, code, lamp) in [
+        ("FX1-1On", Kind::Button, 0x9440, true),
+        ("FX1FXMode", Kind::Button, 0x9443, true),
+        ("FX1BeatUp", Kind::Button, 0x9444, false),
+        ("FX1BeatDown", Kind::Button, 0x9445, false),
+        ("FX1-2On", Kind::Button, 0x9446, false),
+        ("FX1BeatUpDown", rotary, 0xB447, false),
+    ] {
+        let row = Row::new(
+            row,
+            "",
+            kind,
+            [Some(code), None, None, None, None],
+            [lamp.then_some(code), None, None, None, None],
+            Opts::default(),
+            "",
+        );
+        map.add_row(&row, true, false);
+    }
+    Device::mapped(name, "port".into(), map, false, None)
+}
+
+/// Two playing decks with FX1 in multi mode on deck 1, all off, the FX panel hidden; the
+/// switch owner has the interface's state and the queue is drained: from here on no frame runs
+/// unless the test runs one.
+fn fx_owner_fixture(test: &str) -> Option<(App, Arc<Hub>)> {
+    let (mut app, hub) = super::tests::isolated_performance(test)?;
+    two_playing_decks(&mut app, &hub);
+    app.prefs.perf_fx = false;
+    app.prefs.fx.mfx.enabled = false;
+    {
+        let fx = &mut app.px.fx[0];
+        fx.params.single = false;
+        fx.params.assign = [true, false, false, false, false, false];
+        for slot in &mut fx.params.slots {
+            slot.on = false;
+        }
+    }
+    *hub.snap.lock() = snapshot(&app);
+    crate::ui_fx::sync(&mut app);
+    wait_for("the owner is seeded", || {
+        crate::fx::switches::SWITCHES.seeded()
+    });
+    apply_pending(&mut app, &hub);
+    Some((app, hub))
+}
+
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < until, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The switch owner's FX1 as it last published it.
+fn owned_fx1() -> crate::fx::switches::FxCore {
+    crate::fx::switches::SWITCHES.snapshot().unwrap().units[0]
+}
+
+/// A button press and release, then wait until the switch owner has handled everything sent.
+fn tap(hub: &Arc<Hub>, dev: &Arc<Device>, note: u8) {
+    hub.input_message(dev, [0x94, note, 127], 0.0, 0, 0);
+    hub.input_message(dev, [0x94, note, 0], 0.0, 0, 0);
+    crate::fx::switches::SWITCHES.settle();
+}
+
+#[test]
+fn idle_fx_goes_out_only_on_a_real_change_while_the_tempo_moves() {
+    const TEST: &str =
+        "midi::hidden_replay_tests::idle_fx_goes_out_only_on_a_real_change_while_the_tempo_moves";
+    let Some((mut app, hub)) = super::tests::isolated_performance(TEST) else {
+        return;
+    };
+    two_playing_decks(&mut app, &hub);
+    // Beat FX idle: nothing assigned, the panel hidden, no MERGE FX.
+    app.prefs.perf_fx = false;
+    app.prefs.fx.mfx.enabled = false;
+    for fx in &mut app.px.fx {
+        fx.params.assign = [false; crate::fx::CHANNELS];
+    }
+    let mail = &crate::fx::live::MAIL;
+    crate::ui_fx::sync(&mut app);
+    crate::fx::switches::SWITCHES.settle();
+    crate::ui_fx::sync(&mut app);
+    // The tempo the callback takes from `fx::TEMPO` every period.
+    let callback_tempo = || {
+        let mut rack = crate::fx::Rack::new();
+        rack.tempo_follows = true;
+        rack.follow_published_tempo();
+        rack.units[0].params.bpm[0]
+    };
+    let before = mail.counts();
+    let tempo_before = callback_tempo();
+    // Deck 1 is nudged or plays a tempo-changing grid: its tempo differs in every frame.
+    for frame in 1..=20 {
+        let bpm = 120.0 + 0.05 * f64::from(frame);
+        app.with_deck(0, |a| {
+            a.set_deck_grid(crate::model::BeatGrid::constant(0.0, bpm, 1), false)
+        });
+        crate::ui_fx::sync(&mut app);
+    }
+    let tempo_after = callback_tempo();
+    assert!(
+        tempo_after != tempo_before && (tempo_after - 121.0).abs() < 1.5,
+        "the callback still follows the tempo ({tempo_before} -> {tempo_after})"
+    );
+    assert_eq!(
+        mail.counts(),
+        before,
+        "(stages published, idle changes queued): idle went out again for the tempo alone"
+    );
+    // Any other change still goes out, once.
+    app.prefs.quantize = false;
+    crate::ui_fx::sync(&mut app);
+    let changed = mail.counts();
+    assert_eq!(
+        changed,
+        (before.0 + 1, before.1 + 1),
+        "a real change goes out"
+    );
+    // (The next frame takes back what the offline player consumed: a stage, no idle.)
+    crate::ui_fx::sync(&mut app);
+    let settled = mail.counts();
+    assert_eq!(settled.1, changed.1, "idle went out once");
+    crate::ui_fx::sync(&mut app);
+    assert_eq!(mail.counts(), settled, "and then nothing more");
+}
+
+#[test]
+fn fx_mode_then_fx_on_within_one_frame_apply_in_the_order_pressed() {
+    const TEST: &str =
+        "midi::hidden_replay_tests::fx_mode_then_fx_on_within_one_frame_apply_in_the_order_pressed";
+    let Some((mut app, hub)) = fx_owner_fixture(TEST) else {
+        return;
+    };
+    let dev = fx_unit_controller("Replay FX unit", Kind::Rotary);
+    // FX MODE waits for the interface; FX ON pressed right after it must not overtake it on the
+    // worker and toggle a multi slot.
+    tap(&hub, &dev, 0x43);
+    tap(&hub, &dev, 0x40);
+    let owned = owned_fx1();
+    assert!(
+        !owned.params.slots[0].on && !owned.params.single,
+        "FX ON reached the owner before FX MODE"
+    );
+    // The frame applies both in order and sends them: single mode, its effect on.
+    apply_pending(&mut app, &hub);
+    crate::ui_fx::sync(&mut app);
+    crate::fx::switches::SWITCHES.settle();
+    let owned = owned_fx1();
+    assert!(
+        owned.params.single && owned.params.one.on && !owned.params.slots[0].on,
+        "FX MODE then FX ON"
+    );
+    // Once the owner has the frame's edits, FX ON acts without a frame again.
+    tap(&hub, &dev, 0x40);
+    assert!(
+        !owned_fx1().params.one.on,
+        "FX ON applied without a frame once FX MODE reached the owner"
+    );
+    apply_pending(&mut app, &hub);
+    crate::ui_fx::sync(&mut app);
+    assert!(
+        app.px.fx[0].params.single && !app.px.fx[0].params.one.on,
+        "the mirror is not applied twice"
+    );
+}
+
+#[test]
+fn an_fx_backlog_never_overwrites_a_controller_press_queued_ahead_of_it() {
+    const TEST: &str = "midi::hidden_replay_tests::an_fx_backlog_never_overwrites_a_controller_press_queued_ahead_of_it";
+    let Some((mut app, hub)) = fx_owner_fixture(TEST) else {
+        return;
+    };
+    use crate::fx::switches::SWITCHES;
+    let dev = fx_unit_controller("Replay FX unit", Kind::Rotary);
+    // The owner stalls: after FX1-1 ON it waits for the mailbox, which this test holds.
+    let mailbox = crate::fx::live::MAIL.hold_producer();
+    hub.input_message(&dev, [0x94, 0x40, 127], 0.0, 0, 0);
+    wait_for("the owner took FX1-1 ON", || owned_fx1().params.slots[0].on);
+    // FX1-2 ON waits in the owner's channel, behind the stall.
+    hub.input_message(&dev, [0x94, 0x46, 127], 0.0, 0, 0);
+    // Meanwhile the mouse keeps switching FX1-3 for more than 64 frames.
+    for frame in 0..70 {
+        app.px.fx[0].params.slots[2].on = frame % 2 == 1;
+        crate::ui_fx::sync(&mut app);
+    }
+    assert!(
+        !owned_fx1().params.slots[1].on,
+        "the owner was still stalled"
+    );
+    drop(mailbox);
+    SWITCHES.settle();
+    let owned = owned_fx1();
+    assert!(owned.params.slots[0].on, "FX1-1 ON");
+    assert!(
+        owned.params.slots[1].on,
+        "the controller's FX1-2 ON, queued ahead of the backlog, was kept"
+    );
+    assert!(owned.params.slots[2].on, "the mouse's last FX1-3 edit");
+    crate::ui_fx::sync(&mut app);
+    let shown = app.px.fx[0].params.slots.map(|s| s.on);
+    assert_eq!(shown, [true, true, true], "the interface shows the owner");
+}
+
+#[test]
+fn minimised_unit_beat_buttons_and_rotary_apply_without_a_frame() {
+    const TEST: &str =
+        "midi::hidden_replay_tests::minimised_unit_beat_buttons_and_rotary_apply_without_a_frame";
+    let Some((mut app, hub)) = fx_owner_fixture(TEST) else {
+        return;
+    };
+    let dev = fx_unit_controller("Replay FX unit", Kind::Rotary);
+    let knob = fx_unit_controller("Replay FX knob", Kind::KnobSlider);
+    let period = || {
+        let mut rack = crate::fx::RACK.lock();
+        for _ in 0..4 {
+            crate::fx::live::MAIL.receive(&mut rack);
+        }
+        rack.as_ref().map(|r| r.units[0].params)
+    };
+    let idx = |core: &crate::fx::switches::FxCore| core.idx;
+    // FX1-1 ON with no frame, then the unit's BEAT >: no beat target, so every multi slot.
+    tap(&hub, &dev, 0x40);
+    let start = idx(&owned_fx1());
+    tap(&hub, &dev, 0x44);
+    assert_eq!(
+        idx(&owned_fx1()),
+        start.map(|i| i + 1),
+        "BEAT > applied without a frame"
+    );
+    let heard = period().expect("the owner prepared the rack");
+    let table = crate::fx::beat_table(heard.slots[0].kind).0;
+    assert_eq!(
+        heard.slots[0].value,
+        table[start[0] + 1],
+        "the next audio period plays the new beat"
+    );
+    // The relative rotary one step back (127 is -1).
+    hub.input_message(&dev, [0xB4, 0x47, 127], 0.0, 0, 0);
+    crate::fx::switches::SWITCHES.settle();
+    assert_eq!(
+        idx(&owned_fx1()),
+        start,
+        "BEAT rotary applied without a frame"
+    );
+    // A beat target selector chose FX1-3 (published with the frame's snapshot): BEAT < and the
+    // absolute rotary only move that slot.
+    app.midi.fx_beat_targets[0] = Some(2);
+    *hub.snap.lock() = snapshot(&app);
+    tap(&hub, &dev, 0x44);
+    assert_eq!(idx(&owned_fx1()), [start[0], start[1], start[2] + 1]);
+    hub.input_message(&knob, [0xB4, 0x47, 127], 0.0, 0, 0);
+    crate::fx::switches::SWITCHES.settle();
+    let kind = owned_fx1().params.slots[2].kind;
+    let last = crate::fx::beat_table(kind).0.len() - 1;
+    assert_eq!(
+        idx(&owned_fx1()),
+        [start[0], start[1], last],
+        "the absolute rotary picks the target slot's beat by position"
+    );
+    let owned = owned_fx1();
+    // Frames resume: the queued events are mirrors, nothing is applied twice.
+    let queue = app.midi.rx.as_ref().unwrap().clone();
+    while !queue.is_empty() {
+        apply_pending(&mut app, &hub);
+    }
+    crate::ui_fx::sync(&mut app);
+    crate::ui_fx::sync(&mut app);
+    assert_eq!(
+        app.px.fx[0].idx, owned.idx,
+        "the interface mirrors the owner"
+    );
+    assert!(owned_fx1() == owned, "nothing was applied twice");
+}
+
+#[test]
+fn fx_lamps_follow_the_switch_owner_while_hidden_and_through_the_first_frame() {
+    const TEST: &str = "midi::hidden_replay_tests::fx_lamps_follow_the_switch_owner_while_hidden_and_through_the_first_frame";
+    let Some((mut app, hub)) = fx_owner_fixture(TEST) else {
+        return;
+    };
+    let dev = fx_unit_controller("Replay FX lamps", Kind::Rotary);
+    dev.output_ready.store(true, Relaxed);
+    hub.devices.lock().push(dev.clone());
+    let lamp = |name: &str| {
+        dev.leds
+            .lock()
+            .get(&(registry().tag(name), 0))
+            .copied()
+            .unwrap_or(Led::Off)
+    };
+    leds(&mut app, &hub);
+    assert_eq!(lamp("FX1-1On"), Led::Off);
+    // FX1-1 ON with the window hidden: the owner switches it on and the lamp follows, as the
+    // `midi-leds` thread refreshes it while no frame runs.
+    tap(&hub, &dev, 0x40);
+    hub.fx_switch_lamps();
+    assert_eq!(lamp("FX1-1On"), Led::On, "FX ON lamp without a frame");
+    assert_eq!(lamp("FX1FXMode"), Led::Off);
+    // The first frame back refreshes the lamps before the interface takes the owner's state
+    // (`midi::poll` runs before `ui_fx::sync`): it must not put the old lamp back.
+    apply_pending(&mut app, &hub);
+    leds(&mut app, &hub);
+    assert_eq!(lamp("FX1-1On"), Led::On, "the first frame kept the lamp");
+    crate::ui_fx::sync(&mut app);
+    leds(&mut app, &hub);
+    assert_eq!(lamp("FX1-1On"), Led::On);
+    // A mouse edit lights the lamp in its own frame, before the owner has taken it.
+    app.px.fx[0].params.single = true;
+    leds(&mut app, &hub);
+    assert_eq!(lamp("FX1FXMode"), Led::On, "the interface's own edit");
+}

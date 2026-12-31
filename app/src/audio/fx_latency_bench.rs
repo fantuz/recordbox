@@ -205,6 +205,10 @@ fn measure(effect: Option<Kind>, frames: usize, load: bool, bypassed: bool) -> u
             // assignments and a real tail when the hardware OFF reaches the graph.
             rack.process(0, &mut [0.25; 256], RATE);
             rack.enabled = false;
+            // Since 0.10.10 the OFF lets that tail ring out instead of cutting it: the rack
+            // stays active, and the callback keeps rendering the routed tail (#317).
+            assert!(rack.active(), "the OFF cut the effect's tail");
+            drain_tail(&mut rack);
             rack.scratch[0][0] = f32::NAN;
         }
         rack
@@ -255,6 +259,28 @@ fn measure(effect: Option<Kind>, frames: usize, load: bool, bypassed: bool) -> u
     println!("FX callback {effect:?}, bypassed={bypassed}, synthetic_cpu_load={load}, frames={frames}, blocks={SAMPLES}, budget_us={budget:.1}, p50_us={p50:.1}, p99_us={p99:.1}, max_us={max:.1}, p50_period={:.5}, p99_period={:.5}, max_period={:.5}, over_budget={over}, late_completions={missed}, audio_digest={digest:016x}",
         p50 / budget, p99 / budget, max / budget);
     digest
+}
+
+/// Render silence through deck one's routed tail, as the callback does after the OFF, until it
+/// has rung out: from then on the bypassed rack must cost nothing and change nothing. An echo's
+/// drain is capped in time, so this ends well within a minute of audio.
+fn drain_tail(rack: &mut Rack) {
+    let mut silence = [0.0; 512];
+    let mut periods = 0;
+    while rack.active() {
+        assert!(
+            periods < 60 * RATE as usize / 256,
+            "the tail still rang after a minute"
+        );
+        rack.begin_period(256, RATE);
+        silence.fill(0.0);
+        rack.process(0, &mut silence, RATE);
+        periods += 1;
+    }
+    println!(
+        "bypassed rack: the tail rang for {:.2} s after the OFF",
+        periods as f64 * 256.0 / f64::from(RATE)
+    );
 }
 
 #[test]

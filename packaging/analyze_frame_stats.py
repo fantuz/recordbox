@@ -22,6 +22,10 @@ CAUSE_COLUMNS = ("input_events", "repaint_causes")
 # optionally prefixed with `library:` for the detached library window.
 CAUSE_LABEL = re.compile(r"(?:library:)?(?:[A-Za-z0-9_.+-]+/){0,8}[A-Za-z0-9_.+-]+\.rs:[0-9]{1,9}")
 SPECIAL_CAUSES = ("follow-up",)
+# Screenshot runs (`--screenshot`) ask for every next frame from here (#317). Recordbox 0.11.14
+# and earlier asked from a line of `src/main.rs` (1252 in 0.11.14): name it with --forced-cause.
+SCREENSHOT_CAUSE = "src/feel_selftest.rs"
+CAUSE_FILE = re.compile(r"(?:library:)?(?:[A-Za-z0-9_.+-]+/){0,8}[A-Za-z0-9_.+-]+\.rs")
 MAX_ROWS = 1_000_000
 
 
@@ -233,6 +237,18 @@ class GapBreakdown:
         return {"association_not_causation": True, "groups": groups}
 
 
+def safe_label(label):
+    return not any(part.strip(".") == "" for part in label.removeprefix("library:").split("/"))
+
+
+def forced_cause(pattern):
+    """A `file.rs:line` label, or `file.rs` for every line of that file."""
+    if not ((CAUSE_LABEL.fullmatch(pattern) or CAUSE_FILE.fullmatch(pattern)) and safe_label(pattern)):
+        raise ValueError(f"--forced-cause expects a source location such as src/main.rs:1252 or "
+                         f"a file such as src/main.rs, not {pattern!r}")
+    return pattern
+
+
 def cause_labels(field):
     """Distinct published labels of one row. Anything that is not a source location is `other`."""
     labels = set()
@@ -240,8 +256,7 @@ def cause_labels(field):
         if not token:
             continue
         label, star, repeat = token.partition("*")
-        valid = (label in SPECIAL_CAUSES or CAUSE_LABEL.fullmatch(label)) and \
-            not any(part.strip(".") == "" for part in label.removeprefix("library:").split("/"))
+        valid = (label in SPECIAL_CAUSES or CAUSE_LABEL.fullmatch(label)) and safe_label(label)
         if not valid or (star and not (repeat.isascii() and repeat.isdecimal())):
             label = "other"
         labels.add(label)
@@ -249,12 +264,19 @@ def cause_labels(field):
 
 
 class RepaintCauses:
-    """Count the repaint requests listed before each update, by what the app was doing."""
+    """Count the repaint requests listed before each update, by what the app was doing.
 
-    ACTIVITIES = ("idle", "input", "playing")
+    An update that would be idle but was asked for by a screenshot run's own request (or a
+    `forced` label) is counted as `forced`: screenshot mode asks for every frame, so those
+    are not the app's idle behaviour (#317)."""
 
-    def __init__(self, top=10):
+    ACTIVITIES = ("idle", "input", "playing", "forced")
+
+    def __init__(self, top=10, forced=()):
         self.top = top
+        causes = (SCREENSHOT_CAUSE, *forced)
+        self.forced_files = {cause for cause in causes if CAUSE_FILE.fullmatch(cause)}
+        self.forced_labels = set(causes) - self.forced_files
         self.updates = Counter()
         self.milliseconds = defaultdict(float)
         self.causes = defaultdict(Counter)
@@ -275,6 +297,8 @@ class RepaintCauses:
             activity = "playing"
         elif inputs or current.pointer != "none":
             activity = "input"
+        elif any(self.is_forced(label) for label in labels):
+            activity = "forced"
         else:
             activity = "idle"
         self.updates[activity] += 1
@@ -285,6 +309,9 @@ class RepaintCauses:
         if reason is None and current.interval > threshold:
             self.gaps += 1
             self.gap_causes.update(labels)
+
+    def is_forced(self, label):
+        return label in self.forced_labels or label.rpartition(":")[0] in self.forced_files
 
     def ranked(self, counts, total):
         return [{"label": label, "updates": n, "share": n / total}
@@ -308,6 +335,7 @@ class RepaintCauses:
             "association_not_causation": True,
             "activities": activities,
             "idle_updates_per_second": idle["updates_per_second"] if idle["updates"] else None,
+            "forced_updates": self.updates["forced"],
             "long_playback_gaps": {
                 "threshold_ms": self.threshold,
                 "gaps": self.gaps,
@@ -320,6 +348,8 @@ def print_repaint_causes(label, report, output):
     print(f"{label} repaint requests listed before each update. When several are listed, the "
           "shortest delay woke the update; a request is not proof of cause.", file=output)
     for row in report["activities"]:
+        if not row["updates"] and row["activity"] == "forced":
+            continue
         if not row["updates"]:
             print(f"{row['activity']}: no updates.", file=output)
             continue
@@ -630,6 +660,10 @@ def main(argv=None):
                         help="count the repaint requests before each update and the idle updates per second")
     parser.add_argument("--max-idle-fps", type=float,
                         help="exit with status 1 when idle updates per second exceed this limit")
+    parser.add_argument("--forced-cause", action="append", default=[], metavar="LABEL",
+                        help="count idle updates that LABEL asked for as forced, not idle: a source "
+                             "location (src/main.rs:1252 for a screenshot capture of 0.11.14) or a whole "
+                             f"file; {SCREENSHOT_CAUSE} is always forced")
     parser.add_argument("--json", action="store_true", help="print a versioned aggregate JSON report")
     args = parser.parse_args(argv)
     if args.max_idle_fps is not None:
@@ -637,6 +671,12 @@ def main(argv=None):
             parser.error("--max-idle-fps requires --repaint-causes")
         if not math.isfinite(args.max_idle_fps) or args.max_idle_fps <= 0:
             parser.error("--max-idle-fps must be finite and positive")
+    if args.forced_cause and not args.repaint_causes:
+        parser.error("--forced-cause requires --repaint-causes")
+    try:
+        forced = [forced_cause(pattern) for pattern in args.forced_cause]
+    except ValueError as exc:
+        parser.error(str(exc))
     if not math.isfinite(args.long_gap_ms) or args.long_gap_ms <= 0:
         parser.error("--long-gap-ms must be finite and positive")
     if not 1 <= args.min_group_rows <= MAX_ROWS:
@@ -649,8 +689,8 @@ def main(argv=None):
     baseline_saves = AnalysisSaves() if args.analysis_saves and args.baseline else None
     gaps = GapBreakdown() if args.gap_breakdown else None
     baseline_gaps = GapBreakdown() if args.gap_breakdown and args.baseline else None
-    causes = RepaintCauses() if args.repaint_causes else None
-    baseline_causes = RepaintCauses() if args.repaint_causes and args.baseline else None
+    causes = RepaintCauses(forced=forced) if args.repaint_causes else None
+    baseline_causes = RepaintCauses(forced=forced) if args.repaint_causes and args.baseline else None
     displays = {}
     try:
         with args.capture.open(encoding="utf-8-sig", newline="") as stream:
@@ -667,7 +707,12 @@ def main(argv=None):
     except (OSError, ValueError, csv.Error) as exc:
         parser.error(str(exc))
     idle_rate = causes.report()["idle_updates_per_second"] if causes is not None else None
+    forced_updates = causes.report()["forced_updates"] if causes is not None else 0
     if args.max_idle_fps is not None and idle_rate is None:
+        if forced_updates:
+            parser.error(f"the capture has no idle updates to check against --max-idle-fps: its "
+                         f"{forced_updates} forced updates were requested by screenshot mode. Measure "
+                         "idle in a normal start, or with PREPDECK_IDLE_PROBE in a screenshot run")
         parser.error("the capture has no idle updates to check against --max-idle-fps")
     if args.json:
         report = json_report((groups, excluded), baseline, spacing, args.long_gap_ms, args.min_group_rows)
@@ -687,7 +732,7 @@ def main(argv=None):
         if baseline_causes is not None:
             report["baseline"]["repaint_causes"] = baseline_causes.report()
         print(json.dumps(report, indent=2, allow_nan=False))
-        check_idle_limit(idle_rate, args.max_idle_fps, sys.stderr)
+        check_idle_limit(idle_rate, args.max_idle_fps, forced_updates, sys.stderr)
         return
     if baseline is not None:
         print_comparison(baseline, (groups, excluded), args.long_gap_ms, args.min_group_rows, sys.stdout)
@@ -711,13 +756,15 @@ def main(argv=None):
         print_repaint_causes("Baseline", baseline_causes.report(), sys.stdout)
     if causes is not None:
         print_repaint_causes("Candidate", causes.report(), sys.stdout)
-    check_idle_limit(idle_rate, args.max_idle_fps, sys.stdout)
+    check_idle_limit(idle_rate, args.max_idle_fps, forced_updates, sys.stdout)
 
 
-def check_idle_limit(rate, limit, output):
+def check_idle_limit(rate, limit, forced, output):
     """Keep standard output valid JSON in --json mode."""
     if limit is None:
         return
+    if forced:
+        print(f"{forced} forced updates (screenshot mode) are not counted as idle.", file=output)
     if rate > limit:
         print(f"{rate:.2f} idle updates per second exceed the limit of {limit:g}.", file=sys.stderr)
         sys.exit(1)

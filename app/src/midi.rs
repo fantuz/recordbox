@@ -55,6 +55,8 @@ mod controller_controls;
 #[cfg(any(feature = "rmx-hid", feature = "x1-usb"))]
 mod direct_reader;
 mod flx_controls;
+mod fx_switch;
+pub(crate) use fx_switch::fx_switches_sent;
 #[cfg(test)]
 mod grv6_groove_tests;
 pub(crate) mod headphones;
@@ -2672,6 +2674,9 @@ pub struct Snapshot {
     /// Per Beat FX unit, whether it is in single mode, where the worker may ride its LEVEL
     /// knobs (#117): Performance with the internal mixer, and no other controller routing it.
     pub fx_single: [Option<bool>; 2],
+    /// Per Beat FX unit, the multi slot a controller's beat target selector chose for the unit
+    /// BEAT buttons and rotary (`fx_beat_targets`), which the switch owner applies (#117).
+    pub fx_beat_target: [Option<u8>; 2],
 }
 
 impl Default for Snapshot {
@@ -2706,6 +2711,7 @@ impl Default for Snapshot {
             auto_loop_beats: 4.0,
             worker_seq: 0,
             fx_single: [None; 2],
+            fx_beat_target: [None; 2],
         }
     }
 }
@@ -2880,6 +2886,8 @@ fn worker_press(act: Act) -> bool {
             | Act::FxOn(..)
             | Act::FxSelect(..)
             | Act::FxBeat(..)
+            | Act::FxUnitBeat(..)
+            | Act::FxUnitBeatRot(_)
             | Act::BeatJumpPage(_)
             | Act::Performance(performance::Action::JumpBank(_))
     )
@@ -3872,6 +3880,9 @@ pub struct Hub {
     headphones: Mutex<headphones::Monitor>,
     seq: AtomicU64,
     ui_transport_ack: AtomicU64,
+    /// The newest handled message whose Beat FX switch edits the interface has sent to their
+    /// owner: a worker FX press waits behind a queued FX unit press until then (#324).
+    fx_ack: AtomicU64,
     /// This hub among the session's hubs, for the Beat FX LEVEL rides (#117).
     id: u16,
     tx: crossbeam_channel::Sender<UiEvent>,
@@ -4063,6 +4074,7 @@ impl Hub {
             headphones: Default::default(),
             seq: AtomicU64::new(1),
             ui_transport_ack: AtomicU64::new(0),
+            fx_ack: AtomicU64::new(0),
             id: {
                 static HUBS: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(1);
                 HUBS.fetch_add(1, Relaxed).max(1)
@@ -4898,6 +4910,11 @@ impl Hub {
                 route.input_hold[deck] = seq;
             }
         }
+        // An FX unit press the interface applies holds that unit's later worker FX presses
+        // until the owner has what it changed (#324).
+        if let Some(f) = func.filter(|_| !done) {
+            Self::hold_fx(route, f.act, ev.val, seq);
+        }
         let capture_at = if matches!(ev.val, Val::On(true, _))
             && func.is_some_and(|f| f.act == Act::DrumCapture)
         {
@@ -5618,14 +5635,15 @@ impl Hub {
         true
     }
 
-    /// Beat FX ON, effect select or beat select (#117): sent to the switch owner, which
-    /// composes and submits the route, so the next audio period plays it without a frame. The
-    /// interface then only mirrors the owner's state. Refused (the interface applies the press
-    /// as before) outside Performance, with an external mixer, while a Numark controller
-    /// routes FX1, or when the owner cannot take it.
-    fn fx_switch(&self, unit: u8, op: crate::fx::switches::Op) -> bool {
+    /// Beat FX ON, effect select, beat select and the unit's BEAT buttons and rotary (#117):
+    /// sent to the switch owner, which composes and submits the route, so the next audio period
+    /// plays it without a frame. The interface then only mirrors the owner's state. Refused
+    /// (the interface applies the press as before) outside Performance, with an external mixer,
+    /// while a Numark controller routes FX1, behind an FX unit press of the same unit that has
+    /// not reached the owner yet (#324), or when the owner cannot take it.
+    fn fx_switch(&self, route: &Routing, unit: u8, op: crate::fx::switches::Op) -> bool {
         let unit = usize::from(unit) % 2;
-        if self.snap.lock().fx_single[unit].is_none() {
+        if self.snap.lock().fx_single[unit].is_none() || self.fx_blocked(route, unit) {
             return false;
         }
         crate::fx::switches::SWITCHES.press(unit, op)
@@ -5664,6 +5682,15 @@ impl Hub {
         let mut refused = [false; 4];
         // A kept press that changes what the deck's worker presses read holds them here too.
         let mut input_holds = [0u64; 4];
+        // FX unit holds are rebuilt from the kept presses, in order, so a worker FX press is
+        // retried here only behind presses still queued (#324). A press the interface has
+        // applied but whose switch edits it has not sent yet keeps its hold.
+        let applied = self
+            .ui_transport_ack
+            .load(std::sync::atomic::Ordering::Acquire);
+        route.fx_hold = route
+            .fx_hold
+            .map(|hold| if hold <= applied { hold } else { 0 });
         for _ in 0..pending {
             let Ok(event) = queue.try_recv() else { break };
             let UiEvent::Control {
@@ -5736,6 +5763,9 @@ impl Hub {
                 } else if (1..=4).contains(&deck) {
                     input_holds[usize::from(deck - 1)] = seq;
                 }
+            }
+            if let Some(f) = func.filter(|_| !fast_done) {
+                Self::hold_fx(&mut route, f.act, val, seq);
             }
             kept.push(UiEvent::Control {
                 device,
@@ -6129,17 +6159,18 @@ impl Hub {
             Act::CfxColor(ch) => self.colour_press(ch, val, seq),
             Act::FxLevel(unit, slot) => self.fx_level_ride(unit, slot, val, seq),
             Act::FxOn(unit, slot) if matches!(val, Val::On(true, _)) => {
-                self.fx_switch(unit, crate::fx::switches::Op::On(slot))
+                self.fx_switch(route, unit, crate::fx::switches::Op::On(slot))
             }
             Act::FxSelect(unit, slot, dir) => {
                 let rel = if let Val::Rel(n) = val { n } else { 0 };
                 let dir = if rel != 0 { rel.signum() } else { dir };
                 (matches!(val, Val::On(true, _)) || rel != 0)
-                    && self.fx_switch(unit, crate::fx::switches::Op::Select(slot, dir))
+                    && self.fx_switch(route, unit, crate::fx::switches::Op::Select(slot, dir))
             }
             Act::FxBeat(unit, slot, dir) if matches!(val, Val::On(true, _)) => {
-                self.fx_switch(unit, crate::fx::switches::Op::Beat(slot, dir))
+                self.fx_switch(route, unit, crate::fx::switches::Op::Beat(slot, dir))
             }
+            Act::FxUnitBeat(..) | Act::FxUnitBeatRot(_) => self.fx_unit_beat(route, f.act, val),
             Act::SamplerPad(pad, velocity) => {
                 if !self.playback_enabled {
                     return true;
@@ -6857,7 +6888,8 @@ fn start(app: &mut App, midi_ready: bool) {
     if scanner.is_ok() {
         let _ = hub.port_scan_requests.set(requests);
     }
-    // Engine lamps at about 30 Hz without a frame, and presses without a frame (#117, #128).
+    // Engine lamps at about 30 Hz without a frame, presses without a frame, and the FX lamps
+    // following the Beat FX switch owner (#117, #128).
     let _ = led_thread::spawn(&hub, rx.clone());
     app.midi.hub = Some(hub);
     app.midi.rx = Some(rx);
@@ -7004,6 +7036,7 @@ fn snapshot(app: &App) -> Snapshot {
             (app.performance() && !app.prefs.rb.mixer_external && !routed)
                 .then_some(app.px.fx[unit].params.single)
         }),
+        fx_beat_target: app.midi.fx_beat_targets.map(|t| t.map(|slot| slot as u8)),
     }
 }
 
@@ -8261,37 +8294,29 @@ fn apply_event(
                 fx_beat(&mut app.px.fx[u as usize % 2], Some(s as usize), dir);
             }
         }
+        // (The worker sends these to the switch owner too when it can, #117: one code path,
+        // `FxCore::unit_beat_step` and `unit_beat_at`.)
         Act::FxUnitBeat(u, dir) => {
-            if press {
+            if press && !fast_done {
                 let unit = usize::from(u) % 2;
+                let target = app.midi.fx_beat_targets[unit].map(|slot| slot as u8);
                 let fx = &mut app.px.fx[unit];
-                let target = app.midi.fx_beat_targets[unit].filter(|_| !fx.params.single);
-                fx_beat(fx, target, dir);
+                let mut core = fx.core();
+                core.unit_beat_step(target, dir);
+                fx.store(&core);
             }
         }
         Act::FxUnitBeatRot(u) => {
-            let fx_unit = usize::from(u) % 2;
-            let fx = &mut app.px.fx[fx_unit];
-            let target = app.midi.fx_beat_targets[fx_unit].filter(|_| !fx.params.single);
-            if rel != 0 {
-                fx_beat(fx, target, rel.signum());
-            } else if let Some(p) = unit {
-                let slots = if fx.params.single {
-                    3..4
-                } else {
-                    target.map_or(0..3, |slot| slot..slot + 1)
-                };
-                for sl in slots {
-                    let kind = if sl < 3 {
-                        fx.params.slots[sl].kind
-                    } else {
-                        fx.params.one.kind
-                    };
-                    let len = crate::fx::beat_table(kind).0.len();
-                    if len != 0 {
-                        fx.set_index(sl, ((p as f64 * len as f64) as usize).min(len - 1));
-                    }
+            if !fast_done && (rel != 0 || unit.is_some()) {
+                let fx_unit = usize::from(u) % 2;
+                let target = app.midi.fx_beat_targets[fx_unit].map(|slot| slot as u8);
+                let fx = &mut app.px.fx[fx_unit];
+                let mut core = fx.core();
+                match unit.filter(|_| rel == 0) {
+                    Some(p) => core.unit_beat_at(target, p),
+                    None => core.unit_beat_step(target, rel.signum()),
                 }
+                fx.store(&core);
             }
         }
         Act::FxMode(u) => {
@@ -9295,11 +9320,12 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
         })
         .unwrap_or((false, false, 0));
     let hercules_samples = std::cell::OnceCell::new();
+    let switches = crate::ui_fx::switch_view(app);
     refresh_feedback(&devs, |dev| {
         let pitch_straight = dev.pitch_straight.unwrap_or_else(|| app.key_scale1());
         let hercules = hercules::Model::from_profile(crate::midi_csv::trial_profile(&dev.name));
         dev.set_named("FX1BeatMultiplier", 0, |_| {
-            feedback::grv6_fx_beat(&app.px.fx[0].params)
+            feedback::grv6_fx_beat(&switches[0].params)
         });
         for (tag, deck) in dev.out_keys() {
             let Some(f) = reg.get(tag) else { continue };
@@ -9418,15 +9444,9 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
                 }
                 Act::StemFx(row) => on(app.px.stem_fx[(row as usize).min(3)]),
                 Act::StemSolo => on(app.prefs.stem_solo),
-                Act::FxOn(u, s) => {
-                    let p = &app.px.fx[u as usize % 2].params;
-                    on(if p.single {
-                        s == 0 && p.one.on
-                    } else {
-                        p.slots[s as usize % 3].on
-                    })
-                }
-                Act::FxMode(u) => on(app.px.fx[u as usize % 2].params.single),
+                // The switch owner's state, which the sound follows (#117).
+                Act::FxOn(u, s) => on(fx_switch::fx_on_lit(&switches[u as usize % 2], s)),
+                Act::FxMode(u) => on(switches[u as usize % 2].params.single),
                 Act::FxAuto(u) => on(app.px.fx[u as usize % 2].auto),
                 Act::FxTap(u) => on(!app.px.fx[u as usize % 2].auto),
                 Act::FxReleaseOn(u) => on(app.px.fx[u as usize % 2].params.release.is_some()),
