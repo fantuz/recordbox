@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+pub(crate) mod clock_out;
 mod ddj_mixer;
 pub(crate) mod diagnostics;
 mod feedback;
@@ -119,6 +120,8 @@ pub struct MidiPrefs {
     pub x1_usb: bool,
     /// The device last picked in the MIDI setting window.
     pub device: String,
+    /// MIDI clock output (#318), off by default.
+    pub clock: clock_out::ClockPrefs,
 }
 
 impl Default for MidiPrefs {
@@ -132,6 +135,7 @@ impl Default for MidiPrefs {
             rmx_hid: false,
             x1_usb: false,
             device: String::new(),
+            clock: clock_out::ClockPrefs::default(),
         }
     }
 }
@@ -6725,6 +6729,8 @@ pub struct MidiState {
     rx3: rx3_controls::State,
     /// The newest controller worker change taken over into the decks (#117).
     worker_seq: u64,
+    /// MIDI clock output (#318).
+    pub(crate) clock: clock_out::Service,
 }
 
 impl Default for MidiState {
@@ -6754,6 +6760,7 @@ impl Default for MidiState {
             fx_beat_targets: [None; 2],
             rx3: Default::default(),
             worker_seq: 0,
+            clock: Default::default(),
         }
     }
 }
@@ -6817,6 +6824,7 @@ fn start(app: &mut App, midi_ready: bool) {
     }
     #[cfg(any(feature = "rmx-hid", feature = "x1-usb"))]
     hub.configure_direct(&app.prefs.midi);
+    app.midi.clock.attach(&hub, &app.prefs.midi.clock);
     // The run loop on this thread delivers CoreMIDI's device change notices.
     // Direct USB input can start while the MIDI server is still warming up.
     if midi_ready {

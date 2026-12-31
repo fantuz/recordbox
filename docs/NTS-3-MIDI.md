@@ -31,6 +31,10 @@ its FX on/off switches send their state, which Recordbox's toggle buttons
 would not follow. Use MIDI Learn for these. The template sends nothing back
 to the NTS-3 and does not change its settings.
 
+To have the NTS-3's tempo-synced effects follow the master deck, turn on
+[MIDI clock output](MIDI-CLOCK.md#korg-nts-3-kaoss-pad-kit) to the NTS-3.
+It is independent of this template.
+
 Hardware check **NOT RUN**: the USB port name, the transmitted values and
 the feel of the touch have not been tried on a real NTS-3. Synthetic replay
 tests cover the two mapped controls and the unmapped ones.
