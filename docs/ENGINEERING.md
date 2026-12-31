@@ -352,6 +352,32 @@ upgrade backup, the rest of the catalog and UI frame time.
 - MIDI tests should replay raw packets, including first messages, reversals and missing messages where relevant. Check paused and playing states, both decks, and the hidden window. A saved mapping round trip and an on-device timing test prove different things.
 - For an app-wide design change, identify which thread owns each state, which channel carries it, and what happens if the producer or consumer stops. Treat engine/window lifetime separation and full UI-independent control as open work ([#130](https://github.com/fantuz/recordbox/issues/130); [#117](https://github.com/fantuz/recordbox/issues/117) covers loop, jump, sync, COLOR, the headphones, Beat FX LEVEL, ON, effect and beat select; controller lamps still refresh from interface state), not as current guarantees.
 
+### Unattended four-deck replay
+
+Run this test from the repository root to exercise the live stereo mixer
+without opening an audio device, a library or a controller.
+
+```sh
+cargo test --locked --release --manifest-path app/Cargo.toml --bin recordbox four_deck_mix_session -- --nocapture --test-threads=1
+```
+
+At 48 kHz the 512-frame case uses the four original demo tracks. The
+128-frame case rearranges slices of those tracks into swung, broken,
+half-time and fast patterns at 76, 96 (drifting by up to 4), 140 and 174 BPM.
+The release build continues the short-buffer effects pass for 37 rounds
+of 8.192 seconds on one stream. A debug run uses one round per case.
+The matched passes compare headphone CUE, master output and REC OUT
+while exercising key lock, scratching, crossfader cuts, EQ, filters,
+channel fades, Echo and Reverb. The recorder ring is drained in memory.
+
+Read the `MIX_SESSION` lines for callback durations, peaks and the largest
+adjacent sample change. Inspect outliers against a repeat on the same host.
+Shared runners can be descheduled and these offline measurements cannot
+establish device latency, audible clicks, disk throughput or driver underruns.
+The test fails on lost jog travel, a missed key lock recovery, unexpected
+32 ms silences outside the fades, missing tails, callback heap activity
+after warm-up, recorder losses or contained faults.
+
 ## Deck identity and work budgets
 
 A deck's mixer slot is its identity even when a layout hides it. A UI layout

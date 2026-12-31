@@ -5,6 +5,8 @@
 
 #[path = "beat_fx_levels.rs"]
 mod levels;
+#[path = "mix_session.rs"]
+mod mix_session;
 
 // The v0.11.2 test adapter supplies its four saved deck fades here.
 fn level_stream() -> StreamDecks {
