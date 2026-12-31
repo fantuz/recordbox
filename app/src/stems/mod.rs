@@ -16,6 +16,8 @@ mod bench;
 #[cfg(test)]
 mod cache_tests;
 mod hardware;
+#[cfg(test)]
+mod metal_failure_tests;
 pub use backend::{forced_cpu, gpu_capability, GpuState};
 pub use hardware::Hardware;
 pub(crate) use hardware::{installed_memory_bytes, log_inventory};
@@ -156,6 +158,59 @@ impl std::fmt::Display for DirectMlFailure {
 }
 impl std::error::Error for DirectMlFailure {}
 
+/// A Metal pipeline that failed during a job (#263): Metal is paused for the session and the
+/// interface offers the same model on the CPU, as after a DirectML or Vulkan failure.
+#[derive(Debug)]
+pub(crate) struct MetalFailure(pub(super) String);
+impl std::fmt::Display for MetalFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for MetalFailure {}
+
+/// A line of a job's error that says a Metal pipeline failed: from the fused kernels
+/// (`backend::metal_pipeline_error`) or from Candle's own Metal operations.
+fn is_metal_pipeline_line(line: &str) -> bool {
+    (line.starts_with("Metal ") && line.contains(backend::METAL_PIPELINE_FAILED))
+        || line.contains("Failed to create pipeline")
+}
+
+/// The line of `error` that says a Metal pipeline failed, when the job ran on Metal (#263).
+fn metal_pipeline_failure(error: &anyhow::Error, on_metal: bool) -> Option<String> {
+    if !on_metal || error.is::<MetalFailure>() {
+        return None;
+    }
+    error.chain().find_map(|cause| {
+        cause
+            .to_string()
+            .lines()
+            .find(|line| is_metal_pipeline_line(line))
+            .map(|line| line.trim().to_owned())
+    })
+}
+
+/// What a failed job on Metal becomes (#263). A pipeline that still fails after the Apple7
+/// gate and the GEMM preflight pauses Metal for the session and becomes a `MetalFailure`
+/// naming the segment and the pipeline, so the interface offers the same model on the CPU.
+/// Every other error, and every error on another device, is returned unchanged.
+fn after_failure(error: anyhow::Error, on_metal: bool) -> anyhow::Error {
+    let Some(reason) = metal_pipeline_failure(&error, on_metal) else {
+        return error;
+    };
+    backend::hold_metal(&reason);
+    let outer = error.to_string();
+    let place = if outer.lines().any(is_metal_pipeline_line) {
+        String::new()
+    } else {
+        format!("{outer}: ")
+    };
+    MetalFailure(format!(
+        "{place}{reason}. Metal is paused for this session; separate again to run the same model on the CPU."
+    ))
+    .into()
+}
+
 #[cfg(all(target_os = "linux", feature = "vulkan"))]
 #[derive(Debug)]
 pub(crate) struct VulkanFailure(pub(super) String);
@@ -179,6 +234,9 @@ impl SeparationDevice {
     fn check_hold(self) -> Result<()> {
         if self == Self::Cpu {
             return Ok(());
+        }
+        if let Some(reason) = backend::metal_hold() {
+            return Err(MetalFailure(reason.to_owned()).into());
         }
         #[cfg(all(target_os = "linux", feature = "vulkan"))]
         if let Some(reason) = backend::vulkan_hold() {
@@ -989,7 +1047,8 @@ pub(crate) fn separate_admitted(
         Err(error) => crate::applog::warn(format!("stems: ended without stems: {error:#}")),
     }
     htdemucs::release_scratch();
-    Ok(Stems { len, data: data? })
+    let data = data.map_err(|error| after_failure(error, device.is_metal()))?;
+    Ok(Stems { len, data })
 }
 
 /// The vocal stem alone (mono, 44.1 kHz): the vocals specialist of HTDemucs fine-tuned when
@@ -1036,7 +1095,7 @@ pub fn separate_one(
         &mut cb,
     );
     htdemucs::release_scratch();
-    let y = y?;
+    let y = y.map_err(|error| after_failure(error, device.is_metal()))?;
     Ok(y[..len]
         .iter()
         .zip(&y[len..])
