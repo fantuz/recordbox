@@ -1278,7 +1278,7 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
     let cresp = combo_box(ui, cr, "device", &shown, cur.is_empty(), live, true);
     app.midi.win.at.insert("device".into(), cr.center());
     let source_tip = if hid {
-        "Direct USB uses a built-in map. For the original Traktor Kontrol X1, edit SHIFT assignments in Controller setup. MIDI Learn is available when a controller connects over MIDI."
+        "Direct USB uses a built-in map. For the original Traktor Kontrol X1, edit wheels and SHIFT assignments in Controller setup. MIDI Learn is available when a controller connects over MIDI."
     } else if trial {
         "The built-in controller profile is on trial for this connection. Stop the trial to return to your previous mapping."
     } else if selected.as_ref().is_some_and(|d| d.from_rekordbox()) {
@@ -2563,7 +2563,7 @@ mod tests {
     #[cfg(feature = "x1-usb")]
     #[test]
     fn x1_shift_presets_and_single_buttons_work_offline() {
-        use crate::midi::X1Browse::{Beat, Selected, Side};
+        use crate::midi::X1Browse::*;
         use crate::midi::X1Button::*;
         let ctx = egui::Context::default();
         let mut prefs = crate::midi::MidiPrefs::default();
@@ -2606,21 +2606,31 @@ mod tests {
         let stems = [Vocal, Inst, Drums, Bass];
         let custom = [stems, [Off, Inst, Drums, Bass]];
         assert_eq!(
-            click("Vocal · Inst · Drums · Bass", 0),
-            ([stems; 2], Beat, true)
+            click("Selected deck (default)", 0),
+            ([[Fx; 4]; 2], Selected, false)
         );
-        assert_eq!(click("Off", 4), (custom, Beat, true));
-        assert_eq!(click("Selected deck volume", 0), (custom, Selected, true));
-        assert_eq!(click("Beat FX (default)", 0), (custom, Beat, true));
-        assert_eq!(click("A/B volume", 0), (custom, Side, true));
+        assert_eq!(
+            click("Vocal · Inst · Drums · Bass", 0),
+            ([stems; 2], Selected, true)
+        );
+        assert_eq!(click("Off", 4), (custom, Selected, true));
+        assert_eq!(click("A/B by side", 0), (custom, Side, true));
+        assert_eq!(
+            click("Selected deck volume", 0),
+            (custom, ShiftSelected, true)
+        );
+        assert_eq!(click("Beat FX", 0), (custom, Beat, true));
+        assert_eq!(click("A/B volume", 0), (custom, ShiftSide, true));
         assert_eq!(
             click("Screen order", 0),
-            ([[Vocal, Inst, Bass, Drums]; 2], Side, true)
+            ([[Vocal, Inst, Bass, Drums]; 2], ShiftSide, true)
         );
-        assert_eq!(click("Reset to FX", 0), ([[Fx; 4]; 2], Side, true));
-        assert_eq!(click("Reset to FX", 0), ([[Fx; 4]; 2], Side, false));
-        assert_eq!(click("Beat FX (default)", 0), ([[Fx; 4]; 2], Beat, true));
-        assert_eq!(click("Beat FX (default)", 0), ([[Fx; 4]; 2], Beat, false));
+        assert_eq!(click("Reset to FX", 0), ([[Fx; 4]; 2], ShiftSide, true));
+        assert_eq!(click("Reset to FX", 0), ([[Fx; 4]; 2], ShiftSide, false));
+        assert_eq!(
+            click("Selected deck (default)", 0),
+            ([[Fx; 4]; 2], Selected, true)
+        );
         assert!(!prefs.x1_usb);
     }
 

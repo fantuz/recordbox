@@ -144,6 +144,44 @@ pub(super) fn is_device(device: &Device) -> bool {
     device.input_id == INPUT_ID
 }
 
+/// Only reinterpret direct USB wheel turns. Both rows already deliver signed,
+/// unaccelerated steps. Resolve the deck before queuing any UI mirror.
+pub(super) fn wheel_event(
+    hub: &Hub,
+    dev: &Device,
+    [layer, cc, _]: [u8; 3],
+    mut ev: super::Event,
+) -> Option<super::Event> {
+    use super::X1Browse::*;
+    if !matches!(cc, 0x32 | 0x33)
+        || !matches!(layer, NORMAL | SHIFTED)
+        || !matches!(ev.val, Val::Rel(_))
+        || !is_device(dev)
+    {
+        return Some(ev);
+    }
+    let mode =
+        [Selected, Side, ShiftSelected, ShiftSide, Beat][hub.x1_browse.load(Relaxed) as usize];
+    if mode == Beat {
+        return Some(ev);
+    }
+    if (layer == NORMAL) == matches!(mode, Selected | Side) {
+        let target = if matches!(mode, Selected | ShiftSelected) {
+            0
+        } else {
+            cc - 0x32 + 1
+        };
+        ev.deck = hub.deck_ix(target)? as u8 + 1;
+        ev.tag = super::registry().tag("ChannelFader");
+        ev.fast = true;
+    } else {
+        ev.tag = super::registry().tag("Browse");
+        ev.fast = false;
+        ev.deck = 0;
+    }
+    Some(ev)
+}
+
 /// The lamp of a button in the DIMM_LEDS frame.
 fn lamp(cc: u8) -> Option<usize> {
     Some(match cc {

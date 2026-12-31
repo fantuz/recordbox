@@ -77,13 +77,23 @@ Things to confirm on a real unit, since the layout comes from public sources and
 
 ## SHIFT assignments
 
-Open **PERFORMANCE → MIDI → Controller setup → Direct controller input → X1 MK1 · SHIFT assignments**. You can prepare a layout with the X1 disconnected. Changes apply immediately, save with controller preferences and leave the USB switch as it was.
+Open **PERFORMANCE → MIDI → Controller setup → Direct controller input → X1 MK1 · Wheels and SHIFT assignments**. You can prepare a layout with the X1 disconnected. Changes apply immediately, save with controller preferences and leave the USB switch as it was.
 
-### SHIFT + turn BROWSE
+### BROWSE wheels
 
-Select **Selected deck volume** to move the active deck's channel fader with either wheel. Choose **A/B volume** for the left wheel to control deck A and the right wheel to control deck B. A clockwise step raises the fader two percentage points and a counterclockwise step lowers it by the same amount. The fader stops at each end and follows the selected channel curve. The master level stays unchanged. External mixer mode disables software channel volume control.
+**Turning either wheel now changes the selected deck's channel volume by default. Hold SHIFT to browse.** This changes the previous direct USB behavior, including for existing profiles without a saved wheel choice. Set the layout before performing.
 
-Choose **Beat FX (default)** to restore beat selection for FX1 and FX2. Regular browsing, push to load and SHIFT + push for back or forward remain available in all three modes.
+| Wheel choice | Turn | SHIFT + turn |
+| --- | --- | --- |
+| Selected deck (default) | Selected deck volume | Browse |
+| A/B by side | Left controls A, right controls B | Browse |
+| Selected deck volume under “Turn to browse” | Browse | Selected deck volume |
+| A/B volume under “Turn to browse” | Browse | Left controls A, right controls B |
+| Beat FX | Browse | Beat for FX1 or FX2 |
+
+Clockwise steps raise the channel fader two percentage points each. Counterclockwise steps lower it by the same amount. The fader stops at each end and follows the selected channel curve. The master stays unchanged. External mixer mode disables software channel volume control. Press to load or SHIFT + press for back or forward in every layout.
+
+To restore the original direct USB controls, select **Beat FX** for the wheels and **Reset to FX** for the buttons. Changing one group leaves the other as you set it.
 
 ### SHIFT + FX buttons
 
@@ -118,7 +128,7 @@ Deck A is deck 1 and deck B is deck 2. The same buttons exist on both deck secti
 | IN, OUT | Loop in, loop out | – |
 | LOOP, turn | Halve or double the loop | Move the loop |
 | LOOP, push | Auto loop | Reloop/exit |
-| BROWSE, turn | Browse | Beat FX beat by default, or selected deck or A/B volume |
+| BROWSE, turn | Selected deck volume by default | Browse by default, see [wheel choices](#browse-wheels) |
 | BROWSE, push | Load into the deck | Back (deck A), forward (deck B) |
 | FX1, FX2 on a deck | Assign FX unit 1 or 2 to the deck | – |
 | FX knobs 1–3 | Parameter of the unit's slot | – |

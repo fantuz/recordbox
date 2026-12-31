@@ -306,7 +306,8 @@ mod tests {
         assert!(!prefs.rmx_hid && !prefs.x1_usb);
         assert_eq!(prefs.x1_shift, [[Fx; 4]; 2]);
         prefs.x1_shift = [[Vocal, Inst, Drums, Bass], [Off, Bass, Fx, Drums]];
-        prefs.x1_browse = super::super::X1Browse::Selected;
+        assert_eq!(prefs.x1_browse, super::super::X1Browse::Selected);
+        prefs.x1_browse = super::super::X1Browse::ShiftSide;
         prefs.rmx_hid = true;
         prefs.x1_usb = true;
         let saved = serde_json::to_vec(&prefs).unwrap();
@@ -338,6 +339,9 @@ mod tests {
         app.px.mix[1].fader = 0.6;
         *hub.snap.lock() = snapshot(&app);
         let turn = |cc, steps: i8| {
+            hub.input_message(&dev, [0xb0, cc, steps as u8 & 0x7f], 0.0, 0, 0);
+        };
+        let shift_turn = |cc, steps: i8| {
             hub.input_message(&dev, [0xb1, cc, steps as u8 & 0x7f], 0.0, 0, 0);
         };
         let choose = |x1_browse| {
@@ -352,7 +356,11 @@ mod tests {
         };
         let queue = app.midi.rx.as_ref().unwrap().clone();
         let master = hub.decks[0].lock().volume;
-        choose(X1Browse::Selected);
+        shift_turn(0x32, 2);
+        assert!(
+            matches!(queue.try_recv(), Ok(UiEvent::Control { tag, val: super::super::Val::Rel(2), .. })
+            if registry().get(tag).unwrap().act == Act::Browse)
+        );
         hub.snap.lock().active = 1;
         turn(0x32, 4);
         turn(0x33, -1);
@@ -383,11 +391,21 @@ mod tests {
         level(0, 0.98);
         assert!(queue.is_empty());
         hub.routing.lock().external_mixer = false;
-        choose(X1Browse::Beat);
+        choose(X1Browse::ShiftSelected);
         turn(0x32, 1);
         assert!(matches!(queue.try_recv(), Ok(UiEvent::Control { tag, .. })
+            if registry().get(tag).unwrap().act == Act::Browse));
+        shift_turn(0x33, -2);
+        level(0, 0.94);
+        choose(X1Browse::ShiftSide);
+        shift_turn(0x33, 2);
+        level(1, 0.06);
+        apply_pending(&mut app, &hub);
+        choose(X1Browse::Beat);
+        shift_turn(0x32, 1);
+        assert!(matches!(queue.try_recv(), Ok(UiEvent::Control { tag, .. })
             if registry().get(tag).unwrap().act == Act::FxUnitBeatRot(0)));
-        level(0, 0.98);
+        level(0, 0.94);
     }
 
     #[cfg(feature = "x1-usb")]

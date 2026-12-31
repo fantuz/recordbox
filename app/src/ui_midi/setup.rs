@@ -122,23 +122,38 @@ pub(super) fn x1_assignments(ui: &mut egui::Ui, prefs: &mut midi::MidiPrefs) -> 
     use midi::X1Browse;
     use midi::X1Button::*;
     let previous = (prefs.x1_shift, prefs.x1_browse);
-    let wheels = ui.strong("SHIFT + turn BROWSE");
-    ui.horizontal_wrapped(|ui| {
-        for (mode, label) in [
-            (X1Browse::Beat, "Beat FX (default)"),
-            (X1Browse::Selected, "Selected deck volume"),
-            (X1Browse::Side, "A/B volume"),
-        ] {
-            ui.selectable_value(&mut prefs.x1_browse, mode, label)
-                .labelled_by(wheels.id);
-        }
-    });
+    ui.strong("BROWSE wheels");
+    for (heading, options) in [
+        (
+            "Turn for volume · SHIFT to browse",
+            &[
+                (X1Browse::Selected, "Selected deck (default)"),
+                (X1Browse::Side, "A/B by side"),
+            ][..],
+        ),
+        (
+            "Turn to browse · SHIFT for",
+            &[
+                (X1Browse::ShiftSelected, "Selected deck volume"),
+                (X1Browse::ShiftSide, "A/B volume"),
+                (X1Browse::Beat, "Beat FX"),
+            ][..],
+        ),
+    ] {
+        let row = ui.label(heading);
+        ui.horizontal_wrapped(|ui| {
+            for &(mode, label) in options {
+                ui.selectable_value(&mut prefs.x1_browse, mode, label)
+                    .labelled_by(row.id);
+            }
+        });
+    }
     ui.small(match prefs.x1_browse {
-        X1Browse::Beat => "The left wheel changes the beat for FX1 and the right for FX2.",
-        X1Browse::Selected => "Both wheels adjust the selected deck’s channel fader. External mixer mode disables this control.",
-        X1Browse::Side => "The left wheel adjusts deck A’s channel fader and the right adjusts deck B’s. External mixer mode disables these controls.",
+        X1Browse::Beat => "SHIFT + turn changes the beat for FX1 on the left or FX2 on the right.",
+        X1Browse::Selected | X1Browse::ShiftSelected => "Both wheels adjust the selected deck’s channel fader. External mixer mode disables volume control.",
+        X1Browse::Side | X1Browse::ShiftSide => "The left wheel adjusts deck A’s channel fader and the right adjusts deck B’s. External mixer mode disables volume control.",
     });
-    ui.small("Turn without SHIFT to browse. SHIFT + push still goes back or forward.");
+    ui.small("Push to load. SHIFT + push still goes back or forward.");
     ui.separator();
     ui.strong("SHIFT + FX buttons");
     let layout = &mut prefs.x1_shift;
@@ -384,7 +399,7 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
                         "Traktor Kontrol X1 MK1 · USB", hub.map(|h| h.x1_status()));
                     #[cfg(target_os = "windows")]
                     ui.small("The original X1 requires WinUSB. Check its driver in Device Manager.");
-                    ui.collapsing("X1 MK1 · SHIFT assignments", |ui| {
+                    ui.collapsing("X1 MK1 · Wheels and SHIFT assignments", |ui| {
                         changed |= x1_assignments(ui, prefs);
                     });
                 }

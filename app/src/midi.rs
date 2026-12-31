@@ -115,14 +115,17 @@ pub enum X1Button {
     Off,
 }
 
-/// SHIFT + turn BROWSE. The two wheel presses remain Back and Forward.
+/// Direct MK1 wheel turns. Pressing either wheel keeps its original action.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum X1Browse {
     #[default]
-    Beat,
     Selected,
     Side,
+    ShiftSelected,
+    ShiftSide,
+    #[serde(other)]
+    Beat,
 }
 
 /// The preferences that belong to controllers (a field of `Prefs`).
@@ -4085,7 +4088,7 @@ impl Hub {
             #[cfg(feature = "x1-usb")]
             x1_shift: AtomicU64::new(0),
             #[cfg(feature = "x1-usb")]
-            x1_browse: AtomicU8::new(X1Browse::Beat as u8),
+            x1_browse: AtomicU8::new(X1Browse::default() as u8),
             playback_enabled,
             routing: Mutex::new(Routing::default()),
             paused_input_names: Default::default(),
@@ -4726,6 +4729,10 @@ impl Hub {
             transition.apply(self, &mut route, dev);
         }
         let Some(event) = event else { return };
+        #[cfg(feature = "x1-usb")]
+        let Some(event) = x1_usb::wheel_event(self, dev, msg, event) else {
+            return;
+        };
         self.dispatch(&mut route, dev, event);
         if let Some(peer) = peer {
             self.dispatch(&mut route, dev, peer);
@@ -4738,26 +4745,6 @@ impl Hub {
         };
         if !route.performance && !routing::browsing(f.act) {
             return;
-        }
-        // Resolve the physical wheel and target before the FX worker sees the turn.
-        // Freeze the selected deck here so a later focus change cannot move its mirror.
-        #[cfg(feature = "x1-usb")]
-        if let (Act::FxUnitBeatRot(side), Val::Rel(_)) = (f.act, ev.val) {
-            if x1_usb::is_device(dev) {
-                let mode = self.x1_browse.load(Relaxed);
-                if mode != X1Browse::Beat as u8 {
-                    let deck = if mode == X1Browse::Selected as u8 {
-                        0
-                    } else {
-                        side + 1
-                    };
-                    let Some(n) = self.deck_ix(deck) else { return };
-                    ev.deck = n as u8 + 1;
-                    ev.tag = registry().tag("ChannelFader");
-                    f = registry().get(ev.tag).expect("registered channel fader");
-                    ev.fast = true;
-                }
-            }
         }
         if matches!(ev.val, Val::On(true, _)) {
             if let Some(name) =
