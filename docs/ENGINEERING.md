@@ -416,6 +416,14 @@ A per-frame hand-off to the engine compares first and locks only for a change
 (`publish_deck_controls`, [#60](https://github.com/fantuz/recordbox/issues/60)); anything
 it only refreshes, it refreshes with a lock attempt that cannot wait.
 
+Diagnostics never hold an audio lock while they print. The benchmark's closing report held
+the active deck's lock inside `eprintln!`, so the callback could miss that deck while stderr
+was written (milliseconds on a Windows console or a redirected file). That matches the one deck
+lock timeout seen in every forced 900-frame bench of [#317](https://github.com/fantuz/recordbox/issues/317)
+and none in paced runs, which end before the report; the Windows benches have not been run
+again since. The report now reads each value first (`feel_selftest::bench_report_tests` fails
+if a deck is locked during any write).
+
 ## Reproducing and recording results
 
 Use the repository's [build and packaging guide](BUILD-AND-PACKAGING.md) and [playback performance guide](PLAYBACK-PERFORMANCE.md). Record the exact commit or ZIP, OS, output backend, device rate and buffer, graphics renderer, and controller/driver where applicable. Use synthetic audio and a disposable library for portable regressions. For loud-signal tests, use a synthetic render or a low hardware monitoring level. When sharing frame statistics or logs, exclude library paths and other personal data. Distinguish a failed local check, a failing CI job, missing hardware coverage, and a verified regression.

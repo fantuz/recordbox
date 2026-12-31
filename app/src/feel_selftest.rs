@@ -108,6 +108,55 @@ pub fn bench_frames() -> u32 {
     })
 }
 
+/// The closing report of a `PREPDECK_BENCH` run: frame times (milliseconds, after warm-up),
+/// STEMS, meters, the output callback's load, lock misses and panics. Every value is read
+/// before its line is written: writing stderr can take milliseconds (a Windows console, a
+/// redirected file), and a deck lock held meanwhile is a deck the audio callback misses (#60).
+pub(crate) fn write_bench_report(app: &App, times_ms: &[f32], out: &mut impl std::io::Write) {
+    use crate::audio;
+    use std::sync::atomic::Ordering::Relaxed;
+    if times_ms.is_empty() {
+        return;
+    }
+    let mut v = times_ms.to_vec();
+    v.sort_by(f32::total_cmp);
+    let avg = v.iter().sum::<f32>() / v.len() as f32;
+    let _ = writeln!(
+        out,
+        "bench: {} frames, update avg {:.2} ms, median {:.2}, p95 {:.2}, max {:.2}",
+        v.len(),
+        avg,
+        v[v.len() / 2],
+        v[v.len() * 95 / 100],
+        v[v.len() - 1]
+    );
+    let stems_ready = app.player.state.lock().stems.is_some();
+    let _ = writeln!(
+        out,
+        "bench: stems ready {stems_ready}, separating {:?}, stem error {:?}",
+        app.stem.separating,
+        app.stem.error_for(app.deck.track)
+    );
+    let _ = writeln!(
+        out,
+        "bench: mixer meters deck 1 {:.1} dB, master {:.1} dB",
+        app.px.mix[0].shown_db[0], app.px.master_db[0]
+    );
+    if app.player.buffer_load_percent().is_some() {
+        let (peak, over) = app.player.buffer_load_history();
+        let _ = writeln!(out, "bench: audio callback peak {peak:.1}% of buffer period, {over} over-budget callbacks since output opened");
+    }
+    let _ = writeln!(out, "bench: audio callback lock contentions {}, lock timeouts {} (sampler {}, decks {}, effects rack {})",
+        audio::AUDIO_CONTENDED.load(Relaxed), audio::AUDIO_DROPPED.load(Relaxed),
+        audio::SAMPLER_LOCK_TIMEOUTS.load(Relaxed), audio::DECK_LOCK_TIMEOUTS.load(Relaxed), audio::RACK_LOCK_TIMEOUTS.load(Relaxed));
+    let _ = writeln!(
+        out,
+        "bench: audio callback panics {}, effects bypassed {}",
+        audio::AUDIO_PANICS.load(Relaxed),
+        audio::FX_BYPASSED.load(Relaxed)
+    );
+}
+
 fn at_env(name: &str) -> Option<Pos2> {
     let v = env(name)?;
     let mut it = v.split(',').filter_map(|x| x.trim().parse::<f32>().ok());
@@ -496,6 +545,10 @@ fn mixer_line(app: &App) -> String {
         m.fader, m.eq, app.px.crossfader
     )
 }
+
+#[cfg(test)]
+#[path = "feel_selftest/bench_report_tests.rs"]
+mod bench_report_tests;
 
 #[cfg(test)]
 mod tests {

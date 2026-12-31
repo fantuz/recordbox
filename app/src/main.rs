@@ -1149,10 +1149,10 @@ impl Gui {
                     .and_then(|v| v.parse::<u32>().ok())
                     == Some(frames)
                 {
-                    eprintln!(
-                        "bench: stems ready at the mute {}",
-                        app.player.state.lock().stems.is_some()
-                    );
+                    // Read, then print: a deck lock held while stderr is written is a lock the
+                    // audio callback can miss (#60).
+                    let ready = app.player.state.lock().stems.is_some();
+                    eprintln!("bench: stems ready at the mute {ready}");
                     app.player.state.lock().stem_on[3] = false;
                 }
                 if frames == 60 {
@@ -1168,40 +1168,7 @@ impl Gui {
                     t.push(bench_t0.elapsed().as_secs_f32() * 1000.0);
                 }
                 if frames == 119 + bench && !t.is_empty() {
-                    let mut v = t.clone();
-                    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-                    let avg = v.iter().sum::<f32>() / v.len() as f32;
-                    eprintln!(
-                        "bench: {} frames, update avg {:.2} ms, median {:.2}, p95 {:.2}, max {:.2}",
-                        v.len(),
-                        avg,
-                        v[v.len() / 2],
-                        v[v.len() * 95 / 100],
-                        v[v.len() - 1]
-                    );
-                    use std::sync::atomic::Ordering::Relaxed;
-                    eprintln!(
-                        "bench: stems ready {}, separating {:?}, stem error {:?}",
-                        app.player.state.lock().stems.is_some(),
-                        app.stem.separating,
-                        app.stem.error_for(app.deck.track)
-                    );
-                    eprintln!(
-                        "bench: mixer meters deck 1 {:.1} dB, master {:.1} dB",
-                        app.px.mix[0].shown_db[0], app.px.master_db[0]
-                    );
-                    if app.player.buffer_load_percent().is_some() {
-                        let (peak, over) = app.player.buffer_load_history();
-                        eprintln!("bench: audio callback peak {peak:.1}% of buffer period, {over} over-budget callbacks since output opened");
-                    }
-                    eprintln!("bench: audio callback lock contentions {}, lock timeouts {} (sampler {}, decks {}, effects rack {})",
-                        audio::AUDIO_CONTENDED.load(Relaxed), audio::AUDIO_DROPPED.load(Relaxed),
-                        audio::SAMPLER_LOCK_TIMEOUTS.load(Relaxed), audio::DECK_LOCK_TIMEOUTS.load(Relaxed), audio::RACK_LOCK_TIMEOUTS.load(Relaxed));
-                    eprintln!(
-                        "bench: audio callback panics {}, effects bypassed {}",
-                        audio::AUDIO_PANICS.load(Relaxed),
-                        audio::FX_BYPASSED.load(Relaxed)
-                    );
+                    feel_selftest::write_bench_report(app, &t, &mut std::io::stderr());
                 }
             }
         }
