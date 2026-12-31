@@ -225,3 +225,14 @@ fn painting_playing_decks_takes_no_lock_the_callback_finds_held() {
         assert_eq!(*shown, expected(n), "deck {} while held", n + 1);
     }
 }
+
+#[test]
+fn what_a_deck_last_showed_is_kept_whole() {
+    // The fallback when a deck is busy and nothing recent was published.
+    for bits in 0..=u8::MAX {
+        assert_eq!(DeckDisplay::from_bits(bits).bits(), bits);
+    }
+    for n in 0..4 {
+        assert_eq!(DeckDisplay::from_bits(expected(n).bits()), expected(n));
+    }
+}

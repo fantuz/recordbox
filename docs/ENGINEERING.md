@@ -419,7 +419,9 @@ it only refreshes, it refreshes with a lock attempt that cannot wait.
 What painting shows of a deck every frame (whether it plays, its STEMS parts and whether
 STEMS are loaded, SLIP and a held pad) comes from the output callback's last publication
 through `Player::deck_display`, so while the stream renders, painting four playing decks
-takes no deck lock. With no stream it reads the deck, which nothing else renders then. The
+takes no deck lock. Only when a deck has published nothing for 100 ms does painting try its
+lock, without waiting, and a busy deck then shows what it showed last. With no stream it reads
+the deck, which nothing else renders then. The
 check that ends a held pad reads the deck only while SLIP is on. Decisions still read the
 deck itself (`App::playing`). `audio::display_lock_tests` renders four decks on a callback
 thread while the interface reads them as fast as it can, and requires that the callback never

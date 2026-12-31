@@ -1299,6 +1299,8 @@ pub struct Player {
     parked: bool,
     pub device_rate: u32,
     pub error: Option<String>,
+    /// What `deck_display` last showed of each deck (`DeckDisplay::bits`).
+    shown_decks: [AtomicU8; 4],
     /// Tests: behave as if a stream renders, so the interface reads what a test's own
     /// render publishes (`render_cue` with this player's activity).
     #[cfg(test)]
@@ -1563,6 +1565,34 @@ impl DeckDisplay {
             stems_ready: s.stems.is_some(),
             slip_enabled: s.slip,
             slip_hold: s.slip_hold,
+        }
+    }
+
+    fn bits(self) -> u8 {
+        let flags = [
+            self.playing,
+            self.stem_on[0],
+            self.stem_on[1],
+            self.stem_on[2],
+            self.stem_on[3],
+            self.stems_ready,
+            self.slip_enabled,
+            self.slip_hold,
+        ];
+        flags
+            .into_iter()
+            .enumerate()
+            .fold(0, |bits, (i, on)| bits | (u8::from(on) << i))
+    }
+
+    fn from_bits(bits: u8) -> DeckDisplay {
+        let on = |i: u8| bits & (1 << i) != 0;
+        DeckDisplay {
+            playing: on(0),
+            stem_on: [on(1), on(2), on(3), on(4)],
+            stems_ready: on(5),
+            slip_enabled: on(6),
+            slip_hold: on(7),
         }
     }
 }
@@ -2138,6 +2168,7 @@ impl Player {
             parked: false,
             device_rate: 44100,
             error: None,
+            shown_decks: Default::default(),
             #[cfg(test)]
             renders_for_test: false,
         };
@@ -2444,31 +2475,38 @@ impl Player {
     /// from the deck if it is free, else from the last publication however old. For painting
     /// only: a change made earlier in the same frame can show one period later.
     pub(crate) fn deck_display(&self, deck: usize) -> DeckDisplay {
-        let Some(state) = self.decks.get(deck) else {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (Some(state), Some(last)) = (self.decks.get(deck), self.shown_decks.get(deck)) else {
             return DeckDisplay::default();
         };
         #[cfg(test)]
         let counted = || DISPLAY_DECK_LOCKS.with(|n| n.set(n.get() + 1));
-        if !self.renders() {
-            // Nothing renders these decks, so no callback can find this lock held.
+        let shown = 'read: {
+            if !self.renders() {
+                // Nothing renders these decks, so no callback can find this lock held.
+                #[cfg(test)]
+                counted();
+                break 'read DeckDisplay::of(&state.lock());
+            }
+            let cell = &DECK_FEEDBACK[deck];
+            // A read that overlapped a publication (a few stores) is tried again, as a
+            // seqlock reader does; a stale one fails each time, at a cost of about a microsecond.
+            for _ in 0..64 {
+                if let Some(shown) = cell.read_flags(std::time::Duration::from_millis(100)) {
+                    break 'read DeckDisplay::published(shown);
+                }
+                std::hint::spin_loop();
+            }
             #[cfg(test)]
             counted();
-            return DeckDisplay::of(&state.lock());
-        }
-        let cell = &DECK_FEEDBACK[deck];
-        // A read that overlapped a publication is tried again (a seqlock reader).
-        for _ in 0..3 {
-            if let Some(shown) = cell.read_flags(std::time::Duration::from_millis(100)) {
-                return DeckDisplay::published(shown);
+            match state.try_lock() {
+                Some(s) => DeckDisplay::of(&s),
+                // Busy, and nothing recent published: what this deck showed last.
+                None => return DeckDisplay::from_bits(last.load(Relaxed)),
             }
-        }
-        #[cfg(test)]
-        counted();
-        if let Some(s) = state.try_lock() {
-            return DeckDisplay::of(&s);
-        }
-        cell.read_flags(std::time::Duration::from_secs(u64::from(u32::MAX)))
-            .map_or_else(DeckDisplay::default, DeckDisplay::published)
+        };
+        last.store(shown.bits(), Relaxed);
+        shown
     }
 
     /// A deck's position (seconds) and whether it could take over as the automatic master,
