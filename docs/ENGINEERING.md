@@ -5,7 +5,7 @@ Audio must keep playing when the window is busy. A responsive window, a responsi
 | Area | Current design | Rule for changes |
 |---|---|---|
 | Audio ([rendering](../app/src/audio.rs), [effects](../app/src/fx.rs)) | The output callback renders decks, sampler and effects. Some shared state still uses time-budgeted lock attempts, with counters and deck recovery fades. | Do not add I/O, allocations or unbounded work to the callback. Build big buffers and DSP state before use; move destruction of large state off the real-time path. Count lock misses rather than waiting longer. |
-| Controllers ([MIDI engine](../app/src/midi.rs), [mapping](../app/src/midi_map.rs)) | The worker applies transport, mixer, jog, hot cue, loop, Beat Jump, BEAT SYNC, MASTER and deck COLOR controls directly to the engine, rides Beat FX LEVEL, and hands Beat FX ON, effect, beat and the unit BEAT controls to their owner thread ([below](#controller-presses-without-a-frame-117)); others still go through the UI. Some feedback also runs independently of UI drawing. | Keep transport events ordered and bounded. Coalesce values where only the latest matters, not note-on/off pairs. Treat hardware support, replay tests and physical testing as separate claims. |
+| Controllers ([MIDI engine](../app/src/midi.rs), [mapping](../app/src/midi_map.rs)) | The worker applies transport, mixer, jog, hot cue, loop, Beat Jump, BEAT SYNC, MASTER and deck COLOR controls directly to the engine, rides Beat FX LEVEL, and hands Beat FX ON, FX MODE, effect, beat and the unit BEAT controls to their owner thread ([below](#controller-presses-without-a-frame-117)); others still go through the UI. Some feedback also runs independently of UI drawing. | Keep transport events ordered and bounded. Coalesce values where only the latest matters, not note-on/off pairs. Treat hardware support, replay tests and physical testing as separate claims. |
 | Window ([frame loop](../app/src/main.rs), [frame timing](../app/src/frame_stats.rs)) | An egui frame handles graphics, some commands, and portions of library work. The UI can run late without the audio thread missing its own deadline. | Don't add synchronous disk or network work to a per-frame path. Cache expensive rendering inputs, keep pointer and keyboard interactions working, and test moving input as well as idle frames. |
 | Library ([database](../app/src/db.rs)) | SQLite uses WAL, with a background connection handling passive checkpoints. Some library reads and writes still use the UI connection. | Use a transaction or nested savepoint for coupled changes, surface failed writes, and verify rollback by reopening a fixture. Keep review, backups and I/O out of the write transaction where consistency allows. |
 
@@ -171,8 +171,8 @@ the window is minimised, hidden, covered or stalled:
 | Worker, as before | PLAY/PAUSE, CUE, STOP, hot cues, sampler pads, mixer faders and EQ, TEMPO, master level, jog, drum pads, headphones |
 | Worker, new in 0.11.10 | LOOP IN, LOOP OUT, RELOOP/EXIT, RE-TRIGGER, AUTO and 4-BEAT LOOP, BEAT LOOP buttons and pads, LOOP 1/2, x2 and the loop size rotary, Beat Jump pads, pages and banks and fixed jumps (playing, stopped or with a loop), BEAT SYNC with the follower's tempo and its jump onto the master's beat, MASTER, and the COLOR knob of deck channels 1–4 |
 | Worker, new in 0.11.11 | Beat FX LEVEL/DEPTH, as a ride the next audio period plays ([below](#beat-fx-level-without-a-frame)) |
-| Worker, through the switch owner (from 0.11.14) | Beat FX ON, effect select and beat select; after 0.11.14 also the unit's BEAT buttons and BEAT rotary ([below](#beat-fx-on-effect-and-beat-without-a-frame)) |
-| Interface | TAP and Release FX, COLOR on the master and sampler channels, CFX select, FX MODE, an effect chosen directly (`FX1-1Select.ECHO` and similar), the beat target selectors, Q, SLIP, REVERSE, key shift and KEY SYNC, tempo range and reset, PAD FX, SLICER, memory cues, LOAD, library and panel controls |
+| Worker, through the switch owner (from 0.11.14) | Beat FX ON, effect select and beat select; after 0.11.14 also the unit's BEAT buttons and BEAT rotary, FX MODE and an effect chosen directly (`FX1-1Select.ECHO` and similar) ([below](#beat-fx-on-effect-and-beat-without-a-frame)) |
+| Interface | TAP and Release FX, COLOR on the master and sampler channels, CFX select, the Beat FX beat target selectors, Q, SLIP, REVERSE, key shift and KEY SYNC, tempo range and reset, PAD FX, SLICER, memory cues, LOAD, library and panel controls |
 
 GRID ADJUST and GRID SLIDE ([#321](https://github.com/fantuz/recordbox/issues/321)) are held
 on the worker: while one is held, the deck's jog counts go to [`grid_jog`](../app/src/midi/grid_jog.rs)
@@ -258,8 +258,9 @@ index each effect was left at and single mode's snapshots) belong to one owner, 
 
 - A controller's Beat FX ON, effect select, beat select, unit BEAT button or BEAT rotary
   (relative or absolute, on the slot a beat target selector chose, all three multi slots
-  without one, or the single-mode effect) goes from the MIDI or HID worker to the owner
-  through a bounded, preallocated channel (`try_send`): the worker never waits. The
+  without one, or the single-mode effect), FX MODE or effect chosen by name goes from the
+  MIDI or HID worker to the owner through a bounded, preallocated channel (`try_send`): the
+  worker never waits. The
   owner applies it, composes the interface's last route with its switches and submits it to
   the live mailbox itself, preparing a new effect's cores on its own thread. The next audio
   period plays it, also while the window is minimised, covered or stalled, and also with the
@@ -277,13 +278,20 @@ index each effect was left at and single mode's snapshots) belong to one owner, 
   controller press queued ahead of them keeps its own (#324). The backlog is what the channel
   holds plus one edit per unit; a whole-state edit is sent only to start over after another
   interface instance took the owner (tests open several).
-- FX unit presses that only the interface applies (FX MODE, an effect chosen directly, the
-  beat target selectors) and worker FX presses the owner refused hold that unit's later worker
-  FX presses (`Routing::fx_hold`), which then go to the interface behind them, until the
-  interface has applied them and sent the owner what they changed (`Hub::fx_ack`, set by
-  `exchange`). FX MODE followed by FX ON therefore toggles the single-mode effect, even within
-  one frame (#324). The hidden-window drain rebuilds these holds from the presses still
-  queued, so one that expired unheard holds nothing.
+- FX MODE and the presses after it reach the owner in the order pressed, so FX MODE followed
+  by FX ON toggles the single-mode effect, also without a frame (#324). A LEVEL knob turned
+  next follows the owner's mode (`Switches::single`, read without a lock); a knob message in
+  the microseconds before the owner has taken FX MODE can still ride the old mode's row
+  until the interface handles it, and the interface then puts the level in the mode the
+  sound has (`ui_fx::switch_view`).
+- What still goes through the interface holds that unit's later worker FX presses
+  (`Routing::fx_hold`), which then go to the interface behind it, until the interface has
+  applied it and sent the owner what it changed (`Hub::fx_ack`, set by `exchange`): the beat
+  target selectors, which change what the unit BEAT controls step, and FX presses the worker
+  refused (outside Performance, with an external mixer, while a Numark controller routes
+  FX1, or with the owner's channel full), which must not be overtaken by a later press the
+  owner takes. The hidden-window drain rebuilds these holds from the presses still queued, so
+  one that expired unheard holds nothing.
 - The mailbox has two producers. The owner takes the producer lock only after a controller
   press, and may wait for the interface's brief turn; the interface waits at most 2 ms each
   time it needs the lock (collect, then submit, idle or knobs: up to 4 ms in one frame) and
@@ -316,7 +324,11 @@ the next audio periods play, that resuming frames shows it and applies nothing t
 a mouse edit followed by a controller press keeps both. The test fails with the worker path
 disabled. In the same file, `minimised_unit_beat_buttons_and_rotary_apply_without_a_frame`
 does the same for BEAT >, the relative and absolute BEAT rotary and a beat target;
-`fx_mode_then_fx_on_within_one_frame_apply_in_the_order_pressed` checks the hold;
+`minimised_fx_mode_and_a_directly_chosen_effect_apply_without_a_frame` does it for FX MODE
+and effects chosen by name in both modes;
+`fx_mode_then_fx_on_within_one_frame_apply_in_the_order_pressed` checks their order without a
+frame; `an_fx_level_knob_follows_a_mode_change_made_without_a_frame` checks the LEVEL row;
+`a_beat_target_press_then_beat_within_one_frame_apply_in_the_order_pressed` checks the hold;
 `an_fx_backlog_never_overwrites_a_controller_press_queued_ahead_of_it` stalls the owner for 70
 interface frames; `idle_fx_goes_out_only_on_a_real_change_while_the_tempo_moves` counts the
 mailbox's producer passes while a deck's tempo changes every frame; and

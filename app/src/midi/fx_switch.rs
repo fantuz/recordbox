@@ -7,7 +7,8 @@ use crate::fx::switches::{Op, SWITCHES};
 
 /// The Beat FX units an FX press acts on, or what a worker FX press of those units reads:
 /// FX ON, effect and beat select, the unit BEAT buttons and rotary, FX MODE, an effect chosen
-/// directly and the beat target selectors.
+/// directly and the beat target selectors. Only the selectors always go to the interface;
+/// the others hold when the worker refused them.
 pub(super) fn fx_units(act: Act) -> [bool; 2] {
     use super::performance::Action as P;
     let unit = |u: u8| std::array::from_fn(|i| i == usize::from(u) % 2);
@@ -30,8 +31,9 @@ pub(super) fn fx_units(act: Act) -> [bool; 2] {
 impl Hub {
     /// An FX unit press of `unit` is queued for the interface, or the interface has applied it
     /// but not yet sent what it changed to the switch owner. A worker FX press of that unit
-    /// then waits behind it, so the two apply in the order they were pressed (#324): FX MODE
-    /// followed by FX ON toggles the single-mode effect, never a multi slot.
+    /// then waits behind it, so the two apply in the order they were pressed (#324): a beat
+    /// target selector followed by BEAT > steps the new target only, and a press the worker
+    /// refused (channel full) is not overtaken by a later one the owner takes.
     pub(super) fn fx_blocked(&self, route: &Routing, unit: usize) -> bool {
         route.fx_hold[unit % 2] > self.fx_ack.load(std::sync::atomic::Ordering::Acquire)
     }

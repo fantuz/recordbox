@@ -703,36 +703,205 @@ fn fx_mode_then_fx_on_within_one_frame_apply_in_the_order_pressed() {
         return;
     };
     let dev = fx_unit_controller("Replay FX unit", Kind::Rotary);
-    // FX MODE waits for the interface; FX ON pressed right after it must not overtake it on the
-    // worker and toggle a multi slot.
+    // FX MODE and then FX ON, with no frame: both reach the owner, in that order, so FX ON
+    // toggles the single-mode effect and never a multi slot.
     tap(&hub, &dev, 0x43);
     tap(&hub, &dev, 0x40);
     let owned = owned_fx1();
     assert!(
-        !owned.params.slots[0].on && !owned.params.single,
-        "FX ON reached the owner before FX MODE"
+        owned.params.single && owned.params.one.on && !owned.params.slots[0].on,
+        "FX MODE then FX ON, without a frame"
     );
-    // The frame applies both in order and sends them: single mode, its effect on.
+    // Frames resume: both queued events are mirrors.
     apply_pending(&mut app, &hub);
     crate::ui_fx::sync(&mut app);
     crate::fx::switches::SWITCHES.settle();
-    let owned = owned_fx1();
+    assert!(owned_fx1() == owned, "nothing was applied twice");
     assert!(
-        owned.params.single && owned.params.one.on && !owned.params.slots[0].on,
-        "FX MODE then FX ON"
+        app.px.fx[0].params.single && app.px.fx[0].params.one.on,
+        "the interface mirrors the owner"
     );
-    // Once the owner has the frame's edits, FX ON acts without a frame again.
+}
+
+/// A controller with the given rows on MIDI channel 5, without lamps.
+fn rows_controller(name: &str, rows: &[(String, Kind, u16)]) -> Arc<Device> {
+    let mut map = MidiMap::new(name);
+    for (row, kind, code) in rows {
+        let row = Row::new(
+            row,
+            "",
+            *kind,
+            [Some(*code), None, None, None, None],
+            [None; 5],
+            Opts::default(),
+            "",
+        );
+        map.add_row(&row, true, false);
+    }
+    Device::mapped(name, "port".into(), map, false, None)
+}
+
+/// `FX1-<slot>Select.<KEY>`: the row that chooses `kind` for FX1's slot directly.
+fn select_row(slot: u8, kind: crate::fx::Kind) -> String {
+    let key: String = crate::fx::info_of(kind)
+        .name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_uppercase();
+    format!("FX1-{}Select.{key}", slot + 1)
+}
+
+#[test]
+fn minimised_fx_mode_and_a_directly_chosen_effect_apply_without_a_frame() {
+    const TEST: &str = "midi::hidden_replay_tests::minimised_fx_mode_and_a_directly_chosen_effect_apply_without_a_frame";
+    let Some((mut app, hub)) = fx_owner_fixture(TEST) else {
+        return;
+    };
+    let dev = fx_unit_controller("Replay FX unit", Kind::Rotary);
+    // An effect each mode's list has that its slot does not show yet.
+    let pick = |single: bool, now: crate::fx::Kind| {
+        crate::fx::list(single)
+            .map(|i| i.kind)
+            .find(|k| *k != now)
+            .unwrap()
+    };
+    let single_kind = pick(true, app.px.fx[0].params.one.kind);
+    let multi_kind = pick(false, app.px.fx[0].params.slots[1].kind);
+    let direct = rows_controller(
+        "Replay FX select",
+        &[
+            (select_row(0, single_kind), Kind::Button, 0x9450),
+            (select_row(1, multi_kind), Kind::Button, 0x9451),
+        ],
+    );
+    // FX MODE, the single-mode effect chosen by name, then FX ON: the next audio period plays
+    // that effect in single mode.
+    tap(&hub, &dev, 0x43);
+    assert!(owned_fx1().params.single, "FX MODE applied without a frame");
+    tap(&hub, &direct, 0x50);
+    assert_eq!(
+        owned_fx1().params.one.kind,
+        single_kind,
+        "the single-mode effect chosen without a frame"
+    );
     tap(&hub, &dev, 0x40);
+    let period = || {
+        let mut rack = crate::fx::RACK.lock();
+        for _ in 0..4 {
+            crate::fx::live::MAIL.receive(&mut rack);
+        }
+        rack.as_ref().map(|r| r.units[0].params)
+    };
+    let heard = period().expect("the owner prepared the rack");
     assert!(
-        !owned_fx1().params.one.on,
-        "FX ON applied without a frame once FX MODE reached the owner"
+        heard.single && heard.one.on && heard.one.kind == single_kind,
+        "the next audio period plays it"
     );
+    // Back to multi mode, slot 2's effect chosen by name, then FX1-2 ON.
+    tap(&hub, &dev, 0x43);
+    tap(&hub, &direct, 0x51);
+    tap(&hub, &dev, 0x46);
+    let owned = owned_fx1();
+    assert!(!owned.params.single && owned.params.slots[1].kind == multi_kind);
+    let heard = period().unwrap();
+    assert!(
+        !heard.single && heard.slots[1].on && heard.slots[1].kind == multi_kind,
+        "multi mode and slot 2's effect play without a frame"
+    );
+    // Frames resume: the queued events are mirrors.
+    let queue = app.midi.rx.as_ref().unwrap().clone();
+    while !queue.is_empty() {
+        apply_pending(&mut app, &hub);
+    }
+    crate::ui_fx::sync(&mut app);
+    crate::ui_fx::sync(&mut app);
+    assert!(owned_fx1() == owned, "nothing was applied twice");
+    let shown = app.px.fx[0].params;
+    assert!(
+        !shown.single && shown.one.kind == single_kind && shown.slots[1].kind == multi_kind,
+        "the interface mirrors the owner"
+    );
+}
+
+#[test]
+fn an_fx_level_knob_follows_a_mode_change_made_without_a_frame() {
+    const TEST: &str =
+        "midi::hidden_replay_tests::an_fx_level_knob_follows_a_mode_change_made_without_a_frame";
+    let Some((mut app, hub)) = fx_owner_fixture(TEST) else {
+        return;
+    };
+    use crate::audio::live_fx_controls::{Knobs, CONTROLS};
+    let dev = fx_unit_controller("Replay FX unit", Kind::Rotary);
+    let level = rows_controller(
+        "Replay FX level",
+        &[("FX1-1".to_owned(), Kind::KnobSlider, 0xB452)],
+    );
+    CONTROLS.publish(
+        Knobs::read(&app.px.fx.each_ref().map(|unit| unit.params)),
+        handled_message(&app),
+    );
+    let mut rack = crate::fx::Rack::new();
+    CONTROLS.apply(&mut rack);
+    let multi_level = rack.units[0].params.slots[0].level;
+    // FX MODE with no frame, then FX1's first LEVEL knob: in single mode it is the single
+    // effect's LEVEL, as on screen.
+    tap(&hub, &dev, 0x43);
+    hub.input_message(&level, [0xB4, 0x52, 100], 0.0, 0, 0);
+    CONTROLS.apply(&mut rack);
+    let ridden = rack.units[0].params.one.level;
+    assert!(
+        (ridden - 100.0 / 127.0).abs() < 0.01,
+        "the knob rides the single-mode effect ({ridden})"
+    );
+    assert_eq!(
+        rack.units[0].params.slots[0].level, multi_level,
+        "and not the multi slot of the old mode"
+    );
+    // Frames resume: the interface puts the level where the knob acted.
+    let queue = app.midi.rx.as_ref().unwrap().clone();
+    while !queue.is_empty() {
+        apply_pending(&mut app, &hub);
+    }
+    crate::ui_fx::sync(&mut app);
+    let shown = app.px.fx[0].params;
+    assert!(shown.single, "the interface mirrors FX MODE");
+    assert_eq!(
+        shown.one.level, ridden,
+        "the interface mirrors the level heard"
+    );
+}
+
+#[test]
+fn a_beat_target_press_then_beat_within_one_frame_apply_in_the_order_pressed() {
+    const TEST: &str = "midi::hidden_replay_tests::a_beat_target_press_then_beat_within_one_frame_apply_in_the_order_pressed";
+    let Some((mut app, hub)) = fx_owner_fixture(TEST) else {
+        return;
+    };
+    let dev = fx_unit_controller("Replay FX unit", Kind::Rotary);
+    let target = rows_controller(
+        "Replay FX target",
+        &[("Fx1-3_BeatSelect".to_owned(), Kind::Button, 0x9453)],
+    );
+    let start = owned_fx1().idx;
+    // The beat target selector only the interface applies, then BEAT >: the worker must not
+    // step every slot with the old target behind the selector's back.
+    tap(&hub, &target, 0x53);
+    tap(&hub, &dev, 0x44);
+    assert_eq!(
+        owned_fx1().idx,
+        start,
+        "BEAT > overtook the beat target press"
+    );
+    // The frame applies both in order and sends the result: only FX1-3 moved.
     apply_pending(&mut app, &hub);
     crate::ui_fx::sync(&mut app);
-    assert!(
-        app.px.fx[0].params.single && !app.px.fx[0].params.one.on,
-        "the mirror is not applied twice"
-    );
+    crate::fx::switches::SWITCHES.settle();
+    assert_eq!(owned_fx1().idx, [start[0], start[1], start[2] + 1]);
+    // With the target published (the frame's snapshot) BEAT > acts without a frame again.
+    *hub.snap.lock() = snapshot(&app);
+    tap(&hub, &dev, 0x44);
+    assert_eq!(owned_fx1().idx, [start[0], start[1], start[2] + 2]);
 }
 
 #[test]
