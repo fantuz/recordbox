@@ -86,6 +86,32 @@ pub(super) fn vulkan_hold() -> Option<&'static str> {
     backend_hold()
 }
 
+// Set once a Metal pipeline failed during a job (#263). Metal then stays paused.
+static METAL_HELD: OnceLock<()> = OnceLock::new();
+
+/// Pause Metal for this session after a pipeline failed during a job (#263). The first reason
+/// is kept. Jobs that ask for the GPU then fail with `MetalFailure`, so the interface offers
+/// the same model on the CPU, as after a DirectML or Vulkan failure.
+pub(super) fn hold_metal(reason: &str) {
+    BACKEND_HOLD.get_or_init(|| format!("Metal paused for this session · {reason}"));
+    let _ = METAL_HELD.set(());
+}
+
+/// Why Metal is paused for this session, once a job's pipeline failed (#263).
+pub(super) fn metal_hold() -> Option<&'static str> {
+    METAL_HELD.get().and(backend_hold())
+}
+
+/// How `metal_pipeline_error` reports a pipeline, after the operation's name; a job's
+/// failure is recognised by it (`super::metal_pipeline_failure`, #263).
+pub(super) const METAL_PIPELINE_FAILED: &str = " pipeline failed (";
+
+/// The text of a Metal pipeline failure, as `metal_pipeline_error` reports it.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn metal_pipeline_message(name: &str, detail: &str) -> String {
+    format!("Metal {name}{METAL_PIPELINE_FAILED}{detail})")
+}
+
 pub fn force_cpu() {
     if BACKEND
         .set(Backend::cpu("selected for this session"))
@@ -256,7 +282,7 @@ pub(super) fn metal_pipeline_error(
         MetalKernelError::FailedToCreatePipeline(text) if !text.trim().is_empty() => text.clone(),
         _ => error.to_string(),
     };
-    candle_core::Error::Msg(format!("Metal {name} pipeline failed ({detail})"))
+    candle_core::Error::Msg(metal_pipeline_message(name, &detail))
 }
 
 #[cfg(target_os = "macos")]

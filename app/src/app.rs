@@ -1165,6 +1165,32 @@ mod prefs_tests {
     }
 
     #[test]
+    fn metal_pipeline_failure_offers_cpu_retry_with_the_same_model() {
+        // #263: what `stems::after_failure` returns for a Metal pipeline that failed mid-job.
+        let failure = anyhow::Error::new(crate::stems::MetalFailure(
+            "Separation segment 1 of 9: Metal conv1d pipeline failed (MTLLibraryErrorDomain code 3). \
+             Metal is paused for this session; separate again to run the same model on the CPU."
+                .into(),
+        ));
+        let mut state = super::StemState::new();
+        state.model = Some("htdemucs".into());
+        state.errors.insert(
+            Some(7),
+            super::StemError::separation(Some("htdemucs_ft"), failure),
+        );
+        let error = state.error_for(Some(7)).unwrap();
+        assert_eq!(error.retry_model, Some("htdemucs_ft"));
+        assert!(error.detail.contains("Metal conv1d pipeline failed"));
+        assert!(error.detail.contains("same model on the CPU"));
+        use crate::stems::SeparationDevice::Cpu;
+        assert_eq!(state.manual_device(Some(7), false), Cpu);
+        assert_eq!(state.model_for(Some(7), Cpu).unwrap().id, "htdemucs_ft");
+        // Any other error, such as a cancelled job, keeps the ordinary failure.
+        let other = super::StemError::separation(Some("htdemucs"), anyhow::anyhow!("stopped"));
+        assert!(other.retry_model.is_none());
+    }
+
+    #[test]
     fn manual_cpu_progress_identifies_startup_before_any_segment_finishes() {
         let mut state = super::StemState::new();
         state.execution = crate::stems::SeparationDevice::Cpu;
@@ -1759,7 +1785,9 @@ pub struct StemError {
 
 impl StemError {
     fn separation(model: Option<&'static str>, error: anyhow::Error) -> Self {
-        let provider_failure = error.is::<crate::stems::DirectMlFailure>();
+        // A Metal pipeline that failed during the job pauses Metal and offers the CPU too (#263).
+        let provider_failure =
+            error.is::<crate::stems::DirectMlFailure>() || error.is::<crate::stems::MetalFailure>();
         #[cfg(all(target_os = "linux", feature = "vulkan"))]
         let provider_failure = provider_failure || error.is::<crate::stems::VulkanFailure>();
         Self {
