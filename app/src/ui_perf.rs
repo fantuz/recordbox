@@ -133,9 +133,6 @@ pub fn performance(app: &mut App, ui: &mut Ui) {
     }
     if let Some(br) = fr.bottom {
         bottom_row(app, ui, br, cx);
-        if app.prefs.rec.panel {
-            crate::ui_rec::panel(app, ui, br);
-        }
     }
     if sampler_h > 0.0 {
         crate::ui_sampler::panel(
@@ -2325,6 +2322,11 @@ pub(crate) fn read_meters(app: &mut App, ui: &Ui) -> Option<f32> {
 pub(crate) fn bottom_row(app: &mut App, ui: &mut Ui, r: Rect, cx: f32) {
     let p = ui.painter().clone();
     p.rect_filled(r, 0.0, PANEL);
+    // Both vertical and horizontal layouts pass through here, including
+    // external mixer mode where the software faders are omitted.
+    if app.rec_panel_position(ui.ctx()) == crate::ui_rec::PanelPosition::Mixer {
+        crate::ui_rec::panel(app, ui, r);
+    }
     if app.prefs.rb.mixer_external {
         app.mixx.automix.ui.xfader = None;
         p.text(

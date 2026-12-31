@@ -5884,7 +5884,9 @@ fn deck_at_rest(index: usize, s: &PlayState) -> bool {
     !s.playing
         && s.search == 0.0
         && !s.dk.scratch_active()
-        && (!s.smooth || (s.dsp.att == 0 && s.dsp.ramp == 0) || s.dk.jog_left == Some(0.0))
+        // The last counted move may have ended on the previous period's last
+        // sample. A paused deck still has to finish its short release fade.
+        && (!s.smooth || (s.dsp.att == 0 && s.dsp.ramp == 0))
         && !crate::groove::wants_render(index)
 }
 
@@ -6343,11 +6345,8 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(
         let d = &mut s.dsp;
         let cue_gain = d.cue_level.as_mut().map_or(0.0, |ramp| ramp.next());
         let track_gain = d.track_level.as_mut().map_or(0.0, |ramp| ramp.next());
-        let target = if counted && s.dk.jog_left == Some(0.0) {
-            0.0
-        } else {
-            target
-        };
+        let held = counted && (target == 0.0 || s.dk.jog_left == Some(0.0));
+        let target = if held { 0.0 } else { target };
         // ---- speed
         match d.ramp {
             1 => {
@@ -6380,7 +6379,10 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(
             || matches!(jog, Jog::Speed(_))
             || (s.playing && jog == Jog::None)
             || d.ramp != 0;
-        let want = !d.pending && run;
+        // Exhausted MIDI counts stop the playhead immediately. Fade the
+        // stationary sample to zero over the existing ~1 ms envelope. A
+        // new turn or release reverses that envelope from its current gain.
+        let want = !d.pending && run && !held;
         if !smooth {
             d.att = top;
         } else if want {
@@ -6535,8 +6537,8 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(
         };
         let ((mut l, mut r), mut dry) = if plain {
             d.st.active = false;
-            if counted && target == 0.0 {
-                // Holding a nonzero PCM sample would produce a DC offset.
+            if held && (!smooth || d.att == 0) {
+                // Once the fade ends, never sustain a DC offset.
                 ((0.0, 0.0), [0.0; 2])
             } else {
                 src.read::<SPLIT>(p, step * d.vel, bypass)
@@ -6748,6 +6750,9 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(
             if left.abs() < 1e-9 {
                 *left = 0.0;
                 s.dk.jog = Jog::Speed(0.0);
+                // A release before the next callback must not carry this
+                // velocity into a paused deck's fade and overshoot its mark.
+                d.vel = 0.0;
             }
         }
         d.snd += advance;

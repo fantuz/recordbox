@@ -46,7 +46,7 @@ const SKINS: &str = "/Applications/rekordbox 7/rekordbox.app/Contents/Resources/
 
 /// rekordbox's icon files: (name, file under its skins folder, the SVG's size, the box its
 /// shapes fill). JUCE fits that box, not the whole SVG, into the place a button gives its icon.
-const ICONS: [(&str, &str, (f32, f32), [f32; 4]); 14] = [
+const ICONS: [(&str, &str, (f32, f32), [f32; 4]); 12] = [
     (
         "play",
         "groovecircuit/gc_play.svg",
@@ -109,18 +109,6 @@ const ICONS: [(&str, &str, (f32, f32), [f32; 4]); 14] = [
     ),
     ("up", "wave_up.svg", (10.0, 10.0), [0.5, 2.0, 9.5, 7.0]),
     ("down", "wave_down.svg", (10.0, 10.0), [0.5, 3.0, 9.5, 8.0]),
-    (
-        "gc_on",
-        "globalsection/glb_gc_ON.svg",
-        (20.0, 20.0),
-        [0.0, 0.0, 20.0, 20.0],
-    ),
-    (
-        "gc_off",
-        "globalsection/glb_gc_OFF.svg",
-        (20.0, 20.0),
-        [0.0, 0.0, 20.0, 20.0],
-    ),
 ];
 
 fn texture(app: &mut App, name: &'static str) -> Option<egui::TextureHandle> {
@@ -268,25 +256,7 @@ fn fallback_icon(p: &Painter, name: &str, r: Rect, c: Color32) {
             );
             p.circle_stroke(pos2(r.max.x - 2.0, r.max.y - 2.0), 1.6, s);
         }
-        _ => {
-            // The top bar's tile: two crossing lines.
-            p.rect_filled(r, 2.0, if name == "gc_on" { BLUE } else { BTN });
-            let s = Stroke::new(2.0_f32, WHITE);
-            p.line_segment(
-                [
-                    r.left_top() + vec2(4.0, 6.0),
-                    r.right_bottom() - vec2(5.0, 6.0),
-                ],
-                s,
-            );
-            p.line_segment(
-                [
-                    r.left_bottom() + vec2(4.0, -6.0),
-                    r.right_top() + vec2(-5.0, 6.0),
-                ],
-                s,
-            );
-        }
+        _ => {}
     }
 }
 
@@ -428,18 +398,6 @@ fn small_knob(
         Stroke::new(1.6_f32, fade(WHITE.c(), a)),
     );
     (out, resp)
-}
-
-/// The top bar's GROOVE CIRCUIT tile (rekordbox's `glb_gc_ON.svg` / `glb_gc_OFF.svg`).
-pub fn header_icon(app: &mut App, ui: &Ui, tile: Rect, lit: bool) {
-    let p = ui.painter().clone();
-    icon(
-        app,
-        &p,
-        if lit { "gc_on" } else { "gc_off" },
-        tile,
-        WHITE.c(),
-    );
 }
 
 /// The top bar's button pressed: show or hide the panel.

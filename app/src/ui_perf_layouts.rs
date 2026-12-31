@@ -3456,48 +3456,21 @@ pub(crate) fn layout_selector(app: &mut App, ui: &mut Ui, bar: Rect) {
         ui.separator();
         // rekordbox has this in its View menu ("Show / Hide Pad and Platter", setting HidePlatter).
         let hp = app.prefs.perf_lay.hide_platter;
+        let available = crate::app_hooks::pad_platter_available(app);
         if ui
-            .selectable_label(hp, "        Show / Hide Pad and Platter")
+            .add_enabled(
+                available,
+                egui::SelectableLabel::new(available && hp, "        Show / Hide Pad and Platter"),
+            )
+            .on_disabled_hover_text("Choose a horizontal deck layout to change pads and platters.")
             .clicked()
         {
-            app.prefs.perf_lay.hide_platter = !hp;
-            app.poll_decks();
-            app.save_prefs();
+            crate::app_hooks::toggle_pad_platter(app);
             ui.memory_mut(|m| m.close_popup());
         }
     });
     if tips_on {
         let _ = resp.on_hover_text("Change Performance deck layout");
-    }
-}
-
-/// A panel button of the top bar drawn with rekordbox's own tile (`glb_*_ON/OFF.svg`), over
-/// what the caller drew; dimmed when the layout showing has no such panel. `i` as in
-/// `panel_enabled`.
-pub(crate) fn panel_tile(app: &App, ui: &Ui, i: usize, tr: Rect, lit: bool) {
-    let name = ["FX", "mix_point_link", "sampler", "mixer", "rec"][i.min(4)];
-    let on = lit && panel_enabled(app, i);
-    let mut file = format!(
-        "globalsection/glb_{name}_{}.svg",
-        if on { "ON" } else { "OFF" }
-    );
-    // (Light: the OFF tile's #282828 face and white glyph become ids 0x03000005 and
-    // 0x03000006, `MainComponent::lookAndFeelChanged`.)
-    if !on && is_light() {
-        file.push_str("#swap:282828>C8C8C8,FFFFFF>000000");
-    }
-    // (Mix Point Link's tile is dim while its function is switched off in Preferences.)
-    let tint = if panel_enabled(app, i) && (i != 1 || crate::app_hooks::mpl_available(app)) {
-        ON_ACCENT.c()
-    } else {
-        Color32::from_white_alpha(90)
-    };
-    let p = ui.painter();
-    if skin(p.ctx(), &file).is_some() {
-        p.rect_filled(tr.expand(0.5), 0.0, HEADER);
-        skin_at(p, &file, tr, tint);
-    } else if !panel_enabled(app, i) {
-        p.rect_filled(tr, 2.0, HEADER.gamma_multiply(0.7));
     }
 }
 
@@ -3537,9 +3510,21 @@ pub(crate) fn link_button(ui: &mut Ui, bar: Rect, last_right: f32, tooltips: boo
 
 /// The right-hand side of the Performance top bar, at rekordbox's places (measured from the
 /// right edge): PAD, MIDI and the information button. The shared header draws the master controls.
-pub(crate) fn performance_tools(app: &mut App, ui: &mut Ui, bar: Rect) {
+pub(crate) fn performance_tools(app: &mut App, ui: &mut Ui, bar: Rect, left: f32) {
     let p = ui.painter().clone();
-    let (rx, ty) = (bar.max.x, bar.min.y);
+    let (rx, ty) = (left + 497.0, bar.min.y);
+    let room = bar.right() - 276.0 - left;
+    // At widths below the normal desktop minimum, give MIDI first priority.
+    if room < 76.0 {
+        if room >= 34.0 {
+            crate::ui_midi::header_button(
+                app,
+                ui,
+                Rect::from_min_size(pos2(left + 2.0, ty + 8.0), vec2(30.0, 16.0)),
+            );
+        }
+        return;
+    }
     // PAD (the Pad Editor, ui_pads.rs) and MIDI (the MIDI setting window, ui_midi.rs): 30 x 16.
     {
         let r = Rect::from_center_size(pos2(rx - 482.0, ty + 16.0), vec2(30.0, 16.0));
@@ -3568,6 +3553,9 @@ pub(crate) fn performance_tools(app: &mut App, ui: &mut Ui, bar: Rect) {
         ui,
         Rect::from_min_size(pos2(rx - 457.0, ty + 8.0), vec2(30.0, 16.0)),
     );
+    if room < 112.0 {
+        return;
+    }
     // Information: rekordbox's hexagon (12 x 14); here it opens About.
     let ir = Rect::from_min_size(pos2(rx - 404.0, ty + 9.0), vec2(12.0, 14.0));
     let iresp = ui.interact(ir.expand(5.0), ui.id().with("topinfo"), Sense::click());

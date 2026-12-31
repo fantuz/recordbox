@@ -407,11 +407,13 @@ jobs:
     # Each Mac target has two native images: macos-26 and macos-15 for Apple Silicon, macos-15-intel
     # and macos-26-intel for Intel. Alternate queues on each retry (#300, #308).
     runs-on: ${{ (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) && matrix.retry_os || matrix.os }}
-    timeout-minutes: ${{ matrix.platform == 'macos' && 60 || 100 }}
+    timeout-minutes: ${{ matrix.platform == 'macos' && 60 || github.event.pull_request.draft && contains(github.event.pull_request.body, '[mix-endurance]') && 125 || 100 }}
     env:
       VCPKG_COMMIT: 9eec002df1cd109f8f104cd966a763daf9751489
       VCPKG_DISABLE_METRICS: '1'
       VCPKG_BINARY_SOURCES: clear
+      # Explicit opt-in on a same-repository draft. No changes to runner selection.
+      MIX_ENDURANCE: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.body, '[mix-endurance]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1194,6 +1196,42 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python packaging/native_checks.py test --variant directml driver_failure_on_second_segment
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Stage the standalone DirectML test for private offline replay
+        if: runner.os == 'Windows' && env.MIX_ENDURANCE == 'true'
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/mix-test"
+          Copy-Item -LiteralPath $env:RECORDBOX_DIRECTML_TEST -Destination "$out/mix-test.exe"
+          Copy-Item "$env:RUNNER_TEMP/recordbox-directml/*" -Destination $out
+          Copy-Item "$env:RECORDBOX_VCPKG/installed/x64-windows/bin/libcrypto*.dll" -Destination $out
+          Copy-Item "$env:RECORDBOX_VCPKG/installed/x64-windows/bin/libssl*.dll" -Destination $out
+          Copy-Item "$env:RECORDBOX_VCPKG/installed/x64-windows/share/openssl/copyright" -Destination "$out/OpenSSL-LICENSE.txt"
+          Copy-Item LICENSE -Destination "$out/LICENSE.txt"
+          $notices = New-Item -ItemType Directory -Path "$out/runtime-notices"
+          foreach ($name in 'ASIO-README.txt', 'COPYING-GPL-3.0.txt', 'ASIO-SDK-LICENSE.txt', 'ASIO-SDK-source.zip') {
+            Copy-Item -LiteralPath (Join-Path $env:RECORDBOX_ASIO $name) -Destination (Join-Path $notices "audio-$name")
+          }
+          $env:GITHUB_SHA | Set-Content "$out/revision.txt"
+          & "$out/mix-test.exe" --list --exact audio::realtime_tests::mix_session::endurance::unattended_mix_with_separation
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Preserve the Windows test harness for one day
+        if: runner.os == 'Windows' && env.MIX_ENDURANCE == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mix-test-windows-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/mix-test/
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+      - name: Mix while recording, analysing and separating with DirectML WARP
+        if: runner.os == 'Windows' && env.MIX_ENDURANCE == 'true'
+        shell: pwsh
+        env:
+          RECORDBOX_MIX_ADAPTER: software
+        run: |
+          $env:PREPDECK_DATA = Join-Path $env:RUNNER_TEMP 'recordbox-radeon-test'
+          $env:ORT_DYLIB_PATH = Join-Path $env:RUNNER_TEMP 'recordbox-directml/onnxruntime.dll'
+          python packaging/mix_isolation.py
       - name: Compile the Windows ML application and its native test executable
         if: runner.os == 'Windows'
         # Its own step: native_checks writes RECORDBOX_WINML_APP/TEST to GITHUB_ENV, which
@@ -1322,6 +1360,15 @@ jobs:
             stems::htdemucs::vulkan_convolution_strips_and_stop \
             stems::backend::vulkan_tests::passive_vulkan_detection_and_cpu_override \
             stems::backend::vulkan_tests::vulkan_loss_stops_gpu_requests_and_keeps_explicit_cpu_available
+          if [ "$MIX_ENDURANCE" = true ]; then
+            export PREPDECK_DATA="$(mktemp -d "$RUNNER_TEMP/mix-test.XXXXXX")"
+            mkdir -p "$PREPDECK_DATA/models"
+            model="$PREPDECK_DATA/models/955717e8-8726e21a.th"
+            curl -fsSL --retry 3 --max-time 120 https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th -o "$model"
+            echo "8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4  $model" | sha256sum -c -
+            RECORDBOX_MIX_ADAPTER=software python packaging/mix_isolation.py
+            unset PREPDECK_DATA
+          fi
           archive=(dist/Recordbox-*-linux-x86_64.tar.gz)
           test "${#archive[@]}" -eq 1
           dest="$RUNNER_TEMP/linux-archive-check"

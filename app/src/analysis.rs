@@ -199,7 +199,33 @@ fn actual_audio_length_cannot_spend_the_optional_model_reserve_twice() {
     assert_eq!(plain.estimated_batch_bytes(dec.duration(), dec.sr), actual);
 }
 
-fn analyze_grid(dec: &Decoded, mono: &[f32], settings: &AnalysisSettings, cancelled: &dyn Fn() -> bool) -> (f64, Option<BeatGrid>) {
+// Keep Rayon in the app. Beatgrid Studio extracts analyze_grid and the model
+// modules into a standalone probe with only a cancellation callback.
+struct GridPass<'a> {
+    cancelled: &'a dyn Fn() -> bool,
+    parallel: bool,
+}
+
+impl rb_hp::GridJob for GridPass<'_> {
+    fn cancelled(&self) -> &dyn Fn() -> bool { self.cancelled }
+
+    fn fold_worker(&self) -> rb_hp::uba::FoldWorker {
+        if !self.parallel { return rb_hp::uba::default_fold_worker; }
+        #[cfg(any(windows, target_os = "linux"))]
+        if rayon::current_thread_index().is_some() && rayon::current_num_threads() > 1 {
+            return |candidates, peaks, fold| {
+                use rayon::prelude::*;
+                let chunk = candidates.len().div_ceil(rayon::current_num_threads().min(8)).max(1);
+                candidates.par_chunks(chunk).zip(peaks.par_chunks_mut(chunk))
+                    .for_each(|(part, out)| fold(part, out));
+            };
+        }
+        rb_hp::uba::default_fold_worker
+    }
+}
+
+fn analyze_grid(dec: &Decoded, mono: &[f32], settings: &AnalysisSettings, job: &dyn rb_hp::GridJob) -> (f64, Option<BeatGrid>) {
+    let cancelled = job.cancelled();
     let (lo, hi) = (settings.bpm_min, settings.bpm_max);
     if !settings.do_grid || cancelled() || dec.sr == 0 || !(1.0..=1000.0).contains(&lo) || !(lo..=1000.0).contains(&hi)
         || !mono.iter().all(|v| v.is_finite()) {
@@ -228,7 +254,7 @@ fn analyze_grid(dec: &Decoded, mono: &[f32], settings: &AnalysisSettings, cancel
         // Refining a local anchor must not replace the overall track tempo.
         if !settings.dynamic || !using_port { bpm = g.first_bpm(); }
     }
-    rb_hp::dispatch(dec, mono, settings, bpm, grid, shared, cancelled)
+    rb_hp::dispatch(dec, mono, settings, bpm, grid, shared, job)
 }
 
 #[cfg(test)]
@@ -270,7 +296,7 @@ fn analyze_passes(dec: &Decoded, s: &AnalysisSettings, parallel: bool, cancelled
     let timing = || {
         let (bpm, grid) = match saved {
             Some((_, bpm)) => (bpm, None),
-            None => analyze_grid(dec, &mono, s, cancelled),
+            None => analyze_grid(dec, &mono, s, &GridPass { cancelled, parallel }),
         };
         let key = if s.do_key && !cancelled() {
             crate::key::detect_key_stereo_with_mono(&dec.samples, Some(&mono), dec.sr, bpm, saved.map(|(g, _)| g).or(grid.as_ref()))

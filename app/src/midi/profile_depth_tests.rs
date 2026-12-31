@@ -248,3 +248,151 @@ fn deepened_profiles_route_every_declared_row() {
         }
     }
 }
+
+fn nts3() -> TrialProfile {
+    TrialProfile::templates()
+        .find(|profile| profile.model() == "Korg NTS-3")
+        .unwrap()
+}
+
+/// Compare the shipping template with a test-only, explicitly coarse Y row.
+/// Count decoded depth events, not timing or physical USB reports.
+#[test]
+fn nts3_pad_y_resolution_and_message_counts() {
+    let profile = nts3();
+    let mut paired = MidiMap::load(profile.model(), Some(profile.csv()), None).unwrap();
+    let coarse_csv = b"@file,1,Korg NTS-3\nFX1-1,Pad Y,KnobSlider,B00D,,,,,,,,,,,\n";
+    let mut coarse = MidiMap::load(profile.model(), Some(coarse_csv), None).unwrap();
+    for map in [&mut paired, &mut coarse] {
+        map.tag_inputs(|name| registry().tag(name));
+    }
+    let mut counts = [0, 0];
+    let mut last = None;
+    for msb in 0..=127 {
+        let high = [0xb0, 0x0d, msb];
+        let at = reaches(&mut coarse, high, "FX1-1", 0).position14().unwrap();
+        assert!(last.is_none_or(|prev| at > prev));
+        last = Some(at);
+        counts[0] += 1;
+        assert!(coarse.handle(&[0xb0, 0x2d, 1], 1.0).is_none());
+        for lsb in 0..=127 {
+            assert!(paired.handle(&high, 1.0).is_none());
+            let low = [0xb0, 0x2d, lsb];
+            let raw = i32::from(msb) * 128 + i32::from(lsb);
+            assert_eq!(
+                reaches(&mut paired, low, "FX1-1", 0).position14(),
+                Some(raw)
+            );
+            counts[1] += 1;
+        }
+    }
+    assert_eq!(counts, [128, 16384]);
+}
+
+#[test]
+fn nts3_master_touch_depth_and_input_lifecycle() {
+    use crate::fx::{CHANNELS, MASTER};
+    const TEST: &str = "midi::profile_depth_tests::nts3_master_touch_depth_and_input_lifecycle";
+    let Some((mut app, hub)) = tests::isolated_performance(TEST) else {
+        return;
+    };
+    const DOWN: [u8; 3] = [0xb0, 0x66, 0x7f];
+    const HIGH: [u8; 3] = [0xb0, 0x0d, 0x40];
+    const LOW: [u8; 3] = [0xb0, 0x2d, 0x00];
+    const UP: [u8; 3] = [0xb0, 0x66, 0x00];
+    let connect = |name: &str, id: &str| {
+        let dev = Device::mapped(name, id.into(), MidiMap::new(name), false, None);
+        hub.devices.lock().push(dev.clone());
+        hub.set_session_profile(&dev, Some(nts3()));
+        assert!(dev.profile_trial_active());
+        dev
+    };
+    let replay = |app: &mut App, dev: &Arc<Device>, epoch, msg, count: u64| {
+        let before = app.midi.handled;
+        hub.input_message(dev, msg, 1.0, hub.mode_epoch.load(Relaxed), epoch);
+        apply_pending(app, &hub);
+        assert_eq!(app.midi.handled - before, count, "{msg:02x?}");
+    };
+    let first = connect("Total FX pad", "port A");
+    let epoch = first.input_epoch.load(Relaxed);
+    let send = |app: &mut App, msg, count| replay(app, &first, epoch, msg, count);
+    let none = [false; CHANNELS];
+    let mut master = none;
+    master[MASTER] = true;
+    let fx = &mut app.px.fx[0].params;
+    fx.single = true;
+    fx.assign = none;
+    fx.assign[0] = true;
+    fx.one.level = 0.25;
+    *hub.snap.lock() = snapshot(&app);
+
+    send(&mut app, DOWN, 1);
+    assert_eq!(app.px.fx[0].params.assign, master);
+    send(&mut app, HIGH, 0);
+    assert_eq!(app.px.fx[0].params.one.level, 0.25);
+    send(&mut app, LOW, 1);
+    assert_eq!(app.px.fx[0].params.one.level, 0.5);
+    send(&mut app, UP, 1);
+    assert_eq!(app.px.fx[0].params.assign, none);
+
+    // A fine-only update can use the previous coarse byte. Y alone never
+    // routes the effect, and an unmatched lift cannot manufacture a touch.
+    send(&mut app, [0xb0, 0x2d, 1], 1);
+    send(&mut app, UP, 0);
+    let fine = 0.5_f32 + 0.5 / 8191.0;
+    assert_eq!(app.px.fx[0].params.one.level, fine);
+    assert_eq!(app.px.fx[0].params.assign, none);
+    send(&mut app, DOWN, 1);
+    send(&mut app, HIGH, 0);
+    send(&mut app, UP, 1);
+    assert_eq!(app.px.fx[0].params.one.level, fine);
+    assert_eq!(app.px.fx[0].params.assign, none);
+    send(&mut app, HIGH, 0);
+    send(&mut app, LOW, 1);
+    assert_eq!(app.px.fx[0].params.one.level, 0.5);
+    assert_eq!(app.px.fx[0].params.assign, none);
+
+    // Missing lift: Stop template releases the original hold. Reopening on
+    // the same input must reject a callback captured before Stop.
+    send(&mut app, DOWN, 1);
+    hub.set_session_profile(&first, None);
+    apply_pending(&mut app, &hub);
+    assert_eq!(app.px.fx[0].params.assign, none);
+    hub.set_session_profile(&first, Some(nts3()));
+    send(&mut app, DOWN, 0);
+    assert_eq!(app.px.fx[0].params.assign, none);
+
+    // Mirror the port scanner's removal sequence. Replacing an input with
+    // one of the same name must transfer neither the hold nor its coarse Y.
+    let current = first.input_epoch.load(Relaxed);
+    replay(&mut app, &first, current, DOWN, 1);
+    replay(&mut app, &first, current, HIGH, 0);
+    assert_eq!(app.px.fx[0].params.assign, master);
+    hub.devices.lock().retain(|d| !Arc::ptr_eq(d, &first));
+    first.alive.store(false, Relaxed);
+    hub.release_device(&first);
+    apply_pending(&mut app, &hub);
+    assert_eq!(app.px.fx[0].params.assign, none);
+    let second = connect("Total FX pad", "port B");
+    let next = second.input_epoch.load(Relaxed);
+    replay(&mut app, &second, next, LOW, 0);
+    replay(&mut app, &first, current, DOWN, 0);
+    assert_eq!(app.px.fx[0].params.one.level, 0.5);
+    assert_eq!(app.px.fx[0].params.assign, none);
+    replay(&mut app, &second, next, DOWN, 1);
+    replay(&mut app, &first, current, UP, 0);
+    assert_eq!(app.px.fx[0].params.assign, master);
+    // Switch the active template to another live port without lifting.
+    // Changing the editor selection alone would leave both ports connected.
+    hub.set_session_profile(&second, None);
+    apply_pending(&mut app, &hub);
+    assert_eq!(app.px.fx[0].params.assign, none);
+    let third = connect("Other pad", "port C");
+    let third_epoch = third.input_epoch.load(Relaxed);
+    replay(&mut app, &second, next, DOWN, 0);
+    assert_eq!(app.px.fx[0].params.assign, none);
+    replay(&mut app, &third, third_epoch, DOWN, 1);
+    assert_eq!(app.px.fx[0].params.assign, master);
+    replay(&mut app, &third, third_epoch, UP, 1);
+    assert_eq!(app.px.fx[0].params.assign, none);
+}

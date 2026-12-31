@@ -105,6 +105,34 @@ use routing::{JogInput, Platter, Routing};
 
 // ---------------------------------------------------------------------- settings
 
+/// Direct X1 MK1 SHIFT layer. Persist names even in builds without the USB reader.
+/// A future, unknown assignment must not trigger an unexpected effect.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum X1Button {
+    #[default]
+    Fx,
+    Vocal,
+    Inst,
+    Drums,
+    Bass,
+    #[serde(other)]
+    Off,
+}
+
+/// Direct MK1 wheel turns. Pressing either wheel keeps its original action.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum X1Browse {
+    #[default]
+    Selected,
+    Side,
+    ShiftSelected,
+    ShiftSide,
+    #[serde(other)]
+    Beat,
+}
+
 /// The preferences that belong to controllers (a field of `Prefs`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -122,6 +150,9 @@ pub struct MidiPrefs {
     /// Opt-in direct readers. Keep preferences across builds without the feature.
     pub rmx_hid: bool,
     pub x1_usb: bool,
+    /// Left and right FX banks, in physical ON, 1, 2, 3 order.
+    pub x1_shift: [[X1Button; 4]; 2],
+    pub x1_browse: X1Browse,
     /// The device last picked in the MIDI setting window.
     pub device: String,
     /// MIDI clock output (#318), off by default.
@@ -138,6 +169,8 @@ impl Default for MidiPrefs {
             auto_profile: true,
             rmx_hid: false,
             x1_usb: false,
+            x1_shift: Default::default(),
+            x1_browse: Default::default(),
             device: String::new(),
             clock: clock_out::ClockPrefs::default(),
         }
@@ -2627,6 +2660,8 @@ pub struct DeckSnap {
     pub range: f64,
     pub follower: bool,
     pub stem_iso_on: bool,
+    #[cfg(feature = "x1-usb")]
+    pub channel_fader: f32,
     /// Crossfader side: 0 THRU, 1 A, 2 B.
     pub assign: u8,
     /// The on-screen position of the knob a pick-up compares with (LOW, MID, HIGH).
@@ -2655,6 +2690,8 @@ impl Default for DeckSnap {
             range: 0.10,
             follower: false,
             stem_iso_on: false,
+            #[cfg(feature = "x1-usb")]
+            channel_fader: 1.0,
             assign: 0,
             eq: [0.5; 3],
             stem_iso: [0.5; 3],
@@ -3893,6 +3930,10 @@ pub struct Hub {
     pub(crate) rmx: Arc<direct_reader::Control>,
     #[cfg(feature = "x1-usb")]
     pub(crate) x1: Arc<direct_reader::Control>,
+    #[cfg(feature = "x1-usb")]
+    x1_shift: AtomicU64,
+    #[cfg(feature = "x1-usb")]
+    x1_browse: AtomicU8,
     playback_enabled: bool,
     routing: Mutex<Routing>,
     paused_input_names: Mutex<Vec<String>>,
@@ -4092,6 +4133,10 @@ impl Hub {
             rmx: Default::default(),
             #[cfg(feature = "x1-usb")]
             x1: Default::default(),
+            #[cfg(feature = "x1-usb")]
+            x1_shift: AtomicU64::new(0),
+            #[cfg(feature = "x1-usb")]
+            x1_browse: AtomicU8::new(X1Browse::default() as u8),
             playback_enabled,
             routing: Mutex::new(Routing::default()),
             paused_input_names: Default::default(),
@@ -4734,6 +4779,10 @@ impl Hub {
             transition.apply(self, &mut route, dev);
         }
         let Some(event) = event else { return };
+        #[cfg(feature = "x1-usb")]
+        let Some(event) = x1_usb::wheel_event(self, dev, msg, event) else {
+            return;
+        };
         self.dispatch(&mut route, dev, event);
         if let Some(peer) = peer {
             self.dispatch(&mut route, dev, peer);
@@ -6074,6 +6123,22 @@ impl Hub {
         let press = matches!(val, Val::On(true, _));
         let release = matches!(val, Val::On(false, _));
         match f.act {
+            #[cfg(feature = "x1-usb")]
+            Act::StemPart(src) if x1_usb::is_device(dev) => {
+                if !press {
+                    return true;
+                }
+                if !self.playback_enabled || self.transport_blocked(route, n) {
+                    return false;
+                }
+                let mut state = lock_for_control(&self.decks[n]);
+                if state.audio.is_none() || !state.has_playable_stems() {
+                    // Only the interface can request separation for a new track.
+                    return false;
+                }
+                state.stem_on = crate::prefs_ext::stem_click(state.stem_on, &[src as usize], false);
+                true
+            }
             Act::DrumBeat(beat) if self.playback_enabled && (press || release) => {
                 crate::groove::midi_hold(
                     n,
@@ -6255,7 +6320,25 @@ impl Hub {
                 true
             }
             Act::ChFader | Act::Trim | Act::Eq(_) | Act::CrossFader => {
-                let Some(pos) = val.unit() else { return false };
+                let pos = match val {
+                    #[cfg(feature = "x1-usb")]
+                    Val::Rel(delta) if f.act == Act::ChFader && x1_usb::is_device(dev) => {
+                        // Dispatch is serialized. Use the latest unmirrored controller
+                        // position before the UI's value, even across several quick turns.
+                        let pending = self.overlay.lock();
+                        let base = pending
+                            .iter()
+                            .rev()
+                            .find(|p| p.deck as usize == n && p.param == Param::ChFader)
+                            .map(|p| p.value)
+                            .unwrap_or_else(|| self.snap.lock().decks[n].channel_fader);
+                        (base + delta as f32 * 0.02).clamp(0.0, 1.0)
+                    }
+                    _ => {
+                        let Some(pos) = val.unit() else { return false };
+                        pos
+                    }
+                };
                 let p = match f.act {
                     Act::ChFader => Param::ChFader,
                     Act::Trim => Param::Trim,
@@ -7051,6 +7134,8 @@ fn snapshot(app: &App) -> Snapshot {
             range: target.range,
             follower: target.follower,
             stem_iso_on: m.stem_iso_on,
+            #[cfg(feature = "x1-usb")]
+            channel_fader: m.fader,
             assign: m.assign,
             eq: m.eq,
             stem_iso: m.stem_iso,
@@ -7328,7 +7413,7 @@ fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
                 {
                     if let Some(f) = registry().get(tag) {
                         app.midi.handled += 1;
-                        apply_event(app, hub, &device, f, deck, val, fast_done, seq, rx3.as_ref(), capture_at.as_ref(), true);
+                        apply_event(app, hub, &device, f, deck, val, fast_done, seq, rx3.as_ref(), capture_at.as_ref(), true, transport_origin.as_ref());
                     }
                 }
                 hub.ui_transport_ack.fetch_max(seq, std::sync::atomic::Ordering::Release);
@@ -7698,6 +7783,7 @@ pub fn apply(
         origin.as_ref(),
         None,
         false,
+        None,
     );
 }
 
@@ -7714,6 +7800,7 @@ fn apply_event(
     rx3: Option<&rx3_controls::Origin>,
     capture_at: Option<&crate::groove::capture::Edge>,
     from_midi: bool,
+    _transport_origin: Option<&TransportOrigin>,
 ) {
     // Also guard queued UI events that crossed a mixer switch.
     if app.prefs.rb.mixer_external && f.internal_mixer_only(val) {
@@ -8290,7 +8377,19 @@ fn apply_event(
             }
         }
         Act::StemPart(src) => {
-            if press {
+            if press && !fast_done {
+                #[cfg(feature = "x1-usb")]
+                if _transport_origin
+                    .and_then(|origin| origin.device.upgrade())
+                    .is_some_and(|dev| x1_usb::is_device(&dev))
+                {
+                    app.with_deck(n, |a| {
+                        if a.deck.track.is_some() {
+                            crate::prefs_ext::stem_part_click_mode(a, &[src as usize], false);
+                        }
+                    });
+                    return;
+                }
                 // (With three parts shown, INST stands for INST and BASS, as on screen.)
                 let srcs: Vec<usize> = if app.prefs.stem_parts == 3 && src == 2 {
                     vec![2, 1]
@@ -8612,6 +8711,12 @@ fn apply_event(
             };
             if let Some(p) = value {
                 app.px.mix[ni].fader = p;
+                // A turn between this acknowledgement and the next frame must
+                // start at the position we just mirrored.
+                #[cfg(feature = "x1-usb")]
+                {
+                    hub.snap.lock().decks[ni].channel_fader = p;
+                }
             }
             hub.acknowledge_overlay(seq);
         }
@@ -9507,6 +9612,8 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
                     lights[usize::from(row)]
                 }
                 Act::DrumSwap(_) | Act::DrumCapture | Act::DrumBeat(_) => Led::Off,
+                #[cfg(feature = "x1-usb")]
+                Act::StemPart(_) if !d.loaded && x1_usb::is_device(dev) => Led::Off,
                 Act::StemPart(src) => on(d.stem_on[usize::from(src).min(3)]),
                 Act::StemFx(1)
                     if dev.feedback == feedback::Codec::Flx10 && f.name == "FXPartSelectInst" =>

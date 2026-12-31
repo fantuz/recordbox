@@ -4,6 +4,7 @@
 //! reordered.
 use crate::app::App;
 use crate::model::NodeKind;
+use crate::ui_kit::WorkspaceWindow as _;
 use eframe::egui;
 
 /// Playlists longer than this are not planned (the pair scores grow with the square).
@@ -169,7 +170,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     };
     let mut open = true;
     let mut keep = true;
-    crate::ui_kit::dialog(ctx, format!("Plan Mix Order · {}", p.name)).open(&mut open).resizable(true).default_size([620.0, 520.0]).show(ctx, |ui| {
+    crate::ui_kit::dialog(ctx, format!("Plan Mix Order · {}", p.name)).open(&mut open).resizable(true).default_size([620.0, 520.0]).scroll([true, true]).show_workspace(ctx, "plan_mix", |ui| {
         crate::ui_kit::apply_style(ui);
         let n = p.tracks.len().saturating_sub(1).max(1) as f64;
         ui.label(format!(
@@ -178,7 +179,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
             p.before / n * 100.0
         ));
         ui.add_space(4.0);
-        egui::ScrollArea::vertical().max_height(400.0).auto_shrink([false, true]).show(ui, |ui| {
+        crate::ui_dialogs::dialog_list(ui, 1).hscroll(true).show(ui, |ui| {
             egui::Grid::new("mix_plan").striped(true).num_columns(4).show(ui, |ui| {
                 for (i, id) in p.tracks.iter().enumerate() {
                     let t = app.track(*id);

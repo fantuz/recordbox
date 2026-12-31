@@ -9,6 +9,7 @@
 //! Scanning polls the file system on a background thread instead of subscribing to OS
 //! file events: it behaves the same on network shares, external disks and cloud folders.
 use crate::app::App;
+use crate::ui_kit::WorkspaceWindow as _;
 use crossbeam_channel::{bounded, Receiver};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
@@ -205,7 +206,7 @@ pub fn window(app: &mut App, ctx: &eframe::egui::Context) {
         return;
     }
     let mut open = true;
-    crate::ui_kit::dialog(ctx, "Watch Folders").open(&mut open).resizable(true).scroll([true, true]).show(ctx, |ui| {
+    crate::ui_kit::dialog(ctx, "Watch Folders").open(&mut open).resizable(true).scroll([true, true]).show_workspace(ctx, "watch_folders", |ui| {
         crate::ui_kit::apply_style(ui);
         ui.set_width(460.0);
         ui.label("New audio files in these folders are added to the collection at launch and every 10 minutes. Removing a track from the collection doesn't bring it back while its file stays put.");

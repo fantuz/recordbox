@@ -4,6 +4,7 @@ use super::{
     ReceiveBuffer, Role,
 };
 use crate::audio::Player;
+use crate::ui_kit::WorkspaceWindow as _;
 use eframe::egui::{self, Context, Ui};
 use std::{
     net::{Ipv4Addr, SocketAddrV4},
@@ -92,7 +93,8 @@ impl Panel {
             .id(egui::Id::new("lan_mix_window"))
             .open(&mut open)
             .default_width(350.0)
-            .show(ctx, |ui| self.controls(ui, can_start));
+            .scroll([true, true])
+            .show_workspace(ctx, "lan_mix", |ui| self.controls(ui, can_start));
         self.open = open;
         if !open {
             self.stop();

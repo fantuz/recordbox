@@ -9,6 +9,7 @@ use crate::export::settings::{
 };
 use crate::prefs_ext::{ACTIONS, ACTION_CATEGORIES};
 use crate::theme::*;
+use crate::ui_kit::WorkspaceWindow as _;
 use crate::ui_kit::{
     self as kit, btn, card, inter, inter_bold, note, radio, separator, sub, toggle, PBLUE,
 };
@@ -2718,11 +2719,14 @@ fn shortcuts_window(app: &mut App, ctx: &Context) {
     kit::dialog(ctx, "Keyboard Shortcuts")
         .open(&mut open)
         .default_size(vec2(520.0, 560.0))
-        .show(ctx, |ui| {
+        .resizable(true)
+        .scroll([true, true])
+        .show_workspace(ctx, "key_shortcuts", |ui| {
             kit::apply_style(ui);
-            egui::ScrollArea::vertical()
-                .max_height(520.0)
+            crate::ui_dialogs::dialog_list(ui, 1)
+                .hscroll(true)
                 .show(ui, |ui| {
+                    let column_width = ((ui.available_width() - 24.0) * 0.5).clamp(120.0, 250.0);
                     for cat in ACTION_CATEGORIES {
                         ui.add_space(4.0);
                         ui.label(RichText::new(cat).font(bold(14.0)).color(WHITE));
@@ -2730,7 +2734,7 @@ fn shortcuts_window(app: &mut App, ctx: &Context) {
                             .num_columns(2)
                             .striped(true)
                             .spacing(vec2(24.0, 3.0))
-                            .min_col_width(250.0)
+                            .min_col_width(column_width)
                             .show(ui, |ui| {
                                 for (id, label, _, c) in ACTIONS {
                                     if c != cat {
@@ -2753,7 +2757,7 @@ fn shortcuts_window(app: &mut App, ctx: &Context) {
                         .num_columns(2)
                         .striped(true)
                         .spacing(vec2(24.0, 3.0))
-                        .min_col_width(250.0)
+                        .min_col_width(column_width)
                         .show(ui, |ui| {
                             for (n, k) in [
                                 ("Create New Playlist", "⌘N"),

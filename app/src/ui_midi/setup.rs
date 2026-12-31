@@ -1,3 +1,4 @@
+use crate::ui_kit::WorkspaceWindow as _;
 use crate::{app::App, midi, midi_csv::TrialProfile};
 use eframe::egui;
 use std::{
@@ -17,12 +18,16 @@ pub(super) struct State {
     pending: Option<mpsc::Receiver<Inventory>>,
     result: Option<Inventory>,
     checked: Option<Arc<midi::Device>>,
+    return_to: Option<std::sync::Weak<midi::Device>>,
 }
 
 impl State {
     fn stop_check(&mut self) {
         if let Some(device) = self.checked.take() {
             device.stop_input_check();
+            // The report scrolled the input out of sight. On reopening,
+            // return to that input only if it is still the same connection.
+            self.return_to = Some(Arc::downgrade(&device));
         }
     }
 
@@ -190,6 +195,88 @@ fn clock_section(
     save
 }
 
+#[cfg(feature = "x1-usb")]
+pub(super) fn x1_assignments(ui: &mut egui::Ui, prefs: &mut midi::MidiPrefs) -> bool {
+    use midi::X1Browse;
+    use midi::X1Button::*;
+    let previous = (prefs.x1_shift, prefs.x1_browse);
+    ui.strong("BROWSE wheels");
+    for (heading, options) in [
+        (
+            "Turn for volume · SHIFT to browse",
+            &[
+                (X1Browse::Selected, "Selected deck (default)"),
+                (X1Browse::Side, "A/B by side"),
+            ][..],
+        ),
+        (
+            "Turn to browse · SHIFT for",
+            &[
+                (X1Browse::ShiftSelected, "Selected deck volume"),
+                (X1Browse::ShiftSide, "A/B volume"),
+                (X1Browse::Beat, "Beat FX"),
+            ][..],
+        ),
+    ] {
+        let row = ui.label(heading);
+        ui.horizontal_wrapped(|ui| {
+            for &(mode, label) in options {
+                ui.selectable_value(&mut prefs.x1_browse, mode, label)
+                    .labelled_by(row.id);
+            }
+        });
+    }
+    ui.small(match prefs.x1_browse {
+        X1Browse::Beat => "SHIFT + turn changes the beat for FX1 on the left or FX2 on the right.",
+        X1Browse::Selected | X1Browse::ShiftSelected => "Both wheels adjust the selected deck’s channel fader. External mixer mode disables volume control.",
+        X1Browse::Side | X1Browse::ShiftSide => "The left wheel adjusts deck A’s channel fader and the right adjusts deck B’s. External mixer mode disables volume control.",
+    });
+    ui.small("Push to load. SHIFT + push still goes back or forward.");
+    ui.separator();
+    ui.strong("SHIFT + FX buttons");
+    let layout = &mut prefs.x1_shift;
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Both decks");
+        ui.selectable_value(
+            layout,
+            [[Vocal, Inst, Drums, Bass]; 2],
+            "Vocal · Inst · Drums · Bass",
+        );
+        ui.selectable_value(layout, [[Vocal, Inst, Bass, Drums]; 2], "Screen order")
+            .on_hover_text("Vocal · Inst · Bass · Drums");
+        ui.selectable_value(layout, [[Fx; 4]; 2], "Reset to FX");
+    });
+    ui.small("FX restores tap beat on ON and effect selection on 1–3. Without SHIFT the FX controls stay the same.");
+    for (deck, name) in layout.iter_mut().zip(["Deck A · FX1", "Deck B · FX2"]) {
+        let heading = ui.strong(name);
+        for (assignment, button) in
+            deck.iter_mut()
+                .zip(["SHIFT + ON", "SHIFT + 1", "SHIFT + 2", "SHIFT + 3"])
+        {
+            ui.horizontal_wrapped(|ui| {
+                let row = ui.add_sized(
+                    [82.0, ui.spacing().interact_size.y],
+                    egui::Label::new(button),
+                );
+                for (action, label) in [
+                    (Fx, "FX"),
+                    (Vocal, "Vocal"),
+                    (Inst, "Inst"),
+                    (Drums, "Drums"),
+                    (Bass, "Bass"),
+                    (Off, "Off"),
+                ] {
+                    ui.selectable_value(assignment, action, label)
+                        .labelled_by(heading.id)
+                        .labelled_by(row.id);
+                }
+            });
+        }
+    }
+    ui.small("Hold SHIFT to mute or restore one stem at a time. A bright lamp means the part is enabled. These buttons ignore SOLO and keep bass separate from instruments.");
+    (prefs.x1_shift, prefs.x1_browse) != previous
+}
+
 fn show_check(ui: &mut egui::Ui, dev: &midi::Device) {
     let report = dev.input_check_report();
     let remaining = report.remaining(Instant::now());
@@ -278,8 +365,8 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
     let mut changed = false;
     let mut open = true;
     egui::Window::new("Controller setup").id(egui::Id::new("recordbox_controller_setup"))
-        .open(&mut open).default_width(550.0).resizable(true).vscroll(true).order(egui::Order::Tooltip)
-        .show(ctx, |ui| {
+        .open(&mut open).default_size(egui::vec2(550.0, 600.0)).resizable(true).vscroll(true).order(egui::Order::Tooltip)
+        .show_workspace(ctx, "controller", |ui| {
             ui.label("recordbox matches the primary MIDI input when a controller connects. Reconnect to change MIDI mappings. Your saved MIDI Learn assignments take priority.");
             ui.separator();
             ui.strong("Mapping folder");
@@ -345,15 +432,20 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
                 }
                 if devices.is_empty() { ui.label("No MIDI controllers connected."); }
                 let mut focus_report = false;
+                let return_to = state.return_to.take().and_then(|dev| dev.upgrade());
                 for dev in devices {
                     ui.label(&dev.name);
                     ui.label(dev.mapping_summary());
                     if dev.needs_auth { ui.label("The native application uses a hardware handshake. Consult the controller manual for generic MIDI operation."); }
                     let button = ui.push_id(Arc::as_ptr(&dev), |ui| ui.button("Check this input")).inner;
+                    if return_to.as_ref().is_some_and(|last| Arc::ptr_eq(last, &dev)) {
+                        button.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+                    }
                     #[cfg(test)]
                     positions.insert(format!("check_input:{}", dev.name), button.rect.center());
                     if button.clicked() {
                         state.stop_check();
+                        state.return_to = None;
                         dev.start_input_check();
                         state.checked = Some(dev);
                         focus_report = true;
@@ -376,7 +468,7 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
             {
                 ui.separator();
                 ui.strong("Direct controller input");
-                ui.label("Changes take effect immediately. Direct input uses a fixed mapping.");
+                ui.label("Changes take effect immediately. Direct input uses a built-in map.");
                 let hub = app.midi.hub.as_ref();
                 #[cfg(feature = "rmx-hid")]
                 {
@@ -390,6 +482,9 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
                         "Traktor Kontrol X1 MK1 · USB", hub.map(|h| h.x1_status()));
                     #[cfg(target_os = "windows")]
                     ui.small("The original X1 requires WinUSB. Check its driver in Device Manager.");
+                    ui.collapsing("X1 MK1 · Wheels and SHIFT assignments", |ui| {
+                        changed |= x1_assignments(ui, prefs);
+                    });
                 }
             }
             ui.separator();

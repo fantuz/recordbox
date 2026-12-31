@@ -329,9 +329,12 @@ class DeveloperIdWorkflowTests(unittest.TestCase):
                     self.assertEqual(retention, "31")
                 else:
                     self.assertEqual(retention, "${{ needs.version.outputs.macos_developer_id == 'true' && 31 || 14 }}")
-        # Development evidence that release verification does not read keeps 14 days.
+        # Development evidence that release verification does not read keeps 14 days, except the opt-in
+        # mix-endurance test harness (#335), which is kept for one day only.
+        harness = {upload[2] for upload in self.uploads() if upload[1].startswith("mix-test-")}
+        self.assertEqual(harness, {"1"})
         others = {upload[2] for upload in self.uploads()
-                  if upload not in read and not upload[1].startswith("macos-signing-input-")}
+                  if upload not in read and not upload[1].startswith(("macos-signing-input-", "mix-test-"))}
         self.assertEqual(others, {"14"})
 
     def test_the_intel_tahoe_check_starts_what_the_release_ships(self):

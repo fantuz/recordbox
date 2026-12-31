@@ -116,6 +116,18 @@ impl Drop for OutputLease {
 }
 
 impl Hub {
+    /// Publish both banks together. One byte per button, with zero for factory FX.
+    #[cfg(feature = "x1-usb")]
+    pub(super) fn x1_layout(&self) -> [[super::X1Button; 4]; 2] {
+        use super::X1Button::*;
+        let bytes = self.x1_shift.load(Relaxed).to_le_bytes();
+        std::array::from_fn(|deck| {
+            std::array::from_fn(|slot| {
+                [Fx, Vocal, Inst, Drums, Bass, Off][bytes[deck * 4 + slot] as usize]
+            })
+        })
+    }
+
     #[cfg(feature = "rmx-hid")]
     pub(crate) fn rmx_status(&self) -> String {
         self.rmx.status(
@@ -163,8 +175,13 @@ impl Hub {
             }
         }
         #[cfg(feature = "x1-usb")]
-        if self.x1.set(prefs.x1_usb || super::x1_usb::requested()) && self.x1.enabled() {
-            super::x1_usb::start(self);
+        {
+            let bytes = std::array::from_fn(|i| prefs.x1_shift[i / 4][i % 4] as u8);
+            self.x1_shift.store(u64::from_le_bytes(bytes), Relaxed);
+            self.x1_browse.store(prefs.x1_browse as u8, Relaxed);
+            if self.x1.set(prefs.x1_usb || super::x1_usb::requested()) && self.x1.enabled() {
+                super::x1_usb::start(self);
+            }
         }
     }
 }
@@ -284,8 +301,13 @@ mod tests {
 
     #[test]
     fn direct_settings_are_opt_in_persist_and_cannot_open_a_scripted_session() {
+        use super::super::X1Button::*;
         let mut prefs: super::super::MidiPrefs = serde_json::from_str("{}").unwrap();
         assert!(!prefs.rmx_hid && !prefs.x1_usb);
+        assert_eq!(prefs.x1_shift, [[Fx; 4]; 2]);
+        prefs.x1_shift = [[Vocal, Inst, Drums, Bass], [Off, Bass, Fx, Drums]];
+        assert_eq!(prefs.x1_browse, super::super::X1Browse::Selected);
+        prefs.x1_browse = super::super::X1Browse::ShiftSide;
         prefs.rmx_hid = true;
         prefs.x1_usb = true;
         let saved = serde_json::to_vec(&prefs).unwrap();
@@ -299,6 +321,245 @@ mod tests {
         assert!(!hub.rmx.enabled());
         #[cfg(feature = "x1-usb")]
         assert!(!hub.x1.enabled());
+    }
+
+    #[cfg(feature = "x1-usb")]
+    #[test]
+    fn x1_browse_targets_the_selected_or_physical_channel_and_keeps_fast_turns() {
+        use crate::midi::{
+            apply_pending, registry, snapshot, tests, x1_usb, Act, MidiPrefs, UiEvent, X1Browse,
+        };
+        const TEST: &str = "midi::direct_reader::tests::x1_browse_targets_the_selected_or_physical_channel_and_keeps_fast_turns";
+        let Some((mut app, hub)) = tests::isolated_performance(TEST) else {
+            return;
+        };
+        let dev = x1_usb::mapped_device().unwrap();
+        hub.devices.lock().push(dev.clone());
+        app.px.mix[0].fader = 0.4;
+        app.px.mix[1].fader = 0.6;
+        *hub.snap.lock() = snapshot(&app);
+        let turn = |cc, steps: i8| {
+            hub.input_message(&dev, [0xb0, cc, steps as u8 & 0x7f], 0.0, 0, 0);
+        };
+        let shift_turn = |cc, steps: i8| {
+            hub.input_message(&dev, [0xb1, cc, steps as u8 & 0x7f], 0.0, 0, 0);
+        };
+        let choose = |x1_browse| {
+            hub.configure_direct(&MidiPrefs {
+                x1_browse,
+                ..Default::default()
+            })
+        };
+        let level = |deck: usize, want| {
+            let gain = crate::mixer::channel_fader_gain(want, hub.snap.lock().curve);
+            assert!((hub.decks[deck].lock().ch_fader - gain).abs() < 1e-5);
+        };
+        let queue = app.midi.rx.as_ref().unwrap().clone();
+        let master = hub.decks[0].lock().volume;
+        // Report byte 7 belongs to the LOOP encoders. Neither layer should
+        // be converted to a fader or browser step by the new default.
+        for (cc, side) in [(0x32, 1), (0x33, 2)] {
+            turn(cc, 1);
+            shift_turn(cc, -1);
+            for expected in [Act::LoopSize, Act::LoopMoveRot] {
+                assert!(
+                    matches!(queue.try_recv(), Ok(UiEvent::Control { tag, deck, .. })
+                    if deck == side && registry().get(tag).unwrap().act == expected)
+                );
+            }
+        }
+        shift_turn(0x30, 2);
+        assert!(
+            matches!(queue.try_recv(), Ok(UiEvent::Control { tag, val: super::super::Val::Rel(2), .. })
+            if registry().get(tag).unwrap().act == Act::Browse)
+        );
+        hub.snap.lock().active = 1;
+        turn(0x30, 4);
+        turn(0x31, -1);
+        level(1, 0.66);
+        hub.snap.lock().active = 0;
+        turn(0x31, -5);
+        level(0, 0.3);
+        apply_pending(&mut app, &hub);
+        assert!((app.px.mix[0].fader - 0.3).abs() < 1e-5);
+        assert!((app.px.mix[1].fader - 0.66).abs() < 1e-5);
+        choose(X1Browse::Side);
+        turn(0x31, -2);
+        level(1, 0.62);
+        for _ in 0..10 {
+            turn(0x30, 7);
+            turn(0x31, -7);
+        }
+        level(0, 1.0);
+        level(1, 0.0);
+        turn(0x30, -1);
+        turn(0x31, 1);
+        level(0, 0.98);
+        level(1, 0.02);
+        apply_pending(&mut app, &hub);
+        assert_eq!(hub.decks[0].lock().volume, master);
+        hub.routing.lock().external_mixer = true;
+        turn(0x30, -3);
+        level(0, 0.98);
+        assert!(queue.is_empty());
+        hub.routing.lock().external_mixer = false;
+        choose(X1Browse::ShiftSelected);
+        turn(0x30, 1);
+        assert!(matches!(queue.try_recv(), Ok(UiEvent::Control { tag, .. })
+            if registry().get(tag).unwrap().act == Act::Browse));
+        shift_turn(0x31, -2);
+        level(0, 0.94);
+        choose(X1Browse::ShiftSide);
+        shift_turn(0x31, 2);
+        level(1, 0.06);
+        apply_pending(&mut app, &hub);
+        choose(X1Browse::Beat);
+        shift_turn(0x30, 1);
+        assert!(matches!(queue.try_recv(), Ok(UiEvent::Control { tag, .. })
+            if registry().get(tag).unwrap().act == Act::FxUnitBeatRot(0)));
+        level(0, 0.94);
+    }
+
+    #[cfg(feature = "x1-usb")]
+    #[test]
+    fn x1_mutes_the_selected_source_even_when_all_four_share_one_frequency() {
+        use crate::{audio, midi::x1_usb, stems::Stems};
+        let (hub, _events) = Hub::new(Default::default(), Default::default(), true);
+        hub.routing.lock().performance = true;
+        hub.snap.lock().count = 2;
+        let dev = x1_usb::mapped_device().unwrap();
+        // All parts occupy the same frequency band with distinct amplitudes and phases.
+        // A frequency cut cannot give the original mix minus just one of these signals.
+        let sample = |src: usize, i: usize| {
+            let phase = (i % 100) as f32 * std::f32::consts::TAU / 100.0;
+            (phase + src as f32 * 0.7).sin() * (src + 1) as f32 * 0.04
+        };
+        let len = 8192;
+        let mix = |i| (0..4).map(|src| sample(src, i)).sum::<f32>();
+        let mut data = Vec::with_capacity(8 * len);
+        for channel in 0..8 {
+            data.extend((0..len).map(|i| sample(channel / 2, i)));
+        }
+        {
+            let mut s = hub.decks[0].lock();
+            s.audio = Some(Arc::new(audio::Decoded {
+                sr: 44100,
+                samples: (0..len).flat_map(|i| [mix(i); 2]).collect(),
+                raw_frames: len,
+                damaged: 0,
+                truncated: false,
+            }));
+            s.stems = Some(Arc::new(Stems { len, data }));
+            s.playing = true;
+            s.volume = 1.0;
+            s.gain = 1.0;
+        }
+        let render = || {
+            let mut out = [0.0; 1024];
+            audio::render_deck(&mut hub.decks[0].lock(), &mut out, 2, 44100);
+            out
+        };
+        render();
+        let mut start = 512;
+        for (cc, source) in [(0x1d, 3), (0x1e, 2), (0x1f, 0), (0x20, 1)] {
+            for muted in [true, false] {
+                for value in [127, 0] {
+                    hub.input_message(&dev, [0xb4, cc, value], 0.0, 0, 0);
+                }
+                let out = render();
+                for (i, stereo) in out.chunks_exact(2).enumerate().skip(200) {
+                    let n = start + i;
+                    let want = mix(n) - if muted { sample(source, n) } else { 0.0 };
+                    assert!(
+                        stereo.iter().all(|x| (*x - want).abs() < 1e-4),
+                        "source {source} muted={muted} frame {n}: {stereo:?} vs {want}"
+                    );
+                }
+                start += 512;
+            }
+        }
+    }
+
+    #[cfg(feature = "x1-usb")]
+    #[test]
+    fn x1_mutes_one_source_on_the_worker_and_never_replays_it_on_the_next_frame() {
+        use crate::midi::{apply_pending, hidden_replay_tests, tests, x1_usb};
+        const TEST: &str = "midi::direct_reader::tests::x1_mutes_one_source_on_the_worker_and_never_replays_it_on_the_next_frame";
+        let Some((mut app, hub)) = tests::isolated_performance(TEST) else {
+            return;
+        };
+        hidden_replay_tests::two_playing_decks(&mut app, &hub);
+        app.prefs.stem_solo = true;
+        app.prefs.stem_parts = 3;
+        hub.routing.lock().external_mixer = true;
+        let dev = x1_usb::mapped_device().unwrap();
+        // A MIDI port can have the same display name. Deferred USB presses must
+        // still use the direct reader's independent mute semantics.
+        hub.devices.lock().push(Device::mapped(
+            &dev.name,
+            "other-midi".into(),
+            super::super::MidiMap::new(&dev.name),
+            false,
+            None,
+        ));
+        hub.devices.lock().push(dev.clone());
+        let stems = Arc::new(crate::stems::Stems {
+            len: 16,
+            data: vec![0.0; 128],
+        });
+        for (n, deck) in hub.decks[..2].iter().enumerate() {
+            let mut state = deck.lock();
+            state.playing = n == 0;
+            state.stem_on = [true; 4];
+            state.stems = Some(stems.clone());
+        }
+        apply_pending(&mut app, &hub);
+        for (deck, first) in [(0, 0x1d), (1, 0x21)] {
+            for (slot, source) in [3, 2, 0, 1].into_iter().enumerate() {
+                let cc = first + slot as u8;
+                for audible in [false, true] {
+                    let mut expected = [true; 4];
+                    expected[source] = audible;
+                    for value in [127, 0] {
+                        hub.input_message(&dev, [0xb4, cc, value], 0.0, 0, 0);
+                        assert_eq!(hub.decks[deck].lock().stem_on, expected);
+                        assert_eq!(hub.decks[1 - deck].lock().stem_on, [true; 4]);
+                    }
+                    apply_pending(&mut app, &hub);
+                    assert_eq!(hub.decks[deck].lock().stem_on, expected);
+                }
+            }
+        }
+        // Defer a press while a previous action owns the deck. The UI fallback must
+        // still mute only INST, even with SOLO enabled and the three-part strip shown.
+        hub.routing.lock().input_hold[0] = u64::MAX;
+        hub.input_message(&dev, [0xb4, 0x1e, 127], 1.0, 0, 0);
+        assert_eq!(hub.decks[0].lock().stem_on, [true; 4]);
+        apply_pending(&mut app, &hub);
+        assert_eq!(hub.decks[0].lock().stem_on, [true, true, false, true]);
+        assert!(app.prefs.stem_solo);
+        assert_eq!(app.prefs.stem_parts, 3);
+    }
+
+    #[cfg(feature = "x1-usb")]
+    #[test]
+    fn x1_layout_can_be_prepared_offline_and_restored_without_restarting_the_reader() {
+        use super::super::{MidiPrefs, X1Button::*};
+        let (hub, _) = Hub::new(Default::default(), Default::default(), true);
+        let prefs: MidiPrefs = serde_json::from_str(
+            r#"{"x1_shift":[["Vocal","Inst","Drums","Bass"],["Off","Drums","Fx","Future"]]}"#,
+        )
+        .unwrap();
+        assert_eq!(hub.x1_layout(), [[Fx; 4]; 2]);
+        let revision = hub.x1.revision.load(Relaxed);
+        hub.configure_direct(&prefs);
+        assert_eq!(
+            hub.x1_layout(),
+            [[Vocal, Inst, Drums, Bass], [Off, Drums, Fx, Off]]
+        );
+        hub.configure_direct(&MidiPrefs::default());
+        assert_eq!(hub.x1_layout(), [[Fx; 4]; 2]);
+        assert_eq!(hub.x1.revision.load(Relaxed), revision);
     }
 
     #[cfg(feature = "rmx-hid")]

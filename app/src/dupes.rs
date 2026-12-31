@@ -6,6 +6,7 @@ use crate::app::*;
 use crate::model::*;
 use crate::theme::*;
 use crate::ui_kit as kit;
+use crate::ui_kit::WorkspaceWindow as _;
 use eframe::egui;
 use egui::{pos2, vec2, Align2, Rect, Sense};
 use std::collections::{BTreeSet, HashMap};
@@ -330,8 +331,12 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
         .open(&mut open)
         .resizable(true)
         .default_size([830.0, 600.0])
-        .min_size([520.0, 320.0])
-        .show(ctx, |ui| {
+        .min_size(
+            vec2(520.0, 320.0)
+                .min((ctx.screen_rect().size() - vec2(36.0, 80.0)).max(vec2(1.0, 1.0))),
+        )
+        .scroll([true, true])
+        .show_workspace(ctx, "duplicates", |ui| {
             kit::apply_style(ui);
             ui.label(format!(
                 "{} tracks share a title and artist",

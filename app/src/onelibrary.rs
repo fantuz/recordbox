@@ -1,4 +1,5 @@
 //! Optional playlist inspection on closed USB catalog copies.
+use crate::ui_kit::WorkspaceWindow as _;
 use anyhow::{bail, ensure, Context, Result};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -377,8 +378,10 @@ impl Inspector {
         let mut open = true;
         egui::Window::new("OneLibrary playlist inspector")
             .open(&mut open)
-            .default_width(570.0)
-            .show(ctx, |ui| {
+            .default_size([570.0, 580.0])
+            .resizable(true)
+            .scroll([true, true])
+            .show_workspace(ctx, "onelibrary", |ui| {
                 ui.label(self.root.display().to_string());
                 inspector_notice::scope(ui);
                 if self.running.is_some() {
@@ -459,7 +462,7 @@ impl Inspector {
                         }
                     });
                     let total = ordered.iter().map(|(_, rows)| rows.len()).max().unwrap_or(0);
-                    egui::ScrollArea::vertical().max_height(300.0).show_rows(
+                    crate::ui_dialogs::dialog_list(ui, 1).show_rows(
                         ui, ui.text_style_height(&egui::TextStyle::Body), total, |ui, range| {
                             for i in range {
                                 let differs = matches!(report.comparison.as_deref(), Some("different_path_order"))
@@ -500,24 +503,31 @@ fn select(ui: &mut egui::Ui, label: &str, nodes: &[Playlist], id: &mut Option<i6
         .map(|n| n.name.as_str())
         .unwrap_or("Choose…");
     egui::ComboBox::from_label(label)
+        .height(
+            ui.spacing()
+                .combo_height
+                .min(ui.ctx().screen_rect().height() * 0.45),
+        )
         .selected_text(name)
         .show_ui(ui, |ui| {
             ui.selectable_value(id, None, "Choose…");
             let regular: Vec<_> = nodes.iter().filter(|n| n.kind == 0).collect();
-            egui::ScrollArea::vertical().max_height(240.0).show_rows(
-                ui,
-                ui.spacing().interact_size.y,
-                regular.len(),
-                |ui, range| {
-                    for node in &regular[range] {
-                        ui.selectable_value(
-                            id,
-                            Some(node.id),
-                            format!("{} (#{})", node.name, node.id),
-                        );
-                    }
-                },
-            );
+            egui::ScrollArea::vertical()
+                .min_scrolled_height(ui.spacing().interact_size.y)
+                .show_rows(
+                    ui,
+                    ui.spacing().interact_size.y,
+                    regular.len(),
+                    |ui, range| {
+                        for node in &regular[range] {
+                            ui.selectable_value(
+                                id,
+                                Some(node.id),
+                                format!("{} (#{})", node.name, node.id),
+                            );
+                        }
+                    },
+                );
         });
     *id != old
 }

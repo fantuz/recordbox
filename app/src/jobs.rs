@@ -18,6 +18,8 @@ pub(crate) use background_priority::{compute_origin, enter_compute};
 pub(crate) use background_priority::{
     deck_compute, lower_background_priority, lower_compute_priority,
 };
+#[cfg(all(any(test, feature = "directml"), any(windows, target_os = "linux")))]
+pub(crate) use compute_pool::compute_pool;
 pub(crate) use compute_pool::{compute_pool_summary, init_compute_pool, lower_candle_workers_once};
 
 pub struct AnalysisJob {
@@ -833,6 +835,8 @@ impl Drop for AnalysisPool {
 pub fn spawn_import(paths: Vec<std::path::PathBuf>, ctx: egui::Context) -> Receiver<Option<Track>> {
     let (tx, rx) = unbounded();
     std::thread::spawn(move || {
+        #[cfg(any(windows, target_os = "linux"))]
+        lower_background_priority();
         let files = crate::importer::collect_audio(&paths);
         for f in files {
             let t = crate::importer::read_track(&f);
@@ -981,6 +985,9 @@ pub fn spawn_export(req: crate::export::usb::ExportRequest, ctx: egui::Context) 
     let cancel = Arc::new(AtomicBool::new(false));
     let c2 = cancel.clone();
     std::thread::spawn(move || {
+        // USB export can run an entire track analysis on this thread.
+        #[cfg(any(windows, target_os = "linux"))]
+        lower_background_priority();
         let tx2 = tx.clone();
         let ctx2 = ctx.clone();
         let progress = move |p: crate::export::usb::Progress| {

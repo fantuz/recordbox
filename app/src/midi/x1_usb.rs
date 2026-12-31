@@ -14,11 +14,19 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use super::{direct_reader, ports, Device, Hub, MappingSource, MidiMap, Val};
+use super::{direct_reader, ports, Device, Hub, MappingSource, MidiMap, Val, X1Button};
 
 const INPUT_ID: &str = "recordbox:traktor-kontrol-x1-usb";
 const NAME: &str = "Traktor Kontrol X1";
-const CSV: &[u8] = include_bytes!("profiles/Traktor Kontrol X1.csv");
+// Private addresses for the direct reader. The public MIDI profile is unchanged.
+const CSV: &[u8] = concat!(
+    include_str!("profiles/Traktor Kontrol X1.csv"),
+    "\nActivePartVocal,X1 vocal,Button,,B41D,B421,,,,B41D,B421,,,Fast;,\n",
+    "ActivePartInst,X1 instruments,Button,,B41E,B422,,,,B41E,B422,,,Fast;,\n",
+    "ActivePartDrums,X1 drums,Button,,B41F,B423,,,,B41F,B423,,,Fast;,\n",
+    "ActivePartBass,X1 bass,Button,,B420,B424,,,,B420,B424,,,Fast;,\n",
+)
+.as_bytes();
 const VENDOR: u16 = 0x17cc;
 const PRODUCT: u16 = 0x2305;
 const INTERFACE: u8 = 0;
@@ -41,11 +49,13 @@ const LAMP_INTERVAL: Duration = Duration::from_millis(10);
 const TIMEOUT: Duration = Duration::from_millis(100);
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
-// The four layers of the built-in map.
+// Four stock layers and a private stem layer for configured SHIFT buttons.
 const NORMAL: u8 = 0xb0;
 const SHIFTED: u8 = 0xb1;
 const HOT_CUE: u8 = 0xb2;
 const HOT_CUE_SHIFTED: u8 = 0xb3;
+const STEM: u8 = 0xb4;
+type Layout = [[X1Button; 4]; 2];
 
 // A button's code is its place in the report: 1 + 8 * (byte - 1) + bit.
 const A_PLAY: u8 = 0x01;
@@ -80,8 +90,15 @@ const B_FX1: u8 = 0x27;
 const HOTCUE: u8 = 0x28;
 /// The buttons of report bytes 1 to 5.
 const BUTTON_BITS: [u8; 5] = [0x0f, 0xf3, 0xff, 0xff, 0xff];
+const BROWSE_A: u8 = 0x30;
+const BROWSE_B: u8 = 0x31;
 /// (Report byte, nibble shift, code) of the encoders: browse A and B, then loop A and B.
-const ENCODERS: [(usize, u32, u8); 4] = [(6, 0, 0x30), (6, 4, 0x31), (7, 0, 0x32), (7, 4, 0x33)];
+const ENCODERS: [(usize, u32, u8); 4] = [
+    (6, 0, BROWSE_A),
+    (6, 4, BROWSE_B),
+    (7, 0, 0x32),
+    (7, 4, 0x33),
+];
 /// Knob i of the report is code 0x40 + i.
 const KNOB: u8 = 0x40;
 /// In HOTCUE mode these are hot cues 1 to 8 of deck A, then of deck B.
@@ -106,6 +123,22 @@ const TRANSPORT: [u8; 16] = [
 const SHIFT_LAMP: usize = 28;
 const HOTCUE_LAMP: usize = 30;
 
+/// Both input and lamp feedback use this mapping. Each deck has four
+/// consecutive physical switches and four private, source-specific addresses.
+fn shifted_fx(layout: &Layout, cc: u8) -> Option<[u8; 2]> {
+    let index = usize::from(cc - FX1_ON);
+    let side = index / 4;
+    let offset = match layout[side][index % 4] {
+        X1Button::Fx => return Some([SHIFTED, cc]),
+        X1Button::Off => return None,
+        X1Button::Vocal => 0,
+        X1Button::Inst => 1,
+        X1Button::Drums => 2,
+        X1Button::Bass => 3,
+    };
+    Some([STEM, [FX1_ON, FX2_ON][side] + offset])
+}
+
 pub(crate) fn request() {
     REQUESTED.store(true, Relaxed);
 }
@@ -116,6 +149,44 @@ pub(crate) fn requested() -> bool {
 
 pub(super) fn is_device(device: &Device) -> bool {
     device.input_id == INPUT_ID
+}
+
+/// Only reinterpret direct USB wheel turns. Both rows already deliver signed,
+/// unaccelerated steps. Resolve the deck before queuing any UI mirror.
+pub(super) fn wheel_event(
+    hub: &Hub,
+    dev: &Device,
+    [layer, cc, _]: [u8; 3],
+    mut ev: super::Event,
+) -> Option<super::Event> {
+    use super::X1Browse::*;
+    if !matches!(cc, BROWSE_A | BROWSE_B)
+        || !matches!(layer, NORMAL | SHIFTED)
+        || !matches!(ev.val, Val::Rel(_))
+        || !is_device(dev)
+    {
+        return Some(ev);
+    }
+    let mode =
+        [Selected, Side, ShiftSelected, ShiftSide, Beat][hub.x1_browse.load(Relaxed) as usize];
+    if mode == Beat {
+        return Some(ev);
+    }
+    if (layer == NORMAL) == matches!(mode, Selected | Side) {
+        let target = if matches!(mode, Selected | ShiftSelected) {
+            0
+        } else {
+            cc - BROWSE_A + 1
+        };
+        ev.deck = hub.deck_ix(target)? as u8 + 1;
+        ev.tag = super::registry().tag("ChannelFader");
+        ev.fast = true;
+    } else {
+        ev.tag = super::registry().tag("Browse");
+        ev.fast = false;
+        ev.deck = 0;
+    }
+    Some(ev)
 }
 
 /// The lamp of a button in the DIMM_LEDS frame.
@@ -206,8 +277,9 @@ struct Decoder {
     knobs: Option<[u16; 8]>,
     shift: bool,
     hot_cue: bool,
-    /// The layer each held button was pressed on: its release goes to the same row.
-    held: [u8; 64],
+    layout: Layout,
+    /// Keep both bytes so an assignment change while held cannot redirect a release.
+    held: [Option<[u8; 2]>; 64],
 }
 
 impl Decoder {
@@ -218,7 +290,8 @@ impl Decoder {
             knobs: None,
             shift: false,
             hot_cue: false,
-            held: [0; 64],
+            layout: Layout::default(),
+            held: [None; 64],
         }
     }
 
@@ -303,14 +376,19 @@ impl Decoder {
                         }
                     }
                     _ if down => {
-                        let status = self.status(cc);
-                        self.held[usize::from(cc)] = status;
-                        emit([status, cc, 127]);
+                        let target = if self.shift && (FX1_ON..=FX2_3).contains(&cc) {
+                            shifted_fx(&self.layout, cc)
+                        } else {
+                            Some([self.status(cc), cc])
+                        };
+                        self.held[usize::from(cc)] = target;
+                        if let Some([status, code]) = target {
+                            emit([status, code, 127]);
+                        }
                     }
                     _ => {
-                        let status = std::mem::take(&mut self.held[usize::from(cc)]);
-                        if status != 0 {
-                            emit([status, cc, 0]);
+                        if let Some([status, code]) = self.held[usize::from(cc)].take() {
+                            emit([status, code, 0]);
                         }
                     }
                 }
@@ -355,6 +433,9 @@ impl Decoder {
 /// The 31 lamp levels of the DIMM_LEDS frame.
 struct Lamps {
     normal: [u8; LAMPS],
+    /// Cached even when SHIFT is up so a new assignment lights immediately.
+    stems: [u8; 8],
+    layout: Layout,
     /// The transport lamps in HOTCUE mode.
     hot_cue: [u8; LAMPS],
     shift: bool,
@@ -366,6 +447,8 @@ impl Default for Lamps {
     fn default() -> Self {
         Self {
             normal: [DIM; LAMPS],
+            stems: [DIM; 8],
+            layout: Layout::default(),
             hot_cue: [DIM; LAMPS],
             shift: false,
             hot_cue_mode: false,
@@ -377,23 +460,34 @@ impl Default for Lamps {
 impl Lamps {
     /// One output packet of the built-in map.
     fn apply(&mut self, [status, cc, value]: [u8; 3]) {
+        let level = if value == 0 { DIM } else { BRIGHT };
+        if status == STEM && (FX1_ON..=FX2_3).contains(&cc) {
+            let saved = &mut self.stems[usize::from(cc - FX1_ON)];
+            if *saved != level {
+                *saved = level;
+                self.changed |= self.shift
+                    && (FX1_ON..=FX2_3)
+                        .any(|button| shifted_fx(&self.layout, button) == Some([STEM, cc]));
+            }
+            return;
+        }
         let layer = match status {
             NORMAL => &mut self.normal,
             HOT_CUE => &mut self.hot_cue,
             _ => return,
         };
         let Some(index) = lamp(cc) else { return };
-        let level = if value == 0 { DIM } else { BRIGHT };
         if layer[index] != level {
             layer[index] = level;
             self.changed = true;
         }
     }
 
-    fn set_modes(&mut self, shift: bool, hot_cue: bool) {
-        if (shift, hot_cue) != (self.shift, self.hot_cue_mode) {
+    fn set_modes(&mut self, shift: bool, hot_cue: bool, layout: Layout) {
+        if (shift, hot_cue) != (self.shift, self.hot_cue_mode) || (shift && self.layout != layout) {
             self.shift = shift;
             self.hot_cue_mode = hot_cue;
+            self.layout = layout;
             self.changed = true;
         }
     }
@@ -402,6 +496,16 @@ impl Lamps {
         let mut frame = [0; 1 + LAMPS];
         frame[0] = DIMM_LEDS;
         frame[1..].copy_from_slice(&self.normal);
+        if self.shift {
+            for button in FX1_ON..=FX2_3 {
+                let Some(index) = lamp(button) else { continue };
+                match shifted_fx(&self.layout, button) {
+                    Some([STEM, cc]) => frame[1 + index] = self.stems[usize::from(cc - FX1_ON)],
+                    None => frame[1 + index] = DIM,
+                    _ => {} // Factory FX lamp.
+                }
+            }
+        }
         if self.hot_cue_mode {
             for index in TRANSPORT.into_iter().filter_map(lamp) {
                 frame[1 + index] = self.hot_cue[index];
@@ -663,7 +767,7 @@ pub(super) fn start(hub: &Arc<Hub>) {
     direct_reader::start(hub, &hub.x1, "x1-usb", "X1 USB", Usb::open, run);
 }
 
-fn mapped_device() -> Result<Arc<Device>> {
+pub(super) fn mapped_device() -> Result<Arc<Device>> {
     let map = MidiMap::load(NAME, Some(CSV), None)
         .map_err(|_| anyhow::anyhow!("Could not load the built-in X1 mapping"))?;
     Ok(Device::mapped(
@@ -733,6 +837,8 @@ fn run(hub: &Weak<Hub>, mut usb: Usb, session: &direct_reader::Session<'_>) -> R
         if !session.active() {
             break Ok(());
         }
+        // One snapshot for the entire report and its feedback, even on idle polls.
+        decoder.layout = hub.x1_layout();
         if let Some(report) = report {
             let t_ms = hub.born.elapsed().as_secs_f64() * 1000.0;
             let mode_epoch = hub.mode_epoch.load(Relaxed);
@@ -749,7 +855,7 @@ fn run(hub: &Weak<Hub>, mut usb: Usb, session: &direct_reader::Session<'_>) -> R
         }
         let frame = {
             let mut lamps = lamps.lock();
-            lamps.set_modes(decoder.shift, decoder.hot_cue);
+            lamps.set_modes(decoder.shift, decoder.hot_cue, decoder.layout);
             lamp_cadence.take(&mut lamps, Instant::now(), usb.commands.pending() != 0)
         };
         if let Some(frame) = frame {
@@ -779,8 +885,12 @@ fn run(hub: &Weak<Hub>, mut usb: Usb, session: &direct_reader::Session<'_>) -> R
 
 #[cfg(test)]
 mod tests {
+    use super::X1Button::{Bass, Drums, Fx, Inst, Off, Vocal};
     use super::*;
+    use crate::midi::{registry, Act};
     use crate::midi_csv::{self, CsvFile};
+
+    const MUTES: Layout = [[Vocal, Inst, Drums, Bass]; 2];
 
     #[test]
     fn windows_hint_distinguishes_winusb_from_a_driver_switch() {
@@ -936,6 +1046,60 @@ mod tests {
         assert!(panel.hold(SHIFT, false).is_empty());
         assert_eq!(panel.hold(A_CUE, false), [[SHIFTED, A_CUE, 0]]);
         assert_eq!(panel.tap(A_CUE), [[NORMAL, A_CUE, 127], [NORMAL, A_CUE, 0]]);
+    }
+
+    #[test]
+    fn shift_fx_routes_fast_stem_buttons_to_both_decks_and_preserves_stock_layers() {
+        let device = mapped_device().unwrap();
+        let mut map = device.map.lock();
+        let mut panel = Panel::new(&map);
+        panel.tap(HOTCUE);
+        for (deck, on) in [(1, FX1_ON), (2, FX2_ON)] {
+            for (slot, source) in [3, 2, 0, 1].into_iter().enumerate() {
+                let cc = on + slot as u8;
+                panel.decoder.layout = Layout::default();
+                panel.hold(SHIFT, true);
+                assert_eq!(panel.tap(cc), [[SHIFTED, cc, 127], [SHIFTED, cc, 0]]);
+                panel.decoder.layout = MUTES;
+                let packets = panel.tap(cc);
+                assert_eq!(packets, [[STEM, cc, 127], [STEM, cc, 0]]);
+                for packet in packets {
+                    let event = map.handle(&packet, 1.0).unwrap();
+                    assert_eq!(event.deck, deck);
+                    assert!(event.fast, "stem input must reach the worker");
+                    assert_eq!(event.val, Val::On(packet[2] != 0, packet[2]));
+                    let action = registry().get(event.tag).unwrap();
+                    assert_eq!(action.act, Act::StemPart(source));
+                    let outputs = map.outputs_at(u16::from_be_bytes([STEM, cc]));
+                    assert_eq!(outputs.len(), 1);
+                    assert_eq!(outputs[0].deck, deck);
+                    assert_eq!(outputs[0].name, action.name);
+                    assert_eq!(map.led_message(&outputs[0], packet[2]), packet);
+                }
+                panel.hold(SHIFT, false);
+                assert_eq!(panel.tap(cc), [[NORMAL, cc, 127], [NORMAL, cc, 0]]);
+            }
+        }
+    }
+
+    #[test]
+    fn live_shift_edits_keep_releases_on_the_pressed_addresses_and_off_stays_silent() {
+        let mut panel = Panel::new(&map());
+        panel.decoder.layout = [[Bass, Off, Drums, Fx], [Fx, Vocal, Inst, Off]];
+        panel.hold(SHIFT, true);
+        assert_eq!(panel.hold(FX1_ON, true), [[STEM, FX1_3, 127]]);
+        assert_eq!(panel.hold(FX2_1, true), [[STEM, FX2_ON, 127]]);
+        assert!(panel.hold(FX1_1, true).is_empty());
+        assert_eq!(panel.hold(FX2_ON, true), [[SHIFTED, FX2_ON, 127]]);
+        panel.decoder.layout = MUTES;
+        assert!(panel.send().is_empty());
+        assert!(panel.hold(SHIFT, false).is_empty());
+        assert_eq!(panel.hold(FX1_ON, false), [[STEM, FX1_3, 0]]);
+        assert_eq!(panel.hold(FX2_1, false), [[STEM, FX2_ON, 0]]);
+        assert!(panel.hold(FX1_1, false).is_empty());
+        assert_eq!(panel.hold(FX2_ON, false), [[SHIFTED, FX2_ON, 0]]);
+        panel.hold(SHIFT, true);
+        assert_eq!(panel.tap(FX1_ON), [[STEM, FX1_ON, 127], [STEM, FX1_ON, 0]]);
     }
 
     #[test]
@@ -1098,6 +1262,11 @@ mod tests {
                 packets.extend(panel.send());
             }
         }
+        panel.decoder.layout = MUTES;
+        panel.hold(SHIFT, true);
+        for button in FX1_ON..=FX2_3 {
+            packets.extend(panel.tap(button));
+        }
         panel.hold(SHIFT, false);
         for index in 0..8 {
             packets.extend(panel.knob(index, 4095));
@@ -1143,6 +1312,40 @@ mod tests {
     }
 
     #[test]
+    fn shift_feedback_tracks_live_assignments_and_restores_normal_fx_lamps() {
+        let mut lamps = Lamps::default();
+        let level = |frame: &[u8; 1 + LAMPS], button| frame[1 + lamp(button).unwrap()];
+        for cc in [FX1_1, FX1_3, FX2_ON] {
+            lamps.apply([NORMAL, cc, 127]);
+        }
+        lamps.apply([HOT_CUE, A_PLAY, 127]);
+        let normal = lamps.take_frame().unwrap();
+        lamps.apply([STEM, FX1_3, 127]); // left bass
+        lamps.apply([STEM, FX2_ON, 127]); // right vocal
+        assert_eq!(lamps.take_frame(), None, "hidden stem lamps stay cached");
+        let layout = [[Bass, Off, Drums, Fx], [Fx, Vocal, Inst, Off]];
+        lamps.set_modes(true, true, layout);
+        let frame = lamps.take_frame().unwrap();
+        assert_eq!(level(&frame, FX1_ON), BRIGHT);
+        assert_eq!(level(&frame, FX1_1), DIM);
+        assert_eq!(level(&frame, FX1_3), BRIGHT);
+        assert_eq!(level(&frame, FX2_ON), BRIGHT);
+        assert_eq!(level(&frame, FX2_1), BRIGHT);
+        assert_eq!(level(&frame, A_PLAY), BRIGHT);
+        lamps.apply([STEM, FX2_ON, 0]);
+        let frame = lamps.take_frame().unwrap();
+        assert_eq!(level(&frame, FX2_1), DIM);
+        assert_eq!(level(&frame, FX1_ON), BRIGHT);
+        lamps.set_modes(true, true, MUTES);
+        let frame = lamps.take_frame().unwrap();
+        assert_eq!(level(&frame, FX1_ON), DIM);
+        assert_eq!(level(&frame, FX1_3), BRIGHT);
+        assert_eq!(level(&frame, FX2_ON), DIM);
+        lamps.set_modes(false, false, MUTES);
+        assert_eq!(lamps.take_frame(), Some(normal));
+    }
+
+    #[test]
     fn lamp_frames_follow_the_output_rows_and_the_modes() {
         let mut lamps = Lamps::default();
         let first = lamps.take_frame().expect("the first frame is sent");
@@ -1159,14 +1362,14 @@ mod tests {
         lamps.apply([NORMAL, A_PLAY, 127]);
         assert_eq!(lamps.take_frame(), None, "an unchanged lamp sends nothing");
         lamps.apply([NORMAL, A_PLAY, 0]);
-        lamps.set_modes(true, true);
+        lamps.set_modes(true, true, Layout::default());
         let frame = lamps.take_frame().expect("the modes changed");
         // HOTCUE mode shows the cues on the transport lamps; both mode buttons light.
         assert_eq!(frame[1 + 23], BRIGHT);
         assert_eq!(frame[1 + 22], DIM);
         assert_eq!(frame[1 + SHIFT_LAMP], BRIGHT);
         assert_eq!(frame[1 + HOTCUE_LAMP], BRIGHT);
-        lamps.set_modes(false, false);
+        lamps.set_modes(false, false, Layout::default());
         let frame = lamps.take_frame().expect("the modes changed");
         assert_eq!(frame[1 + 23], DIM);
         assert_eq!(frame[1 + HOTCUE_LAMP], DIM);
@@ -1298,7 +1501,8 @@ mod tests {
         for output in &map.outputs {
             let [status, cc] = output.code.to_be_bytes();
             assert!(
-                matches!(status, NORMAL | HOT_CUE),
+                matches!(status, NORMAL | HOT_CUE)
+                    || (status == STEM && (FX1_ON..=FX2_3).contains(&cc)),
                 "{} {:04X}",
                 output.name,
                 output.code

@@ -1449,7 +1449,7 @@ pub fn handle(app: &mut App, id: &str) {
                 }
             }
         }
-        "export_device" => crate::ui_browser::open_export(app, vec![], vec![]),
+        "export_device" => crate::ui_browser::open_usb_export(app),
         "stem_vocals" => {
             crate::stem_export::request(app, &sel, crate::stem_export::Part::Vocals, false)
         }

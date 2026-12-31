@@ -12,6 +12,7 @@ use crate::app::*;
 use crate::model::*;
 use crate::theme::*;
 use crate::ui_browser::{tree_row, TreeIcon};
+use crate::ui_kit::WorkspaceWindow as _;
 use eframe::egui;
 use egui::{Context, RichText, Ui};
 use serde::{Deserialize, Serialize};
@@ -279,7 +280,8 @@ pub fn windows(app: &mut App, ctx: &Context) {
         .open(&mut open)
         .collapsible(false)
         .default_width(520.0)
-        .show(ctx, |ui| {
+        .scroll([true, true])
+        .show_workspace(ctx, "hot_cue_banks", |ui| {
             match app.device_ui.banks.rename.clone() {
                 Some((rid, mut text)) if rid == id => {
                     ui.horizontal(|ui| {

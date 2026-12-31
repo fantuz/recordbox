@@ -447,9 +447,29 @@ fn lane_sum(v: &[f64]) -> f64 {
     s
 }
 
+pub type FoldedPeak = (bool, Option<f64>);
+pub type FoldBlock<'a> = dyn Fn(&[f64], &mut [FoldedPeak]) + Sync + 'a;
+pub type FoldWorker = fn(&[f64], &mut [FoldedPeak], &FoldBlock<'_>);
+
+pub fn default_fold_worker(candidates: &[f64], peaks: &mut [FoldedPeak], fold: &FoldBlock<'_>) {
+    #[cfg(any(windows, target_os = "linux"))]
+    fold(candidates, peaks);
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let threads = std::thread::available_parallelism().map(|v| v.get()).unwrap_or(4).clamp(1, 8);
+        let chunk = candidates.len().div_ceil(threads).max(1);
+        std::thread::scope(|sc| {
+            for (part, out) in candidates.chunks(chunk).zip(peaks.chunks_mut(chunk)) {
+                sc.spawn(move || fold(part, out));
+            }
+        });
+    }
+}
+
 /// State of the BPM / position refinement (`UnitBeatAdjust` fields +24, +32, +40, +48..+80, +88).
 pub struct UbaRefine<'a> {
     pub env: &'a Uba,
+    pub(super) fold_worker: FoldWorker,
     /// Number of candidate beat lists made so far (+24).
     counter: i32,
     /// Beats in the list being refined (+32).
@@ -468,7 +488,7 @@ pub struct UbaRefine<'a> {
 impl<'a> UbaRefine<'a> {
     pub fn new(env: &'a Uba) -> UbaRefine<'a> {
         let w = (2 * ((env.sr4 as f64 * 0.05) as i32)).max(1) as usize;
-        UbaRefine { env, counter: 0, count: 0, peak40: 0.0, pushed: 0, beat_data: Default::default(), fold: [vec![0.0; w], vec![0.0; w], vec![0.0; w], vec![0.0; w], vec![0.0; w]] }
+        UbaRefine { env, fold_worker: default_fold_worker, counter: 0, count: 0, peak40: 0.0, pushed: 0, beat_data: Default::default(), fold: [vec![0.0; w], vec![0.0; w], vec![0.0; w], vec![0.0; w], vec![0.0; w]] }
     }
 
     fn half_window(&self) -> i32 {
@@ -609,26 +629,17 @@ impl<'a> UbaRefine<'a> {
         let mut bpms = vec![0f64; n];
         let mut peaks = vec![0f64; n];
         let cand: Vec<f64> = (0..n).map(|i| ((i as f64).mul_add(0.0000625, bpm0)).max(70.0).min(180.0)).collect();
-        // every candidate's folded peak, computed in parallel (independent of each other)
-        let threads = std::thread::available_parallelism().map(|v| v.get()).unwrap_or(4).clamp(1, 8);
-        let mut folded: Vec<(bool, Option<f64>)> = vec![(false, None); n];
-        {
-            let this = &*self;
-            let chunk = n.div_ceil(threads).max(1);
-            std::thread::scope(|sc| {
-                for (part, out) in cand.chunks(chunk).zip(folded.chunks_mut(chunk)) {
-                    sc.spawn(move || {
-                        let mut buf = Vec::new();
-                        for (b, o) in part.iter().zip(out.iter_mut()) {
-                            match this.create_beat_data(*b, start) {
-                                Some(d) => *o = (true, this.fold_peak(beats, &d, &mut buf)),
-                                None => *o = (false, None),
-                            }
-                        }
-                    });
+        // Only independent candidates may share the pool. Preserve the sum
+        // for each beat and the original scan order for ties and continuations.
+        let mut folded = vec![(false, None); n];
+        (self.fold_worker)(&cand, &mut folded, &|part, out| {
+            let mut buf = Vec::new();
+            for (b, o) in part.iter().zip(out) {
+                if let Some(d) = self.create_beat_data(*b, start) {
+                    *o = (true, self.fold_peak(beats, &d, &mut buf));
                 }
-            });
-        }
+            }
+        });
         let mut best: Option<(i32, f64)> = None;
         for i in 0..n {
             let b = cand[i];
@@ -1481,6 +1492,65 @@ pub fn to_i16(samples: &[f32]) -> Vec<i16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn grid_fold_keeps_playback_local_and_concurrent_scans_in_their_pool() {
+        use crate::analysis::{GridPass, rb_hp::GridJob};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(3).build().unwrap();
+        let run = |parallel, expected_parts| {
+            let owner = std::thread::current().id();
+            let worker = GridPass { cancelled: &|| false, parallel }.fold_worker();
+            let parts = AtomicUsize::new(0);
+            let candidates: Vec<_> = (0..160).map(f64::from).collect();
+            let mut folded = vec![(false, None); candidates.len()];
+            worker(&candidates, &mut folded, &|chunk, out| {
+                if expected_parts == 1 {
+                    assert_eq!(std::thread::current().id(), owner);
+                } else {
+                    assert!(pool.current_thread_index().is_some());
+                }
+                parts.fetch_add(1, Ordering::Relaxed);
+                for (&b, dst) in chunk.iter().zip(out) { *dst = (true, Some(b)); }
+            });
+            assert_eq!(parts.load(Ordering::Relaxed), expected_parts);
+            for (i, &peak) in folded.iter().enumerate() { assert_eq!(peak, (true, Some(i as f64))); }
+        };
+        run(true, 1); // Outside a worker, never create or enlist a global pool.
+        pool.broadcast(|_| {
+            run(false, 1); // Playback stays on one worker even inside Rayon.
+            run(true, 3); // Each job shares the same three workers.
+        });
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn grid_fold_uneven_partitions_match_serial_peak_and_beat_positions() {
+        use crate::analysis::{GridPass, rb_hp::GridJob};
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(3).build().unwrap();
+        for sr in [44_100, 48_000] {
+            let mut env = Uba::new(sr, &vec![0; (sr * 10) as usize]);
+            let start = sr / 32;
+            // Ten narrow transients at 120 BPM in the quarter-rate envelope.
+            for i in 0..10 { env.high_f[(start + (i * sr + 4) / 8) as usize] = 100.0; }
+            let scan = |parallel| {
+                let mut refine = UbaRefine::new(&env);
+                refine.fold_worker = GridPass { cancelled: &|| false, parallel }.fold_worker();
+                refine.count = 10;
+                let (mut bpm, mut peak, mut index, mut more) = (0., 0., -1, true);
+                refine.get_peak_bpm(119.95, 50, start, 10, &mut bpm, &mut peak, &mut index, &mut more);
+                assert_eq!(refine.counter, 1600);
+                assert_eq!(refine.pushed, 1600);
+                assert_eq!(peak, 800.0); // Only the eight inner beats contribute.
+                // First tied maximum, before rounding would shift the eighth beat by one sample.
+                assert_eq!(index, if sr == 44_100 { 779 } else { 781 });
+                (bpm.to_bits(), peak.to_bits(), index, more, refine.beat_data)
+            };
+            assert_eq!(scan(false), pool.install(|| scan(true)), "sr={sr}");
+        }
+    }
 
     #[test]
     fn rejected_window_clears_continuation_and_does_not_advance() {
