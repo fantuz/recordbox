@@ -64,6 +64,7 @@ Every guide in this folder, one line each. New to recordbox? Start with [Install
 - [Pioneer DJM USB MIDI profiles](DJM-MIDI.md): DJM mixers as control surfaces.
 - [Pioneer DJM-750 USB MIDI](DJM-750-MIDI.md): the original four-channel DJM-750.
 - [Korg NTS-3 kaoss pad kit template](NTS-3-MIDI.md): the Total FX pad as a Beat FX touch control.
+- [MIDI clock output](MIDI-CLOCK.md): MIDI clock from the master deck to an effects unit or synth; the NTS-3 and KAOSS PAD V settings.
 - [Korg SQ-1 sampler template](SQ-1-MIDI.md): the SQ-1 as a step sequencer for the Sampler.
 - [Groove Circuit: drum capture and MIDI](GROOVE-CIRCUIT-CAPTURE.md): the DDJ-GRV6 prototype.
 - [USB HID diagnostics for CDJ and XDJ players](CDJ-2000-HID-PROBE.md): the HID probe and what it records.
