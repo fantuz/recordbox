@@ -171,7 +171,7 @@ the window is minimised, hidden, covered or stalled:
 | Worker, as before | PLAY/PAUSE, CUE, STOP, hot cues, sampler pads, mixer faders and EQ, TEMPO, master level, jog, drum pads, headphones |
 | Worker, new in 0.11.10 | LOOP IN, LOOP OUT, RELOOP/EXIT, RE-TRIGGER, AUTO and 4-BEAT LOOP, BEAT LOOP buttons and pads, LOOP 1/2, x2 and the loop size rotary, Beat Jump pads, pages and banks and fixed jumps (playing, stopped or with a loop), BEAT SYNC with the follower's tempo and its jump onto the master's beat, MASTER, and the COLOR knob of deck channels 1–4 |
 | Worker, new in 0.11.11 | Beat FX LEVEL/DEPTH, as a ride the next audio period plays ([below](#beat-fx-level-without-a-frame)) |
-| Worker, through the switch owner (from 0.11.14) | Beat FX ON, effect select and beat select; after 0.11.14 also the unit's BEAT buttons and BEAT rotary, FX MODE and an effect chosen directly (`FX1-1Select.ECHO` and similar) ([below](#beat-fx-on-effect-and-beat-without-a-frame)) |
+| Worker, through the switch owner (from 0.11.14) | Beat FX ON, effect select and beat select; from 0.11.15 also the unit's BEAT buttons and BEAT rotary, FX MODE and an effect chosen directly (`FX1-1Select.ECHO` and similar) ([below](#beat-fx-on-effect-and-beat-without-a-frame)) |
 | Interface | TAP and Release FX, COLOR on the master and sampler channels, CFX select, the Beat FX beat target selectors, Q, SLIP, REVERSE, key shift and KEY SYNC, tempo range and reset, PAD FX, SLICER, memory cues, LOAD, library and panel controls |
 
 GRID ADJUST and GRID SLIDE ([#321](https://github.com/fantuz/recordbox/issues/321)) are held
