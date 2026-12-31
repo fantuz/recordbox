@@ -930,11 +930,11 @@ mod tests {
     #[test]
     fn fx_mode_and_an_effect_chosen_by_name_follow_the_modes_list() {
         let mut state = seeded();
-        let info = |single: bool, n: usize| *super::super::list(single).nth(n).unwrap();
+        let kind = |single: bool, n: usize| super::super::list(single).nth(n).unwrap().kind;
         let index = |k: Kind| super::super::INFO.iter().position(|i| i.kind == k).unwrap() as u8;
         // Multi mode: the chosen effect goes to its own slot, switched off.
         apply_for_test(&mut state, 0, Op::On(1));
-        let k = info(false, 3).kind;
+        let k = kind(false, 3);
         apply_for_test(
             &mut state,
             0,
@@ -949,7 +949,7 @@ mod tests {
         // FX MODE: single mode, where only the first button chooses.
         apply_for_test(&mut state, 0, Op::Mode);
         assert!(state.published.units[0].params.single);
-        let one = info(true, 2).kind;
+        let one = kind(true, 2);
         apply_for_test(
             &mut state,
             0,
