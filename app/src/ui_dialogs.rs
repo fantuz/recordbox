@@ -1733,7 +1733,7 @@ fn about_contents(ui: &mut egui::Ui, log_folder: &std::path::Path) -> bool {
         ui,
         "Library management, track analysis, set preparation and USB export for CDJ/XDJ players.",
     );
-    kit::message_note(ui, "Everything stays on this Mac. Your music files and any existing rekordbox library are never modified.");
+    kit::message_note(ui, "Everything stays on this computer. Your music files and any existing rekordbox library are never modified.");
     // The app log (#94), for a bug report.
     ui.add_space(10.0);
     kit::message_note(
@@ -1792,6 +1792,13 @@ mod about_tests {
                     .iter()
                     .any(|(text, _)| text.contains("/synthetic/Recordbox/logs")
                         && text.contains("recordbox.log")),
+                "{texts:?}"
+            );
+            // About is shown on Windows and Linux too, so it must not speak of "this Mac".
+            assert!(
+                texts
+                    .iter()
+                    .any(|(text, _)| text.contains("Everything stays on this computer")),
                 "{texts:?}"
             );
             let button = texts
