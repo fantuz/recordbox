@@ -26,6 +26,8 @@ const SESSION_MARKER: &str = "session.open";
 
 static LOG: OnceLock<Mutex<Log>> = OnceLock::new();
 static PENDING_LOG: OnceLock<PendingLog> = OnceLock::new();
+/// Where `init` opened the log, read by the interface without waiting on the writer's lock.
+static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 // Keep room for warnings and errors even when regular UI diagnostics arrive in bursts.
 const INFO_LIMIT: usize = 64;
@@ -465,10 +467,26 @@ fn close_session(log: &mut Log) -> bool {
     true
 }
 
+/// The log folder inside a data folder.
+fn folder_in(data: &Path) -> PathBuf {
+    data.join("logs")
+}
+
+/// The folder that holds recordbox.log, for **Help → Open the App Log Folder** and About
+/// (#94): where this session opened its log, or where `init` opens it. That is the shared
+/// data folder for every MP3 timeline: `--mp3-timeline rekordbox` moves the library into a
+/// subfolder, not the log.
+pub fn folder() -> PathBuf {
+    LOG_DIR
+        .get()
+        .cloned()
+        .unwrap_or_else(|| folder_in(&crate::db::shared_data_dir_for_inspection()))
+}
+
 /// Start the log in DATA/logs, record panics there and sample memory every minute. If the
 /// folder cannot be opened, recordbox runs as before with stderr only.
 pub fn init(data: &Path) {
-    let log = match Log::open(&data.join("logs")) {
+    let log = match Log::open(&folder_in(data)) {
         Ok(log) => log,
         Err(error) => {
             eprintln!("Could not open the app log: {error}");
@@ -477,9 +495,11 @@ pub fn init(data: &Path) {
     };
     // Read before this session writes anything: the last entry is the previous session's.
     let previous = begin_session(&log.dir);
+    let dir = log.dir.clone();
     if LOG.set(Mutex::new(log)).is_err() {
         return;
     }
+    let _ = LOG_DIR.set(dir);
     install_panic_hook();
     if let Some(warning) = previous {
         warn(warning);
@@ -1532,5 +1552,43 @@ mod tests {
     #[test]
     fn memory_samples_name_their_numbers() {
         assert!(memory().starts_with("memory: "));
+    }
+
+    #[test]
+    fn the_log_folder_users_open_is_where_the_log_is_written_with_either_mp3_timeline() {
+        // #94: Help → Open the App Log Folder opened the collection folder. The opt-in
+        // rekordbox MP3 timeline keeps its library in a subfolder, while the log stays in the
+        // shared data folder, so the menu opened an empty folder. The timeline is chosen once
+        // per process, so the rekordbox side runs in a child.
+        const CHILD: &str = "RECORDBOX_TEST_APPLOG_TIMELINE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            crate::audio::Mp3Timeline::Rekordbox.initialize();
+            let root = PathBuf::from(std::env::var_os("PREPDECK_DATA").unwrap());
+            // What main passes to init.
+            let written = Log::open(&folder_in(&crate::db::shared_data_dir()))
+                .unwrap()
+                .dir;
+            assert_eq!(written, root.join("logs"));
+            assert_eq!(folder(), written);
+            assert!(written.join(FILE).exists());
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "applog::tests::the_log_folder_users_open_is_where_the_log_is_written_with_either_mp3_timeline",
+                "--nocapture",
+            ])
+            .env("PREPDECK_DATA", dir.path())
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
     }
 }
