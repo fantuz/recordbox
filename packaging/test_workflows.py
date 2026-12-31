@@ -403,7 +403,7 @@ class RerunUnacquiredWorkflowTests(unittest.TestCase):
                       '--run-id "$RUN_ID" --attempt "$ATTEMPT"', self.rerun)
 
 
-# --- Draft pull requests run no macOS or ARM job ------------------------------------------------------
+# --- Draft pull requests run no macOS job ------------------------------------------------------
 
 PR_TYPES = "types: [opened, synchronize, reopened, ready_for_review]"
 DRAFT_CHECK = "github.event_name != 'pull_request' || !github.event.pull_request.draft"
@@ -612,8 +612,8 @@ def runners(workflow_name: str, workflow: str, results: dict, github: dict, outp
     return labels
 
 
-def mac_or_arm_label(label: str) -> bool:
-    return label.startswith("macos") or "-arm" in label or label.endswith("arm64")
+def apple_label(label: str) -> bool:
+    return label.startswith("macos")
 
 
 def pull_request(action: str, draft: bool) -> dict:
@@ -639,11 +639,11 @@ def job_outputs(github: dict, *, reuse: str = "", version_changed: str = "false"
 
 
 class DraftPullRequestTests(unittest.TestCase):
-    """Draft pull requests run Linux and Windows x86_64 jobs and request no macOS or ARM runner; ready ones,
-    pushes, tags and manual runs run everything as before."""
+    """Draft pull requests run every job except the Apple ones (Linux, Windows x86_64 and Windows on Arm) and
+    request no macOS runner; ready ones, pushes, tags and manual runs run everything as before."""
 
     PR_WORKFLOWS = ("build.yml", "compare-grids.yml", "db-helper.yml", "homebrew.yml", "practice-links.yml")
-    DRAFT_RUNNERS = {"build.yml": {"ubuntu-22.04", "windows-2022"}, "db-helper.yml": {"ubuntu-22.04", "windows-2022"},
+    DRAFT_RUNNERS = {"build.yml": {"ubuntu-22.04", "windows-2022", "windows-11-arm"}, "db-helper.yml": {"ubuntu-22.04", "windows-2022"},
                      "compare-grids.yml": {"ubuntu-24.04"}, "practice-links.yml": {"ubuntu-24.04"},
                      "homebrew.yml": set()}
 
@@ -662,21 +662,23 @@ class DraftPullRequestTests(unittest.TestCase):
         self.assertTrue(evaluate_expression("'Push' == 'push'", {}, FUNCTIONS))
         self.assertEqual(evaluate_expression("fromJSON('[]')", {}, FUNCTIONS), [])
 
-    def test_the_target_tables_drop_every_mac_and_arm_runner_for_drafts(self):
-        for label, expected in (("macos-26", True), ("macos-15-intel", True), ("windows-11-arm", True),
-                                ("ubuntu-24.04-arm", True), ("windows-2022", False), ("ubuntu-22.04", False)):
+    def test_the_target_tables_drop_every_apple_runner_for_drafts(self):
+        for label, expected in (("macos-26", True), ("macos-15-intel", True), ("windows-11-arm", False),
+                                ("ubuntu-24.04-arm", False), ("windows-2022", False), ("ubuntu-22.04", False)):
             with self.subTest(runner=label):
-                self.assertEqual(ci_targets.mac_or_arm({"os": label}), expected)
-                self.assertEqual(mac_or_arm_label(label), expected)
+                self.assertEqual(ci_targets.apple({"os": label}), expected)
+                self.assertEqual(apple_label(label), expected)
+        self.assertTrue(ci_targets.apple({"os": "windows-2022", "retry_os": "macos-15"}))
         for name, targets in ci_targets.MATRICES.items():
             with self.subTest(matrix=name):
                 self.assertEqual(ci_targets.select(targets, False), list(targets))
                 kept = ci_targets.select(targets, True)
-                self.assertFalse(any(ci_targets.mac_or_arm(t) for t in kept))
-                self.assertEqual(len(kept), sum(not ci_targets.mac_or_arm(t) for t in targets))
+                self.assertFalse(any(ci_targets.apple(t) for t in kept))
+                self.assertEqual(len(kept), sum(not ci_targets.apple(t) for t in targets))
         draft = ci_targets.outputs(True)
         self.assertEqual([t["platform"] for t in json.loads(draft["package_targets"])], ["windows", "linux"])
-        self.assertEqual(json.loads(draft["windows_targets"]), [])
+        self.assertEqual([t["label"] for t in json.loads(draft["windows_targets"])], ["arm64"])
+        self.assertEqual([t["platform"] for t in json.loads(draft["db_helper_targets"])], ["linux", "windows"])
         script = subprocess.run(["python3", "-I", str(ROOT / "packaging/ci_targets.py"), "--draft", "true"],
                                 capture_output=True, text=True, check=True).stdout
         self.assertEqual(script.splitlines()[0], "draft=true")
@@ -695,7 +697,7 @@ class DraftPullRequestTests(unittest.TestCase):
                 self.assertIn(PR_TYPES, trigger)
         self.assertEqual(found, set(self.PR_WORKFLOWS))
 
-    def test_a_draft_pull_request_requests_no_mac_or_arm_runner(self):
+    def test_a_draft_pull_request_requests_no_apple_runner(self):
         for name in self.PR_WORKFLOWS:
             for action in ("opened", "synchronize", "reopened"):
                 with self.subTest(workflow=name, action=action):
@@ -726,22 +728,24 @@ class DraftPullRequestTests(unittest.TestCase):
                        "GITHUB_REF": github["ref"]}
         return subprocess.run(["bash", "-e", "-c", script], env=environment, capture_output=True, text=True).returncode
 
-    def test_a_draft_runs_the_linux_and_windows_jobs_and_passes_its_gate(self):
+    def test_a_draft_runs_every_job_but_the_apple_ones_and_passes_its_gate(self):
         for changed in ("false", "true"):
             with self.subTest(version_changed=changed):
                 github = pull_request("synchronize", True)
                 results = simulate(self.build, github, outputs=job_outputs(github, version_changed=changed))
                 self.assertEqual({j for j, r in results.items() if r == "skipped"},
-                                 {"windows_targets", "macos_sign", "macos_intel_tahoe", "release_assets", "publish"})
+                                 {"macos_sign", "macos_intel_tahoe", "release_assets", "publish"})
                 self.assertEqual(results["required"], "success")
                 self.assertEqual(self.gate(results, github=github, draft="true"), 0)
 
     def test_the_draft_gate_still_fails_a_failed_linux_or_windows_job(self):
+        # Windows on Arm included: a draft runs every job but the Apple ones.
         github = pull_request("synchronize", True)
         results = simulate(self.build, github, outputs=job_outputs(github))
         for broken, value in (("version", "failure"), ("tests", "failure"), ("audit", "failure"),
                               ("packages", "failure"), ("packages", "cancelled"), ("packages", "skipped"),
-                              ("windows_targets", "success"), ("release_assets", "success")):
+                              ("windows_targets", "failure"), ("windows_targets", "skipped"),
+                              ("macos_sign", "success"), ("release_assets", "success")):
             with self.subTest(job=broken, result=value):
                 self.assertNotEqual(self.gate({**results, broken: value}, github=github, draft="true"), 0)
         # Only a pull request takes the draft path: a push with a forged output still needs the full set.
@@ -788,7 +792,7 @@ class DraftPullRequestTests(unittest.TestCase):
         version = job(self.build, "version")
         self.assertNotIn("\n    if:", version.split("    steps:\n", 1)[0])
         self.assertEqual(version.split("    steps:\n", 1)[1].splitlines()[0], f"      - name: {STALE_STEP}")
-        choose = step(version, "Choose the native targets (a draft pull request runs no macOS or ARM job)")
+        choose = step(version, "Choose the native targets (a draft pull request runs no macOS job)")
         self.assertIn("DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}", choose)
         self.assertIn('python3 -I packaging/ci_targets.py --draft "$DRAFT" | tee -a "$GITHUB_OUTPUT"', choose)
         for output in ("draft", "package_targets", "windows_targets"):

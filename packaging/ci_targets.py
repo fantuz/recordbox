@@ -1,8 +1,8 @@
 """The native CI matrices, and the part of them a draft pull request runs.
 
-A draft pull request runs the Linux and Windows x86_64 jobs only: no macOS runner and no ARM runner
-(Apple Silicon or Windows on Arm). Marking the pull request ready for review runs every target, as do
-pushes, tags and manual runs. A job-level `if:` cannot read `matrix`, so the workflows take their
+A draft pull request runs every job except the Apple ones: Linux, Windows x86_64 and Windows on Arm,
+and no macOS runner (Intel or Apple Silicon). Marking the pull request ready for review runs every
+target, as do pushes, tags and manual runs. A job-level `if:` cannot read `matrix`, so the workflows take their
 `include:` lists from here instead of skipping steps on a runner they already hold.
 
     python3 -I packaging/ci_targets.py --draft true >> "$GITHUB_OUTPUT"
@@ -38,15 +38,14 @@ DB_HELPER = (
 MATRICES = {"package_targets": PACKAGES, "windows_targets": WINDOWS_TARGETS, "db_helper_targets": DB_HELPER}
 
 
-def mac_or_arm(target: dict) -> bool:
-    """A macOS image (Intel included) or an ARM runner, by any runner the target can ask for."""
+def apple(target: dict) -> bool:
+    """A macOS image (Intel or Apple Silicon), by platform or by any runner the target can ask for."""
     runners = [target[key] for key in ("os", "retry_os") if key in target]
-    return (target.get("platform") == "macos" or target.get("arch") in ("arm64", "aarch64")
-            or any(r.startswith("macos") or "-arm" in r or r.endswith("arm64") for r in runners))
+    return target.get("platform") == "macos" or any(r.startswith("macos") for r in runners)
 
 
 def select(targets, draft: bool) -> list[dict]:
-    return [dict(t) for t in targets if not (draft and mac_or_arm(t))]
+    return [dict(t) for t in targets if not (draft and apple(t))]
 
 
 def outputs(draft: bool) -> dict[str, str]:

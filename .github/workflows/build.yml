@@ -2,7 +2,7 @@ name: Build and package
 
 on:
   pull_request:
-    # Draft pull requests run the Linux and Windows x86_64 jobs only: no macOS and no ARM runner
+    # Draft pull requests run every job except the Apple ones (Linux, Windows x86_64, Windows on Arm): no macOS runner
     # (packaging/ci_targets.py). Marking the pull request ready for review starts the full run.
     types: [opened, synchronize, reopened, ready_for_review]
   push:
@@ -89,7 +89,7 @@ jobs:
             exit 1
           fi
           if [ "$RUN_DRAFT" = true ] && [ "$draft" = false ]; then
-            echo "::warning::Attempt $GITHUB_RUN_ATTEMPT repeats the draft subset (Linux and Windows x86_64): a rerun keeps the event of its first attempt, when pull request #$PR_NUMBER was a draft. For the Mac and ARM jobs, rerun the run that marking it ready started for $RUN_HEAD (ready_for_review), or push."
+            echo "::warning::Attempt $GITHUB_RUN_ATTEMPT repeats the draft subset (no macOS jobs): a rerun keeps the event of its first attempt, when pull request #$PR_NUMBER was a draft. For the Mac jobs, rerun the run that marking it ready started for $RUN_HEAD (ready_for_review), or push."
           fi
           echo "Rerunning the current head $RUN_HEAD of pull request #$PR_NUMBER."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -126,7 +126,7 @@ jobs:
             git merge-base --is-ancestor "$GITHUB_SHA" "origin/$RELEASE_DEFAULT_BRANCH"
           fi
 
-      - name: Choose the native targets (a draft pull request runs no macOS or ARM job)
+      - name: Choose the native targets (a draft pull request runs no macOS job)
         # A job-level if cannot read matrix, so the matrices come from here and a draft never
         # requests a Mac or ARM runner. Ready pull requests, pushes, tags and manual runs get all.
         id: targets
@@ -402,7 +402,7 @@ jobs:
       fail-fast: false
       matrix:
         # macOS arm64 and x86_64, Windows x86_64 and Linux x86_64 (packaging/ci_targets.py PACKAGES);
-        # a draft pull request gets the Windows and Linux entries only.
+        # a draft pull request gets the Windows and Linux entries only (no macOS).
         include: ${{ fromJSON(needs.version.outputs.package_targets) }}
     # Each Mac target has two native images: macos-26 and macos-15 for Apple Silicon, macos-15-intel
     # and macos-26-intel for Intel. Alternate queues on each retry (#300, #308).
@@ -1611,7 +1611,6 @@ jobs:
     # A tag that reuses a main build takes the archive from it, like the four standard packages.
     name: Package (windows-${{ matrix.label }})
     needs: version
-    # A draft pull request has no target here (all ARM), so the job skips without a runner.
     if: needs.version.outputs.reuse_run_id == '' && needs.version.outputs.windows_targets != '[]'
     strategy:
       fail-fast: false
@@ -1854,7 +1853,7 @@ jobs:
   release_assets:
     name: Verify release assets
     needs: [version, tests, audit, packages, windows_targets, macos_sign]
-    # A draft pull request builds no Mac or ARM archive, so there is no release set to verify.
+    # A draft pull request builds no Mac archive, so there is no release set to verify.
     if: >-
       ${{ !cancelled() && needs.version.result == 'success' && needs.version.outputs.draft != 'true' &&
           needs.tests.result == 'success' && needs.audit.result == 'success' &&
@@ -1951,10 +1950,10 @@ jobs:
           DRAFT: ${{ needs.version.outputs.draft }}
         run: |
           if [ "$DRAFT" = true ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            # A draft pull request: the Linux and Windows x86_64 jobs must pass; the Mac and ARM
+            # A draft pull request: the Linux, Windows x86_64 and Windows on Arm jobs must pass; the Mac
             # jobs and release verification are skipped, and run once the pull request is ready.
             test "$VERSION_CHECK" = success && test "$TESTS" = success && test "$AUDIT" = success &&
-              test "$PACKAGES" = success && test "$WINDOWS_TARGETS" = skipped && test "$MACOS_SIGN" = skipped &&
+              test "$PACKAGES" = success && test "$WINDOWS_TARGETS" = success && test "$MACOS_SIGN" = skipped &&
               test "$RELEASE_ASSETS" = skipped && test -z "$REUSE_RUN_ID" || exit 1
             exit 0
           fi

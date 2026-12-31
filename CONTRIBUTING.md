@@ -58,16 +58,16 @@ blocking. Do not suppress findings just to make a check green.
 
 ## What CI covers
 
-**Draft pull requests run the Linux and Windows x86_64 jobs only.** While a pull
-request is a draft, CI requests no macOS runner and no ARM runner (Apple Silicon,
-Intel Mac or Windows on Arm): the Linux tests, lint and audit, the Linux and
-Windows x64 packages and the Linux and Windows database helper run; the Mac and
-Windows on Arm packages, the Intel Tahoe check, release verification and the
-Homebrew install wait. Mark the pull request **Ready for review** to run every
+**Draft pull requests run every job except the Apple ones.** While a pull
+request is a draft, CI requests no macOS runner (Apple Silicon or Intel Mac): the
+Linux tests, lint and audit, the Linux, Windows x64 and Windows on Arm packages
+and the Linux and Windows database helper run; the Mac packages, Developer ID
+signing, the Intel Tahoe check, release verification and the Homebrew install
+wait. Mark the pull request **Ready for review** to run every
 job; that event starts the full run for the current head, and later pushes to a
 ready pull request run as before. Pushes to `main`, version tags and manual runs
 are unaffected. A draft's **Build and security checks** gate passes when its
-Linux and Windows jobs pass, which is not a full result; GitHub refuses to merge a
+Linux and Windows jobs (x64 and Arm) pass, which is not a full result; GitHub refuses to merge a
 draft, and the run started by marking it ready decides. Rerunning a run that
 started while the pull request was a draft repeats the draft subset, because the
 rerun keeps the original event; mark the pull request ready (or push) instead.
