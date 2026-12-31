@@ -3678,6 +3678,48 @@ impl Src<'_> {
 const ST_WIN: usize = 16384;
 const ST_TMPL: usize = 1024;
 
+#[cfg(test)]
+thread_local! {
+    /// Multiply-adds the grain searches made on this thread: filter taps and template points
+    /// scored (#317 bounds the work per grain).
+    static PICK_WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[inline]
+fn pick_work(n: usize) {
+    PICK_WORK.with(|w| w.set(w.get() + n as u64));
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn pick_work(_: usize) {}
+
+/// The 48 kHz grain search's work in multiply-adds: every other lag of +/-12 ms (577 lags)
+/// over a 240-point template (#317).
+const FULL_SEARCH_WORK: usize = 577 * 240;
+
+/// The source frames a grain search's template spans (its last point's offset).
+fn off_last(off: &[u32]) -> usize {
+    off.last().map_or(0, |&o| o as usize)
+}
+
+/// The coarse lag grid (frames) for a search of +/-`delta` frames over an `m`-point template
+/// spanning `cover` frames, or None when the full search costs no more than the 48 kHz one
+/// (44.1 and 48 kHz outputs with files up to 48 kHz: the search they always had). The grid is
+/// the finest whose coarse search, every `c` frames over a point every `2c`, stays within that
+/// work.
+fn coarse_step(delta: usize, m: usize, cover: usize) -> Option<usize> {
+    if (delta + 1) * m <= FULL_SEARCH_WORK {
+        return None;
+    }
+    let mut c = 2;
+    while (2 * delta / c + 1) * (cover / (2 * c) + 1) > FULL_SEARCH_WORK {
+        c += 1;
+    }
+    Some(c)
+}
+
 /// Reads a sampler clip: plainly, or through the time stretcher when its pitch is held (MT)
 /// while its speed follows the sampler's BPM.
 pub struct ClipReader {
@@ -3862,12 +3904,22 @@ impl Stretch {
         // outgoing grain's fractional position across the join.
         let fraction = natural - natural.floor();
         let base = (nominal - fraction).round() as isize - delta as isize;
+        // #317: scoring every other lag over the whole template costs (delta + 1) x m
+        // multiply-adds, which grows with the file's rate times the output's: 16 times the
+        // 48 kHz search at 192 kHz, a whole 512-frame period in one callback. Above the 48 kHz
+        // search's work the search is coarse first (`pick_coarse`); below it, as it was.
+        let cover = off_last(&self.off[..m]);
+        if let Some(c) = coarse_step(delta, m, cover) {
+            return self.pick_coarse(src, (nominal, natural, base), (delta, m, d), side > mid, c);
+        }
         for (i, w) in self.win[..span].iter_mut().enumerate() {
             let (a, b) = src.alignment(base + i as isize, width);
             *w = if side > mid { b } else { a };
         }
+        pick_work((m + span) * (2 * width as usize - 1));
         let (tmpl, off, win) = (&self.tmpl[..m], &self.off[..m], &self.win[..span]);
         let score = |k: usize| -> f32 {
+            pick_work(m);
             let (mut c, mut e) = (0.0f32, 0.0f32);
             for j in 0..m {
                 let v = win[k + off[j] as usize];
@@ -3908,6 +3960,138 @@ impl Stretch {
             }
         }
         (start + lag).clamp(nominal - delta as f64, nominal + delta as f64)
+    }
+
+    /// `pick` above the 48 kHz search's work (#317): the best lag on a coarse grid of `c`
+    /// frames (`coarse_lag`), then every lag within `c` of it scored over the template of
+    /// `pick`, and the parabola. `self.tmpl` and `self.off` hold that template (projection
+    /// `side`), `base` is the window's first frame (lag 0), lags run to 2 x `delta`. Kept out
+    /// of line so the 44.1 and 48 kHz search compiles as it did.
+    #[inline(never)]
+    fn pick_coarse(
+        &mut self,
+        src: &Src,
+        (nominal, natural, base): (f64, f64, isize),
+        (delta, m, d): (usize, usize, f64),
+        side: bool,
+        c: usize,
+    ) -> f64 {
+        let lags = 2 * delta;
+        let at = natural.floor() as isize;
+        let cover = off_last(&self.off[..m]);
+        let k = self.coarse_lag(src, base, at, lags, cover, c, side);
+        let (lo, hi) = (k.saturating_sub(c), (k + c).min(lags));
+        // Around the coarse lag the template's own points need no wide filter: the lag grid is
+        // one frame, so no peak falls between two lags (and a narrow filter keeps the treble
+        // that places the peak). The template again, through the narrower filter, if needed.
+        let wide = d.round().clamp(1.0, 16.0) as isize;
+        let width = wide.min(4);
+        if width != wide {
+            for j in 0..m {
+                let (a, b) = src.alignment(at + self.off[j] as isize, width);
+                self.tmpl[j] = if side { b } else { a };
+            }
+        }
+        // The window covers the lags searched and a neighbour either side (for the parabola).
+        let wlo = lo.saturating_sub(1);
+        let wspan = (hi + 1).min(lags) - wlo + cover + 1;
+        for (i, w) in self.win[..wspan].iter_mut().enumerate() {
+            let (a, b) = src.alignment(base + (wlo + i) as isize, width);
+            *w = if side { b } else { a };
+        }
+        pick_work((m + wspan) * (2 * width as usize - 1));
+        let (tmpl, off, win) = (&self.tmpl[..m], &self.off[..m], &self.win[..wspan]);
+        let score = |k: usize| -> f32 {
+            pick_work(m);
+            let k = k - wlo;
+            let (mut c, mut e) = (0.0f32, 0.0f32);
+            for j in 0..m {
+                let v = win[k + off[j] as usize];
+                c += tmpl[j] * v;
+                e += v * v;
+            }
+            c / (e + 1e-9).sqrt()
+        };
+        let (mut best, mut best_k) = (f32::MIN, lo);
+        for k in lo..=hi {
+            let sc = score(k);
+            if sc > best {
+                best = sc;
+                best_k = k;
+            }
+        }
+        let fraction = natural - natural.floor();
+        let start = (base + best_k as isize) as f64 + fraction;
+        if start == natural {
+            return natural;
+        }
+        let mut lag = 0.0;
+        if best_k > 0 && best_k < lags {
+            let (lo, hi) = (score(best_k - 1), score(best_k + 1));
+            let curvature = (best - lo) + (best - hi);
+            if curvature > 0.0 {
+                lag = (0.5 * (hi - lo) / curvature).clamp(-0.5, 0.5) as f64;
+            }
+        }
+        (start + lag).clamp(nominal - delta as f64, nominal + delta as f64)
+    }
+
+    /// The best of the lags `0, c, 2c .. lags` (frames after `base`), scored over a template
+    /// of the grain's continuation at `at` with a point every `2c` frames, low-passed to match
+    /// (#317). Both use the tail of the window scratch and its start.
+    #[allow(clippy::too_many_arguments)]
+    fn coarse_lag(
+        &mut self,
+        src: &Src,
+        base: isize,
+        at: isize,
+        lags: usize,
+        cover: usize,
+        c: usize,
+        side: bool,
+    ) -> usize {
+        let stride = 2 * c;
+        let width = stride.min(16) as isize;
+        let points = cover / stride + 1;
+        let count = lags / c + 1;
+        let len = count + 2 * (points - 1);
+        if len + points > ST_WIN {
+            return lags / 2;
+        }
+        let (win, tmpl) = self.win.split_at_mut(ST_WIN - points);
+        for (j, t) in tmpl.iter_mut().enumerate() {
+            let (a, b) = src.alignment(at + (j * stride) as isize, width);
+            *t = if side { b } else { a };
+        }
+        for (i, w) in win[..len].iter_mut().enumerate() {
+            let (a, b) = src.alignment(base + (i * c) as isize, width);
+            *w = if side { b } else { a };
+        }
+        // Not the two grid lags nearest each end: the fine search around the winner then
+        // stays inside the range with a lag either side for the parabola. A winner at an end
+        // stood for a peak just beyond it, and the fine search stopped at the end, a fraction of
+        // a frame off the peak, grain after grain (a pure tone's phase then wandered).
+        let (first, last) = if count >= 5 {
+            (2, count - 3)
+        } else {
+            (0, count - 1)
+        };
+        pick_work((points + len) * (2 * width as usize - 1) + (last + 1 - first) * points);
+        let (mut best, mut best_i) = (f32::MIN, count / 2);
+        for i in first..=last {
+            let (mut corr, mut e) = (0.0f32, 0.0f32);
+            for (j, t) in tmpl.iter().enumerate() {
+                let v = win[i + 2 * j];
+                corr += t * v;
+                e += v * v;
+            }
+            let sc = corr / (e + 1e-9).sqrt();
+            if sc > best {
+                best = sc;
+                best_i = i;
+            }
+        }
+        best_i * c
     }
 
     /// One output frame with the play position at source frame `pos`, read at `ps` source

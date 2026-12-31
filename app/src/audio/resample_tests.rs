@@ -179,41 +179,338 @@ fn alignment_filter_rejects_the_tone_that_folds_to_dc_at_fourfold_decimation() {
     }
 }
 
+/// A key-locked music-like file: a bass note, a four-note chord with harmonics to 8 kHz on
+/// each side (different voicing left and right) and a noise hi-hat every 1/8 s.
+fn music(file_rate: u32, seconds: f64) -> Arc<Decoded> {
+    let n = (f64::from(file_rate) * seconds) as usize;
+    let sr = f64::from(file_rate);
+    let mut seed = 0x9e37_79b9_u32;
+    let samples = (0..n)
+        .flat_map(|i| {
+            let t = i as f64 / sr;
+            let note = |hz: f64| -> f64 {
+                (1..=8)
+                    .filter(|k| hz * f64::from(*k) < 8_000.0)
+                    .map(|k| (TAU * hz * f64::from(k) * t).sin() / f64::from(k))
+                    .sum::<f64>()
+            };
+            let bass = 0.25 * (TAU * 55.0 * t).sin();
+            let left = 0.06 * (note(220.0) + note(277.18) + note(329.63) + note(440.0));
+            let right = 0.06 * (note(246.94) + note(311.13) + note(369.99) + note(493.88));
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = f64::from(seed >> 8) / f64::from(1u32 << 24) - 0.5;
+            let hat = 0.3 * noise * (-(t % 0.125) * 60.0).exp();
+            [
+                (bass + left + hat) as f32,
+                (bass + right - 0.5 * hat) as f32,
+            ]
+        })
+        .collect();
+    Arc::new(Decoded {
+        sr: file_rate,
+        samples,
+        raw_frames: n,
+        damaged: 0,
+        truncated: false,
+    })
+}
+
+fn src_of(audio: &Decoded, out_rate: u32) -> super::Src<'_> {
+    super::Src {
+        audio,
+        frames: audio.frames(),
+        stems: None,
+        preview: None,
+        g: std::cell::Cell::new([1.0, 0.0, 0.0, 0.0, 0.0]),
+        stem_ratio: 1.0,
+        out_rate,
+    }
+}
+
+/// One grain search as a key-locked deck at `tempo` makes it, per grain, from 0.25 s in: the
+/// work counted (multiply-adds), the time, and how well the chosen start continues the grain
+/// fading out (normalised stereo correlation over the hop's cross-fade, both read as the
+/// stretcher reads them).
+struct Search {
+    work: u64,
+    ns: u128,
+    join: f64,
+}
+
+fn searches(audio: &Decoded, out_rate: u32, tempo: f64, grains: usize) -> Vec<Search> {
+    crate::sinc::warm();
+    let src = src_of(audio, out_rate);
+    let mut st = super::Stretch::new();
+    st.hop = (out_rate as usize / 50).clamp(64, 4096);
+    st.ps = f64::from(audio.sr) / f64::from(out_rate);
+    let span = st.hop as f64 * st.ps;
+    let (mut pos, mut cur) = (f64::from(audio.sr) * 0.25, f64::from(audio.sr) * 0.25);
+    (0..grains)
+        .map(|_| {
+            let natural = cur + span;
+            pos += span * tempo;
+            super::PICK_WORK.with(|w| w.set(0));
+            let start = std::time::Instant::now();
+            let next = std::hint::black_box(st.pick(&src, pos, natural));
+            let ns = start.elapsed().as_nanos();
+            let work = super::PICK_WORK.with(|w| w.get());
+            let (mut c, mut ea, mut eb) = (0.0f64, 0.0f64, 0.0f64);
+            for i in 0..st.hop {
+                let (a0, a1) = src.at(natural + i as f64 * st.ps, st.ps);
+                let (b0, b1) = src.at(next + i as f64 * st.ps, st.ps);
+                let (a0, a1, b0, b1) = (f64::from(a0), f64::from(a1), f64::from(b0), f64::from(b1));
+                c += a0 * b0 + a1 * b1;
+                ea += a0 * a0 + a1 * a1;
+                eb += b0 * b0 + b1 * b1;
+            }
+            cur = next;
+            Search {
+                work,
+                ns,
+                join: c / (ea * eb).sqrt().max(1e-30),
+            }
+        })
+        .collect()
+}
+
+/// The (file, output) rates the search is checked at: the 48 kHz reference first.
+const SEARCH_RATES: [(u32, u32); 7] = [
+    (48_000, 48_000),
+    (44_100, 44_100),
+    (96_000, 48_000),
+    (44_100, 96_000),
+    (96_000, 96_000),
+    (44_100, 192_000),
+    (192_000, 192_000),
+];
+
+#[test]
+fn keylock_grain_search_work_stays_at_the_48khz_cost_at_higher_rates() {
+    // #317 item 1: the search's work grew with the file rate times the output rate, so one
+    // grain at 192 kHz cost 15 times the 48 kHz one (2.2-2.7 ms on CI, a whole 512-frame
+    // period). Count the multiply-adds per grain: filter taps and template points scored.
+    let work = |audio: &Decoded, out: u32, tempo: f64| -> u64 {
+        searches(audio, out, tempo, 12)
+            .iter()
+            .map(|s| s.work)
+            .max()
+            .unwrap()
+    };
+    let reference = work(&music(48_000, 1.0), 48_000, 1.16);
+    assert!(reference > 100_000, "48 kHz search: {reference}");
+    for (file, out) in SEARCH_RATES {
+        let audio = music(file, 1.0);
+        for tempo in [0.84, 1.16] {
+            let w = work(&audio, out, tempo);
+            assert!(
+                w as f64 <= 1.6 * reference as f64,
+                "{file} Hz file on {out} Hz, tempo {tempo}: {w} multiply-adds per grain, the 48 kHz search makes {reference}"
+            );
+        }
+    }
+}
+
+#[test]
+fn keylock_grain_joins_hold_phase_at_96_and_192khz() {
+    // The same check as at 48 kHz above, at the rates where the search is coarser first (#317).
+    for (file, out) in [
+        (96_000, 96_000),
+        (192_000, 192_000),
+        (44_100, 192_000),
+        (96_000, 48_000),
+    ] {
+        for tempo in [0.84, 0.94, 1.06, 1.16] {
+            for right in [1.0, -1.0] {
+                let mut s = deck(file, 997.0, tempo, true, 0.0);
+                let audio = Arc::get_mut(s.audio.as_mut().unwrap()).unwrap();
+                for pair in audio.samples.chunks_exact_mut(2) {
+                    pair[1] = right * pair[0];
+                }
+                let x = play_stereo(s, out, right);
+                for w in x.chunks_exact(out as usize / 10) {
+                    let (a, rms) = fit(w, f64::from(out), 997.0);
+                    let noise = db(rms / (a / 2.0_f64.sqrt()));
+                    assert!(
+                        db(a / 0.5).abs() < 0.1 && noise < -40.0,
+                        "{file} on {out}, tempo {tempo}, R/L {right}: amplitude {a}, residual {noise:.1} dB"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn keylock_tones_stay_clean_at_96_and_192khz() {
+    // THD+N over one second, as the sound report measures key lock at 48 kHz (where it reads
+    // -87 to -91 dB at 997 Hz and -56 to -59 dB at 4993 Hz). Before #317 a 44.1 kHz file on a
+    // 192 kHz output read -51 dB at 997 Hz and -34 dB at 4993 Hz at +/-6 %: the best lag sat
+    // at an end of the search range now and then, the search stopped there a fraction of a
+    // frame off the peak, and the tone's phase wandered. The coarse search first had the same
+    // fault at 192 kHz (-47 dB at 997 Hz) until it kept its winners off the ends. The 44.1 kHz
+    // file's 4993 Hz at +/-16 % reads -43 dB before and after (its own limit, not the search).
+    use crate::sound_measure as m;
+    for (file, out, treble) in [
+        (96_000, 96_000, -60.0),
+        (44_100, 192_000, -40.0),
+        (192_000, 192_000, -60.0),
+    ] {
+        for tempo in [-16, -6, 6, 16] {
+            for (hz, bound) in [(997.0, -75.0), (4_993.0, treble)] {
+                let t = 1.0 + f64::from(tempo) / 100.0;
+                let x = play(deck(file, hz, t, true, 0.0), out);
+                let thdn = m::thdn_db(&x, out, hz);
+                assert!(
+                    thdn < bound,
+                    "{file} Hz on {out} Hz, tempo {tempo:+}%, {hz} Hz: THD+N {thdn:.1} dB"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn keylock_joins_on_music_match_the_full_search_at_high_rates() {
+    // Above the 48 kHz search's work the search is coarse first, then fine (#317): it must
+    // continue each grain about as well as the full search at 44.1 and 48 kHz, which every
+    // rate had before. Mean join correlation within 0.002 of the poorer of those two, no grain
+    // more than 0.05 below its worst. Measured on this music before the change (full search at
+    // every rate): means 0.975-0.992 at all seven rate pairs, worst grains 0.80-0.86; after it
+    // the means moved by -0.0001 to +0.0011 and the worst grains by at most -0.003.
+    let quality = |audio: &Decoded, out: u32, tempo: f64| -> (f64, f64) {
+        let s = searches(audio, out, tempo, 100);
+        let mean = s.iter().map(|s| s.join).sum::<f64>() / s.len() as f64;
+        (mean, s.iter().map(|s| s.join).fold(1.0, f64::min))
+    };
+    let tempos = [0.84, 0.94, 1.06, 1.16];
+    let reference: Vec<(f64, f64)> = {
+        let (a, b) = (music(48_000, 3.0), music(44_100, 3.0));
+        tempos
+            .iter()
+            .map(|&t| {
+                let (x, y) = (quality(&a, 48_000, t), quality(&b, 44_100, t));
+                (x.0.min(y.0), x.1.min(y.1))
+            })
+            .collect()
+    };
+    for (file, out) in SEARCH_RATES {
+        let audio = music(file, 3.0);
+        for (&tempo, &(ref_mean, ref_worst)) in tempos.iter().zip(&reference) {
+            let (mean, worst) = quality(&audio, out, tempo);
+            println!(
+                "KEYLOCKJOIN file={file} out={out} tempo={tempo} mean={mean:.5} worst={worst:.5}"
+            );
+            assert!(
+                mean > ref_mean - 0.002 && worst > ref_worst - 0.05,
+                "{file} on {out}, tempo {tempo}: mean {mean:.4}, worst {worst:.4}; the full search at 44.1/48 kHz: {ref_mean:.4}, {ref_worst:.4}"
+            );
+        }
+    }
+}
+
 /// Advisory only. Shared runner load cannot turn a correct search into a test failure.
 #[test]
 #[ignore = "per-grain WSOLA search timing, run in release mode with --nocapture"]
 fn keylock_alignment_timing() {
-    for rate in [48_000, 192_000] {
-        let s = deck(rate, 997.0, 1.16, true, 0.0);
-        let audio = s.audio.as_deref().unwrap();
-        let src = super::Src {
-            audio,
-            frames: audio.frames(),
-            stems: None,
-            preview: None,
-            g: std::cell::Cell::new([1.0, 0.0, 0.0, 0.0, 0.0]),
-            stem_ratio: 1.0,
-            out_rate: rate,
-        };
-        let mut st = super::Stretch::new();
-        st.hop = rate as usize / 50;
-        let mut elapsed = [0_u128; 100];
-        let mut natural = f64::from(rate) * 0.25;
-        for i in 0..105 {
-            let nominal = natural + st.hop as f64 * 0.16;
-            let start = std::time::Instant::now();
-            let next = std::hint::black_box(st.pick(&src, nominal, natural));
-            let ns = start.elapsed().as_nanos();
-            if i >= 5 {
-                elapsed[i - 5] = ns;
-            }
-            natural = next + st.hop as f64;
-        }
+    for (file, out) in SEARCH_RATES {
+        let audio = music(file, 4.0);
+        let s = searches(&audio, out, 1.16, 105);
+        let mut elapsed: Vec<u128> = s[5..].iter().map(|s| s.ns).collect();
         elapsed.sort_unstable();
+        let work = s.iter().map(|s| s.work).max().unwrap();
         eprintln!(
-            "WSOLA search {rate} Hz, 20 ms hop, +16%, 100 grains: median {:.1} us, p95 {:.1} us, max {:.1} us",
+            "WSOLA search {file} Hz file on {out} Hz, 20 ms hop, +16%, 100 grains: median {:.1} us, p95 {:.1} us, max {:.1} us, work {work}",
             elapsed[49] as f64 / 1e3, elapsed[94] as f64 / 1e3, elapsed[99] as f64 / 1e3
         );
+    }
+}
+
+/// Advisory only. Four key-locked decks whose grains all land in the same callback (the worst
+/// case): per-callback time at 64, 256 and 512 frames, at 48, 96 and 192 kHz.
+#[test]
+#[ignore = "per-callback key lock timing, run alone with --nocapture"]
+fn keylock_callback_timing() {
+    let _fp = crate::rt_fp::DenormalsFlushed::enter();
+    for (file, out) in [
+        (48_000, 48_000),
+        (96_000, 96_000),
+        (44_100, 192_000),
+        (192_000, 192_000),
+    ] {
+        let audio = music(file, 6.0);
+        for frames in [64usize, 256, 512] {
+            let mut decks: Vec<PlayState> = [1.06, 0.94, 1.16, 0.84]
+                .into_iter()
+                .map(|tempo| PlayState {
+                    audio: Some(audio.clone()),
+                    playing: true,
+                    volume: 1.0,
+                    gain: 1.0,
+                    tempo,
+                    master_tempo: true,
+                    pos: f64::from(file) * 0.1,
+                    ..Default::default()
+                })
+                .collect();
+            let mut buf = vec![0.0f32; frames * 2];
+            let calls = (out as usize * 4) / frames;
+            let warm = (out as usize / 5) / frames;
+            let mut t = Vec::with_capacity(calls);
+            for call in 0..warm + calls {
+                let start = std::time::Instant::now();
+                for d in &mut decks {
+                    render_deck(d, std::hint::black_box(&mut buf), 2, out);
+                }
+                if call >= warm {
+                    t.push(start.elapsed().as_nanos() as f64 / 1e3);
+                }
+            }
+            t.sort_by(f64::total_cmp);
+            let period = frames as f64 * 1e6 / f64::from(out);
+            let max = t[t.len() - 1];
+            eprintln!(
+                "KEYLOCKCB file={file} out={out} frames={frames} decks=4 period_us={period:.1} p50_us={:.1} p99_us={:.1} max_us={max:.1} max_period={:.3}",
+                t[t.len() / 2],
+                t[(t.len() * 99) / 100],
+                max / period
+            );
+        }
+    }
+}
+
+/// Advisory: the sound report's key lock measures (THD+N over 1 s, worst 100 ms window,
+/// level spread) at 96 and 192 kHz as well as 48 kHz, for a before/after comparison (#317).
+#[test]
+#[ignore = "key lock quality at high rates, a report"]
+fn keylock_quality_at_high_rates_report() {
+    use crate::sound_measure as m;
+    for (file, out) in [
+        (48_000, 48_000),
+        (96_000, 96_000),
+        (44_100, 192_000),
+        (192_000, 192_000),
+    ] {
+        for tempo in [-16, -6, 6, 16] {
+            for hz in [997.0, 4_993.0] {
+                let t = 1.0 + f64::from(tempo) / 100.0;
+                let x = play(deck(file, hz, t, true, 0.0), out);
+                let win = out as usize / 10;
+                let mut worst = f64::MIN;
+                let (mut lo, mut hi) = (f64::MAX, 0.0f64);
+                for w in x.chunks_exact(win) {
+                    let fit = m::fit_tone(w, out, hz);
+                    let thdn = m::db(fit.residual_rms / (fit.amplitude / 2f64.sqrt()).max(1e-300));
+                    worst = worst.max(thdn);
+                    lo = lo.min(fit.amplitude);
+                    hi = hi.max(fit.amplitude);
+                }
+                println!(
+                    "KEYLOCKQ file={file} out={out} tempo={tempo:+} hz={hz} thdn_db={:.2} worst_window_db={worst:.2} spread_db={:.3}",
+                    m::thdn_db(&x, out, hz),
+                    m::db(hi / lo.max(1e-300))
+                );
+            }
+        }
     }
 }
 
