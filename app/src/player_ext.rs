@@ -444,6 +444,9 @@ thread_local! {
 #[cfg(test)]
 #[path = "player_ext/frame_publish_tests.rs"]
 mod frame_publish_tests;
+#[cfg(test)]
+#[path = "player_ext/with_deck_panic_tests.rs"]
+mod with_deck_panic_tests;
 /// Range of the A-GAIN knob in dB (its travel is ±135° around 0 dB).
 pub const GAIN_RANGE_DB: f32 = 20.0;
 
@@ -910,9 +913,11 @@ impl App {
             return f(self);
         }
         self.set_active(n);
-        let r = f(self);
+        // The frame contains a panic in interface code (#130). Put the DJ's deck back first,
+        // so the keyboard, the browser and LOAD never move to the deck that failed.
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
         self.set_active(prev);
-        r
+        r.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
     }
 
     /// Make deck `n` the one keyboard shortcuts and the browser act on.

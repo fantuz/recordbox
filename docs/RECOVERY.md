@@ -43,6 +43,15 @@ flight may still wake the old one, so the replacement checks for updates
 at least every 250 ms while the event loop can draw. Linux reuses the same
 signal relay and Windows installs its close hook on the new window.
 
+## Interface errors (#130)
+
+A panic in interface code skips that frame. Playback, the controllers, the recorder and the
+library connection go on, the panic is logged (one full backtrace per 10 seconds) and a notice
+asks you to save your work and restart when you can. Work the interface does for another deck
+(painting it, its pads, a load) runs with that deck in place as the active one; when that work
+panics, the deck you chose is put back before the frame ends, so the keyboard, the browser and
+LOAD keep acting on it, and each deck keeps its own Q and loop size.
+
 ## Controller recovery (#128)
 
 A failed input message is skipped. When calculating a controller's lamps
@@ -81,6 +90,8 @@ how many entries survived a power loss.
   identity and rendering in a second egui context.
 - `a_controller_wakes_the_new_window_after_recovery` checks that a controller
   repaint reaches the replacement context.
+- `a_contained_panic_on_another_deck_leaves_the_chosen_deck_active` panics while
+  another deck is in place and checks the active deck, its Q and loop size afterwards.
 - `a_faulty_lamp_mapping_only_pauses_its_own_feedback` injects a fault under
   a lock and checks the next device and the one-second retry.
 - `applog::tests` exercises queue overflow, final drain, failed sync, retry,

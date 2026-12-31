@@ -2922,11 +2922,15 @@ impl App {
     /// available to the sampler in their window and the browser drag available in the library.
     pub fn with_detached_player_drag(&mut self, ctx: &egui::Context, draw: impl FnOnce(&mut App)) {
         std::mem::swap(&mut self.drag, &mut self.detached_player_drag);
-        draw(self);
-        if ctx.input(|i| !i.focused || !i.pointer.any_down()) {
+        // As `with_deck`: a contained panic must not leave the other window's drag in place.
+        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(self)));
+        if drawn.is_err() || ctx.input(|i| !i.focused || !i.pointer.any_down()) {
             self.drag = None;
         }
         std::mem::swap(&mut self.drag, &mut self.detached_player_drag);
+        if let Err(payload) = drawn {
+            std::panic::resume_unwind(payload);
+        }
     }
 
     pub(crate) fn open_library(
