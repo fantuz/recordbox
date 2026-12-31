@@ -885,3 +885,96 @@ fn fx_engagement_loudness_report() {
         }
     }
 }
+
+/// FNV-1a over the bits of `x`.
+fn digest(x: &[f32]) -> u64 {
+    x.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, v| {
+        (h ^ u64::from(v.to_bits())).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+/// Before/after check for DSP optimisations: one `FXDIGEST` line per Beat FX kind and block
+/// size with a digest of 100 ms off, 1.5 s ON at LEVEL 0.55, the knobs and LEVEL moved for
+/// 500 ms, then 600 ms after OFF; and one per Color FX kind (both sides of the knob). Equal
+/// digests mean bit-identical output.
+#[test]
+#[ignore = "a report for comparing builds"]
+fn fx_digest_report() {
+    let _fp = ab_shipped_fp();
+    for info in INFO.iter() {
+        for block in [64usize, 512] {
+            let mut rack = rack_for(info.kind, 0.55);
+            slot_mut(&mut rack).on = false;
+            let (mut at, mut out) = (0usize, Vec::new());
+            run(&mut rack, &mut at, ms(100), block, false, &mut out);
+            slot_mut(&mut rack).on = true;
+            run(&mut rack, &mut at, ms(1500), block, false, &mut out);
+            {
+                let s = slot_mut(&mut rack);
+                s.level = 0.85;
+                s.knob = [0.8, 0.3];
+            }
+            run(&mut rack, &mut at, ms(500), block, false, &mut out);
+            slot_mut(&mut rack).on = false;
+            run(&mut rack, &mut at, ms(600), block, false, &mut out);
+            println!(
+                "FXDIGEST beat {} block={block} {:016x}",
+                name_of(info),
+                digest(&out)
+            );
+        }
+    }
+    for kind in CFX_KINDS {
+        let mut cfx = crate::cfx::Cfx::new();
+        let mut out = Vec::new();
+        for (i, color) in [0.5f32, 0.8, 0.95, 0.5, 0.2, 0.05, 0.5]
+            .into_iter()
+            .enumerate()
+        {
+            let mut buf = tone(ms(300), i * ms(300));
+            for chunk in buf.chunks_mut(2 * 256) {
+                cfx.process_live(kind, color, 0.6, chunk, RATE);
+            }
+            out.extend_from_slice(&buf);
+        }
+        println!("FXDIGEST color {kind} {:016x}", digest(&out));
+    }
+}
+
+/// The Color FX kinds: the nine of the mixer's buttons and PAD FX's LPF and HPF.
+const CFX_KINDS: [u8; 11] = [0, 1, 2, 3, 4, 5, 6, 7, 8, crate::cfx::LPF, crate::cfx::HPF];
+
+/// Color FX cost, as `fx_ab_bench` times the Beat FX: median and p99 ns per stereo frame in
+/// 512-frame calls at COLOR 0.8 and 0.2 (PARAM 0.6). Prints one `CFXB` line per kind.
+#[test]
+#[ignore = "timing; run alone with --test-threads=1 --nocapture"]
+fn cfx_bench() {
+    let _fp = ab_shipped_fp();
+    for kind in CFX_KINDS {
+        let mut cfx = crate::cfx::Cfx::new();
+        let mut at = 0;
+        let mut t = Vec::new();
+        for (i, color) in [0.8f32, 0.2].into_iter().enumerate() {
+            for b in 0..300 {
+                let mut buf = tone(BLOCK, at);
+                let s = Instant::now();
+                cfx.process_live(kind, color, 0.6, std::hint::black_box(&mut buf), RATE);
+                let ns = s.elapsed().as_nanos() as f64 / BLOCK as f64;
+                if b >= 40 {
+                    t.push((i, ns));
+                }
+                at += BLOCK;
+            }
+        }
+        let pick = |side: usize| {
+            let mut v: Vec<f64> = t.iter().filter(|x| x.0 == side).map(|x| x.1).collect();
+            v.sort_by(f64::total_cmp);
+            (v[v.len() / 2], v[(v.len() * 99) / 100])
+        };
+        let ((r50, r99), (l50, l99)) = (pick(0), pick(1));
+        println!(
+            "CFXB kind={kind} name={} right_p50_ns={r50:.1} right_p99_ns={r99:.1} left_p50_ns={l50:.1} left_p99_ns={l99:.1}",
+            crate::cfx::name(kind).replace(' ', "_")
+        );
+    }
+}
