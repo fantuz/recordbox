@@ -221,7 +221,11 @@ fn numbered_banks_are_limited_to_primary_flx10_inputs_and_user_assignments() {
         changed.tag(reg, "PAD2_PadMode1"),
         Some(reg.tag("PAD2_Sampler"))
     );
-    assert_eq!(changed.tag(reg, "PAD2_PadMode2"), Some(0));
+    // A USER mode's pads play its items (#323).
+    assert_eq!(
+        changed.tag(reg, "PAD2_PadMode2"),
+        Some(reg.tag("FlxUser3Pad2"))
+    );
     prefs.editor_assign = 1;
     assert_eq!(
         Layout::from_prefs(&prefs).tag(reg, "PAD2_PadMode1"),

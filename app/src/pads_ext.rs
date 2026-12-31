@@ -1254,6 +1254,20 @@ impl App {
         items
     }
 
+    /// One USER pad's item without reading the templates, for controller lamps (#323): the
+    /// Pad Editor's own item, else the template's once `user_items` has read them.
+    pub fn user_item(&self, u: usize, pad: usize) -> Option<PadItem> {
+        let (u, pad) = (u.min(7), pad.min(15));
+        let own = self
+            .prefs
+            .pads
+            .user
+            .get(u)
+            .and_then(|items| items.get(pad))
+            .and_then(|line| line.as_ref().and_then(|l| parse_pad_line(l)));
+        own.or_else(|| self.pads.templates.as_ref()?.get(u)?.get(pad).cloned())
+    }
+
     /// The Pad Editor: give pad `pad` (0..15) of USER `u` a function and value (None: back
     /// to the template's).
     pub fn user_set_item(&mut self, u: usize, pad: usize, item: Option<(&str, &str)>) {
