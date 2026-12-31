@@ -378,6 +378,57 @@ The test fails on lost jog travel, a missed key lock recovery, unexpected
 32 ms silences outside the fades, missing tails, callback heap activity
 after warm-up, recorder losses or contained faults.
 
+#### Stops, phase and sustained load
+
+The click test sends a 43 Hz quadrature signal through the master bus and
+checks the change between adjacent samples and the second difference on
+each channel, including across callback boundaries. Its 0.02 threshold is
+specific to that probe. Positive controls include an abrupt unsmoothed
+stop and an injected one-frame impulse. At the end of a counted scratch
+the source stops exactly at the requested position. Smooth decks fade
+that sample to zero over the existing envelope. A paused deck can finish
+the fade even if the last count landed on the last frame of a callback.
+
+The Echo tests compare the two settings of **LEVEL also shortens echo
+repeats** using an impulse, the Windows comparison tones and a tone
+aligned with both delay lengths. Changing the feedback can either lower
+or raise the settled level depending on phase. Check the repeat spacing
+and the first tap before considering gain changes.
+
+For a longer unattended run, include `[mix-endurance]` in a same-repository
+draft PR description before pushing the test commit. Only the native
+Linux x64 and Windows x64 package jobs opt in. They use software Vulkan
+and DirectML WARP respectively, with the pinned HTDemucs model. The jobs
+run the ignored test in an isolated process and use generated audio.
+The Windows test executable and its runtime are available as a separate
+one-day artifact for an offline run. These jobs do not upload test
+recordings or package the test executable with the application.
+
+To run locally, use a disposable absolute `PREPDECK_DATA` directory with
+the verified 955717e8 checkpoint under `models`. Set `RECORDBOX_MIX_ADAPTER`
+to `physical` to require a real supported device. With the Windows test
+artifact run the following from its directory.
+
+```powershell
+./mix-test.exe --ignored --exact audio::realtime_tests::mix_session::endurance::unattended_mix_with_separation --nocapture --test-threads=1
+```
+
+Optionally set all four variables `RECORDBOX_MIX_TRACK_1` through
+`RECORDBOX_MIX_TRACK_4` to absolute paths to local music files with at
+least 45 seconds of audio. Keep these paths local. Each deck reads
+a 32-second excerpt starting ten seconds in. The test reports silent
+intervals in private recordings because they can be intentional.
+
+By default 90 rounds give 737.28 seconds of mixed audio, paced up to
+four times real time. `RECORDBOX_MIX_ROUNDS` accepts 3 to 180. A background
+worker analyses audio and verifies writes through another connection
+and after reopening. The real disk writer must finalize a stereo 44.1 kHz
+WAV with exactly the expected frame count, zero clips and zero drops.
+Up to four separation passes on a three-second excerpt compare each
+stem with CPU output. The test requires callbacks during the separation
+phase and reports timing outliers separately from actual recording loss.
+The generated WAV and database live in temporary directories.
+
 ## Deck identity and work budgets
 
 A deck's mixer slot is its identity even when a layout hides it. A UI layout

@@ -109,7 +109,7 @@ fn deck(i: usize, audio: &Arc<Decoded>) -> Mutex<PlayState> {
     Mutex::new(s)
 }
 
-fn effects(settings: [UnitParams; 2]) {
+pub(super) fn effects(settings: [UnitParams; 2], rate: u32) {
     let route = Route {
         settings,
         enabled: true,
@@ -125,7 +125,7 @@ fn effects(settings: [UnitParams; 2]) {
         absorbed: Handled::default(),
     };
     assert!(MAIL
-        .submit(route, None, [false; 4], false, RATE, Default::default())
+        .submit(route, None, [false; 4], false, rate, Default::default())
         .is_ok_and(|r| r.complete && r.reduced.is_none()));
 }
 
@@ -163,20 +163,14 @@ struct Take {
     rec: Vec<f32>,
 }
 
-fn play(tracks: &[Arc<Decoded>], block: usize, wet: bool) -> Take {
-    let states: Vec<_> = tracks
-        .iter()
-        .enumerate()
-        .map(|(i, a)| Arc::new(deck(i, a)))
-        .collect();
-    if crate::fx::RACK.lock().take().is_some() {
-        MAIL.repaired(None);
-    }
-    let mut stream = level_stream();
-    let mut gain = MasterGain::for_stream();
-    // Switching the source twice also resets the previous take's limiter.
-    recorder::arm_test_source(true);
-    recorder::arm_level_test();
+#[cfg(any(
+    all(windows, feature = "directml"),
+    all(target_os = "linux", feature = "vulkan")
+))]
+#[path = "mix_endurance.rs"]
+mod endurance;
+
+fn prepare_fx() -> [UnitParams; 2] {
     let mut units = [UnitParams::new(); 2];
     units[0].assign[MASTER] = true;
     units[0].live_depth = Some(LiveDepthLimit::Full);
@@ -191,7 +185,104 @@ fn play(tracks: &[Arc<Decoded>], block: usize, wet: bool) -> Take {
         };
     }
     // Prepare both takes alike. Deliver on/off and depth changes as the UI does.
-    effects(units);
+    effects(units, RATE);
+    units
+}
+
+fn motion(
+    states: &[Arc<Mutex<PlayState>>],
+    units: &mut [UnitParams; 2],
+    n: usize,
+    wet: bool,
+) -> (f64, f64) {
+    if n > 0 && n % (ROUND * ROUNDS) == 0 {
+        for s in states {
+            let mut s = s.lock();
+            let rate = s.audio.as_ref().unwrap().sr;
+            s.pos = 2.0 * f64::from(rate);
+        }
+    }
+    let tick = n % ROUND;
+    automate(states, tick);
+    if wet {
+        if matches!(tick, 16 | 224) {
+            for slot in &mut units[0].slots[..2] {
+                slot.on = tick == 16;
+            }
+            effects(*units, RATE);
+        }
+        if (16..192).contains(&tick) {
+            units[0].slots[0].level = 0.45 + 0.25 * (tick % 32) as f32 / 32.;
+            assert!(MAIL.knobs(Knobs::read(units), None, Handled::default()));
+        }
+    }
+    let mut s = states[1].lock();
+    let sign = if tick % 2 == 0 { 1.0 } else { -1.0 };
+    let travel = sign * if tick % 4 < 2 { 97.25 } else { 913.5 };
+    let start = s.pos;
+    let counted = (64..128).contains(&tick);
+    s.dk.jog_left = counted.then_some(travel);
+    s.dk.jog = match tick {
+        64..128 => Jog::Speed(sign * 1.6),
+        128..158 => Jog::Speed(sign * 2.75),
+        158..160 => Jog::Touch,
+        _ => Jog::None,
+    };
+    drop(s);
+    (start, travel)
+}
+
+fn verify_motion(states: &[Arc<Mutex<PlayState>>], n: usize, start: f64, travel: f64) {
+    let tick = n % ROUND;
+    let s = states[1].lock();
+    if (64..128).contains(&tick) {
+        assert_eq!(s.dk.jog_left, Some(0.0));
+        assert_eq!(s.dk.jog, Jog::Speed(0.));
+        assert!(
+            (s.pos - start - travel).abs() < 1e-5,
+            "scratch drift at {n}"
+        );
+    } else if (128..158).contains(&tick) {
+        assert!(
+            (s.pos - start) * travel.signum() > STEP as f64,
+            "lost reversal at {n}"
+        );
+    }
+    if (64..158).contains(&tick) {
+        assert!(!s.dsp.st.active);
+    }
+    if matches!(tick, 63 | 164) {
+        assert!(s.dsp.st.active && s.pos > start, "key lock at {n}");
+    }
+}
+
+fn check_faults() {
+    assert_eq!(AUDIO_DROPPED.load(Relaxed), 0);
+    assert_eq!(SOURCE_PANICS.load(Relaxed), 0);
+    assert_eq!(MASTER_NONFINITE_SAMPLES.load(Relaxed), 0);
+    assert_eq!(RACK_LOCK_TIMEOUTS.load(Relaxed), 0);
+    assert_eq!(crate::fx_health::FX_PANICS.load(Relaxed), 0);
+    assert_eq!(recorder::engine().dropped.load(Relaxed), 0);
+    assert_eq!(SOURCE_FAULTS.load(Relaxed), 0);
+    assert_eq!(crate::fx_health::RACK_HEALTH.quarantined(), 0);
+    assert_eq!(recorder::engine().ring.len(), 0);
+}
+
+fn play(tracks: &[Arc<Decoded>], block: usize, wet: bool) -> Take {
+    let states: Vec<_> = tracks
+        .iter()
+        .enumerate()
+        .map(|(i, a)| Arc::new(deck(i, a)))
+        .collect();
+    if crate::fx::RACK.lock().take().is_some() {
+        MAIL.repaired(None);
+    }
+    let mut stream = level_stream();
+    let mut gain = MasterGain::for_stream();
+    // Switching the source twice also resets the previous take's limiter.
+    recorder::arm_test_source(true);
+    recorder::arm_level_test();
+    let mut units = prepare_fx();
     let mut out = vec![0.; block * 2];
     let mut cue = out.clone();
     let mut rec = out.clone();
@@ -236,40 +327,8 @@ fn play(tracks: &[Arc<Decoded>], block: usize, wet: bool) -> Take {
     let mut jump = 0.0_f32;
     let mut last = [0.0_f32; 2];
     for n in 0..ROUND * rounds {
-        if n > 0 && n % (ROUND * ROUNDS) == 0 {
-            for s in &states {
-                let mut s = s.lock();
-                let rate = s.audio.as_ref().unwrap().sr;
-                s.pos = 2.0 * f64::from(rate);
-            }
-        }
+        let (start, travel) = motion(&states, &mut units, n, wet);
         let tick = n % ROUND;
-        automate(&states, tick);
-        if wet {
-            if matches!(tick, 16 | 224) {
-                for slot in &mut units[0].slots[..2] {
-                    slot.on = tick == 16;
-                }
-                effects(units);
-            }
-            if (16..192).contains(&tick) {
-                units[0].slots[0].level = 0.45 + 0.25 * (tick % 32) as f32 / 32.;
-                assert!(MAIL.knobs(Knobs::read(&units), None, Handled::default()));
-            }
-        }
-        let mut s = states[1].lock();
-        let sign = if tick % 2 == 0 { 1.0 } else { -1.0 };
-        let travel = sign * if tick % 4 < 2 { 97.25 } else { 913.5 };
-        let start = s.pos;
-        let counted = (64..128).contains(&tick);
-        s.dk.jog_left = counted.then_some(travel);
-        s.dk.jog = match tick {
-            64..128 => Jog::Speed(sign * 1.6),
-            128..158 => Jog::Speed(sign * 2.75),
-            158..160 => Jog::Touch,
-            _ => Jog::None,
-        };
-        drop(s);
         let mut live = 0.0_f32;
         let mut recording = 0.0_f32;
         for _ in 0..STEP / block {
@@ -310,23 +369,7 @@ fn play(tracks: &[Arc<Decoded>], block: usize, wet: bool) -> Take {
                 assert!(tail < 1e-5, "dry leak at {n}: {tail}");
             }
         }
-        let s = states[1].lock();
-        if counted {
-            assert_eq!(s.dk.jog_left, Some(0.0));
-            assert_eq!(s.dk.jog, Jog::Speed(0.));
-            assert!(
-                (s.pos - start - travel).abs() < 1e-5,
-                "scratch drift at {n}"
-            );
-        } else if (128..158).contains(&tick) {
-            assert!((s.pos - start) * sign > STEP as f64, "lost reversal at {n}");
-        }
-        if (64..158).contains(&tick) {
-            assert!(!s.dsp.st.active);
-        }
-        if matches!(tick, 63 | 164) {
-            assert!(s.dsp.st.active && s.pos > start, "key lock at {n}");
-        }
+        verify_motion(&states, n, start, travel);
     }
     assert!(states.iter().all(|s| s.lock().playing));
     ns.sort_unstable();
@@ -369,15 +412,7 @@ fn run_session() {
             }
         }
     }
-    assert_eq!(AUDIO_DROPPED.load(Relaxed), 0);
-    assert_eq!(SOURCE_PANICS.load(Relaxed), 0);
-    assert_eq!(MASTER_NONFINITE_SAMPLES.load(Relaxed), 0);
-    assert_eq!(RACK_LOCK_TIMEOUTS.load(Relaxed), 0);
-    assert_eq!(crate::fx_health::FX_PANICS.load(Relaxed), 0);
-    assert_eq!(recorder::engine().dropped.load(Relaxed), 0);
-    assert_eq!(SOURCE_FAULTS.load(Relaxed), 0);
-    assert_eq!(crate::fx_health::RACK_HEALTH.quarantined(), 0);
-    assert_eq!(recorder::engine().ring.len(), 0);
+    check_faults();
 }
 
 #[test]

@@ -11,6 +11,14 @@ mod live;
 pub(crate) const LIVE_MAX_BYTES: usize = live::MAX_BYTES;
 pub use live::Live;
 mod backend;
+#[cfg(all(
+    test,
+    any(
+        all(windows, feature = "directml"),
+        all(target_os = "linux", feature = "vulkan")
+    )
+))]
+pub(crate) use backend::mix_software_adapter;
 #[cfg(test)]
 mod bench;
 #[cfg(test)]
@@ -20,6 +28,27 @@ pub use backend::{forced_cpu, gpu_capability, GpuState};
 pub use hardware::Hardware;
 pub(crate) use hardware::{installed_memory_bytes, log_inventory};
 mod compare;
+#[cfg(all(
+    test,
+    any(
+        all(windows, feature = "directml"),
+        all(target_os = "linux", feature = "vulkan")
+    )
+))]
+pub(crate) fn mix_stem_error(reference: &Stems, actual: &Stems) -> Result<f64> {
+    anyhow::ensure!(reference.len > 0 && reference.len == actual.len);
+    let width = 2 * reference.len;
+    anyhow::ensure!(reference.data.len() == 4 * width && actual.data.len() == 4 * width);
+    let mut worst = 0.0_f64;
+    for (a, b) in reference
+        .data
+        .chunks_exact(width)
+        .zip(actual.data.chunks_exact(width))
+    {
+        worst = worst.max(compare::relative_error(a, b)?);
+    }
+    Ok(worst)
+}
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod demo_check;
 #[cfg(feature = "directml")]

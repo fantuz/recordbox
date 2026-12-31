@@ -46,6 +46,36 @@ impl Backend {
 }
 
 static BACKEND: OnceLock<Backend> = OnceLock::new();
+
+// Only in the isolated endurance test. The production selector rejects
+// software adapters. A physical run always goes through select() instead.
+#[cfg(all(
+    test,
+    any(
+        all(windows, feature = "directml"),
+        all(target_os = "linux", feature = "vulkan")
+    )
+))]
+pub(crate) fn mix_software_adapter() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    let test = Backend {
+        directml: Some(super::directml::Binding::warp()?.into_standby()),
+        device: Device::Cpu,
+        label: "DirectML WARP (software)".into(),
+    };
+    #[cfg(target_os = "linux")]
+    let test = {
+        let engine = super::vulkan::Engine::new_for_test()?;
+        Backend {
+            label: format!("Vulkan test adapter · {}", engine.label()),
+            device: Device::Cpu,
+            vulkan: Some(engine),
+        }
+    };
+    anyhow::ensure!(BACKEND.set(test).is_ok(), "run the mix in a fresh process");
+    Ok(())
+}
+
 static FORCED_CPU: OnceLock<()> = OnceLock::new();
 
 pub fn forced_cpu() -> bool {

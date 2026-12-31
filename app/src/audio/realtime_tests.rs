@@ -3,8 +3,18 @@
 //! the output stream runs, after a short warm-up, with the test allocator counting every heap
 //! call made on this thread (`rt_guard`).
 
+#[path = "click_checks.rs"]
+mod click_checks;
+#[path = "echo_phase.rs"]
+mod echo_phase;
 #[path = "beat_fx_levels.rs"]
 mod levels;
+#[cfg(any(
+    all(windows, feature = "directml"),
+    all(target_os = "linux", feature = "vulkan")
+))]
+#[path = "mix_load.rs"]
+mod mix_load;
 #[path = "mix_session.rs"]
 mod mix_session;
 
