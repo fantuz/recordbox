@@ -62,6 +62,7 @@ mod hidden_order_tests;
 #[cfg(test)]
 mod hidden_replay_tests;
 mod keyboard;
+mod led_thread;
 mod mixer_mirror;
 mod opus_controls;
 #[cfg(test)]
@@ -6848,36 +6849,8 @@ fn start(app: &mut App, midi_ready: bool) {
     if scanner.is_ok() {
         let _ = hub.port_scan_requests.set(requests);
     }
-    // Cover a missed UI feedback period and keep the engine lamps running at
-    // about 30 Hz while minimised. Avoid duplicate sends during normal redraws.
-    const FEEDBACK_MS: u64 = 33;
-    let w = Arc::downgrade(&hub);
-    let queue = rx.clone();
-    let _ = std::thread::Builder::new()
-        .name("midi-leds".into())
-        .spawn(move || {
-            crate::live_env::raise_control_priority();
-            loop {
-                std::thread::sleep(Duration::from_millis(FEEDBACK_MS));
-                let Some(h) = w.upgrade() else { return };
-                let now = h.born.elapsed().as_millis() as u64;
-                if now.saturating_sub(h.ui_seen_ms.load(Relaxed)) >= FEEDBACK_MS
-                // The lights keep their thread after a panic in one refresh (#128).
-                && crate::applog::catch_controller_panic(|| h.engine_outputs())
-                {
-                    CONTROLLER_PANICS.fetch_add(1, Relaxed);
-                }
-                // No frame: presses and BEAT SYNC followers stop waiting for one (#117).
-                if h.ui_absent()
-                    && crate::applog::catch_controller_panic(|| {
-                        h.drain_hidden(&queue);
-                        h.refresh_followers();
-                    })
-                {
-                    CONTROLLER_PANICS.fetch_add(1, Relaxed);
-                }
-            }
-        });
+    // Engine lamps at about 30 Hz without a frame, and presses without a frame (#117, #128).
+    let _ = led_thread::spawn(&hub, rx.clone());
     app.midi.hub = Some(hub);
     app.midi.rx = Some(rx);
 }
