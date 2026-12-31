@@ -69,7 +69,7 @@ For the downloadable Mac ZIP, see the [checksum and first-launch instructions](M
 
 ## Homebrew on macOS
 
-The tap offers two installation routes: the **binary cask** installs the prebuilt GitHub app, and the **source formula** builds the tagged Rust source on your Mac. Only the source formula needs the Xcode Command Line Tools. For cask installation and upgrades, see the [README](../README.md#homebrew-on-macos).
+The tap offers two installation routes: the **binary cask** installs the prebuilt GitHub app, and the **source formula** builds the tagged Rust source on your Mac. Only the source formula needs the Xcode Command Line Tools. For cask installation and upgrades, see [Install and first launch](INSTALL.md#homebrew-on-macos).
 
 ```sh
 brew tap fantuz/recordbox https://github.com/fantuz/recordbox

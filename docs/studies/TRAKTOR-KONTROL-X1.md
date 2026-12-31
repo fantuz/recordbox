@@ -9,7 +9,7 @@ The transport is opt-in, like the [Rmx direct HID input](HERCULES-MIDI.md#direct
 - A build with the `x1-usb` Cargo feature. Every package built by CI (from 0.10.0 including the CUDA 12 archives) and the Homebrew formula include it.
 - Access to the X1's USB interface (see [Driver setup](#driver-setup)). Traktor and Controller Editor cannot use the X1 while recordbox has it.
 - In **PERFORMANCE → MIDI → Controller setup → Direct controller input**, enable **Traktor Kontrol X1 MK1 · USB**. The switch is off by default. Recordbox remembers your choice and releases the controller when you turn it off. You can also use `--x1-usb` to force direct input for one session while preserving the saved preference.
-- If the X1 is absent, the reader retries after 3, 6, 12, 24, then 48 seconds and once a minute after that. Opening the device resets the interval, so a disconnect prompts another check after three seconds. Controller setup shows the reader status and any opening error. The [app log](../../README.md#app-log) also records errors.
+- If the X1 is absent, the reader retries after 3, 6, 12, 24, then 48 seconds and once a minute after that. Opening the device resets the interval, so a disconnect prompts another check after three seconds. Controller setup shows the reader status and any opening error. The [app log](../INSTALL.md#app-log) also records errors.
 
 ## Driver setup
 
