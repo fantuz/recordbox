@@ -20,6 +20,7 @@ Copy this folder (`packaging/perf-kit`) to `C:\rb-perf` and add the release file
 | `rb-perf.wsb` | double-click: the run in Windows Sandbox |
 | `run-host.cmd` | double-click: the run on this PC |
 | `run-host-nvgl.cmd` | double-click: OpenGL on an Optimus laptop's NVIDIA GPU, on this PC |
+| `run-nvgl-followup.cmd` | double-click: the paced follow-up on the NVIDIA GPU, shown and minimised (#97) |
 | `kit\run-perf.ps1` | the script every variant runs |
 | `Recordbox-<version>-windows-x86_64.zip` | from the GitHub release, as it is. Use the standard ZIP, not `-cuda12.zip` or `-setup.exe` |
 | `SHA256SUMS` | from the same release (recommended: the kit then refuses a ZIP whose hash differs) |
@@ -71,8 +72,20 @@ For other combinations, call the script from a `.cmd` file like `run-host-nvgl.c
 | `-Renderers d3d12` or `-Renderers opengl` | one renderer (default both) |
 | `-PlaySeconds 20` … `60` | length of each paced playback (default 35). Recordbox ignores `PREPDECK_IDLE_PROBE` above 60 s, which would silently turn the run into a forced redraw, so the script refuses longer runs |
 | `-GlModes` | OpenGL: one paced run and one bench per workaround mode instead of the mesh-joining comparison |
+| `-PlayOnly` | only the paced `play-*` runs: no idle run, no forced bench and no normal start |
+| `-MinimizeAfterS 0` … `60` | minimise the Recordbox window that many seconds after its start (default 0, never). `run.json` records when it was minimised as `minimized_s` (`null` if the window never was) |
 
 Progress is in `out-*\status.txt` at any time; `done.txt` appears only at the end.
+
+**NVIDIA OpenGL follow-up (#97):** double-click `run-nvgl-followup.cmd` after `run-host-nvgl.cmd`.
+With OpenGL on the NVIDIA GPU (`SHIM_MCCOMPAT=0x800000001` as above) it makes only paced runs of
+60 s, one results folder per question. About 9 minutes; the window closes 30 s after the end.
+
+| Folder | Runs | Question |
+|---|---|---|
+| `out-host-nvgl-paced` | one per workaround mode (`-GlModes`) | does a workaround mode change the memory kept per frame during playback? |
+| `out-host-nvgl-join` | mesh joining on and off | does joining meshes change it? |
+| `out-host-nvgl-min` | the same two, minimised 20 s after the start (`-MinimizeAfterS 20`) | does the memory keep growing while the window draws few frames? |
 
 ## 3. What each variant runs
 
@@ -163,6 +176,15 @@ It writes nothing into the results folders and replaces user folders it finds in
 
 How to read it:
 
+- **Minimised** runs are listed as `paced, minimised at N s`, and their growth, frame rate and KB
+  per frame are measured from two seconds after the window was minimised. Compare them with each
+  other, not with shown-window runs. For #97 the question is whether memory follows the frames
+  drawn: if MB/s falls with the frame rate while minimised, the growth is per frame; if MB/s stays
+  high at a few frames a second, it has another cause. On one NVIDIA laptop an earlier build grew
+  24 MB/s minimised at about 4 frames a second; 0.11.13 grew 0.02 MB/s with mesh joining and
+  0.44 MB/s without. A run
+  listed as `not minimised` asked to be minimised but its window never was; it measured a shown
+  window.
 - Compare KB per frame only between runs of one kind, one renderer and one GPU. **Forced** runs
   (`bench-*`) redraw every frame as fast as the driver allows; on OpenGL two drivers busy-waited a
   whole core in the vsync swap (30 Dec 2026), so read their CPU and memory as the bench's.

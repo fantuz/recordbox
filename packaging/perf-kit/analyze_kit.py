@@ -12,8 +12,10 @@ time, private memory, its growth in MB/s and KB per drawn frame, page faults and
 (idle limit 2 updates/s, gap spacing and breakdown, each joining pair against its default).
 
 Compare KB per frame only between runs of the same kind, renderer and GPU: a forced run redraws
-as fast as the driver allows, a paced run only on the app's own schedule. Standard library only;
-nothing leaves the machine, and the results folders are not modified.
+as fast as the driver allows, a paced run only on the app's own schedule, and a run minimised by
+-MinimizeAfterS (kind "paced, minimised at N s") draws few frames; its memory is measured from
+two seconds after it was minimised. Standard library only; nothing leaves the machine, and the
+results folders are not modified.
 """
 from __future__ import annotations
 
@@ -44,6 +46,8 @@ IDLE_PROBE_MAX_S = 60.0
 PROBE_START_FRAME = 150
 # Memory samples from the first seconds include startup, analysis and the first upload.
 MEMORY_SKIP_S = 15.0
+# After -MinimizeAfterS minimised the window, the samples from this much later on.
+MINIMIZED_SETTLE_S = 2.0
 # Below this many frames a second, memory per frame says more about time than about frames.
 MIN_FRAMES_PER_S_FOR_KB = 1.0
 KINDS = ("idle", "paced", "forced", "normal")
@@ -295,14 +299,14 @@ def frame_analysis(argv: list[str]) -> tuple[str, int]:
 
 def analysis_args(name: str, kind: str, csv_path: Path, runs_dir: Path, scratch: Path) -> list[str] | None:
     args = [str(csv_path), "--repaint-causes"]
-    if kind == "idle":
+    if kind.startswith("idle"):
         trimmed = trimmed_after_probe(csv_path.read_text(encoding="utf-8-sig", errors="replace"))
         if trimmed is None:
             return None
         trimmed_path = scratch / f"{name}.after-probe.csv"
         trimmed_path.write_text(trimmed, encoding="utf-8")
         args = [str(trimmed_path), "--repaint-causes", "--max-idle-fps", "2"]
-    elif kind == "normal":
+    elif kind.startswith("normal"):
         args += ["--max-idle-fps", "2"]
     else:
         args += ["--gap-spacing", "--gap-breakdown"]
@@ -314,11 +318,28 @@ def analysis_args(name: str, kind: str, csv_path: Path, runs_dir: Path, scratch:
     return args
 
 
+def minimised_at(run: dict) -> float | None:
+    """When -MinimizeAfterS minimised the run's window (seconds after its start), if it did."""
+    value = run.get("minimized_s")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return None
+    return float(value)
+
+
 def summarize_run(run_dir: Path) -> dict:
     run = read_json(run_dir / "run.json")
     frames = frame_summary(run_dir / "frame-stats.csv")
-    memory = memory_summary(run_dir / "memory.csv")
     kind = run_kind(run_dir.name, run)
+    minimised = minimised_at(run)
+    skip_s = MEMORY_SKIP_S
+    if minimised is not None:
+        # Minimised growth (few frames) is not comparable with growth while the window is shown,
+        # and the seconds before the window was minimised must not dilute it (#97).
+        kind += f", minimised at {minimised:.0f} s"
+        skip_s = max(skip_s, minimised + MINIMIZED_SETTLE_S)
+    elif isinstance(run.get("minimize_after_s"), (int, float)) and run["minimize_after_s"] > 0:
+        kind += ", not minimised"
+    memory = memory_summary(run_dir / "memory.csv", skip_s)
     rate, kb = kb_per_frame(frames, memory, kind)
     memory["frames_per_s"] = rate
     memory["kb_per_frame"] = kb
