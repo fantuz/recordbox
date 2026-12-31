@@ -59,13 +59,14 @@ def protection_markers():
     paths = [library / "Application Support" / name / "upgrade-note" for name in ("PrepDeck", "Recordbox")]
     paths += [library / "Saved Application State/io.github.adamsardo.recordbox.savedState/upgrade-note",
               library / "Preferences/io.github.adamsardo.recordbox.plist"]
-    require(all(not p.parent.exists() for p in paths[:-1]) and not paths[-1].exists(), "Existing Mac profile")
     markers = {}
     for path in paths:
+        require(not path.is_symlink() and not path.parent.is_symlink(), "Linked application state")
         path.parent.mkdir(parents=True, exist_ok=True)
-        markers[path] = plistlib.dumps({"UpgradeMarker": uuid4().hex})
-        with path.open("xb") as stream:
-            stream.write(markers[path])
+        if not path.exists():
+            with path.open("xb") as stream:
+                stream.write(plistlib.dumps({"UpgradeMarker": uuid4().hex}))
+        markers[path] = path.read_bytes()
     return markers
 
 
@@ -84,7 +85,7 @@ def exercise(root, cask, arch):
     update(source, OLD)
     run("brew", "tap", tap, source.as_uri())
     clone = Path(run("brew", "--repository", tap, read=True))
-    markers = protection_markers() if cask else {}
+    markers = {}
     app = None
     for action, version in (("install", OLD), ("upgrade", NEW)):
         if action == "upgrade":
@@ -106,6 +107,9 @@ def exercise(root, cask, arch):
                     "Homebrew did not activate the expected source keg")
             require((prefix / "bin/recordbox").samefile(installed / "Contents/MacOS/recordbox"),
                     "Command and app refer to different executables")
+        if action == "upgrade" and cask:
+            require(all(p.read_bytes() == content for p, content in markers.items()), "A zap location changed")
+            print(f"Verified {len(markers)} external zap locations while the app was closed")
         require(app is None or app == installed, "Install path changed during upgrade")
         app = installed
         binary = verify_app(app, arch, version, cask)
@@ -114,8 +118,11 @@ def exercise(root, cask, arch):
         else:
             reopen(binary, data)
         run("codesign", "--verify", "--deep", "--strict", app)
-        require(all(p.read_bytes() == content for p, content in markers.items()), "A zap location changed")
-        print(f"Verified {token} {version} after exit; {len(markers)} external markers preserved")
+        if version == OLD and cask:
+            # AppKit can clear Saved Application State on a normal launch. Only
+            # compare its bytes across Homebrew's operation, with both apps closed.
+            markers = protection_markers()
+        print(f"Verified {token} {version} after exit")
     if cask:
         run("brew", "uninstall", "--cask", package)
         run("brew", "untap", tap)
