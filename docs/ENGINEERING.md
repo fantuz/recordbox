@@ -178,7 +178,7 @@ GRID ADJUST and GRID SLIDE ([#321](https://github.com/fantuz/recordbox/issues/32
 on the worker: while one is held, the deck's jog counts go to [`grid_jog`](../app/src/midi/grid_jog.rs)
 instead of the record, so no scratch or bend starts, with or without a frame. The grid edit
 writes the library, so the interface applies the counted turn in its next frame with the grid
-panel's operations (one Undo step per hold, a locked grid refused); a minimised window applies
+panel's operations (a hold undoes as one click of the panel's button, a locked grid is refused); a minimised window applies
 it when frames resume. A lost release goes through the same momentary hold as CUE.
 
 One code path serves both threads. [`deck_actions`](../app/src/deck_actions.rs) holds the

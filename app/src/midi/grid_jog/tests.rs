@@ -27,7 +27,9 @@ fn tone(secs: f64) -> Arc<crate::audio::Decoded> {
 }
 
 fn send(hub: &Hub, dev: &Arc<Device>, msg: [u8; 3], t_ms: f64) {
-    hub.input_message(dev, msg, t_ms, 0, 0);
+    // The port's current input epoch: MIDI Learn moves it on.
+    let epoch = dev.input_epoch.load(Relaxed);
+    hub.input_message(dev, msg, t_ms, 0, epoch);
 }
 
 /// The record is held by a platter (a touch or scratch in progress).
@@ -226,8 +228,10 @@ fn jog_turns_edit_the_grid_once_per_frame_with_one_undo_step_and_never_a_locked_
         "{}",
         first_bpm(&app)
     );
-    assert_eq!(undo(&app), (start.0 + 3, start.1 + 3));
-    // Undo takes the whole hold back.
+    // As one click of the interval buttons: the grid and the track's BPM, once.
+    assert_eq!(undo(&app), (start.0 + 4, start.1 + 3));
+    // Undo takes the whole hold back, as it does that click.
+    app.undo_edit();
     app.undo_edit();
     assert!(
         (first_bpm(&app) - 120.0).abs() < 1e-9,

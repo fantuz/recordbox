@@ -6,8 +6,9 @@
 //! (`GridJogs`); nothing reaches the audio callback. Grid edits write the library, so the
 //! interface applies the turned amount once per frame with the grid panel's own operations
 //! (`App::grid_shift`, `App::grid_scale_bpm`), which refuse a locked grid (Analysis Lock)
-//! and a busy library as they do for the mouse. The first change of a hold records Undo and
-//! later ones extend it, so a whole hold is one Undo step. With no frame (a minimised or
+//! and a busy library as they do for the mouse. The first change of a hold records Undo as
+//! one click of the panel's button does and later ones extend it, so a whole hold undoes as
+//! that one click (`App::grid_edit_in_hold`). With no frame (a minimised or
 //! stalled window) the turn waits in `GridJogs` and is applied when frames resume.
 //!
 //! The momentary hold goes through `routing::Routing::hold`, so a release the controller

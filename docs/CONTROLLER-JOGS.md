@@ -162,7 +162,8 @@ DDJ-800, DDJ-1000, DDJ-FLX10, DDJ-RB, DDJ-RR, DDJ-SZ and DDJ-RZX.
   jog back.
 - The edit uses the grid panel's own operations, so a locked grid
   (Analysis Lock) stays unchanged with the panel's message, and a whole hold
-  is one Undo step. The grid follows the turn frame by frame; turns made
+  undoes as one click of the panel's button would (for GRID ADJUST that is
+  the grid and the track's BPM, as for the panel). The grid follows the turn frame by frame; turns made
   while the window is minimised or stalled are applied together when it
   draws again.
 - The button's lamp, where the mapping has one, is lit while it is held.
