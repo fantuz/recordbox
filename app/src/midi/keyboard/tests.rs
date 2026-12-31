@@ -45,6 +45,32 @@ fn physical_keys_and_their_lamps_address_all_four_decks() {
     }
 }
 
+/// The DDJ-REV5 and DDJ-REV7 mappings name Shift with Keyboard pads 7 and 8 by pad
+/// (`PAD7_Keyboard+Shift`, #323). They turn the page, as Shift with those pads does where a
+/// mapping names the page buttons (`Parameter1Left_Keyboard` on the GRV6 above, and the
+/// Pad Editor's numbered rows), and light as those do.
+#[test]
+fn shifted_keyboard_pads_7_and_8_turn_the_page_by_name() {
+    use crate::midi_csv::{Kind, PadType};
+    let reg = registry();
+    for (name, page, step) in [
+        ("PAD7_Keyboard+Shift", "Parameter1Left_Keyboard", -1),
+        ("PAD8_Keyboard+Shift", "Parameter1Right_Keyboard", 1),
+    ] {
+        let f = reg.by_name(name).expect(name);
+        assert_eq!(f.act, Act::Keyboard(Action::Page(step)), "{name}");
+        assert_eq!(f.act, reg.by_name(page).unwrap().act, "{name}");
+        assert!(f.per_deck && !reg.learnable(name), "{name}");
+        assert!(input_acts(name, Kind::Pad(PadType::ByDevice)), "{name}");
+        assert!(output_acts(name, Kind::Indicator), "{name}");
+    }
+    // Pads 1 to 6 still delete their hot cue.
+    assert_eq!(
+        reg.by_name("PAD6_Keyboard+Shift").unwrap().act,
+        Act::Keyboard(Action::Delete(5))
+    );
+}
+
 #[test]
 fn notes_choose_retrigger_and_gate_the_selected_cue_at_the_audible_pitch() {
     // Isolate the SQLite catalog and persisted page settings from concurrent tests.

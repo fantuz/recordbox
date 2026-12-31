@@ -195,6 +195,19 @@ class ControllerLibraryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     render_readme_inventory(invalid, "new count")
 
+    def test_readme_badge_follows_the_inventory(self):
+        sys.path.insert(0, str(ROOT / "tools/controllers"))
+        from build_library import render_readme_badge
+        badge = '<img src="https://img.shields.io/badge/controller_library-{}_device_profiles_%C2%B7_{}_templates-365aa2" alt="x">'
+        old, new = badge.format(104, 13), badge.format(105, 14)
+        samples = [{"template": True}] * 14 + [{}] * 105
+        self.assertEqual(render_readme_badge(f"a {old} b", samples), f"a {new} b")
+        self.assertEqual(render_readme_badge(f"a {new} b", samples), f"a {new} b")
+        for invalid in ["no badge", old + old]:
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    render_readme_badge(invalid, samples)
+
 
 if __name__ == "__main__":
     unittest.main()

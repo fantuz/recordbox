@@ -68,6 +68,17 @@ parts load without another separation. A Metal pipeline failure now names
 the operation and retains the driver detail supplied by Candle. Some nested
 errors only expose a generic message.
 
+A pipeline that still fails during a separation, after the Apple7 gate and the
+matrix check, pauses Metal for the rest of the session, as a DirectML or
+Vulkan failure does. The deck reads **GPU separation failed**; its details
+name the segment and the pipeline and say that separating again runs the same
+model on the CPU. Until Recordbox restarts Metal is not tried again: a GPU
+request gets the same reason, the separate button uses the CPU, and key
+analysis falls back to the full mix. This is unit-tested with a simulated
+failure on Linux only; it has **not been run on a Mac**, Intel or Apple
+silicon (#263). When reporting, include the app log line
+`stems: ended without stems: …` and the copied STEMS details.
+
 ### Linux: Vulkan
 
 Use the release `Recordbox-<version>-linux-x86_64.tar.gz` (0.10.0 or later), or the `recordbox-linux-x86_64-<commit>` artifact from a recent CI run. Extract it, then run each of these:

@@ -59,8 +59,11 @@ the application tests and the advisory gate to succeed. Require this status on
 repository settings, keep Dependabot alerts/security updates and CodeQL enabled;
 the committed Dependabot configuration schedules weekly Cargo and Actions updates.
 Build jobs have read-only contents access, Actions use immutable commits, and
-builds use `--locked`. Reports/development artifacts expire after 14 days;
-published release assets are retained separately. Only the fork's gated release
+builds use `--locked`. Reports/development artifacts expire after 14 days. In a
+build that asks for Developer ID signing, the Mac signing input and the
+`recordbox-*` and `smoke-*` artifacts that release verification reads are kept
+for 31 days, longer than an `apple-signing` approval can wait (#316).
+Published release assets are retained separately. Only the fork's gated release
 publication jobs and the Homebrew pin's promotion job receive contents-write
 access; the dispatched publication may also create a new version tag.
 Automation does not change repository protection settings.
@@ -69,7 +72,7 @@ For the downloadable Mac ZIP, see the [checksum and first-launch instructions](M
 
 ## Homebrew on macOS
 
-The tap offers two installation routes: the **binary cask** installs the prebuilt GitHub app, and the **source formula** builds the tagged Rust source on your Mac. Only the source formula needs the Xcode Command Line Tools. For cask installation and upgrades, see the [README](../README.md#homebrew-on-macos).
+The tap offers two installation routes: the **binary cask** installs the prebuilt GitHub app, and the **source formula** builds the tagged Rust source on your Mac. Only the source formula needs the Xcode Command Line Tools. For cask installation and upgrades, see [Install and first launch](INSTALL.md#homebrew-on-macos).
 
 ```sh
 brew tap fantuz/recordbox https://github.com/fantuz/recordbox
@@ -168,7 +171,7 @@ The one-song comparison runs on a physical GPU. [CUDA setup and test](CUDA12.md)
 
 Apple Silicon packaging requests the native macOS 26 image on odd attempts and macOS 15 on even attempts. Each attempt uses the matching build cache. Both images build the ARM64 archive and launch the extracted app.
 
-Draft pull requests run the Linux and Windows x86_64 jobs only and request no macOS or ARM runner. A job-level `if:` cannot read `matrix`, so the native matrices come from `packaging/ci_targets.py`: the version job (and `db-helper.yml`'s `targets` job) print each `include:` list, without the macOS and ARM entries for a draft. **Build and package** then runs the Linux tests and audit and the Windows x64 and Linux x64 packages; the Windows on Arm job, Developer ID signing, the Intel Tahoe check and **Verify release assets** skip, and **Build and security checks** passes when the jobs that ran passed. The database helper runs on Linux and Windows, the grid comparison and engineering guidance (Linux only) run as usual, and the Homebrew source install (macOS only) skips. Mark the pull request **Ready for review** to run everything: the `ready_for_review` event starts the full run for the current head, as `opened`, `synchronize` and `reopened` do for a ready pull request. Pushes to `main`, tags, manual runs and the Homebrew pin's `workflow_call` are unchanged. A rerun keeps the event it reruns, so rerunning a run from the draft period repeats the draft subset. `packaging/test_workflows.py` evaluates each job's condition and expands each matrix for drafts, ready pull requests, pushes, tags and manual runs, and lists the runners a draft would request.
+Draft pull requests run every job except the Apple ones and request no macOS runner (31 Dec 2026: Windows on Arm joined the draft set; before that drafts also skipped ARM). A job-level `if:` cannot read `matrix`, so the native matrices come from `packaging/ci_targets.py`: the version job (and `db-helper.yml`'s `targets` job) print each `include:` list, without the macOS entries for a draft. **Build and package** then runs the Linux tests and audit and the Windows x64, Windows on Arm and Linux x64 packages; Developer ID signing, the Intel Tahoe check and **Verify release assets** skip, and **Build and security checks** passes when the jobs that ran passed (Windows on Arm included). The database helper runs on Linux and Windows, the grid comparison and engineering guidance (Linux only) run as usual, and the Homebrew source install (macOS only) skips. Mark the pull request **Ready for review** to run everything: the `ready_for_review` event starts the full run for the current head, as `opened`, `synchronize` and `reopened` do for a ready pull request. Pushes to `main`, tags, manual runs and the Homebrew pin's `workflow_call` are unchanged. A rerun keeps the event it reruns, so rerunning a run from the draft period repeats the draft subset. `packaging/test_workflows.py` evaluates each job's condition and expands each matrix for drafts, ready pull requests, pushes, tags and manual runs, and lists the runners a draft would request.
 
 A new push cancels the older run of the same branch or pull request. A rerun (attempt 2 or later) queues in a concurrency group of its own, keyed by the head SHA it builds, so rerunning an obsolete run cannot cancel the current head's run, and a full rerun of a pull request run whose head has moved on stops in its first step. Reruns keep `cancel-in-progress` on within their own group: with it off, GitHub cancelled a rerun's own macOS job as superseded by "a higher priority waiting request" (#299, 27 Dec). Use **Re-run** on the current head's run.
 
@@ -217,7 +220,9 @@ If discovery finds no complete set or the API is unavailable, every native build
 and smoke job runs as before. Artifact expiry/deletion after selection fails
 publication closed: use **Re-run all jobs** to run selection again and fall back
 to native builds. A failed-jobs-only retry retains the previous selection.
-Artifacts normally expire after 14 days. Waiting for the exact merged `main` run
+Artifacts normally expire after 14 days; a `main` build that asks for Developer
+ID signing keeps its package and smoke artifacts for 31 days, so a tag can reuse
+them for as long. Waiting for the exact merged `main` run
 to turn green before tagging avoids a second Apple Silicon build request; free
 hosted runner availability remains best effort. Existing tags are never moved,
 and this workflow improvement only applies to tags containing it.
@@ -230,12 +235,25 @@ and the run fails through its gate. Each Mac package and signing job then asks f
 its other image on even-numbered attempts (Apple Silicon: macOS 26 and 15; Intel:
 macOS 15 and 26). **Rerun jobs that got no runner**
 ([rerun-unacquired.yml](../.github/workflows/rerun-unacquired.yml)) reruns the
-failed jobs of **Build and package**, **Homebrew source install** and **Pin
-Homebrew to the published release** by itself when every failed job is one that
-got no runner, or the gate, up to 15 attempts per run. Any other failure waits for
-a person. A rerun of `macos_sign` asks the reviewer to approve again. The 0.11.13
-release build (run 52680129821) shows it working: attempts 2 and 3 were started by
-the workflow after "not acquired" cancellations.
+failed jobs of **Build and package**, **Homebrew source install**, **Pin
+Homebrew to the published release** and **rekordbox-db-helper** (its Apple Silicon
+job, #325) by itself when every failed job is one that got no runner, or the gate,
+up to 15 attempts per run. Any other failure waits for a person. It never reruns a
+run whose head has moved on: a pull request run must still match the pull request's
+head, and any other run must still be the newest run of its workflow for its branch
+and event. The database helper's workflow runs only for changes to its paths, so a
+later `main` commit that does not touch them leaves its newest run current. A rerun
+of `macos_sign` asks the reviewer to approve again. The 0.11.13 release build (run
+52680129821) shows it working: attempts 2 and 3 were started by the workflow after
+"not acquired" cancellations.
+
+A rerun keeps the event of its first attempt. Rerunning a run that started while
+the pull request was a draft repeats the draft subset (everything but macOS),
+even after the pull request is marked ready, and that attempt's first step warns
+about it. For the Mac jobs, rerun the run that marking the pull request
+ready started (event `pull_request`, activity `ready_for_review`, same head), or
+push. The automatic rerun never meets this case, because a draft run requests no
+Mac runner.
 
 Runner capacity alone does not hold a pull request. When the only missing results
 are Mac jobs that got no hosted runner, and the pull request's Apple Silicon package

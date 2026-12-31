@@ -655,6 +655,146 @@ fn click_at(ctx: &egui::Context, app: &mut App, button: &str, size: egui::Vec2, 
 }
 
 #[test]
+fn keyboard_navigation_stays_in_midi_then_returns_to_the_library() {
+    use egui::Key;
+    const TEST: &str =
+        "midi::setup_ui_tests::keyboard_navigation_stays_in_midi_then_returns_to_the_library";
+    let Some((mut app, hub)) = super::tests::isolated_performance(TEST) else {
+        return;
+    };
+    let ctx = egui::Context::default();
+    crate::theme::apply(&ctx);
+    let name = "Keyboard fixture";
+    let csv = b"@file,1,Keyboard fixture\r\nPlayPause,,Button,,9000,,,,,,,,,,\r\nCue,,Button,,9001,,,,,,,,,,\r\n";
+    let map = MidiMap::load(name, Some(csv), None).unwrap();
+    hub.devices
+        .lock()
+        .push(Device::mapped(name, "keys".into(), map, true, None));
+    app.midi.devices = vec![name.into()];
+    crate::ui_midi::select_device(&mut app.midi, name);
+    app.midi.win.open = true;
+    app.dialogs.ext.focus_tree = false;
+    app.list = vec![101, 102, 103];
+    app.list_dirty = false;
+    app.set_anchor(1);
+    app.selected = [102].into();
+    let tap = |app: &mut App, key| {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+            events: [true, false]
+                .into_iter()
+                .map(|pressed| Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers: Default::default(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |ctx| {
+            crate::window_input(app, ctx);
+            crate::ui_midi::window(app, ctx);
+        });
+    };
+    draw(&ctx, &mut app, vec![]);
+    for (key, expected) in [(Key::ArrowDown, 0), (Key::ArrowDown, 1), (Key::ArrowUp, 0)] {
+        tap(&mut app, key);
+        assert_eq!(app.midi.win.sel[0], Some(expected));
+        assert_eq!(app.anchor_id, Some(102));
+        assert!(app.selected.len() == 1 && app.selected.contains(&102));
+    }
+    app.midi.win.alert = Some(("Check".into(), "Keep the current row".into()));
+    tap(&mut app, Key::ArrowDown);
+    assert_eq!(app.midi.win.sel[0], Some(0));
+    tap(&mut app, Key::Escape);
+    assert!(app.midi.win.open && app.midi.win.alert.is_none());
+    tap(&mut app, Key::Escape);
+    assert!(!app.midi.win.open);
+    assert_eq!(app.anchor_id, Some(102));
+    tap(&mut app, Key::ArrowDown);
+    assert_eq!(app.anchor_id, Some(103));
+}
+
+#[test]
+fn midi_header_toggles_offline_setup_and_stops_checks_after_hotplug() {
+    const TEST: &str =
+        "midi::setup_ui_tests::midi_header_toggles_offline_setup_and_stops_checks_after_hotplug";
+    let Some((mut app, hub)) = super::tests::isolated_performance(TEST) else {
+        return;
+    };
+    let ctx = egui::Context::default();
+    crate::theme::apply(&ctx);
+    app.prefs.midi.x1_browse = X1Browse::ShiftSide;
+    let prefs = app.prefs.midi.clone();
+    let toggle = |app: &mut App, shown| {
+        click(&ctx, app, "MIDI");
+        assert_eq!(crate::ui_midi::owns_keyboard(app, &ctx), shown);
+        assert_eq!(app.prefs.midi, prefs);
+    };
+    draw(&ctx, &mut app, vec![]);
+    toggle(&mut app, true);
+    assert!(!app.midi.win.open);
+    toggle(&mut app, false);
+    toggle(&mut app, true);
+
+    // Connecting with setup already open must not open the mapping table
+    // underneath it when the user clicks the highlighted MIDI button.
+    let name = "Toggle fixture";
+    let dev = Device::mapped(name, "port".into(), MidiMap::new(name), false, None);
+    let ports = |app: &mut App, removed| {
+        hub.tx
+            .send(UiEvent::Ports {
+                removed,
+                paused: vec![],
+            })
+            .unwrap();
+        apply_pending(app, &hub);
+    };
+    hub.devices.lock().push(dev.clone());
+    ports(&mut app, vec![]);
+    toggle(&mut app, false);
+    for unplug in [false, true] {
+        toggle(&mut app, true);
+        assert!(app.midi.win.open);
+        click(&ctx, &mut app, "auto_setup");
+        // Opening setup after a report restores the input's scroll position
+        // on the following frame. Hit-test the visible button, not its old rect.
+        draw(&ctx, &mut app, vec![]);
+        draw(&ctx, &mut app, vec![]);
+        let pos = app.midi.win.at[&format!("check_input:{name}")];
+        assert_eq!(
+            ctx.layer_id_at(pos),
+            Some(LayerId::new(
+                egui::Order::Tooltip,
+                egui::Id::new("recordbox_controller_setup")
+            )),
+            "input outside setup at {pos:?}, unplug={unplug}"
+        );
+        click(&ctx, &mut app, &format!("check_input:{name}"));
+        let running = || {
+            !dev.input_check_report()
+                .remaining(std::time::Instant::now())
+                .is_zero()
+        };
+        assert!(running(), "input check did not start, unplug={unplug}");
+        if unplug {
+            dev.alive.store(false, Relaxed);
+            hub.devices.lock().clear();
+            ports(&mut app, vec![name.into()]);
+            assert!(!app.midi.win.open);
+            assert!(crate::ui_midi::owns_keyboard(&app, &ctx));
+        }
+        toggle(&mut app, false);
+        assert!(!running());
+    }
+    toggle(&mut app, true);
+    assert!(!app.midi.win.open);
+    toggle(&mut app, false);
+}
+
+#[test]
 fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port() {
     const CHILD: &str = "RECORDBOX_SETUP_UI_FIXTURE";
     const NAME: &str = "Setup test controller";
@@ -694,6 +834,8 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     app.midi.hub = Some(hub.clone());
     app.midi.rx = Some(rx);
     app.midi.started = true;
+    // The page audit below includes the MIDI clock output section (#318), switched off.
+    app.midi.clock.attach(&hub, &app.prefs.midi.clock);
     draw(&ctx, &mut app, vec![]);
     click(&ctx, &mut app, "MIDI");
     let frame = draw(&ctx, &mut app, vec![]);

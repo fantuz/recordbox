@@ -246,9 +246,9 @@ fn a_pad_editor_assignment_keeps_the_models_page_buttons() {
             ("PAD1_PadMode4+Shift", Some("PAD1_SampleScratch+Shift")),
             ("PageRight_PadMode4", Some("Parameter1Right_Sampler")),
             ("PadMode5", Some("Stems")),
-            ("PAD1_PadMode5", None),
-            ("PadMode6", None),
-            ("PAD1_PadMode6", None),
+            ("PAD1_PadMode5", Some("ActivePartVocal")),
+            ("PadMode6", Some("FlxUserMode1")),
+            ("PAD1_PadMode6", Some("FlxUser1Pad1")),
             // An empty choice keeps the default.
             ("PAD1_PadMode7", Some("PAD1_BeatLoop")),
             ("PAD8_PadMode8", Some("PAD8_KeyShift")),
@@ -264,6 +264,164 @@ fn a_pad_editor_assignment_keeps_the_models_page_buttons() {
             Some(tag("Parameter1Left_Slicer"))
         );
     }
+}
+
+/// USER 1 to 8 and STEMS assigned to numbers (#323): the mode button selects the mode, a
+/// USER pad plays the item of the same number in that USER mode (sixteen per mode), and
+/// STEMS pads 1 to 4 switch VOCAL, INST, BASS and DRUMS, the order the keyboard's STEMS pads
+/// use. Shift, the page buttons and the other STEMS pads stay inactive: what rekordbox does
+/// with them is not verified.
+#[test]
+fn user_and_stems_numbers_route_their_mode_buttons_and_pads() {
+    use crate::midi::{output_acts, Act};
+    use crate::midi_csv::{Kind, PadType};
+    use crate::pads::PadMode;
+    let reg = registry();
+    let mut prefs = PadsPrefs::default();
+    prefs.editor_modes = vec![vec![
+        "User3".into(),
+        "Stems".into(),
+        "user8".into(),
+        "HotCue".into(),
+    ]];
+    for family in [Family::Flx10, Family::Eight, Family::Sixteen] {
+        let layout = Layout::of(family).with_prefs(&prefs);
+        for (row, expected) in [
+            ("PadMode1", Some("FlxUserMode3")),
+            ("PAD1_PadMode1", Some("FlxUser3Pad1")),
+            ("PAD8_PadMode1", Some("FlxUser3Pad8")),
+            ("PAD9_PadMode1", Some("FlxUser3Pad9")),
+            ("PAD16_PadMode1", Some("FlxUser3Pad16")),
+            ("PAD1_PadMode1+Shift", None),
+            ("PageLeft_PadMode1", None),
+            ("PageRight_PadMode1", None),
+            ("PadMode2", Some("Stems")),
+            ("PAD1_PadMode2", Some("ActivePartVocal")),
+            ("PAD2_PadMode2", Some("ActivePartInst")),
+            ("PAD3_PadMode2", Some("ActivePartBass")),
+            ("PAD4_PadMode2", Some("ActivePartDrums")),
+            ("PAD5_PadMode2", None),
+            ("PAD9_PadMode2", None),
+            ("PAD1_PadMode2+Shift", None),
+            ("PageRight_PadMode2", None),
+            ("PadMode3", Some("FlxUserMode8")),
+            ("PAD4_PadMode3", Some("FlxUser8Pad4")),
+            ("PAD1_PadMode4", Some("PAD1_HotCue")),
+        ] {
+            assert_eq!(
+                layout.tag(reg, row),
+                Some(expected.map_or(0, tag)),
+                "{row} {family:?}"
+            );
+        }
+    }
+    for user in 0..8u8 {
+        let mode = reg.by_name(&format!("FlxUserMode{}", user + 1)).unwrap();
+        assert_eq!(mode.act, Act::PadMode(PadMode::User(user).code()));
+        for pad in 0..16u8 {
+            let name = format!("FlxUser{}Pad{}", user + 1, pad + 1);
+            let f = reg.by_name(&name).unwrap();
+            assert_eq!(f.act, Act::Flx(super::Action::UserPad(user, pad)), "{name}");
+            assert!(f.per_deck && !reg.learnable(&name), "{name}");
+            assert!(output_acts(&name, Kind::Pad(PadType::ByDevice)), "{name}");
+        }
+    }
+    assert!(output_acts("FlxUserMode1", Kind::Button));
+}
+
+/// A number assigned to USER 2 on an imported FLX10 row (#323): its mode button selects
+/// USER 2, its pads play USER 2's items through the on-screen pads' own code, and their
+/// lamps show the item: a set hot cue in its colour, a key item while that key plays.
+#[test]
+fn numbered_user_pads_select_the_mode_play_its_items_and_light() {
+    use crate::app::App;
+    use crate::midi::{apply_pending, leds, Hub};
+    use crate::model::{Cue, CueKind};
+    use crate::pads::PadMode;
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::Arc;
+    const TEST: &str = "midi::flx_controls::pad_editor_tests::numbered_user_pads_select_the_mode_play_its_items_and_light";
+    let Some((mut app, hub)) = crate::midi::tests::isolated_performance(TEST) else {
+        return;
+    };
+    const ROWS: &[u8] = b"@file,1,DDJ-FLX10\n\
+PadMode1,,Button,,901B,,,,,901B,,,,,\n\
+PAD1_PadMode1,,Pad,,9700,,,,,9700,,,,,\n\
+PAD2_PadMode1,,Pad,,9701,,,,,9701,,,,,\n\
+PAD3_PadMode1,,Pad,,9702,,,,,9702,,,,,\n";
+    let audio = Arc::new(crate::audio::Decoded {
+        sr: 44100,
+        samples: vec![0.0; 44100 * 20],
+        raw_frames: 44100 * 10,
+        damaged: 0,
+        truncated: false,
+    });
+    app.deck.track = Some(9000);
+    app.deck.duration = audio.duration();
+    app.deck.audio = Some(audio.clone());
+    hub.decks[0].lock().audio = Some(audio);
+    app.deck.cues.push(Cue {
+        id: 1,
+        track_id: 9000,
+        kind: CueKind::Hot,
+        slot: 0,
+        start: 2.0,
+        end: None,
+        color: 0,
+        comment: String::new(),
+        active_loop: false,
+    });
+    app.prefs.pads.editor_modes = vec![vec!["User2".into()]];
+    app.user_set_item(1, 0, Some(("HotCue", "A")));
+    app.user_set_item(1, 1, Some(("KeyShift", "+3")));
+    app.user_set_item(1, 2, Some(("Sampler", "1")));
+    let dev = Device::mapped(
+        "DDJ-FLX10",
+        "DDJ-FLX10".into(),
+        MidiMap::load("DDJ-FLX10", Some(ROWS), None).unwrap(),
+        false,
+        None,
+    );
+    dev.output_ready.store(true, Relaxed);
+    hub.devices.lock().push(dev.clone());
+    super::sync_layouts(&app.prefs.pads, &hub);
+    let send = |app: &mut App, hub: &Arc<Hub>, msg: [u8; 3]| {
+        let epoch = dev.input_epoch.load(Relaxed);
+        hub.input_message(&dev, msg, 0.0, 0, epoch);
+        apply_pending(app, hub);
+        leds(app, hub);
+        let mut out = dev.out.lock();
+        std::iter::from_fn(|| out.queue.pop()).collect::<Vec<_>>()
+    };
+    let mut lamps = std::collections::HashMap::new();
+    let mut seen = |out: Vec<[u8; 3]>| {
+        for [status, note, value] in out {
+            lamps.insert((status, note), value);
+        }
+    };
+    seen(send(&mut app, &hub, [0x90, 0x1b, 127]));
+    seen(send(&mut app, &hub, [0x80, 0x1b, 0]));
+    assert_eq!(
+        app.px.pad_mode[0],
+        PadMode::User(1).code(),
+        "USER 2 selected"
+    );
+    seen(send(&mut app, &hub, [0x97, 0x01, 127]));
+    seen(send(&mut app, &hub, [0x87, 0x01, 0]));
+    assert_eq!(app.deck.x.key_shift, 3, "the key item played");
+    let lamps = lamps.clone();
+    let hot = crate::midi::hot_cue_led(0, 0, false, app.prefs.pads.hot_cue_color);
+    assert_eq!(
+        lamps.get(&(0x97, 0x00)),
+        Some(&hot),
+        "hot cue A in its colour"
+    );
+    assert_eq!(lamps.get(&(0x97, 0x01)), Some(&127), "the key that plays");
+    assert_eq!(
+        lamps.get(&(0x97, 0x02)),
+        Some(&0),
+        "an item with nothing to show"
+    );
 }
 
 #[test]

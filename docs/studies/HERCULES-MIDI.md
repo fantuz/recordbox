@@ -46,7 +46,7 @@ In **PERFORMANCE → MIDI → Controller setup → Direct controller input**, en
 
 The optional `--rmx-hid` flag forces HID input for the session and leaves the saved switch unchanged. To regain control of the switch, relaunch without the flag.
 
-If the Rmx is absent, retries start after three seconds and back off to once a minute. Check the [app log](../../README.md#app-log) for connection changes and reader errors. Direct HID keeps the 8-bit pitch and mixer positions alongside the 7-bit mapping packets. Both middle pitch counts are neutral. The vendor MIDI input still uses its original scale. The finer controls have been checked with synthetic reports and still need a physical test.
+If the Rmx is absent, retries start after three seconds and back off to once a minute. Check the [app log](../INSTALL.md#app-log) for connection changes and reader errors. Direct HID keeps the 8-bit pitch and mixer positions alongside the 7-bit mapping packets. Both middle pitch counts are neutral. The vendor MIDI input still uses its original scale. The finer controls have been checked with synthetic reports and still need a physical test.
 
 Both profiles cover two-deck transport, browsing, loading, jog bends, pitch and mixer controls. **Stop** halts the deck at the current playhead and preserves its cue. Keypad buttons **1–6** are Loop In, Pitch Bend Down, Reloop/Exit, Loop Out, Pitch Bend Up and a four-beat loop. Direct HID uses a fixed mapping. Choose MIDI when you need MIDI Learn.
 

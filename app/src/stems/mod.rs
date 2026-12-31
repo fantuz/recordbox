@@ -11,15 +11,46 @@ mod live;
 pub(crate) const LIVE_MAX_BYTES: usize = live::MAX_BYTES;
 pub use live::Live;
 mod backend;
+#[cfg(all(
+    test,
+    any(
+        all(windows, feature = "directml"),
+        all(target_os = "linux", feature = "vulkan")
+    )
+))]
+pub(crate) use backend::mix_software_adapter;
 #[cfg(test)]
 mod bench;
 #[cfg(test)]
 mod cache_tests;
 mod hardware;
+#[cfg(test)]
+mod metal_failure_tests;
 pub use backend::{forced_cpu, gpu_capability, GpuState};
 pub use hardware::Hardware;
 pub(crate) use hardware::{installed_memory_bytes, log_inventory};
 mod compare;
+#[cfg(all(
+    test,
+    any(
+        all(windows, feature = "directml"),
+        all(target_os = "linux", feature = "vulkan")
+    )
+))]
+pub(crate) fn mix_stem_error(reference: &Stems, actual: &Stems) -> Result<f64> {
+    anyhow::ensure!(reference.len > 0 && reference.len == actual.len);
+    let width = 2 * reference.len;
+    anyhow::ensure!(reference.data.len() == 4 * width && actual.data.len() == 4 * width);
+    let mut worst = 0.0_f64;
+    for (a, b) in reference
+        .data
+        .chunks_exact(width)
+        .zip(actual.data.chunks_exact(width))
+    {
+        worst = worst.max(compare::relative_error(a, b)?);
+    }
+    Ok(worst)
+}
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod demo_check;
 #[cfg(feature = "directml")]
@@ -156,6 +187,59 @@ impl std::fmt::Display for DirectMlFailure {
 }
 impl std::error::Error for DirectMlFailure {}
 
+/// A Metal pipeline that failed during a job (#263): Metal is paused for the session and the
+/// interface offers the same model on the CPU, as after a DirectML or Vulkan failure.
+#[derive(Debug)]
+pub(crate) struct MetalFailure(pub(super) String);
+impl std::fmt::Display for MetalFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for MetalFailure {}
+
+/// A line of a job's error that says a Metal pipeline failed: from the fused kernels
+/// (`backend::metal_pipeline_error`) or from Candle's own Metal operations.
+fn is_metal_pipeline_line(line: &str) -> bool {
+    (line.starts_with("Metal ") && line.contains(backend::METAL_PIPELINE_FAILED))
+        || line.contains("Failed to create pipeline")
+}
+
+/// The line of `error` that says a Metal pipeline failed, when the job ran on Metal (#263).
+fn metal_pipeline_failure(error: &anyhow::Error, on_metal: bool) -> Option<String> {
+    if !on_metal || error.is::<MetalFailure>() {
+        return None;
+    }
+    error.chain().find_map(|cause| {
+        cause
+            .to_string()
+            .lines()
+            .find(|line| is_metal_pipeline_line(line))
+            .map(|line| line.trim().to_owned())
+    })
+}
+
+/// What a failed job on Metal becomes (#263). A pipeline that still fails after the Apple7
+/// gate and the GEMM preflight pauses Metal for the session and becomes a `MetalFailure`
+/// naming the segment and the pipeline, so the interface offers the same model on the CPU.
+/// Every other error, and every error on another device, is returned unchanged.
+fn after_failure(error: anyhow::Error, on_metal: bool) -> anyhow::Error {
+    let Some(reason) = metal_pipeline_failure(&error, on_metal) else {
+        return error;
+    };
+    backend::hold_metal(&reason);
+    let outer = error.to_string();
+    let place = if outer.lines().any(is_metal_pipeline_line) {
+        String::new()
+    } else {
+        format!("{outer}: ")
+    };
+    MetalFailure(format!(
+        "{place}{reason}. Metal is paused for this session; separate again to run the same model on the CPU."
+    ))
+    .into()
+}
+
 #[cfg(all(target_os = "linux", feature = "vulkan"))]
 #[derive(Debug)]
 pub(crate) struct VulkanFailure(pub(super) String);
@@ -179,6 +263,9 @@ impl SeparationDevice {
     fn check_hold(self) -> Result<()> {
         if self == Self::Cpu {
             return Ok(());
+        }
+        if let Some(reason) = backend::metal_hold() {
+            return Err(MetalFailure(reason.to_owned()).into());
         }
         #[cfg(all(target_os = "linux", feature = "vulkan"))]
         if let Some(reason) = backend::vulkan_hold() {
@@ -989,7 +1076,8 @@ pub(crate) fn separate_admitted(
         Err(error) => crate::applog::warn(format!("stems: ended without stems: {error:#}")),
     }
     htdemucs::release_scratch();
-    Ok(Stems { len, data: data? })
+    let data = data.map_err(|error| after_failure(error, device.is_metal()))?;
+    Ok(Stems { len, data })
 }
 
 /// The vocal stem alone (mono, 44.1 kHz): the vocals specialist of HTDemucs fine-tuned when
@@ -1036,7 +1124,7 @@ pub fn separate_one(
         &mut cb,
     );
     htdemucs::release_scratch();
-    let y = y?;
+    let y = y.map_err(|error| after_failure(error, device.is_metal()))?;
     Ok(y[..len]
         .iter()
         .zip(&y[len..])
@@ -1436,7 +1524,22 @@ fn ensure_space(
 /// Store complete 16-bit planar PCM. The live policy determines retention *after* a
 /// successful publish. The actual destination volume always keeps a 10% reserve.
 pub fn save_with_policy(path: &Path, s: &Stems, limit: impl Fn() -> Option<u64>) -> Result<()> {
-    save_checked(path, s, limit, crate::disk_space::on)
+    save_checked(path, s, limit, volume_space)
+}
+
+/// The space on the STEMS cache volume.
+#[cfg(not(test))]
+use crate::disk_space::on as volume_space;
+
+/// Test builds give every save a roomy volume, so a test that saves STEMS does not depend on
+/// the host's free space (#327). The reserve itself is tested with injected volumes
+/// (`cache_tests.rs`), and the real query by `the_real_volume_query_saves_above_the_reserve`.
+#[cfg(test)]
+fn volume_space(_: &Path) -> std::io::Result<crate::disk_space::Space> {
+    Ok(crate::disk_space::Space {
+        capacity: 1 << 40,
+        available: 1 << 39,
+    })
 }
 
 #[cfg(test)]

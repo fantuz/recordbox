@@ -619,12 +619,23 @@ pub fn show(app: &mut App, ctx: &Context) {
     let mut locations = false;
     let response = egui::Modal::new("collection_cleanup".into()).frame(kit::dialog_frame(ctx)).show(ctx, |ui| {
         kit::apply_style(ui);
-        ui.set_width((ctx.screen_rect().width() - 50.0).clamp(250.0, 740.0));
-        ui.heading("Review collection cleanup");
+        let zoom = ui.make_persistent_id("cleanup_zoom");
+        let expanded = ui.data(|d| d.get_temp::<bool>(zoom).unwrap_or(false));
+        let available = ctx.screen_rect().size() - egui::vec2(50.0, 0.0);
+        ui.set_width(if expanded { available.x.max(1.0) } else { available.x.clamp(1.0, 740.0) });
+        ui.horizontal_wrapped(|ui| {
+            let (button, _) = ui.allocate_exact_size(egui::Vec2::splat(20.0), egui::Sense::hover());
+            if kit::expand_button(ui, button.center(), expanded, true) {
+                ui.data_mut(|d| d.insert_temp(zoom, !expanded));
+                ctx.request_repaint();
+            }
+            ui.heading("Review collection cleanup");
+        });
         let browsing = matches!(review.phase, Phase::Browse);
         let confirming = matches!(review.phase, Phase::Confirm | Phase::Aliases | Phase::MergeConfirm);
         let footer = if browsing && review.report.as_ref().is_some_and(|r| r.can_apply) { 235.0 } else { 145.0 };
-        let body_height = (ctx.screen_rect().height() - footer).clamp(60.0, 650.0);
+        let body_height = (available.y - footer).max(60.0);
+        let body_height = if expanded { body_height } else { body_height.min(650.0) };
         // Give the area its final viewport immediately when the asynchronous scan returns.
         let min_height = if browsing || confirming { body_height } else { 60.0 };
         egui::ScrollArea::vertical().id_salt(("cleanup_body", confirming)).max_height(body_height).min_scrolled_height(min_height).show(ui, |ui| {

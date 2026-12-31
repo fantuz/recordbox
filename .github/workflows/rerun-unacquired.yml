@@ -4,10 +4,12 @@ name: Rerun jobs that got no runner
 # type hosted even after multiple attempts", and the run fails through its gate. When that is the
 # only reason a run failed, rerun its failed jobs, up to packaging/rerun_unacquired.py's cap. Any
 # other failure is left for a person. Only runs from this repository are rerun. This never changes
-# which runners a job asks for: Homebrew tap promotion keeps its own (#78).
+# which runners a job asks for: Homebrew tap promotion keeps its own (#78). rekordbox-db-helper's
+# Apple Silicon job waits for the same runners (#325); that workflow has no gate job, and runs only for
+# changes to its paths, so its head check compares its own newest run.
 on:
   workflow_run:
-    workflows: ['Build and package', 'Homebrew source install', 'Pin Homebrew to the published release']
+    workflows: ['Build and package', 'Homebrew source install', 'Pin Homebrew to the published release', 'rekordbox-db-helper']
     types: [completed]
 
 permissions: {}

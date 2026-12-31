@@ -1093,9 +1093,9 @@ pub fn handle(app: &mut App, id: &str) {
             Err(e) => app.toast_err(format!("The manual could not be opened: {e}")),
         },
         "shortcuts" => app.dialogs.ext.shortcuts_open = true,
-        // The app log (#94) for bug reports: logs/recordbox.log in the data folder.
+        // The app log (#94) for bug reports: logs/recordbox.log in the shared data folder.
         "open_logs" => {
-            let dir = crate::db::data_dir().join("logs");
+            let dir = crate::applog::folder();
             if let Err(e) =
                 std::fs::create_dir_all(&dir).and_then(|_| crate::ui_browser::open_directory(&dir))
             {
@@ -1449,7 +1449,7 @@ pub fn handle(app: &mut App, id: &str) {
                 }
             }
         }
-        "export_device" => crate::ui_browser::open_export(app, vec![], vec![]),
+        "export_device" => crate::ui_browser::open_usb_export(app),
         "stem_vocals" => {
             crate::stem_export::request(app, &sel, crate::stem_export::Part::Vocals, false)
         }

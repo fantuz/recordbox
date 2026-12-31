@@ -157,7 +157,7 @@ impl EchoCore {
             // Validate each contribution before summing. Rejecting only the
             // final write would also erase a good repeat under a bad input.
             let w = finite_feedback(d * self.fb[c].take()) + finite_feedback(x[c]);
-            self.line[c].write(&[w]);
+            self.line[c].write1(w);
             y[c] = d * self.out[c].take();
         }
         (y[0], y[1])
@@ -302,8 +302,8 @@ impl PitchEchoCore {
         self.pos += 1;
         let (sl, sr) = self.ps.process(dl, dr);
         let g = self.fb.take();
-        self.line[0].write(&[finite_feedback(sl * g) + finite_feedback(l)]);
-        self.line[1].write(&[finite_feedback(sr * g) + finite_feedback(r)]);
+        self.line[0].write1(finite_feedback(sl * g) + finite_feedback(l));
+        self.line[1].write1(finite_feedback(sr * g) + finite_feedback(r));
         (sl, sr)
     }
 }
@@ -611,23 +611,6 @@ pub fn rb_butter(fc: f64, rate: f64, hp: bool) -> [f64; 5] {
     }
 }
 
-/// One `Filter::filter2` section (transposed direct form II in doubles; the output is a float).
-#[derive(Clone, Copy, Default)]
-struct Sec {
-    z: [f64; 2],
-}
-
-impl Sec {
-    #[inline]
-    fn run(&mut self, c: &[f64; 5], x: f32) -> f32 {
-        let x = x as f64;
-        let y = self.z[0] + c[0] * x;
-        self.z[0] = self.z[1] + c[1] * x - y * c[3];
-        self.z[1] = -(y * c[4] - c[2] * x);
-        y as f32
-    }
-}
-
 /// rekordbox's `GainSmoother` (0x1028e0400 / `setTargetGain` 0x1028e065c): a straight line to the
 /// target over round(ms x fs / 1000) frames.
 #[derive(Clone, Copy)]
@@ -680,9 +663,34 @@ impl GainSm {
 pub struct Bands3 {
     rate: f32,
     c: [[f64; 5]; 4],
-    s: [[Sec; 8]; 2],
+    s: [Sec2; 8],
     fx: [GainSm; 3],
     thru: [GainSm; 3],
+}
+
+/// One `Filter::filter2` section (transposed direct form II in doubles; the output is a float)
+/// for the left and right sides in lockstep: the same arithmetic per side in the same order,
+/// so the same bits as one section a side, laid out so the compiler can do both sides in one
+/// vector operation. The band split runs in front of most single-mode Beat FX and was the
+/// largest share of their cost (#297).
+#[derive(Clone, Copy, Default)]
+struct Sec2 {
+    z0: [f64; 2],
+    z1: [f64; 2],
+}
+
+impl Sec2 {
+    #[inline(always)]
+    fn run(&mut self, c: &[f64; 5], x: [f32; 2]) -> [f32; 2] {
+        let x = [x[0] as f64, x[1] as f64];
+        let y = [self.z0[0] + c[0] * x[0], self.z0[1] + c[0] * x[1]];
+        self.z0 = [
+            self.z1[0] + c[1] * x[0] - y[0] * c[3],
+            self.z1[1] + c[1] * x[1] - y[1] * c[3],
+        ];
+        self.z1 = [-(y[0] * c[4] - c[2] * x[0]), -(y[1] * c[4] - c[2] * x[1])];
+        [y[0] as f32, y[1] as f32]
+    }
 }
 
 impl Bands3 {
@@ -690,7 +698,7 @@ impl Bands3 {
         Bands3 {
             rate: 0.0,
             c: [[0.0; 5]; 4],
-            s: [[Sec::default(); 8]; 2],
+            s: [Sec2::default(); 8],
             fx: [GainSm::new(1.0); 3],
             thru: [GainSm::new(0.0); 3],
         }
@@ -725,24 +733,22 @@ impl Bands3 {
     /// One frame: (what the effect is given, the thru sum), per side.
     #[inline]
     pub fn next(&mut self, x: [f32; 2]) -> ([f32; 2], [f32; 2]) {
-        let mut bands = [[0.0f32; 3]; 2];
-        for c in 0..2 {
-            let (k, s) = (&self.c, &mut self.s[c]);
-            let h = s[0].run(&k[0], x[c]);
-            bands[c][0] = s[1].run(&k[0], h);
-            let m = s[2].run(&k[1], x[c]);
-            let m = s[3].run(&k[1], m);
-            let m = s[4].run(&k[2], m);
-            bands[c][1] = s[5].run(&k[2], m);
-            let l = s[6].run(&k[3], x[c]);
-            bands[c][2] = s[7].run(&k[3], l);
-        }
+        let (k, s) = (&self.c, &mut self.s);
+        let h = s[0].run(&k[0], x);
+        let high = s[1].run(&k[0], h);
+        let m = s[2].run(&k[1], x);
+        let m = s[3].run(&k[1], m);
+        let m = s[4].run(&k[2], m);
+        let mid = s[5].run(&k[2], m);
+        let l = s[6].run(&k[3], x);
+        let low = s[7].run(&k[3], l);
+        let bands = [high, mid, low];
         let (mut fx, mut th) = ([0.0f32; 2], [0.0f32; 2]);
-        for b in 0..3 {
+        for (b, band) in bands.iter().enumerate() {
             let (gf, gt) = (self.fx[b].next(), self.thru[b].next());
             for c in 0..2 {
-                fx[c] += bands[c][b] * gf;
-                th[c] += bands[c][b] * gt;
+                fx[c] += band[c] * gf;
+                th[c] += band[c] * gt;
             }
         }
         (fx, th)

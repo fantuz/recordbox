@@ -326,7 +326,19 @@ fn eligible_audio(sr: u32, frames: usize, mode: u8) -> bool {
         sr % 50 == 0 && frames > 1 && frames <= 900 * sr as usize
 }
 
-fn analyze_model(dec: &crate::audio::Decoded, mode: u8, shared: Option<super::rb_beat1::Front>, cancelled: &dyn Fn() -> bool) -> Result<HpOutcome, &'static str> {
+/// On Windows and Linux a plain cancellation callback (USB or key-only
+/// analysis) stays serial. Library jobs may supply their existing pool.
+pub(crate) trait GridJob {
+    fn cancelled(&self) -> &dyn Fn() -> bool;
+    fn fold_worker(&self) -> uba::FoldWorker { uba::default_fold_worker }
+}
+
+impl<F: Fn() -> bool> GridJob for F {
+    fn cancelled(&self) -> &dyn Fn() -> bool { self }
+}
+
+fn analyze_model(dec: &crate::audio::Decoded, mode: u8, shared: Option<super::rb_beat1::Front>, job: &dyn GridJob) -> Result<HpOutcome, &'static str> {
+    let cancelled = job.cancelled();
     if cancelled() || !eligible(dec, mode) || !models_present(mode) { return Err("unsupported track or missing local beat model"); }
     let sr = super::rb_beat1::analysis_rate(dec.sr);
     let converted;
@@ -361,7 +373,7 @@ fn analyze_model(dec: &crate::audio::Decoded, mode: u8, shared: Option<super::rb
     let input = focus::FocusInput { sr: sr as i32, total: analysed as i32, offset, hendou: varying,
         legacy_bpm100: bpm100, legacy_count: legacy.beats.len() as i32, madmom: &ml, madmom_bpm: mbpm };
     let failed = if varying { DYNAMIC_FALLBACK } else { NO_GRID };
-    let out = focus::analyze_focus_cancellable(&env, &input, cancelled).map_err(|_| failed)?;
+    let out = focus::analyze_focus_cancellable(&env, &input, job).map_err(|_| failed)?;
     let mut beats = out.beats;
     if !valid_model_beats(&beats, out.bpm100, analysed) { return Err(failed); }
     // Only new Auto and Dynamic estimates are eligible. A phase change
@@ -453,10 +465,11 @@ pub fn mode_from_preferences(enabled: bool, analysis_mode: u8) -> u8 {
 /// Try the selected model for this job. A complete result can replace the
 /// standard one only within the user's requested BPM range.
 pub(super) fn dispatch(dec: &crate::audio::Decoded, mono: &[f32], s: &super::AnalysisSettings,
-    bpm: f64, grid: Option<BeatGrid>, shared: Option<super::rb_beat1::Front>, cancelled: &dyn Fn() -> bool) -> (f64, Option<BeatGrid>) {
+    bpm: f64, grid: Option<BeatGrid>, shared: Option<super::rb_beat1::Front>, job: &dyn GridJob) -> (f64, Option<BeatGrid>) {
+    let cancelled = job.cancelled();
     if cancelled() || grid.as_ref().is_none_or(BeatGrid::is_empty) || !eligible(dec, s.model_grid_mode) { return (bpm, grid); }
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
-        analyze_model(dec, s.model_grid_mode, shared, cancelled)
+        analyze_model(dec, s.model_grid_mode, shared, job)
     )).unwrap_or(Err(NO_GRID));
     if cancelled() { return (bpm, grid); }
     match result {
@@ -472,7 +485,7 @@ pub(super) fn dispatch(dec: &crate::audio::Decoded, mono: &[f32], s: &super::Ana
             // An unsupported change in tempo still needs the selected adaptive
             // estimator. Explicit Dynamic already computed that grid.
             let dynamic = super::AnalysisSettings { dynamic: true, model_grid_mode: 0, ..s.clone() };
-            let (b, g) = super::analyze_grid(dec, mono, &dynamic, cancelled);
+            let (b, g) = super::analyze_grid(dec, mono, &dynamic, job);
             if g.is_some() { (b, g) } else { (bpm, grid) }
         }
         Err(_) => (bpm, grid),

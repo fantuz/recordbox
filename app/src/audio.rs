@@ -1299,6 +1299,12 @@ pub struct Player {
     parked: bool,
     pub device_rate: u32,
     pub error: Option<String>,
+    /// What `deck_display` last showed of each deck (`DeckDisplay::bits`).
+    shown_decks: [AtomicU8; 4],
+    /// Tests: behave as if a stream renders, so the interface reads what a test's own
+    /// render publishes (`render_cue` with this player's activity).
+    #[cfg(test)]
+    renders_for_test: bool,
 }
 
 #[derive(Default)]
@@ -1391,6 +1397,9 @@ impl FeedbackCell {
     const SEARCH_FORWARD: u16 = 128;
     const FIRST_STEM: u16 = 256;
     const PAD_DETAIL: u16 = 4096;
+    /// A pad held with SLIP on, and STEMS loaded: for painting (`Player::deck_display`).
+    const SLIP_HOLD: u16 = 8192;
+    const STEMS_READY: u16 = 16384;
 
     #[allow(clippy::declare_interior_mutable_const)]
     const EMPTY: Self = Self {
@@ -1425,6 +1434,8 @@ impl FeedbackCell {
                 s.dk.arm_loop.is_some() || s.held_slip_loop.is_some(),
                 Self::PAD_DETAIL,
             ),
+            (s.slip_hold, Self::SLIP_HOLD),
+            (s.stems.is_some(), Self::STEMS_READY),
         ]
         .into_iter()
         .fold(0, |bits, (on, bit)| if on { bits | bit } else { bits });
@@ -1481,6 +1492,11 @@ impl FeedbackCell {
     /// The last sample, if a callback published it within `within` and no publish overlapped
     /// this read.
     pub fn read(&self, within: std::time::Duration) -> Option<FeedbackSample> {
+        self.read_flags(within).map(|(sample, _)| sample)
+    }
+
+    /// `read`, with the raw flags beside the sample.
+    fn read_flags(&self, within: std::time::Duration) -> Option<(FeedbackSample, u16)> {
         use std::sync::atomic::{
             fence,
             Ordering::{Acquire, Relaxed},
@@ -1511,7 +1527,73 @@ impl FeedbackCell {
             pad_detail: flags & (Self::LOOPING | Self::PAD_DETAIL) != 0,
         };
         fence(Acquire);
-        (self.version.load(Relaxed) == before).then_some(sample)
+        (self.version.load(Relaxed) == before).then_some((sample, flags))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Deck locks `Player::deck_display` took on this thread (#60).
+    static DISPLAY_DECK_LOCKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// What the interface paints of one deck (#60): `Player::deck_display`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct DeckDisplay {
+    pub playing: bool,
+    pub stem_on: [bool; 4],
+    pub stems_ready: bool,
+    pub slip_enabled: bool,
+    pub slip_hold: bool,
+}
+
+impl DeckDisplay {
+    fn published((sample, flags): (FeedbackSample, u16)) -> DeckDisplay {
+        DeckDisplay {
+            playing: sample.playing,
+            stem_on: sample.stem_on,
+            stems_ready: flags & FeedbackCell::STEMS_READY != 0,
+            slip_enabled: sample.slip_enabled,
+            slip_hold: flags & FeedbackCell::SLIP_HOLD != 0,
+        }
+    }
+
+    fn of(s: &PlayState) -> DeckDisplay {
+        DeckDisplay {
+            playing: s.playing,
+            stem_on: s.stem_on,
+            stems_ready: s.stems.is_some(),
+            slip_enabled: s.slip,
+            slip_hold: s.slip_hold,
+        }
+    }
+
+    fn bits(self) -> u8 {
+        let flags = [
+            self.playing,
+            self.stem_on[0],
+            self.stem_on[1],
+            self.stem_on[2],
+            self.stem_on[3],
+            self.stems_ready,
+            self.slip_enabled,
+            self.slip_hold,
+        ];
+        flags
+            .into_iter()
+            .enumerate()
+            .fold(0, |bits, (i, on)| bits | (u8::from(on) << i))
+    }
+
+    fn from_bits(bits: u8) -> DeckDisplay {
+        let on = |i: u8| bits & (1 << i) != 0;
+        DeckDisplay {
+            playing: on(0),
+            stem_on: [on(1), on(2), on(3), on(4)],
+            stems_ready: on(5),
+            slip_enabled: on(6),
+            slip_hold: on(7),
+        }
     }
 }
 
@@ -2086,6 +2168,9 @@ impl Player {
             parked: false,
             device_rate: 44100,
             error: None,
+            shown_decks: Default::default(),
+            #[cfg(test)]
+            renders_for_test: false,
         };
         if !deferred {
             if let Err(e) = player.switch_device(device) {
@@ -2372,6 +2457,56 @@ impl Player {
             s.bend = 0.0;
         }
         playing
+    }
+
+    /// A stream renders the decks and publishes what it rendered (`DeckActivity`,
+    /// `DECK_FEEDBACK`).
+    fn renders(&self) -> bool {
+        #[cfg(test)]
+        if self.renders_for_test {
+            return true;
+        }
+        self.stream.is_some()
+    }
+
+    /// What the interface paints of deck `deck` (play state, STEMS parts, SLIP hold), without
+    /// waiting and, while a stream renders, without the deck lock (#60): from the output
+    /// callback's last publication (at most one period old while it renders the deck), else
+    /// from the deck if it is free, else from the last publication however old. For painting
+    /// only: a change made earlier in the same frame can show one period later.
+    pub(crate) fn deck_display(&self, deck: usize) -> DeckDisplay {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (Some(state), Some(last)) = (self.decks.get(deck), self.shown_decks.get(deck)) else {
+            return DeckDisplay::default();
+        };
+        #[cfg(test)]
+        let counted = || DISPLAY_DECK_LOCKS.with(|n| n.set(n.get() + 1));
+        let shown = 'read: {
+            if !self.renders() {
+                // Nothing renders these decks, so no callback can find this lock held.
+                #[cfg(test)]
+                counted();
+                break 'read DeckDisplay::of(&state.lock());
+            }
+            let cell = &DECK_FEEDBACK[deck];
+            // A read that overlapped a publication (a few stores) is tried again, as a
+            // seqlock reader does; a stale one fails each time, at a cost of about a microsecond.
+            for _ in 0..64 {
+                if let Some(shown) = cell.read_flags(std::time::Duration::from_millis(100)) {
+                    break 'read DeckDisplay::published(shown);
+                }
+                std::hint::spin_loop();
+            }
+            #[cfg(test)]
+            counted();
+            match state.try_lock() {
+                Some(s) => DeckDisplay::of(&s),
+                // Busy, and nothing recent published: what this deck showed last.
+                None => return DeckDisplay::from_bits(last.load(Relaxed)),
+            }
+        };
+        last.store(shown.bits(), Relaxed);
+        shown
     }
 
     /// A deck's position (seconds) and whether it could take over as the automatic master,
@@ -3678,6 +3813,48 @@ impl Src<'_> {
 const ST_WIN: usize = 16384;
 const ST_TMPL: usize = 1024;
 
+#[cfg(test)]
+thread_local! {
+    /// Multiply-adds the grain searches made on this thread: filter taps and template points
+    /// scored (#317 bounds the work per grain).
+    static PICK_WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[inline]
+fn pick_work(n: usize) {
+    PICK_WORK.with(|w| w.set(w.get() + n as u64));
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn pick_work(_: usize) {}
+
+/// The 48 kHz grain search's work in multiply-adds: every other lag of +/-12 ms (577 lags)
+/// over a 240-point template (#317).
+const FULL_SEARCH_WORK: usize = 577 * 240;
+
+/// The source frames a grain search's template spans (its last point's offset).
+fn off_last(off: &[u32]) -> usize {
+    off.last().map_or(0, |&o| o as usize)
+}
+
+/// The coarse lag grid (frames) for a search of +/-`delta` frames over an `m`-point template
+/// spanning `cover` frames, or None when the full search costs no more than the 48 kHz one
+/// (44.1 and 48 kHz outputs with files up to 48 kHz: the search they always had). The grid is
+/// the finest whose coarse search, every `c` frames over a point every `2c`, stays within that
+/// work.
+fn coarse_step(delta: usize, m: usize, cover: usize) -> Option<usize> {
+    if (delta + 1) * m <= FULL_SEARCH_WORK {
+        return None;
+    }
+    let mut c = 2;
+    while (2 * delta / c + 1) * (cover / (2 * c) + 1) > FULL_SEARCH_WORK {
+        c += 1;
+    }
+    Some(c)
+}
+
 /// Reads a sampler clip: plainly, or through the time stretcher when its pitch is held (MT)
 /// while its speed follows the sampler's BPM.
 pub struct ClipReader {
@@ -3862,12 +4039,22 @@ impl Stretch {
         // outgoing grain's fractional position across the join.
         let fraction = natural - natural.floor();
         let base = (nominal - fraction).round() as isize - delta as isize;
+        // #317: scoring every other lag over the whole template costs (delta + 1) x m
+        // multiply-adds, which grows with the file's rate times the output's: 16 times the
+        // 48 kHz search at 192 kHz, a whole 512-frame period in one callback. Above the 48 kHz
+        // search's work the search is coarse first (`pick_coarse`); below it, as it was.
+        let cover = off_last(&self.off[..m]);
+        if let Some(c) = coarse_step(delta, m, cover) {
+            return self.pick_coarse(src, (nominal, natural, base), (delta, m, d), side > mid, c);
+        }
         for (i, w) in self.win[..span].iter_mut().enumerate() {
             let (a, b) = src.alignment(base + i as isize, width);
             *w = if side > mid { b } else { a };
         }
+        pick_work((m + span) * (2 * width as usize - 1));
         let (tmpl, off, win) = (&self.tmpl[..m], &self.off[..m], &self.win[..span]);
         let score = |k: usize| -> f32 {
+            pick_work(m);
             let (mut c, mut e) = (0.0f32, 0.0f32);
             for j in 0..m {
                 let v = win[k + off[j] as usize];
@@ -3908,6 +4095,138 @@ impl Stretch {
             }
         }
         (start + lag).clamp(nominal - delta as f64, nominal + delta as f64)
+    }
+
+    /// `pick` above the 48 kHz search's work (#317): the best lag on a coarse grid of `c`
+    /// frames (`coarse_lag`), then every lag within `c` of it scored over the template of
+    /// `pick`, and the parabola. `self.tmpl` and `self.off` hold that template (projection
+    /// `side`), `base` is the window's first frame (lag 0), lags run to 2 x `delta`. Kept out
+    /// of line so the 44.1 and 48 kHz search compiles as it did.
+    #[inline(never)]
+    fn pick_coarse(
+        &mut self,
+        src: &Src,
+        (nominal, natural, base): (f64, f64, isize),
+        (delta, m, d): (usize, usize, f64),
+        side: bool,
+        c: usize,
+    ) -> f64 {
+        let lags = 2 * delta;
+        let at = natural.floor() as isize;
+        let cover = off_last(&self.off[..m]);
+        let k = self.coarse_lag(src, base, at, lags, cover, c, side);
+        let (lo, hi) = (k.saturating_sub(c), (k + c).min(lags));
+        // Around the coarse lag the template's own points need no wide filter: the lag grid is
+        // one frame, so no peak falls between two lags (and a narrow filter keeps the treble
+        // that places the peak). The template again, through the narrower filter, if needed.
+        let wide = d.round().clamp(1.0, 16.0) as isize;
+        let width = wide.min(4);
+        if width != wide {
+            for j in 0..m {
+                let (a, b) = src.alignment(at + self.off[j] as isize, width);
+                self.tmpl[j] = if side { b } else { a };
+            }
+        }
+        // The window covers the lags searched and a neighbour either side (for the parabola).
+        let wlo = lo.saturating_sub(1);
+        let wspan = (hi + 1).min(lags) - wlo + cover + 1;
+        for (i, w) in self.win[..wspan].iter_mut().enumerate() {
+            let (a, b) = src.alignment(base + (wlo + i) as isize, width);
+            *w = if side { b } else { a };
+        }
+        pick_work((m + wspan) * (2 * width as usize - 1));
+        let (tmpl, off, win) = (&self.tmpl[..m], &self.off[..m], &self.win[..wspan]);
+        let score = |k: usize| -> f32 {
+            pick_work(m);
+            let k = k - wlo;
+            let (mut c, mut e) = (0.0f32, 0.0f32);
+            for j in 0..m {
+                let v = win[k + off[j] as usize];
+                c += tmpl[j] * v;
+                e += v * v;
+            }
+            c / (e + 1e-9).sqrt()
+        };
+        let (mut best, mut best_k) = (f32::MIN, lo);
+        for k in lo..=hi {
+            let sc = score(k);
+            if sc > best {
+                best = sc;
+                best_k = k;
+            }
+        }
+        let fraction = natural - natural.floor();
+        let start = (base + best_k as isize) as f64 + fraction;
+        if start == natural {
+            return natural;
+        }
+        let mut lag = 0.0;
+        if best_k > 0 && best_k < lags {
+            let (lo, hi) = (score(best_k - 1), score(best_k + 1));
+            let curvature = (best - lo) + (best - hi);
+            if curvature > 0.0 {
+                lag = (0.5 * (hi - lo) / curvature).clamp(-0.5, 0.5) as f64;
+            }
+        }
+        (start + lag).clamp(nominal - delta as f64, nominal + delta as f64)
+    }
+
+    /// The best of the lags `0, c, 2c .. lags` (frames after `base`), scored over a template
+    /// of the grain's continuation at `at` with a point every `2c` frames, low-passed to match
+    /// (#317). Both use the tail of the window scratch and its start.
+    #[allow(clippy::too_many_arguments)]
+    fn coarse_lag(
+        &mut self,
+        src: &Src,
+        base: isize,
+        at: isize,
+        lags: usize,
+        cover: usize,
+        c: usize,
+        side: bool,
+    ) -> usize {
+        let stride = 2 * c;
+        let width = stride.min(16) as isize;
+        let points = cover / stride + 1;
+        let count = lags / c + 1;
+        let len = count + 2 * (points - 1);
+        if len + points > ST_WIN {
+            return lags / 2;
+        }
+        let (win, tmpl) = self.win.split_at_mut(ST_WIN - points);
+        for (j, t) in tmpl.iter_mut().enumerate() {
+            let (a, b) = src.alignment(at + (j * stride) as isize, width);
+            *t = if side { b } else { a };
+        }
+        for (i, w) in win[..len].iter_mut().enumerate() {
+            let (a, b) = src.alignment(base + (i * c) as isize, width);
+            *w = if side { b } else { a };
+        }
+        // Not the two grid lags nearest each end: the fine search around the winner then
+        // stays inside the range with a lag either side for the parabola. A winner at an end
+        // stood for a peak just beyond it, and the fine search stopped at the end, a fraction of
+        // a frame off the peak, grain after grain (a pure tone's phase then wandered).
+        let (first, last) = if count >= 5 {
+            (2, count - 3)
+        } else {
+            (0, count - 1)
+        };
+        pick_work((points + len) * (2 * width as usize - 1) + (last + 1 - first) * points);
+        let (mut best, mut best_i) = (f32::MIN, count / 2);
+        for i in first..=last {
+            let (mut corr, mut e) = (0.0f32, 0.0f32);
+            for (j, t) in tmpl.iter().enumerate() {
+                let v = win[i + 2 * j];
+                corr += t * v;
+                e += v * v;
+            }
+            let sc = corr / (e + 1e-9).sqrt();
+            if sc > best {
+                best = sc;
+                best_i = i;
+            }
+        }
+        best_i * c
     }
 
     /// One output frame with the play position at source frame `pos`, read at `ps` source
@@ -5565,7 +5884,9 @@ fn deck_at_rest(index: usize, s: &PlayState) -> bool {
     !s.playing
         && s.search == 0.0
         && !s.dk.scratch_active()
-        && (!s.smooth || (s.dsp.att == 0 && s.dsp.ramp == 0) || s.dk.jog_left == Some(0.0))
+        // The last counted move may have ended on the previous period's last
+        // sample. A paused deck still has to finish its short release fade.
+        && (!s.smooth || (s.dsp.att == 0 && s.dsp.ramp == 0))
         && !crate::groove::wants_render(index)
 }
 
@@ -6024,11 +6345,8 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(
         let d = &mut s.dsp;
         let cue_gain = d.cue_level.as_mut().map_or(0.0, |ramp| ramp.next());
         let track_gain = d.track_level.as_mut().map_or(0.0, |ramp| ramp.next());
-        let target = if counted && s.dk.jog_left == Some(0.0) {
-            0.0
-        } else {
-            target
-        };
+        let held = counted && (target == 0.0 || s.dk.jog_left == Some(0.0));
+        let target = if held { 0.0 } else { target };
         // ---- speed
         match d.ramp {
             1 => {
@@ -6061,7 +6379,10 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(
             || matches!(jog, Jog::Speed(_))
             || (s.playing && jog == Jog::None)
             || d.ramp != 0;
-        let want = !d.pending && run;
+        // Exhausted MIDI counts stop the playhead immediately. Fade the
+        // stationary sample to zero over the existing ~1 ms envelope. A
+        // new turn or release reverses that envelope from its current gain.
+        let want = !d.pending && run && !held;
         if !smooth {
             d.att = top;
         } else if want {
@@ -6216,8 +6537,8 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(
         };
         let ((mut l, mut r), mut dry) = if plain {
             d.st.active = false;
-            if counted && target == 0.0 {
-                // Holding a nonzero PCM sample would produce a DC offset.
+            if held && (!smooth || d.att == 0) {
+                // Once the fade ends, never sustain a DC offset.
                 ((0.0, 0.0), [0.0; 2])
             } else {
                 src.read::<SPLIT>(p, step * d.vel, bypass)
@@ -6429,6 +6750,9 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(
             if left.abs() < 1e-9 {
                 *left = 0.0;
                 s.dk.jog = Jog::Speed(0.0);
+                // A release before the next callback must not carry this
+                // velocity into a paused deck's fade and overshoot its mark.
+                d.vel = 0.0;
             }
         }
         d.snd += advance;
@@ -9288,3 +9612,7 @@ mod output_error_tests {
 #[cfg(all(test, target_os = "linux"))]
 #[path = "audio/prefault_tests.rs"]
 mod prefault_tests;
+
+#[cfg(test)]
+#[path = "audio/display_lock_tests.rs"]
+mod display_lock_tests;

@@ -1165,6 +1165,32 @@ mod prefs_tests {
     }
 
     #[test]
+    fn metal_pipeline_failure_offers_cpu_retry_with_the_same_model() {
+        // #263: what `stems::after_failure` returns for a Metal pipeline that failed mid-job.
+        let failure = anyhow::Error::new(crate::stems::MetalFailure(
+            "Separation segment 1 of 9: Metal conv1d pipeline failed (MTLLibraryErrorDomain code 3). \
+             Metal is paused for this session; separate again to run the same model on the CPU."
+                .into(),
+        ));
+        let mut state = super::StemState::new();
+        state.model = Some("htdemucs".into());
+        state.errors.insert(
+            Some(7),
+            super::StemError::separation(Some("htdemucs_ft"), failure),
+        );
+        let error = state.error_for(Some(7)).unwrap();
+        assert_eq!(error.retry_model, Some("htdemucs_ft"));
+        assert!(error.detail.contains("Metal conv1d pipeline failed"));
+        assert!(error.detail.contains("same model on the CPU"));
+        use crate::stems::SeparationDevice::Cpu;
+        assert_eq!(state.manual_device(Some(7), false), Cpu);
+        assert_eq!(state.model_for(Some(7), Cpu).unwrap().id, "htdemucs_ft");
+        // Any other error, such as a cancelled job, keeps the ordinary failure.
+        let other = super::StemError::separation(Some("htdemucs"), anyhow::anyhow!("stopped"));
+        assert!(other.retry_model.is_none());
+    }
+
+    #[test]
     fn manual_cpu_progress_identifies_startup_before_any_segment_finishes() {
         let mut state = super::StemState::new();
         state.execution = crate::stems::SeparationDevice::Cpu;
@@ -1759,7 +1785,9 @@ pub struct StemError {
 
 impl StemError {
     fn separation(model: Option<&'static str>, error: anyhow::Error) -> Self {
-        let provider_failure = error.is::<crate::stems::DirectMlFailure>();
+        // A Metal pipeline that failed during the job pauses Metal and offers the CPU too (#263).
+        let provider_failure =
+            error.is::<crate::stems::DirectMlFailure>() || error.is::<crate::stems::MetalFailure>();
         #[cfg(all(target_os = "linux", feature = "vulkan"))]
         let provider_failure = provider_failure || error.is::<crate::stems::VulkanFailure>();
         Self {
@@ -2922,11 +2950,15 @@ impl App {
     /// available to the sampler in their window and the browser drag available in the library.
     pub fn with_detached_player_drag(&mut self, ctx: &egui::Context, draw: impl FnOnce(&mut App)) {
         std::mem::swap(&mut self.drag, &mut self.detached_player_drag);
-        draw(self);
-        if ctx.input(|i| !i.focused || !i.pointer.any_down()) {
+        // As `with_deck`: a contained panic must not leave the other window's drag in place.
+        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(self)));
+        if drawn.is_err() || ctx.input(|i| !i.focused || !i.pointer.any_down()) {
             self.drag = None;
         }
         std::mem::swap(&mut self.drag, &mut self.detached_player_drag);
+        if let Err(payload) = drawn {
+            std::panic::resume_unwind(payload);
+        }
     }
 
     pub(crate) fn open_library(
@@ -5276,6 +5308,8 @@ impl App {
         let worker = std::thread::Builder::new()
             .name("rb-stems-setup".into())
             .spawn(move || {
+                #[cfg(any(windows, target_os = "linux"))]
+                crate::jobs::lower_background_priority();
                 let result = guard_stem_work("Hardware check", || {
                     Ok((
                         crate::stems::assess(),
@@ -6652,6 +6686,24 @@ impl App {
     pub fn playing(&self) -> bool {
         self.player.state.lock().playing
     }
+    /// The active deck as painting shows it: from what the output callback published, without
+    /// the deck lock while a stream renders (#60). Decisions read the deck (`playing()`).
+    pub(crate) fn shown_deck(&self) -> crate::audio::DeckDisplay {
+        self.player.deck_display((self.px.active as usize).min(3))
+    }
+    /// Whether the active deck plays, for painting (#60).
+    pub(crate) fn shown_playing(&self) -> bool {
+        self.shown_deck().playing
+    }
+    /// A pad held for Gate Cue or a SLIP hold still waits for its release. A SLIP hold needs
+    /// SLIP on, so with SLIP off this check takes no deck lock each frame (#60).
+    pub(crate) fn pad_hold_active(&self) -> bool {
+        if self.deck.hot_preview.is_some() {
+            return true;
+        }
+        let shown = self.shown_deck();
+        (shown.slip_enabled || shown.slip_hold) && self.player.state.lock().slip_hold
+    }
     pub fn seek(&mut self, t: f64) {
         let t = t.clamp(0.0, self.deck.duration.max(0.0));
         let mut s = self.player.state.lock();
@@ -7761,6 +7813,27 @@ impl App {
             return;
         }
         self.push_grid(g);
+    }
+    /// Run one of the grid edits above for a controller's GRID ADJUST or GRID SLIDE hold
+    /// (#321, `midi::grid_jog`). Only the hold's first change records Undo, exactly as one
+    /// click of the grid panel's button does (a tempo change also records the track's BPM);
+    /// later changes keep those entries' earlier state, so a whole hold undoes as that one
+    /// click. False when the edit was refused (a locked grid, no grid, the library busy) or
+    /// changed nothing.
+    pub(crate) fn grid_edit_in_hold(&mut self, first: bool, edit: impl FnOnce(&mut Self)) -> bool {
+        if first {
+            let depth = self.deck.grid_undo.len();
+            edit(self);
+            return self.deck.grid_undo.len() > depth;
+        }
+        // What the edit records goes; the hold's first entries stay (also at the cap).
+        let undo = std::mem::take(&mut self.undo);
+        let grid_undo = std::mem::take(&mut self.deck.grid_undo);
+        edit(self);
+        let changed = !self.deck.grid_undo.is_empty();
+        self.undo = undo;
+        self.deck.grid_undo = grid_undo;
+        changed
     }
     pub fn grid_set_bpm(&mut self, bpm: f64) {
         if !(40.0..=499.0).contains(&bpm) {

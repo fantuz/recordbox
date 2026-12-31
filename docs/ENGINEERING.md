@@ -5,7 +5,7 @@ Audio must keep playing when the window is busy. A responsive window, a responsi
 | Area | Current design | Rule for changes |
 |---|---|---|
 | Audio ([rendering](../app/src/audio.rs), [effects](../app/src/fx.rs)) | The output callback renders decks, sampler and effects. Some shared state still uses time-budgeted lock attempts, with counters and deck recovery fades. | Do not add I/O, allocations or unbounded work to the callback. Build big buffers and DSP state before use; move destruction of large state off the real-time path. Count lock misses rather than waiting longer. |
-| Controllers ([MIDI engine](../app/src/midi.rs), [mapping](../app/src/midi_map.rs)) | The worker applies transport, mixer, jog, hot cue, loop, Beat Jump, BEAT SYNC, MASTER and deck COLOR controls directly to the engine ([below](#controller-presses-without-a-frame-117)); others still go through the UI. Some feedback also runs independently of UI drawing. | Keep transport events ordered and bounded. Coalesce values where only the latest matters, not note-on/off pairs. Treat hardware support, replay tests and physical testing as separate claims. |
+| Controllers ([MIDI engine](../app/src/midi.rs), [mapping](../app/src/midi_map.rs)) | The worker applies transport, mixer, jog, hot cue, loop, Beat Jump, BEAT SYNC, MASTER and deck COLOR controls directly to the engine, rides Beat FX LEVEL, and hands Beat FX ON, FX MODE, effect, beat and the unit BEAT controls to their owner thread ([below](#controller-presses-without-a-frame-117)); others still go through the UI. Some feedback also runs independently of UI drawing. | Keep transport events ordered and bounded. Coalesce values where only the latest matters, not note-on/off pairs. Treat hardware support, replay tests and physical testing as separate claims. |
 | Window ([frame loop](../app/src/main.rs), [frame timing](../app/src/frame_stats.rs)) | An egui frame handles graphics, some commands, and portions of library work. The UI can run late without the audio thread missing its own deadline. | Don't add synchronous disk or network work to a per-frame path. Cache expensive rendering inputs, keep pointer and keyboard interactions working, and test moving input as well as idle frames. |
 | Library ([database](../app/src/db.rs)) | SQLite uses WAL, with a background connection handling passive checkpoints. Some library reads and writes still use the UI connection. | Use a transaction or nested savepoint for coupled changes, surface failed writes, and verify rollback by reopening a fixture. Keep review, backups and I/O out of the write transaction where consistency allows. |
 
@@ -171,8 +171,15 @@ the window is minimised, hidden, covered or stalled:
 | Worker, as before | PLAY/PAUSE, CUE, STOP, hot cues, sampler pads, mixer faders and EQ, TEMPO, master level, jog, drum pads, headphones |
 | Worker, new in 0.11.10 | LOOP IN, LOOP OUT, RELOOP/EXIT, RE-TRIGGER, AUTO and 4-BEAT LOOP, BEAT LOOP buttons and pads, LOOP 1/2, x2 and the loop size rotary, Beat Jump pads, pages and banks and fixed jumps (playing, stopped or with a loop), BEAT SYNC with the follower's tempo and its jump onto the master's beat, MASTER, and the COLOR knob of deck channels 1–4 |
 | Worker, new in 0.11.11 | Beat FX LEVEL/DEPTH, as a ride the next audio period plays ([below](#beat-fx-level-without-a-frame)) |
-| Worker, through the switch owner (from 0.11.14) | Beat FX ON, effect select and beat select ([below](#beat-fx-on-effect-and-beat-without-a-frame)) |
-| Interface | TAP and Release FX, COLOR on the master and sampler channels, CFX select, Q, SLIP, REVERSE, key shift and KEY SYNC, tempo range and reset, PAD FX, SLICER, memory cues, LOAD, library and panel controls |
+| Worker, through the switch owner (from 0.11.14) | Beat FX ON, effect select and beat select; from 0.11.15 also the unit's BEAT buttons and BEAT rotary, FX MODE and an effect chosen directly (`FX1-1Select.ECHO` and similar) ([below](#beat-fx-on-effect-and-beat-without-a-frame)) |
+| Interface | TAP and Release FX, COLOR on the master and sampler channels, CFX select, the Beat FX beat target selectors, Q, SLIP, REVERSE, key shift and KEY SYNC, tempo range and reset, PAD FX, SLICER, memory cues, LOAD, library and panel controls |
+
+GRID ADJUST and GRID SLIDE ([#321](https://github.com/fantuz/recordbox/issues/321)) are held
+on the worker: while one is held, the deck's jog counts go to [`grid_jog`](../app/src/midi/grid_jog.rs)
+instead of the record, so no scratch or bend starts, with or without a frame. The grid edit
+writes the library, so the interface applies the counted turn in its next frame with the grid
+panel's operations (a hold undoes as one click of the panel's button, a locked grid is refused); a minimised window applies
+it when frames resume. A lost release goes through the same momentary hold as CUE.
 
 One code path serves both threads. [`deck_actions`](../app/src/deck_actions.rs) holds the
 quantize, loop, jump and sync calculations that the interface's own buttons call. The
@@ -249,8 +256,11 @@ Each Beat FX slot's ON, effect and beat (with single mode, the hardware ON marks
 index each effect was left at and single mode's snapshots) belong to one owner, the
 `fx-switches` thread (`fx::switches`). LEVEL stays with the interface and its rides.
 
-- A controller's Beat FX ON, effect select or beat select goes from the MIDI or HID worker to
-  the owner through a bounded, preallocated channel (`try_send`): the worker never waits. The
+- A controller's Beat FX ON, effect select, beat select, unit BEAT button or BEAT rotary
+  (relative or absolute, on the slot a beat target selector chose, all three multi slots
+  without one, or the single-mode effect), FX MODE or effect chosen by name goes from the
+  MIDI or HID worker to the owner through a bounded, preallocated channel (`try_send`): the
+  worker never waits. The
   owner applies it, composes the interface's last route with its switches and submits it to
   the live mailbox itself, preparing a new effect's cores on its own thread. The next audio
   period plays it, also while the window is minimised, covered or stalled, and also with the
@@ -262,14 +272,34 @@ index each effect was left at and single mode's snapshots) belong to one owner, 
   immediate as before. One channel, consumed in order, gives one order: a controller edit and
   an interface edit are both kept, in the order they reach the owner; on the same field the
   later arrival wins. Interface edits leave at the next frame's `exchange`, so a mouse change
-  and a controller press on the same field within one frame end with the mouse's value. FX
-  unit presses that only the interface handles (FX MODE, select kind, the unit BEAT buttons
-  and rotary) also wait for the frame, so one of them and a Beat FX ON pressed within the same
-  frame can apply in the other order (#324).
+  and a controller press on the same field within one frame end with the mouse's value.
+  While the owner's channel refuses edits (the owner busy or gone), the interface folds its
+  unsent edits into one per unit, each still carrying only the fields it changed, so a
+  controller press queued ahead of them keeps its own (#324). The backlog is what the channel
+  holds plus one edit per unit; a whole-state edit is sent only to start over after another
+  interface instance took the owner (tests open several).
+- FX MODE and the presses after it reach the owner in the order pressed, so FX MODE followed
+  by FX ON toggles the single-mode effect, also without a frame (#324). A LEVEL knob turned
+  next follows the owner's mode (`Switches::single`, read without a lock); a knob message in
+  the microseconds before the owner has taken FX MODE can still ride the old mode's row
+  until the interface handles it, and the interface then puts the level in the mode the
+  sound has (`ui_fx::switch_view`).
+- What still goes through the interface holds that unit's later worker FX presses
+  (`Routing::fx_hold`), which then go to the interface behind it, until the interface has
+  applied it and sent the owner what it changed (`Hub::fx_ack`, set by `exchange`): the beat
+  target selectors, which change what the unit BEAT controls step, and FX presses the worker
+  refused (outside Performance, with an external mixer, while a Numark controller routes
+  FX1, or with the owner's channel full), which must not be overtaken by a later press the
+  owner takes. The hidden-window drain rebuilds these holds from the presses still queued, so
+  one that expired unheard holds nothing.
 - The mailbox has two producers. The owner takes the producer lock only after a controller
   press, and may wait for the interface's brief turn; the interface waits at most 2 ms each
   time it needs the lock (collect, then submit, idle or knobs: up to 4 ms in one frame) and
-  otherwise submits again with its next frame. A MERGE FX drop seen in a frame whose
+  otherwise submits again with its next frame. With Beat FX idle, the interface sends idle
+  again only when something other than the channel tempos changed: those reach the callback
+  through `fx::TEMPO` every period, so a nudged or pitch-bent deck costs no producer pass
+  (#324). `knobs` copies the interface's pending edits before it takes the stage lock, which
+  the callback only tries. A MERGE FX drop seen in a frame whose
   submission waits still stops its deck in that frame. Every submission composes under that
   lock from the owner's latest state, so a route never carries an older switch than one
   already queued, and the stored route keeps the interface's edits the owner has not taken
@@ -278,15 +308,33 @@ index each effect was left at and single mode's snapshots) belong to one owner, 
   held. The audio callback is unchanged: one non-blocking receive per period.
 - The worker refuses, and the interface applies the press as before, outside Performance, with
   an external mixer, while a Numark controller routes FX1, before the interface has sent its
-  state, or if the channel is full.
+  state, behind a held FX unit press, or if the channel is full.
+- The FX ON and FX MODE lamps and the DDJ-GRV6 FX beat indicator show the owner's state: a
+  frame's `leds` reads it with the interface's own newer edits on top
+  (`ui_fx::switch_view`), and while no frame runs the `midi-leds` thread refreshes them from
+  the owner every 33 ms (`fx_switch_lamps`). Lamps that other code draws from the
+  interface's FX state (the beat target lamps, HID controllers) still refresh only with
+  frames.
 
 `fx::switches::tests` covers the field masks, the order of interface and controller edits,
-sessions and the composed routing with the panel hidden;
+sessions, the unit BEAT steps and the composed routing with the panel hidden;
 `midi::hidden_replay_tests::minimised_beat_fx_on_effect_and_beat_apply_without_a_frame_and_replay_nothing`
 presses FX1's ON, effect select, ON and BEAT with no frame and the panel hidden, checks what
 the next audio periods play, that resuming frames shows it and applies nothing twice, and that
 a mouse edit followed by a controller press keeps both. The test fails with the worker path
-disabled. Lamps and pad-to-sound latency on a physical controller are not covered.
+disabled. In the same file, `minimised_unit_beat_buttons_and_rotary_apply_without_a_frame`
+does the same for BEAT >, the relative and absolute BEAT rotary and a beat target;
+`minimised_fx_mode_and_a_directly_chosen_effect_apply_without_a_frame` does it for FX MODE
+and effects chosen by name in both modes;
+`fx_mode_then_fx_on_within_one_frame_apply_in_the_order_pressed` checks their order without a
+frame; `an_fx_level_knob_follows_a_mode_change_made_without_a_frame` checks the LEVEL row;
+`a_beat_target_press_then_beat_within_one_frame_apply_in_the_order_pressed` checks the hold;
+`an_fx_backlog_never_overwrites_a_controller_press_queued_ahead_of_it` stalls the owner for 70
+interface frames; `idle_fx_goes_out_only_on_a_real_change_while_the_tempo_moves` counts the
+mailbox's producer passes while a deck's tempo changes every frame; and
+`fx_lamps_follow_the_switch_owner_while_hidden_and_through_the_first_frame` checks the lamps.
+Each of them fails with its fix taken out. These are device-free tests: lamps on a physical
+controller and pad-to-sound latency are **NOT RUN**.
 
 ## Measuring waveform copies on removal
 
@@ -352,6 +400,83 @@ upgrade backup, the rest of the catalog and UI frame time.
 - MIDI tests should replay raw packets, including first messages, reversals and missing messages where relevant. Check paused and playing states, both decks, and the hidden window. A saved mapping round trip and an on-device timing test prove different things.
 - For an app-wide design change, identify which thread owns each state, which channel carries it, and what happens if the producer or consumer stops. Treat engine/window lifetime separation and full UI-independent control as open work ([#130](https://github.com/fantuz/recordbox/issues/130); [#117](https://github.com/fantuz/recordbox/issues/117) covers loop, jump, sync, COLOR, the headphones, Beat FX LEVEL, ON, effect and beat select; controller lamps still refresh from interface state), not as current guarantees.
 
+### Unattended four-deck replay
+
+Run this test from the repository root to exercise the live stereo mixer
+without opening an audio device, a library or a controller.
+
+```sh
+cargo test --locked --release --manifest-path app/Cargo.toml --bin recordbox four_deck_mix_session -- --nocapture --test-threads=1
+```
+
+At 48 kHz the 512-frame case uses the four original demo tracks. The
+128-frame case rearranges slices of those tracks into swung, broken,
+half-time and fast patterns at 76, 96 (drifting by up to 4), 140 and 174 BPM.
+The release build continues the short-buffer effects pass for 37 rounds
+of 8.192 seconds on one stream. A debug run uses one round per case.
+The matched passes compare headphone CUE, master output and REC OUT
+while exercising key lock, scratching, crossfader cuts, EQ, filters,
+channel fades, Echo and Reverb. The recorder ring is drained in memory.
+
+Read the `MIX_SESSION` lines for callback durations, peaks and the largest
+adjacent sample change. Inspect outliers against a repeat on the same host.
+Shared runners can be descheduled and these offline measurements cannot
+establish device latency, audible clicks, disk throughput or driver underruns.
+The test fails on lost jog travel, a missed key lock recovery, unexpected
+32 ms silences outside the fades, missing tails, callback heap activity
+after warm-up, recorder losses or contained faults.
+
+#### Stops, phase and sustained load
+
+The click test sends a 43 Hz quadrature signal through the master bus and
+checks the change between adjacent samples and the second difference on
+each channel, including across callback boundaries. Its 0.02 threshold is
+specific to that probe. Positive controls include an abrupt unsmoothed
+stop and an injected one-frame impulse. At the end of a counted scratch
+the source stops exactly at the requested position. Smooth decks fade
+that sample to zero over the existing envelope. A paused deck can finish
+the fade even if the last count landed on the last frame of a callback.
+
+The Echo tests compare the two settings of **LEVEL also shortens echo
+repeats** using an impulse, the Windows comparison tones and a tone
+aligned with both delay lengths. Changing the feedback can either lower
+or raise the settled level depending on phase. Check the repeat spacing
+and the first tap before considering gain changes.
+
+For a longer unattended run, include `[mix-endurance]` in a same-repository
+draft PR description before pushing the test commit. Only the native
+Linux x64 and Windows x64 package jobs opt in. They use software Vulkan
+and DirectML WARP respectively, with the pinned HTDemucs model. The jobs
+run the ignored test in an isolated process and use generated audio.
+The Windows test executable and its runtime are available as a separate
+one-day artifact for an offline run. These jobs do not upload test
+recordings or package the test executable with the application.
+
+To run locally, use a disposable absolute `PREPDECK_DATA` directory with
+the verified 955717e8 checkpoint under `models`. Set `RECORDBOX_MIX_ADAPTER`
+to `physical` to require a real supported device. With the Windows test
+artifact run the following from its directory.
+
+```powershell
+./mix-test.exe --ignored --exact audio::realtime_tests::mix_session::endurance::unattended_mix_with_separation --nocapture --test-threads=1
+```
+
+Optionally set all four variables `RECORDBOX_MIX_TRACK_1` through
+`RECORDBOX_MIX_TRACK_4` to absolute paths to local music files with at
+least 45 seconds of audio. Keep these paths local. Each deck reads
+a 32-second excerpt starting ten seconds in. The test reports silent
+intervals in private recordings because they can be intentional.
+
+By default 90 rounds give 737.28 seconds of mixed audio, paced up to
+four times real time. `RECORDBOX_MIX_ROUNDS` accepts 3 to 180. A background
+worker analyses audio and verifies writes through another connection
+and after reopening. The real disk writer must finalize a stereo 44.1 kHz
+WAV with exactly the expected frame count, zero clips and zero drops.
+Up to four separation passes on a three-second excerpt compare each
+stem with CPU output. The test requires callbacks during the separation
+phase and reports timing outliers separately from actual recording loss.
+The generated WAV and database live in temporary directories.
+
 ## Deck identity and work budgets
 
 A deck's mixer slot is its identity even when a layout hides it. A UI layout
@@ -379,6 +504,25 @@ snapshots small and do not hold an audio lock while painting or handling input.
 A per-frame hand-off to the engine compares first and locks only for a change
 (`publish_deck_controls`, [#60](https://github.com/fantuz/recordbox/issues/60)); anything
 it only refreshes, it refreshes with a lock attempt that cannot wait.
+
+What painting shows of a deck every frame (whether it plays, its STEMS parts and whether
+STEMS are loaded, SLIP and a held pad) comes from the output callback's last publication
+through `Player::deck_display`, so while the stream renders, painting four playing decks
+takes no deck lock. Only when a deck has published nothing for 100 ms does painting try its
+lock, without waiting, and a busy deck then shows what it showed last. With no stream it reads
+the deck, which nothing else renders then. The
+check that ends a held pad reads the deck only while SLIP is on. Decisions still read the
+deck itself (`App::playing`). `audio::display_lock_tests` renders four decks on a callback
+thread while the interface reads them as fast as it can, and requires that the callback never
+found a deck held and that four decks held elsewhere never make painting wait.
+
+Diagnostics never hold an audio lock while they print. The benchmark's closing report held
+the active deck's lock inside `eprintln!`, so the callback could miss that deck while stderr
+was written (milliseconds on a Windows console or a redirected file). That matches the one deck
+lock timeout seen in every forced 900-frame bench of [#317](https://github.com/fantuz/recordbox/issues/317)
+and none in paced runs, which end before the report; the Windows benches have not been run
+again since. The report now reads each value first (`feel_selftest::bench_report_tests` fails
+if a deck is locked during any write).
 
 ## Reproducing and recording results
 
@@ -442,9 +586,14 @@ rules.
 
 **Work per buffer**
 - [ ] **Work is bounded by the buffer length.** No searches or loops that depend on the size
-  of the library, the track or a queue. Known exception: keylock's grain search is bounded per
-  20 ms hop, not per buffer, and at 192 kHz one search takes 2.2–2.7 ms on CI's runners
-  ([#317](https://github.com/fantuz/recordbox/issues/317) item 1).
+  of the library, the track or a queue. Known exception: keylock's grain search runs once per
+  20 ms hop inside the callback it lands in, so it is bounded per hop, not per buffer. Since
+  [#317](https://github.com/fantuz/recordbox/issues/317) its work is capped near the 48 kHz
+  search's at every rate (coarse first, then fine above it): about 0.1–0.3 ms per grain on a
+  shared 2-core VM's test build, where a 192 kHz grain took 1.6 ms before. Four key-locked
+  decks whose grains meet in one callback still take 1.5–2.6 ms (p99) at 192 kHz: more than a
+  64-frame period there (0.33 ms), and up to the whole of a 512-frame one (2.67 ms) on a
+  loaded machine ([figures](PLAYBACK-PERFORMANCE.md)).
 
 **Numbers**
 - [ ] **Every result is finite.** Sanitise samples where they enter (decode, STEMS, effect

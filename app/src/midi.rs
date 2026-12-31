@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+pub(crate) mod clock_out;
 mod ddj_mixer;
 pub(crate) mod diagnostics;
 mod feedback;
@@ -54,6 +55,9 @@ mod controller_controls;
 #[cfg(any(feature = "rmx-hid", feature = "x1-usb"))]
 mod direct_reader;
 mod flx_controls;
+mod fx_switch;
+pub(crate) use fx_switch::fx_switches_sent;
+mod grid_jog;
 #[cfg(test)]
 mod grv6_groove_tests;
 pub(crate) mod headphones;
@@ -62,6 +66,7 @@ mod hidden_order_tests;
 #[cfg(test)]
 mod hidden_replay_tests;
 mod keyboard;
+mod led_thread;
 mod mixer_mirror;
 mod opus_controls;
 #[cfg(test)]
@@ -100,6 +105,34 @@ use routing::{JogInput, Platter, Routing};
 
 // ---------------------------------------------------------------------- settings
 
+/// Direct X1 MK1 SHIFT layer. Persist names even in builds without the USB reader.
+/// A future, unknown assignment must not trigger an unexpected effect.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum X1Button {
+    #[default]
+    Fx,
+    Vocal,
+    Inst,
+    Drums,
+    Bass,
+    #[serde(other)]
+    Off,
+}
+
+/// Direct MK1 wheel turns. Pressing either wheel keeps its original action.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum X1Browse {
+    #[default]
+    Selected,
+    Side,
+    ShiftSelected,
+    ShiftSide,
+    #[serde(other)]
+    Beat,
+}
+
 /// The preferences that belong to controllers (a field of `Prefs`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -117,8 +150,13 @@ pub struct MidiPrefs {
     /// Opt-in direct readers. Keep preferences across builds without the feature.
     pub rmx_hid: bool,
     pub x1_usb: bool,
+    /// Left and right FX banks, in physical ON, 1, 2, 3 order.
+    pub x1_shift: [[X1Button; 4]; 2],
+    pub x1_browse: X1Browse,
     /// The device last picked in the MIDI setting window.
     pub device: String,
+    /// MIDI clock output (#318), off by default.
+    pub clock: clock_out::ClockPrefs,
 }
 
 impl Default for MidiPrefs {
@@ -131,7 +169,10 @@ impl Default for MidiPrefs {
             auto_profile: true,
             rmx_hid: false,
             x1_usb: false,
+            x1_shift: Default::default(),
+            x1_browse: Default::default(),
             device: String::new(),
+            clock: clock_out::ClockPrefs::default(),
         }
     }
 }
@@ -290,7 +331,7 @@ pub fn in_class(k: Kind) -> Option<InClass> {
 pub const PARAMS: [&str; 2] = ["MidiOutInterval", "JogIndicatorInterval"];
 
 /// Outputs that follow the engine and are sent by row name (`Hub::engine_outputs`).
-pub const NAMED_OUTPUTS: [&str; 12] = [
+pub const NAMED_OUTPUTS: [&str; 13] = [
     "JogPlayPauseIndicator",
     "JogPlayPauseIndicatorShort",
     "JogCueMarker",
@@ -303,6 +344,8 @@ pub const NAMED_OUTPUTS: [&str; 12] = [
     "TempoResetIndicator",
     "ReverseIndicator",
     "FX1BeatMultiplier",
+    // The track end warning (#322): steady while it lasts.
+    "EndWarningIndicator",
 ];
 
 /// Segmented controller meters use the louder channel's pre-fader linear peak
@@ -661,6 +704,8 @@ pub enum Act {
     ReTrigger,
     BeatLoop(f64),
     GridHalfDouble(bool),
+    /// GRID ADJUST or GRID SLIDE held: the jog edits the beat grid (#321, `grid_jog`).
+    GridJog(grid_jog::GridEdit),
     KeyShift(i32),
     KeySync,
     KeyReset,
@@ -2413,6 +2458,25 @@ fn build_registry() -> Vec<Func> {
     add(t, "", "", "JogSearch", b, true, A::JogSearch);
     add(t, "", "", "WheelSearch", b, true, A::JogSearch);
     add(t, "", "", "JogTouch", b, true, A::JogTouch);
+    // Held with the jog: the beat grid's interval or position (#321, `grid_jog`).
+    add(
+        t,
+        "",
+        "",
+        "GridAdjust",
+        b,
+        true,
+        A::GridJog(grid_jog::GridEdit::Adjust),
+    );
+    add(
+        t,
+        "",
+        "",
+        "GridSlide",
+        b,
+        true,
+        A::GridJog(grid_jog::GridEdit::Slide),
+    );
     add(t, "", "", "Shift", b, true, A::Shift);
     // Hardware can report a long press of LOOP IN as its own 4-beat loop code.
     add(t, "", "", "4BeatLoopLongPress", b, true, A::Loop4);
@@ -2596,6 +2660,8 @@ pub struct DeckSnap {
     pub range: f64,
     pub follower: bool,
     pub stem_iso_on: bool,
+    #[cfg(feature = "x1-usb")]
+    pub channel_fader: f32,
     /// Crossfader side: 0 THRU, 1 A, 2 B.
     pub assign: u8,
     /// The on-screen position of the knob a pick-up compares with (LOW, MID, HIGH).
@@ -2624,6 +2690,8 @@ impl Default for DeckSnap {
             range: 0.10,
             follower: false,
             stem_iso_on: false,
+            #[cfg(feature = "x1-usb")]
+            channel_fader: 1.0,
             assign: 0,
             eq: [0.5; 3],
             stem_iso: [0.5; 3],
@@ -2667,6 +2735,11 @@ pub struct Snapshot {
     /// Per Beat FX unit, whether it is in single mode, where the worker may ride its LEVEL
     /// knobs (#117): Performance with the internal mixer, and no other controller routing it.
     pub fx_single: [Option<bool>; 2],
+    /// Per Beat FX unit, the multi slot a controller's beat target selector chose for the unit
+    /// BEAT buttons and rotary (`fx_beat_targets`), which the switch owner applies (#117).
+    pub fx_beat_target: [Option<u8>; 2],
+    /// Track end warning, seconds before the end (0 = off; `DeckPrefs::end_warning_secs`).
+    pub end_warning_secs: u16,
 }
 
 impl Default for Snapshot {
@@ -2701,6 +2774,8 @@ impl Default for Snapshot {
             auto_loop_beats: 4.0,
             worker_seq: 0,
             fx_single: [None; 2],
+            fx_beat_target: [None; 2],
+            end_warning_secs: 0,
         }
     }
 }
@@ -2870,11 +2945,16 @@ fn worker_press(act: Act) -> bool {
             | Act::BeatJumpFixed(_)
             | Act::Sync
             | Act::Master
+            | Act::GridJog(_)
             | Act::CfxColor(_)
             | Act::FxLevel(..)
             | Act::FxOn(..)
             | Act::FxSelect(..)
             | Act::FxBeat(..)
+            | Act::FxUnitBeat(..)
+            | Act::FxUnitBeatRot(_)
+            | Act::FxMode(_)
+            | Act::FxSelectKind(..)
             | Act::BeatJumpPage(_)
             | Act::Performance(performance::Action::JumpBank(_))
     )
@@ -3850,6 +3930,10 @@ pub struct Hub {
     pub(crate) rmx: Arc<direct_reader::Control>,
     #[cfg(feature = "x1-usb")]
     pub(crate) x1: Arc<direct_reader::Control>,
+    #[cfg(feature = "x1-usb")]
+    x1_shift: AtomicU64,
+    #[cfg(feature = "x1-usb")]
+    x1_browse: AtomicU8,
     playback_enabled: bool,
     routing: Mutex<Routing>,
     paused_input_names: Mutex<Vec<String>>,
@@ -3865,8 +3949,13 @@ pub struct Hub {
     overlay: Mutex<VecDeque<PendingParam>>,
     mixer_mirror: Mutex<mixer_mirror::Queue>,
     headphones: Mutex<headphones::Monitor>,
+    /// GRID ADJUST and GRID SLIDE: the held mode and the jog's turn per deck (#321).
+    grid_jogs: Mutex<grid_jog::GridJogs>,
     seq: AtomicU64,
     ui_transport_ack: AtomicU64,
+    /// The newest handled message whose Beat FX switch edits the interface has sent to their
+    /// owner: a worker FX press waits behind a queued FX unit press until then (#324).
+    fx_ack: AtomicU64,
     /// This hub among the session's hubs, for the Beat FX LEVEL rides (#117).
     id: u16,
     tx: crossbeam_channel::Sender<UiEvent>,
@@ -4044,6 +4133,10 @@ impl Hub {
             rmx: Default::default(),
             #[cfg(feature = "x1-usb")]
             x1: Default::default(),
+            #[cfg(feature = "x1-usb")]
+            x1_shift: AtomicU64::new(0),
+            #[cfg(feature = "x1-usb")]
+            x1_browse: AtomicU8::new(X1Browse::default() as u8),
             playback_enabled,
             routing: Mutex::new(Routing::default()),
             paused_input_names: Default::default(),
@@ -4058,6 +4151,7 @@ impl Hub {
             headphones: Default::default(),
             seq: AtomicU64::new(1),
             ui_transport_ack: AtomicU64::new(0),
+            fx_ack: AtomicU64::new(0),
             id: {
                 static HUBS: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(1);
                 HUBS.fetch_add(1, Relaxed).max(1)
@@ -4082,6 +4176,7 @@ impl Hub {
             born: Instant::now(),
             worker: Mutex::new(WorkerState::default()),
             ui_queue: Mutex::new(()),
+            grid_jogs: Mutex::default(),
         };
         (Arc::new(hub), rx)
     }
@@ -4684,6 +4779,10 @@ impl Hub {
             transition.apply(self, &mut route, dev);
         }
         let Some(event) = event else { return };
+        #[cfg(feature = "x1-usb")]
+        let Some(event) = x1_usb::wheel_event(self, dev, msg, event) else {
+            return;
+        };
         self.dispatch(&mut route, dev, event);
         if let Some(peer) = peer {
             self.dispatch(&mut route, dev, peer);
@@ -4892,6 +4991,11 @@ impl Hub {
             } else if let Some(deck) = self.deck_ix(ev.deck) {
                 route.input_hold[deck] = seq;
             }
+        }
+        // An FX unit press the interface applies holds that unit's later worker FX presses
+        // until the owner has what it changed (#324).
+        if let Some(f) = func.filter(|_| !done) {
+            Self::hold_fx(route, f.act, ev.val, seq);
         }
         let capture_at = if matches!(ev.val, Val::On(true, _))
             && func.is_some_and(|f| f.act == Act::DrumCapture)
@@ -5603,6 +5707,8 @@ impl Hub {
         let Some(single) = self.snap.lock().fx_single[unit] else {
             return false;
         };
+        // FX MODE reaches the switch owner without a frame: follow its mode.
+        let single = crate::fx::switches::SWITCHES.single(unit).unwrap_or(single);
         let row = match (single, slot) {
             (true, 0) => 3,
             (true, _) => return true,
@@ -5613,14 +5719,15 @@ impl Hub {
         true
     }
 
-    /// Beat FX ON, effect select or beat select (#117): sent to the switch owner, which
-    /// composes and submits the route, so the next audio period plays it without a frame. The
-    /// interface then only mirrors the owner's state. Refused (the interface applies the press
-    /// as before) outside Performance, with an external mixer, while a Numark controller
-    /// routes FX1, or when the owner cannot take it.
-    fn fx_switch(&self, unit: u8, op: crate::fx::switches::Op) -> bool {
+    /// Beat FX ON, effect select, beat select and the unit's BEAT buttons and rotary (#117):
+    /// sent to the switch owner, which composes and submits the route, so the next audio period
+    /// plays it without a frame. The interface then only mirrors the owner's state. Refused
+    /// (the interface applies the press as before) outside Performance, with an external mixer,
+    /// while a Numark controller routes FX1, behind an FX unit press of the same unit that has
+    /// not reached the owner yet (#324), or when the owner cannot take it.
+    fn fx_switch(&self, route: &Routing, unit: u8, op: crate::fx::switches::Op) -> bool {
         let unit = usize::from(unit) % 2;
-        if self.snap.lock().fx_single[unit].is_none() {
+        if self.snap.lock().fx_single[unit].is_none() || self.fx_blocked(route, unit) {
             return false;
         }
         crate::fx::switches::SWITCHES.press(unit, op)
@@ -5659,6 +5766,15 @@ impl Hub {
         let mut refused = [false; 4];
         // A kept press that changes what the deck's worker presses read holds them here too.
         let mut input_holds = [0u64; 4];
+        // FX unit holds are rebuilt from the kept presses, in order, so a worker FX press is
+        // retried here only behind presses still queued (#324). A press the interface has
+        // applied but whose switch edits it has not sent yet keeps its hold.
+        let applied = self
+            .ui_transport_ack
+            .load(std::sync::atomic::Ordering::Acquire);
+        route.fx_hold = route
+            .fx_hold
+            .map(|hold| if hold <= applied { hold } else { 0 });
         for _ in 0..pending {
             let Ok(event) = queue.try_recv() else { break };
             let UiEvent::Control {
@@ -5731,6 +5847,9 @@ impl Hub {
                 } else if (1..=4).contains(&deck) {
                     input_holds[usize::from(deck - 1)] = seq;
                 }
+            }
+            if let Some(f) = func.filter(|_| !fast_done) {
+                Self::hold_fx(&mut route, f.act, val, seq);
             }
             kept.push(UiEvent::Control {
                 device,
@@ -6004,6 +6123,22 @@ impl Hub {
         let press = matches!(val, Val::On(true, _));
         let release = matches!(val, Val::On(false, _));
         match f.act {
+            #[cfg(feature = "x1-usb")]
+            Act::StemPart(src) if x1_usb::is_device(dev) => {
+                if !press {
+                    return true;
+                }
+                if !self.playback_enabled || self.transport_blocked(route, n) {
+                    return false;
+                }
+                let mut state = lock_for_control(&self.decks[n]);
+                if state.audio.is_none() || !state.has_playable_stems() {
+                    // Only the interface can request separation for a new track.
+                    return false;
+                }
+                state.stem_on = crate::prefs_ext::stem_click(state.stem_on, &[src as usize], false);
+                true
+            }
             Act::DrumBeat(beat) if self.playback_enabled && (press || release) => {
                 crate::groove::midi_hold(
                     n,
@@ -6121,19 +6256,31 @@ impl Hub {
                 }
                 self.master_press(route, n, seq)
             }
+            // GRID ADJUST and GRID SLIDE hold the jog (#321): always the worker's.
+            Act::GridJog(edit) => {
+                self.grid_hold(route, n, edit, val);
+                true
+            }
             Act::CfxColor(ch) => self.colour_press(ch, val, seq),
             Act::FxLevel(unit, slot) => self.fx_level_ride(unit, slot, val, seq),
             Act::FxOn(unit, slot) if matches!(val, Val::On(true, _)) => {
-                self.fx_switch(unit, crate::fx::switches::Op::On(slot))
+                self.fx_switch(route, unit, crate::fx::switches::Op::On(slot))
             }
             Act::FxSelect(unit, slot, dir) => {
                 let rel = if let Val::Rel(n) = val { n } else { 0 };
                 let dir = if rel != 0 { rel.signum() } else { dir };
                 (matches!(val, Val::On(true, _)) || rel != 0)
-                    && self.fx_switch(unit, crate::fx::switches::Op::Select(slot, dir))
+                    && self.fx_switch(route, unit, crate::fx::switches::Op::Select(slot, dir))
             }
             Act::FxBeat(unit, slot, dir) if matches!(val, Val::On(true, _)) => {
-                self.fx_switch(unit, crate::fx::switches::Op::Beat(slot, dir))
+                self.fx_switch(route, unit, crate::fx::switches::Op::Beat(slot, dir))
+            }
+            Act::FxUnitBeat(..) | Act::FxUnitBeatRot(_) => self.fx_unit_beat(route, f.act, val),
+            Act::FxMode(unit) if press => {
+                self.fx_switch(route, unit, crate::fx::switches::Op::Mode)
+            }
+            Act::FxSelectKind(unit, slot, index) if press => {
+                self.fx_switch(route, unit, crate::fx::switches::Op::Kind { slot, index })
             }
             Act::SamplerPad(pad, velocity) => {
                 if !self.playback_enabled {
@@ -6173,7 +6320,25 @@ impl Hub {
                 true
             }
             Act::ChFader | Act::Trim | Act::Eq(_) | Act::CrossFader => {
-                let Some(pos) = val.unit() else { return false };
+                let pos = match val {
+                    #[cfg(feature = "x1-usb")]
+                    Val::Rel(delta) if f.act == Act::ChFader && x1_usb::is_device(dev) => {
+                        // Dispatch is serialized. Use the latest unmirrored controller
+                        // position before the UI's value, even across several quick turns.
+                        let pending = self.overlay.lock();
+                        let base = pending
+                            .iter()
+                            .rev()
+                            .find(|p| p.deck as usize == n && p.param == Param::ChFader)
+                            .map(|p| p.value)
+                            .unwrap_or_else(|| self.snap.lock().decks[n].channel_fader);
+                        (base + delta as f32 * 0.02).clamp(0.0, 1.0)
+                    }
+                    _ => {
+                        let Some(pos) = val.unit() else { return false };
+                        pos
+                    }
+                };
                 let p = match f.act {
                     Act::ChFader => Param::ChFader,
                     Act::Trim => Param::Trim,
@@ -6212,6 +6377,9 @@ impl Hub {
                 true
             }
             Act::JogTouch => {
+                if self.grid_turn(dev, n, val) {
+                    return true;
+                }
                 let Val::On(on, _) = val else { return true };
                 let playing = lock_for_control(&self.decks[n]).playing;
                 let snap = *self.snap.lock();
@@ -6225,6 +6393,9 @@ impl Hub {
                 true
             }
             Act::Jog(scratch_row) => {
+                if self.grid_turn(dev, n, val) {
+                    return true;
+                }
                 if let Val::JogSpeed { speed, t_ms } = val {
                     if !self.playback_enabled {
                         return true;
@@ -6422,10 +6593,15 @@ impl Hub {
             at_end: sample.seconds * sr >= frames.saturating_sub(1) as f64,
             playing: sample.playing,
         };
-        Some((
-            feedback::Deck::from_sample(sample, weak, snap.decks[n], snap.rpm45),
-            view,
-        ))
+        let mut deck = feedback::Deck::from_sample(sample, weak, snap.decks[n], snap.rpm45);
+        // The track end warning from the published position (#322).
+        deck.end_warning = crate::deck::end_warning(
+            sample.playing,
+            sample.seconds,
+            frames as f64 / sr,
+            snap.end_warning_secs,
+        );
+        Some((deck, view))
     }
 
     /// `copy_engine_feedback` under the deck lock, remembering the deck's audio for
@@ -6448,10 +6624,17 @@ impl Hub {
         snap: &Snapshot,
         n: usize,
     ) -> (feedback::Deck, TransportView) {
-        (
-            feedback::Deck::read(state, snap.decks[n], snap.rpm45),
-            TransportView::of(state),
-        )
+        let mut deck = feedback::Deck::read(state, snap.decks[n], snap.rpm45);
+        if let Some(audio) = &state.audio {
+            let sr = f64::from(audio.sr.max(1));
+            deck.end_warning = crate::deck::end_warning(
+                state.playing,
+                state.pos / sr,
+                audio.frames() as f64 / sr,
+                snap.end_warning_secs,
+            );
+        }
+        (deck, TransportView::of(state))
     }
 
     /// Engine feedback from a copy, worked out after the deck lock is released: the preview
@@ -6512,6 +6695,7 @@ impl Hub {
                         ("PlayingState", state.playing),
                         ("TempoResetIndicator", state.original_tempo),
                         ("ReverseIndicator", state.reverse),
+                        ("EndWarningIndicator", state.end_warning),
                     ] {
                         d.set_named(name, deck, |e| d.feedback.switch(e, on));
                     }
@@ -6725,6 +6909,8 @@ pub struct MidiState {
     rx3: rx3_controls::State,
     /// The newest controller worker change taken over into the decks (#117).
     worker_seq: u64,
+    /// MIDI clock output (#318).
+    pub(crate) clock: clock_out::Service,
 }
 
 impl Default for MidiState {
@@ -6754,6 +6940,7 @@ impl Default for MidiState {
             fx_beat_targets: [None; 2],
             rx3: Default::default(),
             worker_seq: 0,
+            clock: Default::default(),
         }
     }
 }
@@ -6817,6 +7004,7 @@ fn start(app: &mut App, midi_ready: bool) {
     }
     #[cfg(any(feature = "rmx-hid", feature = "x1-usb"))]
     hub.configure_direct(&app.prefs.midi);
+    app.midi.clock.attach(&hub, &app.prefs.midi.clock);
     // The run loop on this thread delivers CoreMIDI's device change notices.
     // Direct USB input can start while the MIDI server is still warming up.
     if midi_ready {
@@ -6848,36 +7036,9 @@ fn start(app: &mut App, midi_ready: bool) {
     if scanner.is_ok() {
         let _ = hub.port_scan_requests.set(requests);
     }
-    // Cover a missed UI feedback period and keep the engine lamps running at
-    // about 30 Hz while minimised. Avoid duplicate sends during normal redraws.
-    const FEEDBACK_MS: u64 = 33;
-    let w = Arc::downgrade(&hub);
-    let queue = rx.clone();
-    let _ = std::thread::Builder::new()
-        .name("midi-leds".into())
-        .spawn(move || {
-            crate::live_env::raise_control_priority();
-            loop {
-                std::thread::sleep(Duration::from_millis(FEEDBACK_MS));
-                let Some(h) = w.upgrade() else { return };
-                let now = h.born.elapsed().as_millis() as u64;
-                if now.saturating_sub(h.ui_seen_ms.load(Relaxed)) >= FEEDBACK_MS
-                // The lights keep their thread after a panic in one refresh (#128).
-                && crate::applog::catch_controller_panic(|| h.engine_outputs())
-                {
-                    CONTROLLER_PANICS.fetch_add(1, Relaxed);
-                }
-                // No frame: presses and BEAT SYNC followers stop waiting for one (#117).
-                if h.ui_absent()
-                    && crate::applog::catch_controller_panic(|| {
-                        h.drain_hidden(&queue);
-                        h.refresh_followers();
-                    })
-                {
-                    CONTROLLER_PANICS.fetch_add(1, Relaxed);
-                }
-            }
-        });
+    // Engine lamps at about 30 Hz without a frame, presses without a frame, and the FX lamps
+    // following the Beat FX switch owner (#117, #128).
+    let _ = led_thread::spawn(&hub, rx.clone());
     app.midi.hub = Some(hub);
     app.midi.rx = Some(rx);
 }
@@ -6973,6 +7134,8 @@ fn snapshot(app: &App) -> Snapshot {
             range: target.range,
             follower: target.follower,
             stem_iso_on: m.stem_iso_on,
+            #[cfg(feature = "x1-usb")]
+            channel_fader: m.fader,
             assign: m.assign,
             eq: m.eq,
             stem_iso: m.stem_iso,
@@ -7023,6 +7186,8 @@ fn snapshot(app: &App) -> Snapshot {
             (app.performance() && !app.prefs.rb.mixer_external && !routed)
                 .then_some(app.px.fx[unit].params.single)
         }),
+        fx_beat_target: app.midi.fx_beat_targets.map(|t| t.map(|slot| slot as u8)),
+        end_warning_secs: app.prefs.deck.end_warning_secs,
     }
 }
 
@@ -7180,6 +7345,7 @@ pub fn poll(app: &mut App) {
         app.midi.last_iso[n] = iso;
     }
     apply_pending(app, &hub);
+    grid_jog::apply(app, &hub);
     flx_controls::finish_scratch(app);
     for n in 0..app.deck_count().min(4) as usize {
         if hub.takeover.lock()[n].take_notice() {
@@ -7247,7 +7413,7 @@ fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
                 {
                     if let Some(f) = registry().get(tag) {
                         app.midi.handled += 1;
-                        apply_event(app, hub, &device, f, deck, val, fast_done, seq, rx3.as_ref(), capture_at.as_ref(), true);
+                        apply_event(app, hub, &device, f, deck, val, fast_done, seq, rx3.as_ref(), capture_at.as_ref(), true, transport_origin.as_ref());
                     }
                 }
                 hub.ui_transport_ack.fetch_max(seq, std::sync::atomic::Ordering::Release);
@@ -7617,6 +7783,7 @@ pub fn apply(
         origin.as_ref(),
         None,
         false,
+        None,
     );
 }
 
@@ -7633,6 +7800,7 @@ fn apply_event(
     rx3: Option<&rx3_controls::Origin>,
     capture_at: Option<&crate::groove::capture::Edge>,
     from_midi: bool,
+    _transport_origin: Option<&TransportOrigin>,
 ) {
     // Also guard queued UI events that crossed a mixer switch.
     if app.prefs.rb.mixer_external && f.internal_mixer_only(val) {
@@ -8209,7 +8377,19 @@ fn apply_event(
             }
         }
         Act::StemPart(src) => {
-            if press {
+            if press && !fast_done {
+                #[cfg(feature = "x1-usb")]
+                if _transport_origin
+                    .and_then(|origin| origin.device.upgrade())
+                    .is_some_and(|dev| x1_usb::is_device(&dev))
+                {
+                    app.with_deck(n, |a| {
+                        if a.deck.track.is_some() {
+                            crate::prefs_ext::stem_part_click_mode(a, &[src as usize], false);
+                        }
+                    });
+                    return;
+                }
                 // (With three parts shown, INST stands for INST and BASS, as on screen.)
                 let srcs: Vec<usize> = if app.prefs.stem_parts == 3 && src == 2 {
                     vec![2, 1]
@@ -8245,8 +8425,11 @@ fn apply_event(
         }
         Act::FxLevel(u, s) => {
             if let Some(p) = unit {
+                // (In the mode the sound has: a controller's FX MODE may have reached the
+                // switch owner ahead of this frame, #117.)
+                let single = crate::ui_fx::switch_view(app)[u as usize % 2].params.single;
                 let fx = &mut app.px.fx[u as usize % 2];
-                if fx.params.single {
+                if single {
                     if s == 0 {
                         fx.params.one.level = p;
                     }
@@ -8280,43 +8463,38 @@ fn apply_event(
                 fx_beat(&mut app.px.fx[u as usize % 2], Some(s as usize), dir);
             }
         }
+        // (The worker sends these to the switch owner too when it can, #117: one code path,
+        // `FxCore::unit_beat_step` and `unit_beat_at`.)
         Act::FxUnitBeat(u, dir) => {
-            if press {
+            if press && !fast_done {
                 let unit = usize::from(u) % 2;
+                let target = app.midi.fx_beat_targets[unit].map(|slot| slot as u8);
                 let fx = &mut app.px.fx[unit];
-                let target = app.midi.fx_beat_targets[unit].filter(|_| !fx.params.single);
-                fx_beat(fx, target, dir);
+                let mut core = fx.core();
+                core.unit_beat_step(target, dir);
+                fx.store(&core);
             }
         }
         Act::FxUnitBeatRot(u) => {
-            let fx_unit = usize::from(u) % 2;
-            let fx = &mut app.px.fx[fx_unit];
-            let target = app.midi.fx_beat_targets[fx_unit].filter(|_| !fx.params.single);
-            if rel != 0 {
-                fx_beat(fx, target, rel.signum());
-            } else if let Some(p) = unit {
-                let slots = if fx.params.single {
-                    3..4
-                } else {
-                    target.map_or(0..3, |slot| slot..slot + 1)
-                };
-                for sl in slots {
-                    let kind = if sl < 3 {
-                        fx.params.slots[sl].kind
-                    } else {
-                        fx.params.one.kind
-                    };
-                    let len = crate::fx::beat_table(kind).0.len();
-                    if len != 0 {
-                        fx.set_index(sl, ((p as f64 * len as f64) as usize).min(len - 1));
-                    }
+            if !fast_done && (rel != 0 || unit.is_some()) {
+                let fx_unit = usize::from(u) % 2;
+                let target = app.midi.fx_beat_targets[fx_unit].map(|slot| slot as u8);
+                let fx = &mut app.px.fx[fx_unit];
+                let mut core = fx.core();
+                match unit.filter(|_| rel == 0) {
+                    Some(p) => core.unit_beat_at(target, p),
+                    None => core.unit_beat_step(target, rel.signum()),
                 }
+                fx.store(&core);
             }
         }
+        // (Also sent to the switch owner by the worker when it can, #117.)
         Act::FxMode(u) => {
-            if press {
-                let p = &mut app.px.fx[u as usize % 2].params;
-                p.single = !p.single;
+            if press && !fast_done {
+                let fx = &mut app.px.fx[u as usize % 2];
+                let mut core = fx.core();
+                core.toggle_mode();
+                fx.store(&core);
             }
         }
         Act::FxAuto(u) => {
@@ -8533,6 +8711,12 @@ fn apply_event(
             };
             if let Some(p) = value {
                 app.px.mix[ni].fader = p;
+                // A turn between this acknowledgement and the next frame must
+                // start at the position we just mirrored.
+                #[cfg(feature = "x1-usb")]
+                {
+                    hub.snap.lock().decks[ni].channel_fader = p;
+                }
             }
             hub.acknowledge_overlay(seq);
         }
@@ -8682,8 +8866,8 @@ fn apply_event(
                 hub.shift[ni].store(press, Relaxed);
             }
         }
-        // The jog is the worker's alone.
-        Act::Jog(_) | Act::JogSearch | Act::JogSeek | Act::JogTouch => {}
+        // The jog is the worker's alone; so are the grid buttons that hold it (`grid_jog`).
+        Act::Jog(_) | Act::JogSearch | Act::JogSeek | Act::JogTouch | Act::GridJog(_) => {}
         Act::LoopMoveRot => {
             if rel != 0 {
                 app.with_deck(n, |a| a.loop_move(rel.signum()));
@@ -8736,15 +8920,13 @@ fn apply_event(
                 app.midi.tap_held[u] = None;
             }
         }
+        // (Also sent to the switch owner by the worker when it can, #117.)
         Act::FxSelectKind(u, sl, i) => {
-            if press {
+            if press && !fast_done {
                 let fx = &mut app.px.fx[u as usize % 2];
-                let single = fx.params.single;
-                let k = crate::fx::INFO[(i as usize).min(crate::fx::INFO.len() - 1)].kind;
-                // (Only an effect the mode's list has; in single mode the unit's one effect.)
-                if crate::fx::list(single).any(|x| x.kind == k) && (!single || sl == 0) {
-                    fx.set_kind(if single { 3 } else { sl as usize % 3 }, k);
-                }
+                let mut core = fx.core();
+                core.select_kind(sl, i);
+                fx.store(&core);
             }
         }
         Act::XfAssignKnob => {
@@ -9314,11 +9496,12 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
         })
         .unwrap_or((false, false, 0));
     let hercules_samples = std::cell::OnceCell::new();
+    let switches = crate::ui_fx::switch_view(app);
     refresh_feedback(&devs, |dev| {
         let pitch_straight = dev.pitch_straight.unwrap_or_else(|| app.key_scale1());
         let hercules = hercules::Model::from_profile(crate::midi_csv::trial_profile(&dev.name));
         dev.set_named("FX1BeatMultiplier", 0, |_| {
-            feedback::grv6_fx_beat(&app.px.fx[0].params)
+            feedback::grv6_fx_beat(&switches[0].params)
         });
         for (tag, deck) in dev.out_keys() {
             let Some(f) = reg.get(tag) else { continue };
@@ -9429,6 +9612,8 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
                     lights[usize::from(row)]
                 }
                 Act::DrumSwap(_) | Act::DrumCapture | Act::DrumBeat(_) => Led::Off,
+                #[cfg(feature = "x1-usb")]
+                Act::StemPart(_) if !d.loaded && x1_usb::is_device(dev) => Led::Off,
                 Act::StemPart(src) => on(d.stem_on[usize::from(src).min(3)]),
                 Act::StemFx(1)
                     if dev.feedback == feedback::Codec::Flx10 && f.name == "FXPartSelectInst" =>
@@ -9437,15 +9622,9 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
                 }
                 Act::StemFx(row) => on(app.px.stem_fx[(row as usize).min(3)]),
                 Act::StemSolo => on(app.prefs.stem_solo),
-                Act::FxOn(u, s) => {
-                    let p = &app.px.fx[u as usize % 2].params;
-                    on(if p.single {
-                        s == 0 && p.one.on
-                    } else {
-                        p.slots[s as usize % 3].on
-                    })
-                }
-                Act::FxMode(u) => on(app.px.fx[u as usize % 2].params.single),
+                // The switch owner's state, which the sound follows (#117).
+                Act::FxOn(u, s) => on(fx_switch::fx_on_lit(&switches[u as usize % 2], s)),
+                Act::FxMode(u) => on(switches[u as usize % 2].params.single),
                 Act::FxAuto(u) => on(app.px.fx[u as usize % 2].auto),
                 Act::FxTap(u) => on(!app.px.fx[u as usize % 2].auto),
                 Act::FxReleaseOn(u) => on(app.px.fx[u as usize % 2].params.release.is_some()),

@@ -26,9 +26,9 @@ const DEFAULTS: [&str; 8] = [
 ];
 
 /// Pad Editor modes a numbered bank can act as, as `(Mode.pad.csv function, action family)`.
-/// USER 1 to 8 and the STEMS pads have no controller action yet: a number assigned to USER
-/// leaves its button and pads inactive, one assigned to STEMS selects the mode only.
-const MODES: [(&str, &str); 13] = [
+/// A number assigned to USER 1 to 8 selects that mode and its pads play the mode's items;
+/// one assigned to STEMS switches the four parts with pads 1 to 4 (#323).
+const MODES: [(&str, &str); 21] = [
     ("HotCue", "HotCue"),
     ("PadFx1", "PadFx1"),
     ("BeatJump", "BeatJump"),
@@ -42,7 +42,31 @@ const MODES: [(&str, &str); 13] = [
     ("SequenceCall", "SequenceCall"),
     ("SampleScratch", "SampleScratch"),
     ("Stems", "Stems"),
+    ("User1", "User1"),
+    ("User2", "User2"),
+    ("User3", "User3"),
+    ("User4", "User4"),
+    ("User5", "User5"),
+    ("User6", "User6"),
+    ("User7", "User7"),
+    ("User8", "User8"),
 ];
+
+/// STEMS pads 1 to 4: VOCAL, INST, BASS and DRUMS, the order the keyboard's STEMS pads use
+/// (`keycmd::pad`).
+const STEM_PADS: [&str; 4] = [
+    "ActivePartVocal",
+    "ActivePartInst",
+    "ActivePartBass",
+    "ActivePartDrums",
+];
+
+/// The USER mode (1..8) an action family names, if it names one.
+fn user_number(mode: &str) -> Option<u8> {
+    mode.strip_prefix("User")
+        .and_then(|n| n.parse::<u8>().ok())
+        .filter(|n| (1..=8).contains(n))
+}
 
 /// How a model lays out the numbered rows of a bank.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,7 +150,11 @@ impl Layout {
             return Some(0);
         };
         if command.is_empty() {
-            return Some(if shift { 0 } else { reg.tag(mode) });
+            return Some(match (shift, user_number(mode)) {
+                (true, _) => 0,
+                (false, Some(user)) => reg.tag(&format!("FlxUserMode{user}")),
+                (false, None) => reg.tag(mode),
+            });
         }
         if let Some(pad) = command
             .strip_prefix("PAD")
@@ -141,7 +169,9 @@ impl Layout {
             _ => return None,
         };
         let action = match (self.family, mode) {
-            (_, "SequenceCall") => return Some(0),
+            // What rekordbox does with these is not verified: inactive.
+            (_, "SequenceCall" | "Stems") => return Some(0),
+            (_, m) if user_number(m).is_some() => return Some(0),
             (_, "SampleScratch") => format!("Parameter1{side}_Sampler"),
             // Sixteen pads show every hot cue, FX and loop size at once.
             (Family::Sixteen, "BeatLoop") => return Some(0),
@@ -160,6 +190,21 @@ impl Layout {
     fn pad_tag(self, reg: &Registry, mode: &str, pad: u8, shift: bool) -> u32 {
         if !(1..=16).contains(&pad) {
             return 0;
+        }
+        // A USER mode has sixteen items: a pad plays the item of its number (#323). Shift
+        // with it is not verified and stays inactive.
+        if let Some(user) = user_number(mode) {
+            return if shift {
+                0
+            } else {
+                reg.tag(&format!("FlxUser{user}Pad{pad}"))
+            };
+        }
+        if mode == "Stems" {
+            return match (shift, pad) {
+                (false, 1..=4) => reg.tag(STEM_PADS[usize::from(pad - 1)]),
+                _ => 0,
+            };
         }
         // E1 publishes two wire pages for all banks. These four modes change a
         // software range or bank while keeping eight pads.
@@ -266,6 +311,9 @@ pub enum Action {
     SamplerShift(u8),
     ScratchPad(u8),
     ScratchUnload,
+    /// A pad of a numbered bank whose number the Pad Editor assigns to a USER mode: USER
+    /// `.0` (0..7), pad `.1` (0..15) (#323).
+    UserPad(u8, u8),
 }
 
 pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, bool, Act)) {
@@ -339,6 +387,30 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
         true,
         Act::Flx(Action::PadSelect),
     );
+    // A number assigned to USER 1 to 8 (#323): its mode button and its sixteen pads, for
+    // the numbered rows only (`Layout::tag`).
+    for user in 0..8u8 {
+        add(
+            Tab::None,
+            "",
+            "",
+            &format!("FlxUserMode{}", user + 1),
+            T_BUTTON,
+            true,
+            Act::PadMode(PadMode::User(user).code()),
+        );
+        for pad in 0..16u8 {
+            add(
+                Tab::None,
+                "",
+                "",
+                &format!("FlxUser{}Pad{}", user + 1, pad + 1),
+                T_PAD,
+                true,
+                Act::Flx(Action::UserPad(user, pad)),
+            );
+        }
+    }
 }
 
 struct Launch {
@@ -388,6 +460,7 @@ impl Action {
                     }
                 }
             }
+            Self::UserPad(..) if !down => app.with_deck(n, |a| a.user_pad_up()),
             _ if !down => {}
             Self::ForwardAndLoad => {
                 if app.dialogs.ext.focus_tree {
@@ -431,6 +504,13 @@ impl Action {
                     dev.flx_selecting[ni].fetch_xor(true, Relaxed);
                 }
             }
+            // The on-screen USER pads' own code (`ui_pads::user_view`).
+            Self::UserPad(user, pad) => app.with_deck(n, |a| {
+                let items = a.user_items(usize::from(user));
+                if let Some(item) = items.get(usize::from(pad)) {
+                    a.user_pad_down(item, false);
+                }
+            }),
             Self::ScratchUnload => app.with_deck(n, |a| {
                 if a.deck_options.disable_load
                     || a.prefs.deck_load_lock && a.playing() && a.pos() < a.deck.duration - 0.05
@@ -482,9 +562,40 @@ impl Action {
                 .get(slot_index(app, n, pad))
                 .is_some_and(|s| s.as_ref().is_some_and(|s| s.track > 0)),
             Self::SamplerShift(pad) => app.sampler_loaded(slot_index(app, n, pad)),
+            Self::UserPad(user, pad) => return Some(user_pad_led(app, n, user, pad)),
             _ => return None,
         };
         Some(if selected { Led::On } else { Led::Off })
+    }
+}
+
+/// A USER pad's lamp shows what its pad on screen lights: a set hot cue in its colour and a
+/// key item while that key plays; other items stay dark (#323).
+fn user_pad_led(app: &App, n: u8, user: u8, pad: u8) -> Led {
+    use crate::pads::UserAct;
+    let Some(item) = app.user_item(usize::from(user), usize::from(pad)) else {
+        return Led::Off;
+    };
+    let deck = app.deck_of(n);
+    match crate::pads::user_act(&item) {
+        UserAct::HotCue(slot) => deck
+            .cues
+            .iter()
+            .find(|c| c.kind == crate::model::CueKind::Hot && c.slot == slot)
+            .map_or(Led::Off, |c| {
+                Led::Value(super::hot_cue_led(
+                    c.color,
+                    c.slot,
+                    c.end.is_some(),
+                    app.prefs.pads.hot_cue_color,
+                ))
+            }),
+        UserAct::Key(k)
+            if deck.track.is_some() && crate::pads::key_semis(k) == Some(deck.x.key_shift) =>
+        {
+            Led::On
+        }
+        _ => Led::Off,
     }
 }
 

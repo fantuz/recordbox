@@ -9,6 +9,7 @@ use crate::export::device_import::{self, DeviceProps, ImportedTrack, SyncConfig}
 use crate::export::usb::{self, ExportNode};
 use crate::model::*;
 use crate::theme::*;
+use crate::ui_kit::WorkspaceWindow as _;
 use crossbeam_channel::TryRecvError;
 use eframe::egui;
 use egui::{Context, RichText, Ui};
@@ -1402,7 +1403,7 @@ fn property_window(app: &mut App, ctx: &Context) {
     };
     let mut open = true;
     let mut close = false;
-    egui::Window::new("Property").id(egui::Id::new("device_property")).open(&mut open).collapsible(false).default_size([640.0, 560.0]).show(ctx, |ui| {
+    egui::Window::new("Property").id(egui::Id::new("device_property")).open(&mut open).collapsible(false).default_size([640.0, 560.0]).resizable(true).scroll([true, true]).show_workspace(ctx, "device_property", |ui| {
         ui.label(RichText::new(format!("{}  ({})", dev.0, App::fs_label(&dev.1))).strong());
         ui.horizontal(|ui| {
             for (i, t) in PROPERTY_TABS.iter().enumerate() {
@@ -1412,7 +1413,7 @@ fn property_window(app: &mut App, ctx: &Context) {
             }
         });
         ui.separator();
-        egui::ScrollArea::vertical().max_height(430.0).auto_shrink([false, false]).show(ui, |ui| {
+        crate::ui_dialogs::dialog_list(ui, 2).hscroll(true).show(ui, |ui| {
             if st.tab == 0 {
                 ui.horizontal(|ui| {
                     ui.label("Device Name");
@@ -1478,7 +1479,7 @@ fn sync_window(app: &mut App, ctx: &Context) {
     let one_library = mixed || device.layout == Some(usb::DeviceLayout::OneLibrary);
     let mut open = true;
     let mut close = false;
-    egui::Window::new("Sync Manager").id(egui::Id::new("sync_manager")).open(&mut open).collapsible(false).default_width(520.0).show(ctx, |ui| {
+    egui::Window::new("Sync Manager").id(egui::Id::new("sync_manager")).open(&mut open).collapsible(false).default_size([520.0, 480.0]).resizable(true).scroll([true, true]).show_workspace(ctx, "devices_sync", |ui| {
         ui.label(RichText::new(format!("Synchronize playlists with a device: {name}")).strong());
         ui.label(RichText::new(format!("{format} · {}", st.root)).size(11.0).color(DIM));
         if one_library { app.device_ui.one_inspector.button(ui, &st.root); }
@@ -1516,7 +1517,7 @@ fn sync_window(app: &mut App, ctx: &Context) {
                 st.cfg.all = false;
             }
         });
-        egui::ScrollArea::vertical().max_height(280.0).auto_shrink([false, false]).show(ui, |ui| {
+        crate::ui_dialogs::dialog_list(ui, 4).hscroll(true).show(ui, |ui| {
             fn rows(app: &App, ui: &mut Ui, cfg: &mut SyncConfig, parent: i64, depth: usize, inherited: bool) {
                 let kids: Vec<PlaylistNode> = app.nodes.iter().filter(|n| n.parent == parent).cloned().collect();
                 for n in kids {

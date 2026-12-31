@@ -1,4 +1,5 @@
 //! Non-elevated, opt-in diagnostics from the separately packaged prolink CLI.
+use crate::ui_kit::WorkspaceWindow as _;
 use std::{
     collections::BTreeMap,
     io::{self, Read, Write},
@@ -290,8 +291,6 @@ impl IntegrityReport {
     }
 
     fn ui(&self, ui: &mut eframe::egui::Ui) {
-        use eframe::egui;
-
         ui.strong(match self.format {
             ExportFormat::Classic => "Classic Device Library found",
             ExportFormat::OneLibrary => "OneLibrary found; no classic Device Library",
@@ -332,9 +331,8 @@ impl IntegrityReport {
             ));
         }
         if !self.findings.is_empty() {
-            egui::ScrollArea::vertical()
+            crate::ui_dialogs::dialog_list(ui, 3)
                 .id_salt("prolink-export-integrity-findings")
-                .max_height(210.0)
                 .show(ui, |ui| {
                     for finding in &self.findings {
                         let level = match finding.severity {
@@ -579,7 +577,7 @@ impl ToolPanel {
             .default_width(540.0)
             .resizable(true)
             .scroll([false, true])
-            .show(ctx, |ui| {
+            .show_workspace(ctx, "link_console", |ui| {
                 ui.label("Share a prepared Device Library export with CDJs or an XDJ-RX3 for playback on the decks.");
                 ui.weak("Closing this window does not stop sharing. Reopen it and use Stop Sharing before disconnecting.");
                 self.ui(ui, exporting, hub);
@@ -709,11 +707,11 @@ impl ToolPanel {
             .open(&mut self.integrity_open)
             .collapsible(false)
             .resizable(true)
-            .default_width(520.0)
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
+            .default_size([520.0, 560.0])
+            .show_workspace(ctx, "export_integrity", |ui| {
+                egui::ScrollArea::both()
                     .id_salt("integrity-report")
-                    .max_height(560.0)
+                    .auto_shrink(false)
                     .show(ui, |ui| {
                         if let Some(root) = &self.integrity_root {
                             ui.label(root.display().to_string());

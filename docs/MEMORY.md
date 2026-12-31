@@ -126,7 +126,9 @@ default. Batch analysis, a full-track STEMS decode and other whole-file decodes 
 fixed limits.
 
 **Keep loaded tracks in memory** locks each deck's decoded audio in RAM after it is decoded
-and before the deck can play it, at most a quarter of installed memory in all. Windows raises
+and before the deck can play it, and each sampler pad's audio as it loads (a pad pressed late
+in a set then never waits for pages the system reclaimed), at most a quarter of installed
+memory in all. Windows raises
 the process's working-set minimum by the track's size (`SetProcessWorkingSetSizeEx`, soft
 limits) and calls `VirtualLock`; Linux calls `mlock` after raising `RLIMIT_MEMLOCK`'s soft
 limit to its hard limit, which is often only 8 MiB for a desktop user, so full tracks stay
@@ -138,7 +140,9 @@ the Windows calls have not run on a Windows machine yet, and a large lock holds 
 locked regions while a deck being unloaded may wait for it. The intended default, once
 measured, is on from 16 GB of RAM (13 GiB reported, to allow for integrated graphics). `audio::prefault_tests` checks on Linux
 that the kernel refuses to reclaim a locked deck (`MADV_PAGEOUT`) and that playing it faults
-on no page; `memory_pin::tests` that the lock ends with the last reference. The Windows calls
+on no page; `memory_pin::tests` that the lock ends with the last reference, and
+`ui_sampler::tests::kept_in_memory_a_loaded_pad_is_locked_until_its_audio_is_freed` the same
+for a sampler pad. The Windows calls
 are compiled only by CI's Windows jobs and have not been run on a Windows machine yet.
 
 On LENOVO-MAX (Radeon Vega 8, 26 Dec, 0.11.10) private memory stayed flat while a deck
@@ -196,6 +200,6 @@ the capacity notice shows the requested and prepared sizes for the same most-lim
 path. They're reported in rate-equivalent Hz, not as changes to your audio device. At device-rate
 changes a new rack is prepared before replacing the old one, which can briefly retain
 both; failed reservations keep the old rack or the baseline fallback active. The rack
-does not lock its pages in RAM ("Keep loaded tracks in memory" covers deck audio only). The above is not a single process-wide budget and
+does not lock its pages in RAM ("Keep loaded tracks in memory" covers deck and sampler audio only). The above is not a single process-wide budget and
 cannot guarantee against system memory exhaustion caused by several large decks, stems,
 driver memory or other applications. Leave system headroom before preparing a set.

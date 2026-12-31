@@ -530,6 +530,7 @@ pub fn pane(app: &mut App, ui: &mut Ui, list: Rect) -> Rect {
     // Delete / Backspace removes the selected rows while the pointer is over the pane.
     if over
         && !app.mixx.automix.selected.is_empty()
+        && !crate::popup_owns_keyboard(app, ui.ctx())
         && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
         && ui.memory(|m| m.focused().is_none())
     {

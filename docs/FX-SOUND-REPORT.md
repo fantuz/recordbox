@@ -48,6 +48,29 @@ signal to −85 dB relative to the input.
 WSOLA filters the alignment signal before decimation, selects the stronger
 mid or side signal for both channels, and refines the lag to a fraction of
 a frame. This keeps the two channels together even when the mono sum vanishes.
+Where that search would cost more than it does at 48 kHz (a 96 or 192 kHz
+output, or a file above 48 kHz) it runs coarse first ([#317](https://github.com/fantuz/recordbox/issues/317)):
+the best lag on a grid of c frames, scored over a template point every 2c
+frames low-passed to match and keeping two grid lags clear of each end, then
+every lag within c of it at full resolution, then the parabola. Outputs at
+44.1 and 48 kHz with files up to 48 kHz keep the full search and the same
+output. `keylock_grain_search_work_stays_at_the_48khz_cost_at_higher_rates`
+counts the multiply-adds per grain at seven rate pairs and allows 1.6 times
+the 48 kHz search (it was up to 14.6 times, at 192 kHz).
+`keylock_tones_stay_clean_at_96_and_192khz` requires THD+N below −75 dB at
+997 Hz for 96 kHz files on 96 kHz, 44.1 kHz files on 192 kHz and 192 kHz files
+on 192 kHz, at ±6 and ±16 %, and at 4993 Hz below −60 dB (−40 dB for the
+44.1 kHz file, whose 4993 Hz at ±16 % reads −43 dB before and after). Before,
+the 44.1 kHz file on 192 kHz read −51 dB at 997 Hz and −34 to −45 dB at
+4993 Hz at ±6 %: the full search's best lag sometimes sat at an end of its
+range, a fraction of a frame off the peak. It now reads −84 and −52 dB. At
+96 and 192 kHz the whole-second figures moved from −79 to −97 dB to −69 to
+−100 dB, the worst 100 ms windows by at most 5.2 dB (−92.8 dB or lower at
+997 Hz); 48 kHz is unchanged.
+`keylock_grain_joins_hold_phase_at_96_and_192khz` repeats the opposite-polarity
+check at those rates, and `keylock_joins_on_music_match_the_full_search_at_high_rates`
+compares how well each grain continues the last on a synthetic chord, bass
+and hi-hat with the full search at 44.1 and 48 kHz.
 The checks measure synthetic signals. They do not assess drum transients by
 ear or establish parity with a recording from rekordbox.
 

@@ -475,6 +475,28 @@ fn main_fullscreen(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.viewport().fullscreen == Some(true))
 }
 
+/// Custom foreground panels are drawn after the library processes input. A panel
+/// can own the keyboard even when no text edit has egui focus. Leave the events
+/// available for the top panel, and keep the detached library independent.
+fn popup_owns_keyboard(app: &App, ctx: &egui::Context) -> bool {
+    if ctx.memory(|m| m.top_modal_layer().is_some() || m.any_popup_open()) {
+        return true;
+    }
+    if ctx.viewport_id() != egui::ViewportId::ROOT {
+        return false;
+    }
+    let d = &app.dialogs;
+    ui_midi::owns_keyboard(app, ctx)
+        || ui_kit::workspace_owns_keyboard(ctx)
+        || (d.prefs_open && ctx.embed_viewports())
+        || d.confirm_remove.is_some()
+        || d.confirm_delete_node.is_some()
+        || d.confirm_clear_stems
+        || d.ext.restore_ask.is_some()
+        || d.ext.backup_ask
+        || d.ext.reset_ask.is_some()
+}
+
 fn window_input(app: &mut App, ctx: &egui::Context) {
     menus::apply_edit_commands(app, ctx);
     window_fullscreen(&app.prefs, ctx, app.library_window.as_mut());
@@ -919,24 +941,24 @@ impl Gui {
             ctx.all_styles_mut(|s| s.interaction.tooltip_delay = tip_delay);
         }
 
-        let recording_strip = !app.performance() && app.prefs.rec.panel_export;
-        let deck_height = if ui_edit::is_edit(app) {
-            293.0
-        } else {
-            app.player_height()
-        };
-        let deck_height = deck_height
-            + if recording_strip {
-                ui_rec::EXPORT_H
-            } else {
-                0.0
-            };
         let (toggle_library, meter_redraw) = egui::TopBottomPanel::top("header")
             .exact_height(28.0)
             .show_separator_line(false)
             .frame(egui::Frame::default().fill(theme::HEADER.c()))
             .show(ctx, |ui| ui_browser::header_bar(app, ui))
             .inner;
+        // The header can change mode, layout, mixer or REC on this very click.
+        // Size the detached player and paint its controls from the same state.
+        let recording_strip = app.rec_panel_position(ctx) == ui_rec::PanelPosition::Strip;
+        let deck_height = if ui_edit::is_edit(app) {
+            293.0
+        } else {
+            app.player_height()
+        } + if recording_strip {
+            ui_rec::STRIP_H
+        } else {
+            0.0
+        };
         let menu_toggle = std::mem::take(&mut app.toggle_library_window);
         if toggle_library || menu_toggle {
             if let Some(window) = app.library_window.take() {
@@ -954,13 +976,13 @@ impl Gui {
             .show(ctx, |ui| {
                 ui_browser::footer(app, ui);
             });
-        // EXPORT mode's recording panel, a strip under the top bar.
+        // EXPORT and Performance layouts without room on the mixer row.
         if recording_strip {
             egui::TopBottomPanel::top("recstrip")
-                .exact_height(ui_rec::EXPORT_H)
+                .exact_height(ui_rec::STRIP_H)
                 .show_separator_line(false)
                 .frame(egui::Frame::default().fill(theme::BG2.c()))
-                .show(ctx, |ui| ui_rec::export_strip(app, ui));
+                .show(ctx, |ui| ui_rec::strip(app, ui));
         }
         let decks_visible = !ui_edit::is_edit(app) && (!app.full_browser() || app.performance());
         if ui_edit::is_edit(app) {
@@ -1149,10 +1171,10 @@ impl Gui {
                     .and_then(|v| v.parse::<u32>().ok())
                     == Some(frames)
                 {
-                    eprintln!(
-                        "bench: stems ready at the mute {}",
-                        app.player.state.lock().stems.is_some()
-                    );
+                    // Read, then print: a deck lock held while stderr is written is a lock the
+                    // audio callback can miss (#60).
+                    let ready = app.player.state.lock().stems.is_some();
+                    eprintln!("bench: stems ready at the mute {ready}");
                     app.player.state.lock().stem_on[3] = false;
                 }
                 if frames == 60 {
@@ -1168,40 +1190,7 @@ impl Gui {
                     t.push(bench_t0.elapsed().as_secs_f32() * 1000.0);
                 }
                 if frames == 119 + bench && !t.is_empty() {
-                    let mut v = t.clone();
-                    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-                    let avg = v.iter().sum::<f32>() / v.len() as f32;
-                    eprintln!(
-                        "bench: {} frames, update avg {:.2} ms, median {:.2}, p95 {:.2}, max {:.2}",
-                        v.len(),
-                        avg,
-                        v[v.len() / 2],
-                        v[v.len() * 95 / 100],
-                        v[v.len() - 1]
-                    );
-                    use std::sync::atomic::Ordering::Relaxed;
-                    eprintln!(
-                        "bench: stems ready {}, separating {:?}, stem error {:?}",
-                        app.player.state.lock().stems.is_some(),
-                        app.stem.separating,
-                        app.stem.error_for(app.deck.track)
-                    );
-                    eprintln!(
-                        "bench: mixer meters deck 1 {:.1} dB, master {:.1} dB",
-                        app.px.mix[0].shown_db[0], app.px.master_db[0]
-                    );
-                    if app.player.buffer_load_percent().is_some() {
-                        let (peak, over) = app.player.buffer_load_history();
-                        eprintln!("bench: audio callback peak {peak:.1}% of buffer period, {over} over-budget callbacks since output opened");
-                    }
-                    eprintln!("bench: audio callback lock contentions {}, lock timeouts {} (sampler {}, decks {}, effects rack {})",
-                        audio::AUDIO_CONTENDED.load(Relaxed), audio::AUDIO_DROPPED.load(Relaxed),
-                        audio::SAMPLER_LOCK_TIMEOUTS.load(Relaxed), audio::DECK_LOCK_TIMEOUTS.load(Relaxed), audio::RACK_LOCK_TIMEOUTS.load(Relaxed));
-                    eprintln!(
-                        "bench: audio callback panics {}, effects bypassed {}",
-                        audio::AUDIO_PANICS.load(Relaxed),
-                        audio::FX_BYPASSED.load(Relaxed)
-                    );
+                    feel_selftest::write_bench_report(app, &t, &mut std::io::stderr());
                 }
             }
         }
@@ -1249,7 +1238,8 @@ impl Gui {
             }
             app.screenshot = Some((path, frames + 1));
             if !feel_selftest::idle_probe() {
-                ctx.request_repaint();
+                // (Labelled `src/feel_selftest.rs` in frame-stats captures, #317.)
+                feel_selftest::force_frame(ctx);
             }
         }
     }
@@ -1553,8 +1543,9 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
     if app.ext.cleanup.is_some() {
         return;
     }
+    let popup = popup_owns_keyboard(app, ctx);
     if ui_edit::is_edit(app) {
-        if app.edit.modal.is_none() && !ctx.wants_keyboard_input() {
+        if !popup && app.edit.modal.is_none() && !ctx.wants_keyboard_input() {
             if ctx.viewport_id() == DetachedLibrary::id() {
                 let (up, down, load) = ctx.input_mut(|i| {
                     (
@@ -1581,7 +1572,7 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
         return;
     }
     // Library edit Undo/Redo (text fields keep their own undo while they are being edited).
-    if !ctx.wants_keyboard_input() {
+    if !popup && !ctx.wants_keyboard_input() {
         let (z, shift) = ctx.input(|i| {
             (
                 i.modifiers.command && i.key_pressed(egui::Key::Z),
@@ -1598,7 +1589,7 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
     }
     // Key releases end cue/hot-cue previews even while a text field has focus, so a preview
     // can never be left playing.
-    if ctx.wants_keyboard_input() {
+    if ctx.wants_keyboard_input() && !popup {
         let rel = |p: &app::Prefs, a: &str| was_released(p.shortcut_for(a));
         let cue_rel = rel(&app.prefs, "cue");
         let hot_rel = (1..=8).any(|n| rel(&app.prefs, &format!("hot{n}")));
@@ -1630,6 +1621,11 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
         vec![]
     };
     let hit = |a: &str, repeats: bool| {
+        // Suppress new background actions, including repeats. Keep the release
+        // paths below for CUE, hot cues, search and gated sampler pads.
+        if popup {
+            return false;
+        }
         let Some(sc) = shortcuts.get(a) else {
             return false;
         };
@@ -1647,7 +1643,7 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
     let released = |a: &str| was_released(shortcuts.get(a).copied());
     let first = |a: &str| hit(a, false);
     let shift = ctx.input(|i| i.modifiers.shift);
-    let cmd_a = ctx.input(|i| i.modifiers.command && i.key_pressed(Key::A));
+    let cmd_a = !popup && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::A));
     let (up, down, enter, left, right) = (
         pressed("list_up"),
         pressed("list_down"),
@@ -1657,7 +1653,8 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
     );
     // Delete also answers to Backspace when it is on its default key.
     let del = pressed("remove")
-        || (shortcuts.get("remove").map(|s| s.name()) == Some("Delete".into())
+        || (!popup
+            && shortcuts.get("remove").map(|s| s.name()) == Some("Delete".into())
             && ctx.input(|i| i.key_pressed(Key::Backspace) && i.modifiers.is_none()));
     if first("play") {
         app.play_pause();

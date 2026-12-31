@@ -81,8 +81,8 @@ cask ZIP hashes after publication.
    work is authorized, commit and push the first coherent tested change
    and open a draft PR. Save the branch, URL and exact head SHA. If blocked,
    retain a local patch or bundle and explain what prevented the push.
-   Draft PRs run only the Linux and Windows x86_64 CI jobs; mark the PR ready
-   for review to run the macOS and ARM jobs too.
+   Draft PRs run every CI job except the Apple ones (Linux, Windows x86_64 and
+   Windows on Arm); mark the PR ready for review to run the macOS jobs too.
 4. Keep related issues current within the agreed scope. Record what is fixed,
    outstanding criteria and a follow-up owner or issue. Close only after
    merge and verified acceptance, with authorization. Keep a partial fix open

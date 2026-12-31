@@ -308,6 +308,8 @@ pub(super) struct Deck {
     pub(super) playing: bool,
     pub(super) original_tempo: bool,
     pub(super) reverse: bool,
+    /// The track end warning (`EndWarningIndicator`, #322).
+    pub(super) end_warning: bool,
 }
 
 impl Deck {
@@ -333,6 +335,7 @@ impl Deck {
             playing: sample.playing,
             original_tempo: sample.original_tempo,
             reverse: sample.reverse,
+            end_warning: false,
         }
     }
 
@@ -355,6 +358,7 @@ impl Deck {
             playing: engine.playing,
             original_tempo: (engine.tempo - 1.0).abs() < 1e-9,
             reverse: engine.dk.reverse,
+            end_warning: false,
         }
     }
 }

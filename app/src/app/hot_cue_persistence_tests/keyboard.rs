@@ -50,6 +50,105 @@ fn frame(
 }
 
 #[test]
+fn midi_accepts_held_key_releases_and_leaves_the_detached_library_independent() -> Result<()> {
+    use crate::sampler::{Clip, Engine, MODE_GATE, SAMPLER};
+    isolated(
+        concat!(
+            module_path!(),
+            "::midi_accepts_held_key_releases_and_leaves_the_detached_library_independent"
+        ),
+        |dir| {
+            let mut app = open_app();
+            let id = add_track(&mut app, &dir.join("held.wav"))?;
+            load(&mut app, 0, id);
+            // Exercise the software controls without starting an output stream.
+            app.deck_options.disable_play = false;
+            app.prefs.app_mode = 1;
+            app.set_playing(false);
+            app.deck.cue_point = 1.0;
+            app.seek(1.0);
+            for (action, binding) in [("cue", "F6"), ("search_fwd", "F7"), ("smp_play1", "F8")] {
+                app.prefs.keymap.insert(action.into(), binding.into());
+            }
+            // A quantized gate stays pending until key-up, with no audio clock needed.
+            app.prefs.sampler.bank = 0;
+            app.prefs.sampler.slots = vec![Some(crate::ui_sampler::SlotPrefs {
+                track: id,
+                gate: true,
+                ..Default::default()
+            })];
+            let mut engine = Engine::new();
+            engine.quantize = true;
+            engine.set_test_clip(
+                0,
+                0,
+                Clip {
+                    audio: app.deck.audio.clone().unwrap(),
+                    mode: MODE_GATE,
+                    gain: 1.0,
+                    sync: false,
+                    mt: false,
+                    bpm: 0.0,
+                    offset_ms: 0.0,
+                    mute: false,
+                },
+            );
+            *SAMPLER.lock() = Some(Box::new(engine));
+            let pending = || SAMPLER.lock().as_ref().unwrap().slot_pending(0, 0);
+            let ctx = Context::default();
+            let root = ViewportId::ROOT;
+            let edges = |down| {
+                [Key::F6, Key::F7, Key::F8]
+                    .map(|k| key(k, k, false, down))
+                    .to_vec()
+            };
+            frame(&ctx, &mut app, root, true, edges(true), None);
+            assert!(app.deck.cue_preview && app.playing());
+            assert_eq!(app.searching(), 1);
+            assert!(pending());
+            app.midi.win.open = true;
+            frame(
+                &ctx,
+                &mut app,
+                root,
+                true,
+                edges(false),
+                Some(&mut String::new()),
+            );
+            assert!(!app.deck.cue_preview && !app.playing());
+            assert_eq!(app.searching(), 0);
+            assert!(!pending());
+            frame(&ctx, &mut app, root, true, edges(true), None);
+            assert!(!app.deck.cue_preview && !app.playing());
+            assert_eq!(app.searching(), 0);
+            assert!(!pending());
+            frame(&ctx, &mut app, root, true, edges(false), None);
+
+            // The same key should still navigate a separately focused library.
+            app.dialogs.ext.focus_tree = false;
+            app.list = vec![id];
+            app.list_dirty = false;
+            app.anchor = None;
+            app.anchor_id = None;
+            for window in [root, crate::DetachedLibrary::id()] {
+                for down in [true, false] {
+                    frame(
+                        &ctx,
+                        &mut app,
+                        window,
+                        true,
+                        vec![key(Key::ArrowDown, Key::ArrowDown, false, down)],
+                        None,
+                    );
+                }
+                assert_eq!(app.anchor_id, (window != root).then_some(id));
+            }
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn shifted_number_keys_clear_once_and_respect_logical_bindings() -> Result<()> {
     isolated(
         concat!(

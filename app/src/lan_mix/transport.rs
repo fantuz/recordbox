@@ -2035,10 +2035,33 @@ mod tests {
         );
     }
 
+    /// A click `click_delay` heard, and what the host's strip went through on the way.
+    struct Click {
+        ms: f64,
+        /// The host's status when the click was heard.
+        status: Status,
+        /// Clicks sent before the one heard: 0 unless the strip dropped one.
+        lost: usize,
+        /// Host underruns from the first click to the one heard.
+        underruns: u32,
+        /// Missing packets from the first click to the one heard.
+        missing: u64,
+        /// Guest frames queued at the host before the callback that played the click.
+        queued: usize,
+    }
+
     /// The steady-state delay of a click from the guest's master to the host's mix over UDP
     /// on loopback, with both "devices" running 256-frame callbacks in real time.
-    fn click_delay(buffer: ReceiveBuffer) -> (f64, Status) {
+    ///
+    /// A machine short of CPU can make the host's strip run dry, and the strip restarts from
+    /// the newest audio, so a click can be dropped (a macOS CI runner, #331). A click is
+    /// therefore sent every half second, for two seconds, until one is heard. Clicks alternate
+    /// in polarity, so a click heard more than half a second late is not taken for the next.
+    /// The first `withheld` clicks are never sent, as if the strip had dropped them.
+    fn click_delay(buffer: ReceiveBuffer, withheld: usize) -> Click {
         const PERIOD: usize = 256;
+        const CLICK: usize = 8;
+        const SPACING: usize = RATE / 2;
         let host_port = AudioBridge::with_buffer(Role::Host, buffer);
         let host = Session::host(local(), Arc::clone(&host_port)).unwrap();
         let guest_port = AudioBridge::new(Role::Guest);
@@ -2054,17 +2077,32 @@ mod tests {
         });
         let period = Duration::from_secs_f64(PERIOD as f64 / RATE as f64);
         // Long enough for the adaptive buffer to settle.
-        let click_at = RATE * 7 / 2;
+        let first_click = RATE * 7 / 2;
+        let deadline = first_click + 2 * RATE;
+        // The click (index, polarity) a frame belongs to, if any.
+        let click_at = |frame: usize| {
+            let since = frame
+                .checked_sub(first_click)
+                .filter(|_| frame < deadline)?;
+            let k = since / SPACING;
+            (since % SPACING < CLICK && k >= withheld)
+                .then_some((k, if k % 2 == 0 { 0.9 } else { -0.9 }))
+        };
         let start = Instant::now();
+        let (mut underruns_at_first, mut missing_at_first) = (0, 0);
         let mut found = None;
-        let mut status = host.status();
-        for step in 0..(RATE * 4 / PERIOD) {
+        let mut step = 0;
+        while step * PERIOD < deadline && found.is_none() {
             let first = step * PERIOD;
-            let mut block = [0.0; PERIOD * 2];
+            let mut block = [0.0f32; PERIOD * 2];
             for (i, pair) in block.chunks_exact_mut(2).enumerate() {
-                if (click_at..click_at + 8).contains(&(first + i)) {
-                    pair.copy_from_slice(&[0.9, 0.9]);
+                if let Some((_, level)) = click_at(first + i) {
+                    pair.copy_from_slice(&[level, level]);
                 }
+            }
+            if first <= first_click && first_click < first + PERIOD {
+                underruns_at_first = host_port.underruns();
+                missing_at_first = host.status().lost_packets;
             }
             guest_port.tap_guest(&block);
             let mut out = [0.0; PERIOD * 2];
@@ -2072,41 +2110,92 @@ mod tests {
             let underruns = host_port.underruns();
             host_port.mix_received(&mut out);
             let dry = host_port.underruns() != underruns;
-            if dry || step % (RATE / 2 / PERIOD) == 0 {
+            let sends = (first..first + PERIOD)
+                .any(|f| click_at(f).is_some_and(|_| (f - first_click) % SPACING == 0));
+            if dry || sends || step % (RATE / 2 / PERIOD) == 0 {
                 let status = host.status();
                 eprintln!(
-                    "  {buffer:?} at {:.3} s: {}queued {queued} frames before the callback, \
+                    "  {buffer:?} at {:.3} s: {}{}queued {queued} frames before the callback, \
                      buffered {} ms, target {} ms, correction {} ppm, {} underruns",
                     first as f64 / RATE as f64,
                     if dry { "DRY: " } else { "" },
+                    if sends { "CLICK SENT: " } else { "" },
                     status.buffered_ms,
                     status.target_ms,
                     status.correction_ppm,
                     host_port.underruns()
                 );
             }
-            if first + PERIOD > click_at && found.is_none() {
-                if let Some(i) = out.chunks_exact(2).position(|f| f[0] > 0.45) {
-                    found = Some((first + i).saturating_sub(click_at));
-                    status = host.status();
+            if first + PERIOD > first_click {
+                let heard = out
+                    .chunks_exact(2)
+                    .enumerate()
+                    .skip(first_click.saturating_sub(first))
+                    .find(|(_, f)| f[0].abs() > 0.45);
+                if let Some((i, frame)) = heard {
+                    let heard = first + i;
+                    let positive = frame[0] > 0.0;
+                    // The latest click sent by then, or the one before it if the polarity says so.
+                    let mut k = heard.saturating_sub(first_click) / SPACING;
+                    if (k % 2 == 0) != positive {
+                        k = k
+                            .checked_sub(1)
+                            .expect("a negative click before the first one");
+                    }
+                    let status = host.status();
+                    found = Some(Click {
+                        ms: (heard - (first_click + k * SPACING)) as f64 * 1000.0 / RATE as f64,
+                        lost: k,
+                        underruns: host_port.underruns() - underruns_at_first,
+                        missing: status.lost_packets - missing_at_first,
+                        queued,
+                        status,
+                    });
                 }
             }
-            let due = start + period * (step as u32 + 1);
+            step += 1;
+            let due = start + period * step as u32;
             thread::sleep(due.saturating_duration_since(Instant::now()));
         }
-        let frames = found.expect("the click never reached the host's mix");
-        (frames as f64 * 1000.0 / RATE as f64, status)
+        found.unwrap_or_else(|| {
+            let status = host.status();
+            panic!(
+                "{buffer:?}: none of the {} clicks sent from {:.1} s reached the host's mix by \
+                 {:.1} s; {} host underruns since the first click ({} in all), {} missing \
+                 packets, {} frames queued at the end, buffered {} ms, target {} ms",
+                (deadline - first_click).div_ceil(SPACING),
+                first_click as f64 / RATE as f64,
+                deadline as f64 / RATE as f64,
+                host_port.underruns() - underruns_at_first,
+                host_port.underruns(),
+                status.lost_packets - missing_at_first,
+                host_port.received_samples() / 2,
+                status.buffered_ms,
+                status.target_ms
+            )
+        })
     }
 
     #[test]
     fn steady_state_delay_of_a_click_over_udp_loopback() {
         // One session at a time: two would share the machine's cores with each other.
         for buffer in [ReceiveBuffer::LowLatency, ReceiveBuffer::Balanced] {
-            let (ms, status) = click_delay(buffer);
+            let click = click_delay(buffer, 0);
+            let (ms, status) = (click.ms, &click.status);
+            let context = format!(
+                "{} underruns and {} missing packets since the first click, {} clicks lost, \
+                 {} frames queued before the callback that played it",
+                click.underruns, click.missing, click.lost, click.queued
+            );
             eprintln!(
                 "LAN steady-state click delay ({buffer:?}): {ms:.2} ms (buffered {} ms, \
-                 target {} ms, {} missing packets)",
+                 target {} ms, {} missing packets in all; {context})",
                 status.buffered_ms, status.target_ms, status.lost_packets
+            );
+            // Only a strip that ran dry, or lost a packet, may drop a click.
+            assert!(
+                click.lost == 0 || click.underruns > 0 || click.missing > 0,
+                "{buffer:?}: a click vanished without an underrun or a missing packet ({context})"
             );
             // The click passes through nothing but the audio queued at the host, a 2 ms packet
             // and part of a 5.3 ms callback, however far a busy machine made the buffer grow
@@ -2114,11 +2203,31 @@ mod tests {
             let queued = f64::from(status.buffered_ms.max(status.target_ms));
             assert!(
                 ms < queued + 12.0,
-                "{buffer:?} steady-state delay {ms:.2} ms with {queued} ms queued"
+                "{buffer:?} steady-state delay {ms:.2} ms with {queued} ms queued ({context})"
             );
             // Within the largest buffer (64 ms), a packet and a callback.
-            assert!(ms < 80.0, "{buffer:?} steady-state delay {ms:.2} ms");
+            assert!(
+                ms < 80.0,
+                "{buffer:?} steady-state delay {ms:.2} ms ({context})"
+            );
         }
+    }
+
+    /// A click the strip dropped (#331), here the first one never sent: the next click, half a
+    /// second later and of the other polarity, is measured with the same bounds, instead of the
+    /// test ending with "the click never reached the host's mix".
+    #[test]
+    fn a_dropped_click_is_measured_from_the_next_one() {
+        let click = click_delay(ReceiveBuffer::Balanced, 1);
+        let status = &click.status;
+        assert_eq!(click.lost, 1, "measured from the second click");
+        let queued = f64::from(status.buffered_ms.max(status.target_ms));
+        assert!(
+            click.ms < queued + 12.0 && click.ms < 80.0,
+            "delay {:.2} ms with {queued} ms queued; {} underruns",
+            click.ms,
+            click.underruns
+        );
     }
 
     #[test]

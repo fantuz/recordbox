@@ -723,6 +723,67 @@ fn a_faulty_lamp_mapping_only_pauses_its_own_feedback() {
     );
 }
 
+/// #128: the wire MIDI feedback worker (`midi-out`) restarts after a contained panic, sends the
+/// newest lamp state rather than replaying the packet that failed, and stops retrying a fault
+/// that repeats. The X1 and Rmx lamp workers share `guard_feedback`, but their tests need the
+/// optional `x1-usb` and `rmx-hid` features; this one runs in every build.
+#[test]
+fn a_panicking_midi_out_worker_restarts_without_replaying_and_gives_up_on_a_persistent_fault() {
+    let dev = controller(
+        "Test",
+        b"@file,1,Test\nChannelLevel,ChannelLevel,Indicator,,,,,,B003,0,1,,,RO;,\n",
+    );
+    dev.out.lock().queue = Default::default();
+    dev.out.lock().queue.push([0x90, 0x0b, 0], 0);
+    let before = crate::midi::CONTROLLER_PANICS.load(Relaxed);
+    let (mut attempts, mut waits, mut sent) = (0, 0, Vec::new());
+    dev.guard_feedback(
+        || {
+            attempts += 1;
+            let first = attempts == 1;
+            dev.run_output_with_pacing(
+                |packet| {
+                    if first {
+                        // A newer state for the same lamp is queued while this send fails.
+                        dev.out.lock().queue.push([0x90, 0x0b, 127], 0);
+                        panic!("injected midi-out fault");
+                    }
+                    sent.push(*packet);
+                    // Unplugged after the send: the worker ends normally.
+                    dev.alive.store(false, Relaxed);
+                    dev.out.lock().clear_on_close.clear();
+                    Ok(())
+                },
+                |_| {},
+            );
+        },
+        |_| waits += 1,
+    );
+    assert_eq!((attempts, waits), (2, 1), "one restart after one fault");
+    assert_eq!(sent, [[0x90, 0x0b, 127]], "newest state, no replay");
+    assert!(crate::midi::CONTROLLER_PANICS.load(Relaxed) > before);
+
+    // A fault on every attempt: eight tries, then the worker stops and says so once.
+    dev.alive.store(true, Relaxed);
+    let (mut attempts, mut waits) = (0, 0);
+    dev.guard_feedback(
+        || {
+            attempts += 1;
+            panic!("persistent midi-out fault")
+        },
+        |_| waits += 1,
+    );
+    assert_eq!((attempts, waits), (8, 7));
+    assert!(crate::midi::FEEDBACK_STOPPED.swap(false, Relaxed));
+
+    // An unplugged controller is never retried.
+    dev.alive.store(false, Relaxed);
+    dev.guard_feedback(
+        || panic!("injected fault after unplug"),
+        |_| panic!("retried after unplug"),
+    );
+}
+
 #[test]
 fn a_busy_deck_does_not_delay_the_other_decks_feedback() {
     let dev = controller(
@@ -985,4 +1046,103 @@ fn native_profiles_follow_ui_cue_edits_fx_and_audio_then_clear_on_detach() {
     crate::midi::apply_pending(&mut app, &hub);
     assert!(app.list.is_empty());
     assert_eq!(app.db.all_tracks().unwrap().len(), 1);
+}
+
+/// Track end warning (#322): `EndWarningIndicator` lights while a playing deck is within the
+/// set time of its end, and goes out on a seek back, a stop, a new track and with the
+/// setting off. The audio callback's published sample gives the same state.
+#[test]
+fn end_warning_lamp_follows_a_playing_deck_near_its_end() {
+    let name = "End warning test";
+    let csv = format!("@file,1,{name}\nEndWarningIndicator,End,Indicator,,,,,,,9B40,9B41,,,,\n");
+    assert!(crate::midi::output_acts(
+        "EndWarningIndicator",
+        Kind::Indicator
+    ));
+    let d = controller(name, csv.as_bytes());
+    let (hub, _) = Hub::new(
+        std::array::from_fn(|_| Arc::default()),
+        Default::default(),
+        true,
+    );
+    hub.devices.lock().push(d.clone());
+    hub.routing.lock().performance = true;
+    hub.snap.lock().end_warning_secs = 1;
+    // Four seconds of audio at 1 kHz.
+    let track = audio();
+    let set = |pos: f64, playing: bool, audio: &Arc<Decoded>| {
+        let mut s = hub.decks[0].lock();
+        s.audio = Some(audio.clone());
+        s.pos = pos * 1000.0;
+        s.playing = playing;
+    };
+    let lamp = || {
+        hub.engine_outputs();
+        drain(&d)
+            .into_iter()
+            .filter(|p| p[..2] == [0x9b, 0x40])
+            .map(|p| p[2])
+            .collect::<Vec<_>>()
+    };
+    set(2.5, true, &track);
+    assert_eq!(lamp(), [0], "1.5 s left: dark");
+    set(3.2, true, &track);
+    assert_eq!(lamp(), [127], "0.8 s left while playing: lit");
+    assert!(lamp().is_empty(), "sent once");
+    set(1.0, true, &track);
+    assert_eq!(lamp(), [0], "a seek back clears it");
+    set(3.5, true, &track);
+    assert_eq!(lamp(), [127]);
+    set(3.5, false, &track);
+    assert_eq!(lamp(), [0], "a stop clears it");
+    set(3.6, true, &track);
+    assert_eq!(lamp(), [127]);
+    set(0.0, true, &audio());
+    assert_eq!(lamp(), [0], "a new track clears it");
+    set(3.9, true, &track);
+    assert_eq!(lamp(), [127]);
+    hub.snap.lock().end_warning_secs = 0;
+    assert_eq!(lamp(), [0], "the setting off clears it");
+
+    // The published sample of the same deck.
+    hub.snap.lock().end_warning_secs = 1;
+    let snap = *hub.snap.lock();
+    let held = hub.decks[0].lock();
+    hub.locked_feedback(&held, &snap, 0);
+    let mut sample = crate::audio::FeedbackSample {
+        audio: Arc::as_ptr(&track) as usize,
+        seconds: 3.25,
+        tempo: 1.0,
+        level: 0.0,
+        playing: true,
+        looping: false,
+        slipping: false,
+        original_tempo: true,
+        reverse: false,
+        slip_enabled: false,
+        searching: 0,
+        stem_on: [true; 4],
+        pad_detail: false,
+    };
+    assert!(
+        hub.feedback_from_sample(0, &snap, &sample)
+            .unwrap()
+            .0
+            .end_warning
+    );
+    sample.seconds = 2.0;
+    assert!(
+        !hub.feedback_from_sample(0, &snap, &sample)
+            .unwrap()
+            .0
+            .end_warning
+    );
+    sample.seconds = 3.25;
+    sample.playing = false;
+    assert!(
+        !hub.feedback_from_sample(0, &snap, &sample)
+            .unwrap()
+            .0
+            .end_warning
+    );
 }

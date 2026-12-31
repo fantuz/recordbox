@@ -41,6 +41,45 @@ RECORDBOX_FX_BASELINE_WRITE=$PWD/app/src/fx/fx_quality_baseline.json cargo test 
 
 Commit the new file with the change, so the review shows each effect's numbers move. The test also prints a note whenever a click improves by more than 3 dB, as a reminder to tighten the baseline.
 
+## Checking that an optimisation keeps the sound
+
+`fx_digest_report` (ignored) prints one `FXDIGEST` line per Beat FX kind at 64- and
+512-frame calls (100 ms off, 1.5 s ON at LEVEL 0.55, the knobs and LEVEL moved, OFF) and one
+per Color FX kind across both sides of the knob, each a digest of every output bit. Run it on
+two builds and compare the lines: equal digests mean bit-identical output. `cfx_bench`
+(ignored) times the eleven Color FX kinds as `fx_ab_bench` times the Beat FX (`CFXB` lines).
+
+### Band split, echo writes and shifter reads ([#297](https://github.com/fantuz/recordbox/issues/297))
+
+A profile of `fx_ab_bench` under Callgrind put rekordbox's three-band split (`Bands3`, 16
+double-precision filter sections a frame, in front of most single-mode effects) at 17 % of the
+instructions it ran, ahead of any effect's own core. It now runs the left and right sections in
+lockstep, the same arithmetic per side in the same order, so the compiler can do both sides
+in one vector operation. The echo cores write their frame without the slice loop
+(`DLine::write1`), and the pitch shifter masks its read index (its line is a power of two)
+instead of a signed remainder. All 83 digests above matched before and after.
+
+`fx_ab_bench` at 48 kHz, 512-frame calls, while playing, in the test build (opt-level 2) on a
+shared 2-core Linux VM, median of three runs alternating the two builds, ns per stereo frame:
+
+| Effect | Before | After |
+|---|---:|---:|
+| UP ECHO / DOWN ECHO | 81.4 / 80.8 | 65.5 / 67.8 |
+| PITCH ECHO | 133.2 | 114.4 |
+| PITCH / ROBOT | 133.5 / 156.4 | 117.5 / 144.2 |
+| BPF ECHO | 127.4 | 110.8 |
+| ROLL / REV ROLL | 101.3 / 102.8 | 88.9 / 89.7 |
+| HELIX | 108.1 | 95.4 |
+| LOW CUT ECHO / PING PONG | 94.2 / 96.5 | 84.1 / 88.7 |
+| SPIRAL DOWN | 265.2 | 239.6 |
+| All 36 kinds, summed | 4,244 | 4,007 |
+
+The REVERB family, FILTER, FLANGER, PHASER, ENIGMA JET and the plain delays moved by less
+than 5 %, within the noise of these runs. Color FX PITCH went from 40.6 to 33.4 ns; the other
+Color FX did not change beyond the noise. The test build does not vectorise the band split
+fully: an isolated copy of its section code took 36–42 ns a frame before and 21–22 ns after
+at opt-level 3 (release), and about 36 ns either way at opt-level 2.
+
 ## Comparing with another tree
 
 `fx_quality.rs` relies on two hooks in `fx.rs`: `ab_shipped_fp`, the callback's floating-point mode, and `ab_shipped_unit`, which applies what the interface does to every unit. The same file therefore compiles unchanged in another tree of the same rack, given that tree's own hooks. #154 used it this way to compare against adamsardo/recordbox.

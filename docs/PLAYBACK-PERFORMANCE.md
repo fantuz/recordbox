@@ -115,10 +115,36 @@ did.
 | 192 kHz, 44.1 kHz files | 2.4–3.3 % | 14.7–16 % |
 
 The table counts the resampling reads only. Keylock's grain search (`Stretch::pick`) comes on
-top: it runs once per 20 ms hop inside the callback it lands in, 79–190 µs per grain at 48 kHz
-and 2.2–2.7 ms at 192 kHz on CI's x86 runners, about 11–13 % of a core per key-locked deck at
-192 kHz. At 192 kHz with 512-frame buffers (2.67 ms) one grain can fill most of the callback it
-lands in. STEMS decks are not counted. [#317](https://github.com/fantuz/recordbox/issues/317)
+top: it runs once per 20 ms hop inside the callback it lands in. Until
+[#317](https://github.com/fantuz/recordbox/issues/317) its work grew with the file's rate times
+the output's: 79–190 µs per grain at 48 kHz and 2.2–2.7 ms at 192 kHz on CI's x86 runners, so
+at 192 kHz with 512-frame buffers (2.67 ms) one grain could fill most of the callback it landed
+in. The search is now capped near the 48 kHz search's work at every rate: above it, the best
+lag on a coarse grid first, then every lag around it at full resolution. 44.1 and 48 kHz
+outputs with files up to 48 kHz keep the full search and their output. Measured with
+`keylock_alignment_timing` and `keylock_callback_timing` (ignored tests in
+`audio::resample_tests`) in the test build on a shared 2-core Linux VM, in two sessions
+alternating the builds (the VM's load moved the second session's figures up to twice the first's;
+the ranges cover both):
+
+| Per grain, median (multiply-adds) | Before | After |
+|---|---:|---:|
+| 48 kHz file on 48 kHz | 137–139 µs (155,890) | 128–137 µs (the same search) |
+| 96 kHz file on 96 kHz | 453–465 µs (588,274) | 172–184 µs (179,074) |
+| 44.1 kHz file on 192 kHz | 353–366 µs (515,541) | 108–126 µs (133,151) |
+| 192 kHz file on 192 kHz | 1.63–1.67 ms (2,282,482) | 0.27–0.28 ms (229,610) |
+
+| Four key-locked decks with their grains in one callback, 512 frames | Period | p99 before | p99 after |
+|---|---:|---:|---:|
+| 48 kHz, 48 kHz files (second session) | 10.7 ms | 1.44–1.45 ms | 1.39–1.50 ms (same search) |
+| 96 kHz, 96 kHz files | 5.3 ms | 2.2–4.8 ms | 1.2–1.6 ms |
+| 192 kHz, 44.1 kHz files | 2.67 ms | 1.7–3.2 ms | 0.74–1.3 ms |
+| 192 kHz, 192 kHz files | 2.67 ms | 7.3–15.1 ms | 1.5–2.6 ms |
+
+The worst callback of 192 kHz files at 512 frames went from 10.5–18.6 ms to 1.8–4.7 ms. With
+64-frame buffers at 192 kHz (0.33 ms) four coinciding grains still overrun (p99 1.1–1.8 ms,
+6.5–6.6 ms before); spreading a search over the hop's callbacks would be the next step. STEMS
+decks are not counted.
 
 Recordings are converted to 16 bits by rounding to nearest with TPDF dither of ±1 LSB
 (`recorder::Pcm16`): no offset (JUCE's conversion, which rekordbox uses, sat half an LSB
@@ -768,6 +794,10 @@ python packaging/memory_growth.py --executable <folder>/recordbox.exe --output p
 A machine without a sound card cannot run the output callback, and ALSA's `null` device takes audio millions of times faster than real time. On Linux, `--paced-alsa` builds `packaging/alsa_paced_output.c` (needs `cc` and the ALSA headers) and selects it through `ALSA_CONFIG_PATH` for recordbox only: a test output that takes 48 kHz audio at the wall-clock rate in periods of up to 1024 frames. CI runs this on every Linux archive under Xvfb and Mesa (`--warmup 20 --measure 90 --playback-seconds 240 --max-mb-per-s 1`) and keeps the report as an artifact. It covers recordbox's own memory and Mesa, not NVIDIA's driver.
 
 On a 2-core Linux VM with Mesa llvmpipe, 0.11.4 and 0.9.20 both played the synthetic track for 120 s at 48 kHz with 1024-frame callbacks and kept their anonymous memory flat (+0.02 MB, 0.02 KB per frame at about 9 drawn frames per second).
+
+### Measure several renderers and settings at once (Windows)
+
+The [Windows performance kit](../packaging/perf-kit/README.md) runs these measurements unattended from a released Windows ZIP, in Windows Sandbox or on the PC itself, with a double-click: idle, paced playback (only the app's own redraw schedule, 20–60 s) and the forced 900-frame bench, for Direct3D 12 and OpenGL, with and without mesh joining. `run-host-nvgl.cmd` draws OpenGL on an Optimus laptop's NVIDIA GPU (`SHIM_MCCOMPAT=0x800000001` in Recordbox's environment only) and measures each NVIDIA OpenGL memory workaround mode; `run-nvgl-followup.cmd` then repeats the paced runs per workaround mode and with mesh joining on and off, with the window shown and minimised. `packaging/perf-kit/analyze_kit.py` reports MB/s and KB per drawn frame as `memory_growth.py` does, frame pacing through `analyze_frame_stats.py`, and CPU. The kit replaces your user folder, user name and computer name in the files it writes; attach the one results folder (without `data`, `tmp` and `cache`) to [#97](https://github.com/fantuz/recordbox/issues/97). An earlier copy of the kit made the 30 Dec 2026 measurements on two NVIDIA laptops. The copy in the repository adds those replacements and has not yet run on Windows; its analyser is tested on synthetic results.
 
 ### Compare renderers during the Windows crash investigation
 

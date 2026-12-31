@@ -60,6 +60,9 @@ See [Korg SQ-1](SQ-1-MIDI.md) for the opt-in USB sampler template and setup.
 
 See [Korg NTS-3 kaoss pad kit](NTS-3-MIDI.md) for the opt-in Beat FX touch template.
 
+See [MIDI clock output](MIDI-CLOCK.md) to send the master deck's tempo to an effects unit
+such as the NTS-3 or the KAOSS PAD V. It is separate from mappings and templates and off by default.
+
 **Templates** require explicit selection. In the MIDI window, select the connection
 and choose **Template**. Stop the template to restore the previous map. The choice
 lasts for this connection and leaves saved MIDI Learn assignments intact.

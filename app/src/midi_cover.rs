@@ -189,7 +189,6 @@ struct UnsupportedRow {
 fn unsupported_reason(device: &str, row: &Row, direction: &str) -> &'static str {
     match (direction, row.name.as_str()) {
         ("setting", _) => "device parameter is not used",
-        ("input", "GridAdjust" | "GridSlide") => "needs a held jog mode and an edit on release",
         ("input", "ShiftWeGO4") => "needs the WeGO4 shifted control layer",
         ("input", "BrowseLineNumber" | "SortType" | "ScrollBarControl") => {
             "needs a browser control with verified value meanings"
@@ -618,6 +617,27 @@ MissingAction,,Button,,9001,,,,,,,,,,\r\n";
         )
         .unwrap();
         assert_eq!(counts(&summary.inputs), (1, 6, 5));
+    }
+
+    // Synthetic rows in rekordbox's grammar, written for this test (#321, #322, #323).
+    #[test]
+    fn grid_buttons_end_warning_and_shifted_keyboard_pages_count_as_routed() {
+        let csv = "@file,1,DDJ-RR\r\n\
+GridAdjust,,Button,,9069,9169,,,,9069,9169,,,,\r\n\
+GridSlide,,Button,,906A,916A,,,,906A,916A,,,,\r\n\
+EndWarningIndicator,,Indicator,,,,,,,9B40,9B41,,,,\r\n\
+PAD7_Keyboard+Shift,,Pad,,9876,,,,,9876,,,,,\r\n\
+PAD8_Keyboard+Shift,,Pad,,9877,,,,,9877,,,,,\r\n";
+        let summary = inspect_csv(
+            Path::new("DDJ-RR.midi.csv"),
+            midi_csv::parse_mapping(csv.as_bytes()).unwrap(),
+            io::sink(),
+        )
+        .unwrap();
+        let counts = |c: &Counts| (c.supported, c.unsupported, c.not_applicable);
+        assert_eq!(counts(&summary.inputs), (4, 0, 0));
+        assert_eq!(counts(&summary.outputs), (5, 0, 0));
+        assert!(summary.unsupported_rows.is_empty());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Preferences > Audio > Memory, "Keep loaded tracks in memory" (#110).
 //!
-//! Best effort: after a deck track is decoded, and before the deck can play it, its PCM is
-//! locked in RAM so the operating system cannot page it out under memory pressure, which would
+//! Best effort: after a deck track or a sampler pad is decoded, and before it can play, its PCM
+//! is locked in RAM so the operating system cannot page it out under memory pressure, which would
 //! make the output callback fault in the middle of a set.
 //!
 //! - Linux: `mlock`, within `RLIMIT_MEMLOCK` (the soft limit is raised to the hard limit once).
@@ -55,7 +55,7 @@ pub(crate) fn enabled() -> bool {
     ENABLED.load(Relaxed)
 }
 
-/// Bytes of deck audio locked in RAM now.
+/// Bytes of deck and sampler audio locked in RAM now.
 pub(crate) fn pinned_bytes() -> u64 {
     PINNED.load(Relaxed)
 }
@@ -65,8 +65,8 @@ fn limit() -> u64 {
     crate::memory_budget::installed_memory().map_or(0, |ram| ram / 4)
 }
 
-/// Keep a deck's decoded audio in RAM, if the preference is on (deck load worker, after the
-/// decode). Returns whether it is locked.
+/// Keep a deck's or a sampler pad's decoded audio in RAM, if the preference is on (their load
+/// workers, after the decode). Returns whether it is locked.
 pub(crate) fn pin(samples: &[f32]) -> bool {
     enabled() && pin_within(samples, limit())
 }

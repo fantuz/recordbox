@@ -353,17 +353,55 @@ impl App {
         }
     }
 
-    /// The panel is on screen in the mode showing.
-    pub fn rec_panel_shown(&self) -> bool {
+    /// Browse and EDIT have no recorder tile. Keep both saved choices intact
+    /// while visiting either layout, even when MIDI sends a panel toggle.
+    fn rec_panel_available(&self) -> bool {
         if self.performance() {
-            self.prefs.rec.panel
+            crate::ui_perf_layouts::panel_enabled(self, 4)
         } else {
-            self.prefs.rec.panel_export
+            !crate::ui_edit::is_edit(self)
+        }
+    }
+
+    pub fn rec_panel_shown(&self) -> bool {
+        self.rec_panel_available()
+            && if self.performance() {
+                self.prefs.rec.panel
+            } else {
+                self.prefs.rec.panel_export
+            }
+    }
+
+    /// An open panel has exactly one location, regardless of deck orientation.
+    pub(crate) fn rec_panel_position(&self, ctx: &egui::Context) -> PanelPosition {
+        if !self.rec_panel_shown() {
+            return PanelPosition::Hidden;
+        }
+        if !self.performance() || !crate::ui_perf_layouts::mixer_shown(self) {
+            return PanelPosition::Strip;
+        }
+        // The sampler sits *below* the bottom row. A tall four-deck layout
+        // with FX above it can put that row underneath the footer.
+        let sampler = if self.prefs.perf_sampler {
+            crate::ui_sampler::SAMPLER_H
+        } else {
+            0.0
+        };
+        let screen = ctx.screen_rect();
+        let fits = screen.width() >= 1100.0
+            && 28.0 + self.performance_height() - sampler + 28.0 <= screen.height();
+        if fits {
+            PanelPosition::Mixer
+        } else {
+            PanelPosition::Strip
         }
     }
 
     /// Show or hide the recording panel of the mode showing.
     pub fn rec_toggle_panel(&mut self) {
+        if !self.rec_panel_available() {
+            return;
+        }
         if self.performance() {
             self.prefs.rec.panel = !self.prefs.rec.panel;
         } else {
@@ -861,6 +899,13 @@ impl App {
 
 // ------------------------------------------------------------------------------ the panel
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanelPosition {
+    Hidden,
+    Mixer,
+    Strip,
+}
+
 /// The recording panel in the bottom row of the PERFORMANCE screen: 344 x 38 pt, 10 pt from
 /// the row's right end (reference performance/09).
 pub fn panel(app: &mut App, ui: &mut Ui, row: Rect) {
@@ -868,15 +913,19 @@ pub fn panel(app: &mut App, ui: &mut Ui, row: Rect) {
     controls(app, ui, o, false);
 }
 
-/// The recording panel of EXPORT mode, a 44 pt strip under the top bar: 438 x 44 pt.
-pub fn export_strip(app: &mut App, ui: &mut Ui) {
+/// Keep Performance controls and gain settings in the fallback strip.
+/// EXPORT has its own larger controls and recording level.
+pub(crate) fn strip(app: &mut App, ui: &mut Ui) {
     let r = ui.max_rect();
     ui.painter().rect_filled(r, 0.0, BG2);
-    controls(app, ui, pos2(r.max.x - 10.0 - 438.0, r.min.y), true);
+    if app.performance() {
+        panel(app, ui, r.translate(vec2(0.0, 3.0)));
+    } else {
+        controls(app, ui, pos2(r.max.x - 10.0 - 438.0, r.min.y), true);
+    }
 }
 
-/// Height of the EXPORT mode strip.
-pub const EXPORT_H: f32 = 44.0;
+pub(crate) const STRIP_H: f32 = 44.0;
 
 /// The source selector, the level knob and indicator, REC and the two times, laid out as
 /// `RecControlPanel::resized` does for the mode. `o`: the panel's top left.
@@ -2478,10 +2527,19 @@ impl App {
         let rec_btn = o + vec2(227.5, 18.5);
         let knob = o + vec2(110.0, 22.0);
         let c = pos2(756.0, 470.0);
+        // The optional Groove Circuit tile shifts REC one place to the right.
+        let rec_tile = pos2(
+            if self.prefs.groove.enable {
+                390.0
+            } else {
+                353.0
+            },
+            14.0,
+        );
         // (name, from, to): a click where the two are the same, else a drag.
         let steps: Vec<(&str, Pos2, Pos2)> = vec![
-            ("Rec panel button in the top bar (hides the panel)", pos2(353.0, 14.0), pos2(353.0, 14.0)),
-            ("Rec panel button again (shows it)", pos2(353.0, 14.0), pos2(353.0, 14.0)),
+            ("Rec panel button in the top bar (hides the panel)", rec_tile, rec_tile),
+            ("Rec panel button again (shows it)", rec_tile, rec_tile),
             ("level knob up", knob, knob + vec2(0.0, -30.0)),
             ("DBL level knob (back to the centre)", knob, knob),
             ("source selector (opens)", o + vec2(40.0, 19.0), o + vec2(40.0, 19.0)),
@@ -2917,6 +2975,125 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_panel_follows_layout_and_visibility_without_changing_standby() -> anyhow::Result<()>
+    {
+        use crate::ui_perf_layouts as lay;
+        use PanelPosition::{Hidden, Mixer, Strip};
+        const TEST: &str =
+            "ui_rec::tests::recording_panel_follows_layout_and_visibility_without_changing_standby";
+        const CHILD: &str = "RECORDBOX_PANEL_FIXTURE";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir()?;
+            let result = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CHILD, dir.path())
+                .env("PREPDECK_DATA", dir.path())
+                .env("PREPDECK_MIDI", "off")
+                .output()?;
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            anyhow::ensure!(
+                result.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return Ok(());
+        }
+        assert_eq!(std::env::var_os(CHILD), std::env::var_os("PREPDECK_DATA"));
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut app = App::open_library(
+            &ctx,
+            None,
+            crate::DeckOptions {
+                disable_load: true,
+                disable_play: true,
+            },
+        );
+        app.prefs.app_mode = 1;
+        app.prefs.rec = RecPrefs::default();
+        app.prefs.perf_lay = Default::default();
+        app.rec.armed = true;
+        // Inspect the painted source label as well as the saved preference.
+        // Previously the button lit in vertical and simple layouts with no panel.
+        let draw = |app: &mut App, size, expected| {
+            let screen = Rect::from_min_size(Pos2::ZERO, size);
+            let frame = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    let position = app.rec_panel_position(ctx);
+                    assert_eq!(position, expected);
+                    if position == Strip {
+                        egui::TopBottomPanel::top("recstrip")
+                            .exact_height(STRIP_H)
+                            .frame(egui::Frame::NONE)
+                            .show(ctx, |ui| strip(app, ui));
+                    }
+                    if app.performance() {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(ctx, |ui| {
+                                let area = ui.max_rect();
+                                if let Some(row) = lay::frame(app, area).bottom {
+                                    crate::ui_perf::bottom_row(app, ui, row, area.center().x);
+                                }
+                            });
+                    }
+                },
+            );
+            let shown = frame.shapes.iter().filter(|entry| {
+                matches!(&entry.shape, egui::Shape::Text(t)
+                    if t.galley.job.text == "Master Out" && screen.intersect(entry.clip_rect).contains(t.pos))
+            }).count();
+            assert_eq!(
+                shown,
+                usize::from(expected != Hidden),
+                "{expected:?} at {size:?}"
+            );
+            assert!(app.rec.armed && !app.rec.recording());
+        };
+        let full = vec2(1512.0, 1000.0);
+        draw(&mut app, full, Hidden);
+        app.rec_toggle_panel();
+        for four in [false, true] {
+            app.prefs.perf_four = four;
+            for vertical in [false, true] {
+                app.prefs.perf_lay.vertical = vertical;
+                draw(&mut app, full, Mixer);
+                draw(&mut app, vec2(850.0, 780.0), Strip);
+                draw(&mut app, vec2(1512.0, 240.0), Strip);
+                app.prefs.perf_lay.mixer_hidden = true;
+                draw(&mut app, full, Strip);
+                app.prefs.perf_lay.mixer_hidden = false;
+            }
+            app.prefs.perf_lay.vertical = false;
+            app.prefs.perf_lay.hide_platter = true;
+            draw(&mut app, full, Strip);
+            app.prefs.perf_lay.hide_platter = false;
+            app.prefs.perf_lay.browse = true;
+            app.rec_toggle_panel();
+            draw(&mut app, full, Hidden);
+            app.prefs.perf_lay.browse = false;
+        }
+        app.prefs.rb.mixer_external = true;
+        draw(&mut app, vec2(1100.0, 900.0), Mixer);
+        app.prefs.rb.mixer_external = false;
+        app.prefs.app_mode = 0;
+        draw(&mut app, full, Hidden);
+        app.rec_toggle_panel();
+        draw(&mut app, full, Strip);
+        app.prefs.app_mode = crate::ui_edit::MODE_EDIT;
+        draw(&mut app, full, Hidden);
+        app.prefs.app_mode = 1;
+        app.rec_toggle_panel();
+        draw(&mut app, full, Hidden);
+        assert!(app.prefs.rec.panel_export);
+        Ok(())
+    }
 
     #[test]
     fn settings_have_rekordboxs_defaults_and_survive_a_round_trip() {

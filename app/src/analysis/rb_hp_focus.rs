@@ -257,7 +257,8 @@ pub fn analyze_focus(env: &Uba, inp: &FocusInput) -> Result<FocusOutput, &'stati
     analyze_focus_cancellable(env, inp, &|| false)
 }
 
-pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: &dyn Fn() -> bool) -> Result<FocusOutput, &'static str> {
+pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, job: &dyn super::GridJob) -> Result<FocusOutput, &'static str> {
+    let cancelled = job.cancelled();
     if cancelled() { return Err(NO_INPUT); }
     let a3 = inp.legacy_count;
     let a4 = inp.legacy_bpm100;
@@ -832,6 +833,7 @@ pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: 
         }
     }
     let mut refine = UbaRefine::new(env);
+    refine.fold_worker = job.fold_worker();
     refine.analyze(&mut bpm72, &mut list).ok_or(OUT_OF_RANGE)?;
     // 5. the bar-phase vote on the band integrals (beat numbers only)
     super::vote::bar_phase_vote(env, bpm72, inp.sr, &mut list);

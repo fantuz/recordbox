@@ -173,7 +173,11 @@ pub fn status_cell(app: &mut App, ui: &mut Ui, t: &Track, r: Rect) {
     } else if loaded {
         // The original's `playing` glyph: a 7×8 pt triangle.
         let c = pos2(a.min.x + 9.0, cy);
-        let col = if app.playing() { PLAY_GREEN } else { WHITE.c() };
+        let col = if app.shown_playing() {
+            PLAY_GREEN
+        } else {
+            WHITE.c()
+        };
         p.add(egui::Shape::convex_polygon(
             vec![
                 c + vec2(-3.5, -4.0),

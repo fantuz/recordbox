@@ -133,9 +133,6 @@ pub fn performance(app: &mut App, ui: &mut Ui) {
     }
     if let Some(br) = fr.bottom {
         bottom_row(app, ui, br, cx);
-        if app.prefs.rec.panel {
-            crate::ui_rec::panel(app, ui, br);
-        }
     }
     if sampler_h > 0.0 {
         crate::ui_sampler::panel(
@@ -295,6 +292,18 @@ pub(crate) fn deck(
         (bright_time, dim_time)
     } else {
         (dim_time, bright_time)
+    };
+    // Track end warning (#322): the remaining time turns red near the end of a playing track.
+    let remain_color = if loaded
+        && crate::deck::end_warning(
+            app.shown_playing(),
+            pos,
+            app.deck.duration,
+            app.prefs.deck.end_warning_secs,
+        ) {
+        CAUTION_TX
+    } else {
+        remain_color
     };
     let time_font = lay::arial(g.time_f);
     p.text(
@@ -487,7 +496,7 @@ pub(crate) fn deck(
     if stems_row > 0.0 {
         let sy = y0 + info_h + 3.0;
         p.rect_filled(Rect::from_min_size(pos2(x0, sy), vec2(w, 18.0)), 0.0, PANEL);
-        let on = app.player.state.lock().stem_on;
+        let on = app.shown_deck().stem_on;
         let three = app.prefs.stem_parts == 3;
         let parts: Vec<(&str, Vec<usize>, Color32)> = PART
             .iter()
@@ -609,7 +618,7 @@ pub(crate) fn pads(app: &mut App, ui: &mut Ui, r: Rect, n: u8, c4: bool) {
     let pad = |c: usize, row: usize| pg.pad(c, row);
     if mode == 1 {
         // STEMS: the parts on the left (sounding = outlined), their FX switches on the right.
-        let on = app.player.state.lock().stem_on;
+        let on = app.shown_deck().stem_on;
         let three = app.prefs.stem_parts == 3;
         for (row, (label, src, col)) in PART.iter().enumerate() {
             let enabled = !(three && *label == "BASS");
@@ -1015,7 +1024,7 @@ pub(crate) fn pads(app: &mut App, ui: &mut Ui, r: Rect, n: u8, c4: bool) {
         }
         // Check the bank once after processing presses so quick taps release in the same frame.
         if !ui.input(|i| i.pointer.any_down())
-            && (app.deck.hot_preview.is_some() || app.player.state.lock().slip_hold)
+            && app.pad_hold_active()
             && !app.midi.pad_held(n)
             && !crate::keycmd::holding(n)
         {
@@ -1357,7 +1366,6 @@ pub(crate) fn platter_panel(app: &mut App, ui: &mut Ui, o: Pos2, n: u8, is_activ
     // 0.936, blue ring 0.8, inner disc 0.764).
     let pq = o + pg.plat.min.to_vec2();
     let c = pq + pg.plat.size() / 2.0;
-    let playing = app.playing();
     let pos = crate::ui_feel::shown_pos(app);
     // (The outer ring is the turning part: on a loaded deck it is white with a gap behind
     // the red marker.)
@@ -1586,7 +1594,6 @@ pub(crate) fn platter_panel(app: &mut App, ui: &mut Ui, o: Pos2, n: u8, is_activ
             app.tempo_reset();
         }
     }
-    let _ = playing;
 
     // SLIP, Q, MT: 30 x 18 each.
     // SLIP: lit when on; blinks (500 ms) while the track runs on in the background.
@@ -2315,6 +2322,11 @@ pub(crate) fn read_meters(app: &mut App, ui: &Ui) -> Option<f32> {
 pub(crate) fn bottom_row(app: &mut App, ui: &mut Ui, r: Rect, cx: f32) {
     let p = ui.painter().clone();
     p.rect_filled(r, 0.0, PANEL);
+    // Both vertical and horizontal layouts pass through here, including
+    // external mixer mode where the software faders are omitted.
+    if app.rec_panel_position(ui.ctx()) == crate::ui_rec::PanelPosition::Mixer {
+        crate::ui_rec::panel(app, ui, r);
+    }
     if app.prefs.rb.mixer_external {
         app.mixx.automix.ui.xfader = None;
         p.text(

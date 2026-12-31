@@ -37,8 +37,10 @@ recording rules still apply. Turn off Sampler quantize to hear the SQ-1's
 own timing rather than quantizing hits to Recordbox's grid.
 
 Recordbox does not follow or send MIDI clock, start/stop decks, configure
-the SQ-1, or use its CV/Gate jacks through this template. Other pitches and
-channels do nothing. USB replay is covered by synthetic tests; the
+the SQ-1, or use its CV/Gate jacks through this template. The separate
+[MIDI clock output](MIDI-CLOCK.md) is off by default; leave it off for the
+SQ-1, which this setup runs on its own clock. Other pitches and channels do
+nothing. USB replay is covered by synthetic tests; the
 hardware and native MIDI-driver behavior still need a test on a real SQ-1.
 
 Sources: [Korg SQ-1 FAQ](https://www.korg.com/us/products/dj/sq_1/faq_tips.php) and
