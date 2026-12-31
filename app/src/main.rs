@@ -1249,7 +1249,8 @@ impl Gui {
             }
             app.screenshot = Some((path, frames + 1));
             if !feel_selftest::idle_probe() {
-                ctx.request_repaint();
+                // (Labelled `src/feel_selftest.rs` in frame-stats captures, #317.)
+                feel_selftest::force_frame(ctx);
             }
         }
     }

@@ -100,15 +100,28 @@ limit, and with status 2 when the capture has no idle updates. `--json` adds the
 same aggregates under `repaint_causes`. Older captures without these columns
 still work without `--repaint-causes`.
 
-Screenshot runs (`--screenshot`) ask for a frame on every update, so a capture
-taken in screenshot mode counts those frames as idle and fails `--max-idle-fps`.
-Trim them, or measure idle in a normal start. Inside a screenshot run,
-`PREPDECK_IDLE_PROBE=<seconds>` stops forcing frames at frame 150, counts the
-frames drawn with nothing asking for that many seconds, prints
-`idle: N frames drawn in S s …` with the last repaint causes and exits. It
-accepts 0 to 60 seconds; a larger or invalid value is ignored silently and the
-run keeps forcing frames, so it measures forced redraws instead of idle
+Screenshot runs (`--screenshot`) ask for a frame on every update, from
+`src/feel_selftest.rs`. The report counts an update without input or playback
+that such a request woke as **forced**, not idle, and gives the count as
+`forced_updates`. `--max-idle-fps` says how many it left out, and exits with
+status 2, saying why, when a capture has forced updates and no idle ones.
+Captures from 0.11.14 and earlier label that request with its line in
+`src/main.rs` (`src/main.rs:1252` in 0.11.14): add `--forced-cause` with that
+label (repeatable; a file name alone, such as `src/main.rs`, matches every line
+of it) to count those as forced too
 ([#317](https://github.com/fantuz/recordbox/issues/317)).
+
+```sh
+python packaging/analyze_frame_stats.py shot.csv --repaint-causes --max-idle-fps 2
+python packaging/analyze_frame_stats.py old-shot.csv --repaint-causes --max-idle-fps 2 --forced-cause src/main.rs:1252
+```
+
+Inside a screenshot run, `PREPDECK_IDLE_PROBE=<seconds>` stops forcing frames at
+frame 150, counts the frames drawn with nothing asking for that many seconds,
+prints `idle: N frames drawn in S s …` with the last repaint causes and exits.
+It accepts 0 to 60 seconds. Another value, such as `120` or `25s`, is refused at
+the first frame with a warning on stderr and in the app log, and the run keeps
+forcing frames, so it measures forced redraws instead of idle.
 
 `egui-0.31.1/src/context.rs` after input is egui's own request for one more
 update after any input event. A label in `src/app.rs` near `repaint_playback` is

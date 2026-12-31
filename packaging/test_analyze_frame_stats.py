@@ -397,6 +397,91 @@ class FrameStatsReportTests(unittest.TestCase):
             self.assertEqual(usage.returncode, 2)
             self.assertIn("--max-idle-fps requires --repaint-causes", usage.stderr)
 
+    # A screenshot run (#317): every update asks for the next from `src/feel_selftest.rs`
+    # (0.11.14 and earlier: `src/main.rs:1252`), then PREPDECK_IDLE_PROBE stops asking.
+    SCREENSHOT_ROWS = (
+        "0,,0,1,0,,0,0,0,",
+        "0.016,16,0,1,0,,0,0,0,src/feel_selftest.rs:42",
+        "0.033,17,0,1,0,,0,0,0,src/feel_selftest.rs:42",
+        '0.050,17,0,1,0,,0,0,0,"src/feel_selftest.rs:42;src/ui_perf.rs:873"',
+        "0.066,16,0,1,0,,0,0,0,src/feel_selftest.rs:42",
+        "0.083,17,0,1,0,,0,0,0,follow-up",                    # The probe starts: idle
+        "1.083,1000,0,1,0,,0,0,0,src/ui_perf.rs:873",
+        "1.10,17,0,1,0,,2,0,2,src/feel_selftest.rs:42",       # Input stays input
+        "2.10,1000,1,1,0,30,0,0,0,src/feel_selftest.rs:42",  # Playing stays playing
+    )
+
+    def test_screenshot_requests_are_forced_updates_not_idle(self):
+        causes = analyzer.RepaintCauses()
+        analyzer.collect(self.cause_capture(*self.SCREENSHOT_ROWS), repaint_causes=causes, long_gap_ms=40)
+        report = causes.report()
+        activity = {a["activity"]: a for a in report["activities"]}
+        self.assertEqual((activity["forced"]["updates"], activity["forced"]["seconds"]), (4, 0.066))
+        self.assertEqual((activity["idle"]["updates"], activity["idle"]["seconds"]), (2, 1.017))
+        self.assertAlmostEqual(report["idle_updates_per_second"], 2 / 1.017)
+        self.assertEqual((activity["input"]["updates"], activity["playing"]["updates"]), (1, 1))
+        self.assertEqual(report["forced_updates"], 4)
+        text = io.StringIO()
+        analyzer.print_repaint_causes("Candidate", report, text)
+        self.assertIn("forced: 4 updates", text.getvalue())
+        # A normal capture reports no forced updates and prints no forced line.
+        plain = analyzer.RepaintCauses()
+        analyzer.collect(self.cause_capture(*self.CAUSE_ROWS), repaint_causes=plain, long_gap_ms=40)
+        self.assertEqual(plain.report()["forced_updates"], 0)
+        text = io.StringIO()
+        analyzer.print_repaint_causes("Candidate", plain.report(), text)
+        self.assertNotIn("forced", text.getvalue())
+        # Older captures name the request by its line in main.rs: --forced-cause.
+        old = [row.replace("src/feel_selftest.rs:42", "src/main.rs:1252") for row in self.SCREENSHOT_ROWS]
+        legacy = analyzer.RepaintCauses()
+        analyzer.collect(self.cause_capture(*old), repaint_causes=legacy, long_gap_ms=40)
+        self.assertEqual(legacy.report()["forced_updates"], 0)
+        self.assertEqual(legacy.report()["activities"][0]["updates"], 6)
+        for pattern in ("src/main.rs:1252", "src/main.rs"):
+            relabelled = analyzer.RepaintCauses(forced=[pattern])
+            analyzer.collect(self.cause_capture(*old), repaint_causes=relabelled, long_gap_ms=40)
+            self.assertEqual(relabelled.report()["forced_updates"], 4, pattern)
+        other_line = analyzer.RepaintCauses(forced=["src/main.rs:12"])
+        analyzer.collect(self.cause_capture(*old), repaint_causes=other_line, long_gap_ms=40)
+        self.assertEqual(other_line.report()["forced_updates"], 0)
+
+    def test_screenshot_capture_cli_checks_idle_without_forced_updates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "shot.csv"
+            path.write_text(self.cause_capture(*self.SCREENSHOT_ROWS).getvalue(), encoding="utf-8")
+            command = [sys.executable, analyzer.__file__, str(path), "--repaint-causes"]
+            options = {"capture_output": True, "encoding": "utf-8"}
+            # Counted as idle, the forced updates alone would be 4 in 0.066 s.
+            passed = subprocess.run([*command, "--max-idle-fps", "2"], check=True, **options)
+            self.assertIn("Idle updates 1.97 per second, within the limit of 2", passed.stdout)
+            self.assertIn("4 forced updates (screenshot mode) are not counted as idle", passed.stdout)
+            report = json.loads(subprocess.run([*command, "--json", "--max-idle-fps", "2"],
+                                               check=True, **options).stdout)
+            self.assertEqual(report["candidate"]["repaint_causes"]["forced_updates"], 4)
+            # Only forced updates: refused with the reason, not passed or failed.
+            forced_only = Path(directory) / "forced.csv"
+            forced_only.write_text(self.cause_capture(*self.SCREENSHOT_ROWS[:5]).getvalue(), encoding="utf-8")
+            refused = subprocess.run([sys.executable, analyzer.__file__, str(forced_only), "--repaint-causes",
+                                      "--max-idle-fps", "2"], check=False, **options)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn("no idle updates", refused.stderr)
+            self.assertIn("4 forced updates", refused.stderr)
+            self.assertIn("PREPDECK_IDLE_PROBE", refused.stderr)
+            old = Path(directory) / "old-shot.csv"
+            old.write_text(self.cause_capture(*(row.replace("src/feel_selftest.rs:42", "src/main.rs:1252")
+                                                for row in self.SCREENSHOT_ROWS)).getvalue(), encoding="utf-8")
+            old_command = [sys.executable, analyzer.__file__, str(old), "--repaint-causes", "--max-idle-fps", "2"]
+            self.assertEqual(subprocess.run(old_command, check=False, **options).returncode, 1)
+            subprocess.run([*old_command, "--forced-cause", "src/main.rs:1252"], check=True, **options)
+            for bad in ("main.rs:x", "../../etc/passwd", "src/main.rs:1252;src/a.rs:1", ""):
+                usage = subprocess.run([*old_command, "--forced-cause", bad], check=False, **options)
+                self.assertEqual(usage.returncode, 2, bad)
+                self.assertIn("--forced-cause", usage.stderr)
+            usage = subprocess.run([sys.executable, analyzer.__file__, str(old), "--forced-cause", "src/main.rs"],
+                                   check=False, **options)
+            self.assertEqual(usage.returncode, 2)
+            self.assertIn("--forced-cause requires --repaint-causes", usage.stderr)
+
     def test_external_display_uses_adjacent_times_and_counts_only_gaps_above_threshold(self):
         report = analyzer.display_report(io.StringIO(
             "display_time_ms\n"
