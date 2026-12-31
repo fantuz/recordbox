@@ -759,13 +759,26 @@ fn midi_header_toggles_offline_setup_and_stops_checks_after_hotplug() {
         toggle(&mut app, true);
         assert!(app.midi.win.open);
         click(&ctx, &mut app, "auto_setup");
+        // Opening setup after a report restores the input's scroll position
+        // on the following frame. Hit-test the visible button, not its old rect.
+        draw(&ctx, &mut app, vec![]);
+        draw(&ctx, &mut app, vec![]);
+        let pos = app.midi.win.at[&format!("check_input:{name}")];
+        assert_eq!(
+            ctx.layer_id_at(pos),
+            Some(LayerId::new(
+                egui::Order::Tooltip,
+                egui::Id::new("recordbox_controller_setup")
+            )),
+            "input outside setup at {pos:?}, unplug={unplug}"
+        );
         click(&ctx, &mut app, &format!("check_input:{name}"));
         let running = || {
             !dev.input_check_report()
                 .remaining(std::time::Instant::now())
                 .is_zero()
         };
-        assert!(running());
+        assert!(running(), "input check did not start, unplug={unplug}");
         if unplug {
             dev.alive.store(false, Relaxed);
             hub.devices.lock().clear();

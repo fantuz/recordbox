@@ -18,12 +18,16 @@ pub(super) struct State {
     pending: Option<mpsc::Receiver<Inventory>>,
     result: Option<Inventory>,
     checked: Option<Arc<midi::Device>>,
+    return_to: Option<std::sync::Weak<midi::Device>>,
 }
 
 impl State {
     fn stop_check(&mut self) {
         if let Some(device) = self.checked.take() {
             device.stop_input_check();
+            // The report scrolled the input out of sight. On reopening,
+            // return to that input only if it is still the same connection.
+            self.return_to = Some(Arc::downgrade(&device));
         }
     }
 
@@ -288,7 +292,7 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
     let mut changed = false;
     let mut open = true;
     egui::Window::new("Controller setup").id(egui::Id::new("recordbox_controller_setup"))
-        .open(&mut open).default_width(550.0).resizable(true).vscroll(true).order(egui::Order::Tooltip)
+        .open(&mut open).default_size(egui::vec2(550.0, 600.0)).resizable(true).vscroll(true).order(egui::Order::Tooltip)
         .show_workspace(ctx, "controller", |ui| {
             ui.label("recordbox matches the primary MIDI input when a controller connects. Reconnect to change MIDI mappings. Your saved MIDI Learn assignments take priority.");
             ui.separator();
@@ -355,15 +359,20 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
                 }
                 if devices.is_empty() { ui.label("No MIDI controllers connected."); }
                 let mut focus_report = false;
+                let return_to = state.return_to.take().and_then(|dev| dev.upgrade());
                 for dev in devices {
                     ui.label(&dev.name);
                     ui.label(dev.mapping_summary());
                     if dev.needs_auth { ui.label("The native application uses a hardware handshake. Consult the controller manual for generic MIDI operation."); }
                     let button = ui.push_id(Arc::as_ptr(&dev), |ui| ui.button("Check this input")).inner;
+                    if return_to.as_ref().is_some_and(|last| Arc::ptr_eq(last, &dev)) {
+                        button.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+                    }
                     #[cfg(test)]
                     positions.insert(format!("check_input:{}", dev.name), button.rect.center());
                     if button.clicked() {
                         state.stop_check();
+                        state.return_to = None;
                         dev.start_input_check();
                         state.checked = Some(dev);
                         focus_report = true;
