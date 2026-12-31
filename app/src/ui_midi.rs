@@ -290,15 +290,36 @@ fn shown_tabs() -> Vec<usize> {
 /// The `MIDI` text button of the Performance top bar. rekordbox places it 88 pt left of its
 /// plan label (`MainComponent::resized`: 30 x 16 at y 8); `r` is that rectangle.
 pub fn header_button(app: &mut App, ui: &mut Ui, r: Rect) {
-    let enabled = app.midi.connected();
-
+    let connected = app.midi.connected();
     let resp = ui.interact(
         r.expand2(vec2(2.0, 4.0)),
         ui.id().with("midi_button"),
         Sense::click(),
     );
-    // Keep controller setup available before the first controller is connected.
-    let col = if app.midi.win.setup.open || app.midi.win.open {
+    // The header toggles the entire MIDI stack. A port may have connected or
+    // disconnected while setup was open. Escape still dismisses one layer.
+    if resp.clicked() {
+        if app.midi.win.open || app.midi.win.setup.open {
+            app.midi.win.setup.open = false;
+            close(&mut app.midi);
+        } else {
+            ui.memory_mut(|m| m.stop_text_input());
+            if connected {
+                if app.midi.win.device.is_empty() && app.midi.devices.len() == 1 {
+                    let name = app.midi.devices[0].clone();
+                    select_device(&mut app.midi, &name);
+                }
+                app.midi.win.open = true;
+            } else {
+                open_setup(&mut app.midi);
+            }
+        }
+    }
+    let shown = app.midi.win.setup.open || app.midi.win.open;
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, shown, "MIDI")
+    });
+    let col = if shown {
         BLUE.c()
     } else {
         crate::ui_feel::hl(&resp, gy(0xE6E6E6), WHITE.c())
@@ -314,7 +335,9 @@ pub fn header_button(app: &mut App, ui: &mut Ui, r: Rect) {
     let base = "MIDI LEARN :\nSelect a function, enable LEARN, then move a control on the selected device. LEARN pauses its current mappings until you turn it off.";
     let mut tip = if !app.midi.paused_inputs.is_empty() {
         format!("{base}\nMIDI input is paused for {} because the names conflict. Disconnect one or give their inputs distinct names.", app.midi.paused_inputs.join(", "))
-    } else if enabled {
+    } else if shown {
+        "Close MIDI and controller setup. Escape closes one layer at a time.".to_owned()
+    } else if connected {
         base.to_string()
     } else {
         "Open controller setup to choose a mapping folder or see the included profiles.".to_owned()
@@ -325,24 +348,7 @@ pub fn header_button(app: &mut App, ui: &mut Ui, r: Rect) {
             path.display()
         ));
     }
-    if resp.on_hover_text(tip).clicked() {
-        // Only transfer focus on an explicit open. Never take it back from
-        // a cell, setup control or another text field on later frames.
-        if !enabled || !app.midi.win.open {
-            ui.memory_mut(|m| m.stop_text_input());
-        }
-        if !enabled {
-            open_setup(&mut app.midi);
-        } else if app.midi.win.open {
-            close(&mut app.midi);
-        } else {
-            if app.midi.win.device.is_empty() && app.midi.devices.len() == 1 {
-                let name = app.midi.devices[0].clone();
-                select_device(&mut app.midi, &name);
-            }
-            app.midi.win.open = true;
-        }
-    }
+    resp.on_hover_text(tip);
 }
 
 // ---------------------------------------------------------------------- window logic

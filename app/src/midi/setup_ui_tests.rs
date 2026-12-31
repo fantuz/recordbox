@@ -718,6 +718,70 @@ fn keyboard_navigation_stays_in_midi_then_returns_to_the_library() {
 }
 
 #[test]
+fn midi_header_toggles_offline_setup_and_stops_checks_after_hotplug() {
+    const TEST: &str =
+        "midi::setup_ui_tests::midi_header_toggles_offline_setup_and_stops_checks_after_hotplug";
+    let Some((mut app, hub)) = super::tests::isolated_performance(TEST) else {
+        return;
+    };
+    let ctx = egui::Context::default();
+    crate::theme::apply(&ctx);
+    app.prefs.midi.x1_browse = X1Browse::ShiftSide;
+    let prefs = app.prefs.midi.clone();
+    let toggle = |app: &mut App, shown| {
+        click(&ctx, app, "MIDI");
+        assert_eq!(crate::ui_midi::owns_keyboard(app, &ctx), shown);
+        assert_eq!(app.prefs.midi, prefs);
+    };
+    draw(&ctx, &mut app, vec![]);
+    toggle(&mut app, true);
+    assert!(!app.midi.win.open);
+    toggle(&mut app, false);
+    toggle(&mut app, true);
+
+    // Connecting with setup already open must not open the mapping table
+    // underneath it when the user clicks the highlighted MIDI button.
+    let name = "Toggle fixture";
+    let dev = Device::mapped(name, "port".into(), MidiMap::new(name), false, None);
+    let ports = |app: &mut App, removed| {
+        hub.tx
+            .send(UiEvent::Ports {
+                removed,
+                paused: vec![],
+            })
+            .unwrap();
+        apply_pending(app, &hub);
+    };
+    hub.devices.lock().push(dev.clone());
+    ports(&mut app, vec![]);
+    toggle(&mut app, false);
+    for unplug in [false, true] {
+        toggle(&mut app, true);
+        assert!(app.midi.win.open);
+        click(&ctx, &mut app, "auto_setup");
+        click(&ctx, &mut app, &format!("check_input:{name}"));
+        let running = || {
+            !dev.input_check_report()
+                .remaining(std::time::Instant::now())
+                .is_zero()
+        };
+        assert!(running());
+        if unplug {
+            dev.alive.store(false, Relaxed);
+            hub.devices.lock().clear();
+            ports(&mut app, vec![name.into()]);
+            assert!(!app.midi.win.open);
+            assert!(crate::ui_midi::owns_keyboard(&app, &ctx));
+        }
+        toggle(&mut app, false);
+        assert!(!running());
+    }
+    toggle(&mut app, true);
+    assert!(!app.midi.win.open);
+    toggle(&mut app, false);
+}
+
+#[test]
 fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port() {
     const CHILD: &str = "RECORDBOX_SETUP_UI_FIXTURE";
     const NAME: &str = "Setup test controller";
