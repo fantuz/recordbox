@@ -62,6 +62,8 @@ fn initialize<T: Send + 'static>(
     std::thread::Builder::new()
         .name("stems-vulkan-init".into())
         .spawn(move || {
+            // Driver workers can inherit the priority of this first device probe.
+            crate::jobs::lower_background_priority();
             let _ = sender.send(ready().and_then(|()| operation()));
         })?;
     match receiver.recv_timeout(timeout) {

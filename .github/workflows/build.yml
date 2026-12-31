@@ -400,7 +400,7 @@ jobs:
     # Each Mac target has two native images: macos-26 and macos-15 for Apple Silicon, macos-15-intel
     # and macos-26-intel for Intel. Alternate queues on each retry (#300, #308).
     runs-on: ${{ (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) && matrix.retry_os || matrix.os }}
-    timeout-minutes: ${{ matrix.platform == 'macos' && 60 || 100 }}
+    timeout-minutes: ${{ matrix.platform == 'macos' && 60 || github.event.pull_request.draft && contains(github.event.pull_request.body, '[mix-endurance]') && 125 || 100 }}
     env:
       VCPKG_COMMIT: 9eec002df1cd109f8f104cd966a763daf9751489
       VCPKG_DISABLE_METRICS: '1'
@@ -1224,7 +1224,7 @@ jobs:
         run: |
           $env:PREPDECK_DATA = Join-Path $env:RUNNER_TEMP 'recordbox-radeon-test'
           $env:ORT_DYLIB_PATH = Join-Path $env:RUNNER_TEMP 'recordbox-directml/onnxruntime.dll'
-          python packaging/native_checks.py test --variant directml --exact --ignored --nocapture audio::realtime_tests::mix_session::endurance::unattended_mix_with_separation
+          python packaging/mix_isolation.py
       - name: Compile the Windows ML application and its native test executable
         if: runner.os == 'Windows'
         # Its own step: native_checks writes RECORDBOX_WINML_APP/TEST to GITHUB_ENV, which
@@ -1359,8 +1359,7 @@ jobs:
             model="$PREPDECK_DATA/models/955717e8-8726e21a.th"
             curl -fsSL --retry 3 --max-time 120 https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th -o "$model"
             echo "8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4  $model" | sha256sum -c -
-            RECORDBOX_MIX_ADAPTER=software python packaging/native_checks.py test --exact --ignored --nocapture \
-              audio::realtime_tests::mix_session::endurance::unattended_mix_with_separation
+            RECORDBOX_MIX_ADAPTER=software python packaging/mix_isolation.py
             unset PREPDECK_DATA
           fi
           archive=(dist/Recordbox-*-linux-x86_64.tar.gz)

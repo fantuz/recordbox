@@ -5276,6 +5276,8 @@ impl App {
         let worker = std::thread::Builder::new()
             .name("rb-stems-setup".into())
             .spawn(move || {
+                #[cfg(any(windows, target_os = "linux"))]
+                crate::jobs::lower_background_priority();
                 let result = guard_stem_work("Hardware check", || {
                     Ok((
                         crate::stems::assess(),

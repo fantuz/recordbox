@@ -1731,6 +1731,46 @@ struct Raw {
     stats: [(f32, f32); 2],
 }
 
+/// Split the CPU allowance between the two overlapping transform stages,
+/// proportional to their channel counts. Each stage already owns a thread.
+#[cfg(any(test, target_os = "macos", feature = "directml"))]
+fn transform_workers(budget: usize, outputs: usize) -> (usize, usize) {
+    let workers = budget.clamp(2, 2 + outputs);
+    let prepare = (2 * workers).div_ceil(2 + outputs);
+    (prepare, workers - prepare)
+}
+
+/// Each group owns contiguous complete channels. Keep a single group on
+/// the stage's already lowered thread, avoiding another thread per segment.
+#[cfg(any(test, target_os = "macos", feature = "directml"))]
+fn transform_groups(
+    data: &mut [f32],
+    width: usize,
+    workers: usize,
+    process: impl Fn(usize, &mut [f32]) + Sync,
+) {
+    if workers == 1 {
+        process(0, data);
+        return;
+    }
+    let origin = crate::jobs::compute_origin();
+    std::thread::scope(|scope| {
+        let mut rest = data;
+        let mut first = 0;
+        for remaining in (1..=workers).rev() {
+            let count = (rest.len() / width).div_ceil(remaining);
+            let (group, tail) = rest.split_at_mut(count * width);
+            let process = &process;
+            scope.spawn(move || {
+                crate::jobs::enter_compute(origin);
+                process(first, group);
+            });
+            first += count;
+            rest = tail;
+        }
+    });
+}
+
 /// The accelerated path: three stages run side by side so the GPU never waits for the CPU. A
 /// thread prepares segments (normalisation and the forward transform), this thread runs the
 /// network, and a third does the inverse transform and the overlap-add.
@@ -1765,6 +1805,11 @@ fn separate_accelerated(
 
     // Helpers work for whoever started this separation: a deck, or background key detection.
     let origin = crate::jobs::compute_origin();
+    #[cfg(any(windows, target_os = "linux"))]
+    let budget = crate::jobs::compute_pool().map_or(usize::MAX, |pool| pool.threads);
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let budget = usize::MAX;
+    let (prepare_workers, post_workers) = transform_workers(budget, n_src * 2);
     let result = std::thread::scope(|scope| -> anyhow::Result<()> {
         let (tx_in, rx_in) = std::sync::mpsc::sync_channel::<Prepared>(buffered_segments);
         let (tx_out, rx_out) = std::sync::mpsc::sync_channel::<Raw>(buffered_segments);
@@ -1773,14 +1818,12 @@ fn separate_accelerated(
             for &offset in offsets {
                 let input = segment_at(audio, len, offset);
                 let mut spec = vec![0f32; 4 * plane];
-                std::thread::scope(|s| {
-                    for (ch, planes) in spec.chunks_mut(2 * plane).enumerate() {
+                transform_groups(&mut spec, 2 * plane, prepare_workers, |first, group| {
+                    for (i, planes) in group.chunks_mut(2 * plane).enumerate() {
+                        let ch = first + i;
                         let x = &input[ch * segment..(ch + 1) * segment];
-                        s.spawn(move || {
-                            crate::jobs::enter_compute(origin);
-                            let (re, im) = planes.split_at_mut(plane);
-                            stft.forward(x, re, im);
-                        });
+                        let (re, im) = planes.split_at_mut(plane);
+                        stft.forward(x, re, im);
                     }
                 });
                 let stats = [mean_std(&spec), mean_std(&input)];
@@ -1809,30 +1852,27 @@ fn separate_accelerated(
                 let chunk_len = (len - raw.offset).min(segment);
                 let crop = (segment - chunk_len) / 2;
                 let raw = &raw;
-                std::thread::scope(|s| {
-                    for (n, dst) in out.chunks_mut(len).enumerate() {
-                        s.spawn(move || {
-                            crate::jobs::enter_compute(origin);
-                            let (re, im) =
-                                raw.spec[n * 2 * plane..(n + 1) * 2 * plane].split_at(plane);
-                            let mut wave = vec![0f32; segment];
-                            stft.inverse(
-                                re,
-                                im,
-                                frames,
-                                raw.stats[0].1,
-                                raw.stats[0].0,
-                                envelope,
-                                &mut wave,
-                            );
-                            let time = &raw.wave[n * segment..(n + 1) * segment];
-                            let (mean, std) = raw.stats[1];
-                            let dst = &mut dst[raw.offset..raw.offset + chunk_len];
-                            for i in 0..chunk_len {
-                                dst[i] +=
-                                    weight[i] * (wave[crop + i] + time[crop + i] * std + mean);
-                            }
-                        });
+                transform_groups(out, len, post_workers, |first, group| {
+                    // inverse writes every output sample, including the padded edges.
+                    let mut wave = vec![0f32; segment];
+                    for (channel, dst) in group.chunks_mut(len).enumerate() {
+                        let n = first + channel;
+                        let (re, im) = raw.spec[n * 2 * plane..(n + 1) * 2 * plane].split_at(plane);
+                        stft.inverse(
+                            re,
+                            im,
+                            frames,
+                            raw.stats[0].1,
+                            raw.stats[0].0,
+                            envelope,
+                            &mut wave,
+                        );
+                        let time = &raw.wave[n * segment..(n + 1) * segment];
+                        let (mean, std) = raw.stats[1];
+                        let dst = &mut dst[raw.offset..raw.offset + chunk_len];
+                        for i in 0..chunk_len {
+                            dst[i] += weight[i] * (wave[crop + i] + time[crop + i] * std + mean);
+                        }
                     }
                 });
                 if let Some(publish) = publication {
@@ -1901,6 +1941,51 @@ fn separate_accelerated(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accelerated_transforms_share_the_cpu_budget() {
+        for outputs in [2, 8] {
+            for budget in 1..=16 {
+                let (prepare, post) = transform_workers(budget, outputs);
+                assert!((1..=2).contains(&prepare));
+                assert!((1..=outputs).contains(&post));
+                assert_eq!(prepare + post, budget.clamp(2, outputs + 2));
+            }
+            assert_eq!(transform_workers(usize::MAX, outputs), (2, outputs));
+        }
+        assert_eq!(transform_workers(1, 8), (1, 1));
+        assert_eq!(transform_workers(4, 8), (1, 3));
+    }
+
+    #[test]
+    fn grouped_transforms_preserve_every_channel_and_overwrite_scratch() {
+        let stft = Stft::new();
+        let len = HOP * 3 + 17;
+        let frames = Stft::frames(len);
+        let plane = NFFT / 2 * frames;
+        let envelope = stft.envelope(frames);
+        let input: Vec<_> = (0..8 * len).map(|i| (i % 97) as f32 / 97.0).collect();
+        let render = |workers| {
+            let mut data = vec![f32::NAN; 8 * len];
+            transform_groups(&mut data, len, workers, |first, group| {
+                let mut wave = vec![f32::NAN; len];
+                for (i, dst) in group.chunks_exact_mut(len).enumerate() {
+                    let start = (first + i) * len;
+                    let mut re = vec![0.0; plane];
+                    let mut im = vec![0.0; plane];
+                    stft.forward(&input[start..start + len], &mut re, &mut im);
+                    stft.inverse(&re, &im, frames, 1.0, 0.0, &envelope, &mut wave);
+                    dst.copy_from_slice(&wave);
+                }
+            });
+            assert!(data.iter().all(|v| v.is_finite()));
+            data.into_iter().map(f32::to_bits).collect::<Vec<_>>()
+        };
+        let per_channel = render(8);
+        for workers in [1, 2, 3, 5] {
+            assert_eq!(render(workers), per_channel);
+        }
+    }
 
     /// Check the fast ZIP reader against Candle on an optional local Demucs checkpoint.
     #[test]
