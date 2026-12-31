@@ -25,6 +25,9 @@ pub fn pad_platter_available(app: &App) -> bool {
 }
 
 pub fn toggle_pad_platter(app: &mut App) {
+    if !pad_platter_available(app) {
+        return;
+    }
     app.prefs.perf_lay.hide_platter = !app.prefs.perf_lay.hide_platter;
     app.poll_decks();
     app.save_prefs();

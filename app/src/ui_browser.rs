@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 mod edit_timing;
 mod explorer_io;
 mod footer_layout;
+mod panel_icons;
+use panel_icons::Panel;
 
 /// Track list row pitch, as measured in the original (15 pt).
 pub const ROW_H: f32 = 15.0;
@@ -96,45 +98,128 @@ pub fn artwork_texture(app: &mut App, path: &str) -> Option<egui::TextureHandle>
 }
 
 // ------------------------------------------------------------------------------------ header
+/// A checked tile means the panel is visible. The recorder status badge
+/// is independent: hiding the controls must never look like a stop action.
+fn paint_panel(
+    app: &App,
+    ui: &Ui,
+    panel: Panel,
+    tile: Rect,
+    response: egui::Response,
+    state: PanelState<'_>,
+) {
+    let PanelState {
+        name,
+        action,
+        unavailable,
+        shown,
+    } = state;
+    let enabled = unavailable.is_none();
+    let status = if panel != Panel::Recorder {
+        None
+    } else if app.rec.recording() {
+        Some(("Recording in progress", hex(0xFF474F)))
+    } else if app.rec.armed {
+        Some(("Waiting for audio", hex(0xFFB547)))
+    } else {
+        None
+    };
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, shown, name);
+        if let Some((message, _)) = status {
+            info.label = Some(format!("{name} · {message}"));
+        }
+        info
+    });
+    let p = ui.painter();
+    let ink = if shown {
+        ON_ACCENT.c()
+    } else if enabled {
+        WHITE.c()
+    } else {
+        WHITE.c().gamma_multiply(0.43)
+    };
+    let face = if shown { BLUE.c() } else { BTN.c() };
+    p.rect_filled(tile, 3.0, face);
+    panel.glyph(p, tile, ink);
+    if shown {
+        p.rect_filled(
+            Rect::from_center_size(tile.center_bottom() + vec2(0.0, 2.0), vec2(7.0, 1.5)),
+            1.0,
+            BLUE,
+        );
+    }
+    if enabled && (response.hovered() || response.has_focus()) {
+        p.rect_stroke(
+            tile.expand(1.0),
+            3.0,
+            Stroke::new(1.0_f32, WHITE),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if let Some((_, color)) = status {
+        let badge = tile.right_top() + vec2(-1.0, 1.0);
+        p.circle_filled(badge, 4.0, HEADER);
+        p.circle_filled(badge, 2.8, color);
+    }
+    if app.prefs.tooltips {
+        let next = unavailable.unwrap_or(action);
+        if let Some((message, _)) = status {
+            response.on_hover_text(format!(
+                "{message} · {next}\nHiding the controls keeps the recorder active."
+            ));
+        } else {
+            response.on_hover_text(next);
+        }
+    }
+}
+
+struct PanelState<'a> {
+    name: &'a str,
+    action: &'a str,
+    unavailable: Option<&'a str>,
+    shown: bool,
+}
+
 /// The Performance layout selector and its panel controls. Each tile describes
 /// the next action so its active colour is not the only indication of state.
 fn performance_header(app: &mut App, ui: &mut Ui, r: Rect) {
-    let p = ui.painter().clone();
+    use Panel::*;
     crate::ui_perf_layouts::layout_selector(app, ui, r);
-    // The tile IDs match the artwork and existing control bindings.
+    // Keep stable tile IDs when the optional Groove controls move the other buttons.
     let tiles = [
         (
-            0u8,
+            Effects,
             "Effects panel",
             "Show Effects · Beat FX and Color FX",
             "Hide Effects panel",
         ),
         (
-            5,
+            Groove,
             "Groove Circuit panel",
             "Show Groove Circuit · Drum controls",
             "Hide Groove Circuit panel",
         ),
         (
-            1,
+            Transitions,
             "Mix Point Link panel",
             "Show Mix Point Link · Cue-based transitions",
             "Hide Mix Point Link panel",
         ),
         (
-            2,
+            Sampler,
             "Sampler panel",
             "Show Sampler · Sample banks and pads",
             "Hide Sampler panel",
         ),
         (
-            3,
+            Mixer,
             "Mixer panel",
             "Show Mixer · Channel EQ, faders and cue",
             "Hide Mixer panel",
         ),
         (
-            4,
+            Recorder,
             "Recording panel",
             "Show Recording controls",
             "Hide Recording controls",
@@ -142,44 +227,49 @@ fn performance_header(app: &mut App, ui: &mut Ui, r: Rect) {
     ];
     let show_groove = app.prefs.groove.enable;
     let layout = crate::ui_perf_layouts::layout(app);
+    // Leave the tool group clear on high-DPI displays with fewer logical points.
+    let gaps = if show_groove { 5.0 } else { 4.0 };
+    let pitch = ((r.width() - 622.0) / gaps).clamp(27.0, 37.0);
     let mut last_right = r.min.x + 195.0;
     for (i, (kind, name, show, hide)) in tiles
         .into_iter()
-        .filter(|tile| tile.0 != 5 || show_groove)
+        .filter(|tile| tile.0 != Groove || show_groove)
         .enumerate()
     {
         let tr = Rect::from_min_size(
-            pos2(r.min.x + 195.0 + 37.0 * i as f32, r.min.y + 4.0),
+            pos2(r.min.x + 195.0 + pitch * i as f32, r.min.y + 4.0),
             vec2(20.0, 20.0),
         );
         last_right = tr.max.x;
         let unavailable = match kind {
-            1 if !crate::app_hooks::mpl_available(app) => {
+            Transitions if !crate::app_hooks::mpl_available(app) => {
                 Some("Enable Mix Point Link in Preferences to show its controls.")
             }
-            1 if layout.vertical() || !layout.full() || layout.simple() => {
+            Transitions if layout.vertical() || !layout.full() || layout.simple() => {
                 Some("Choose a horizontal Performance layout with pads and platters visible.")
             }
-            5 if !app.groove_available() => {
+            Groove if !app.groove_available() => {
                 Some("Enable STEMS and Groove Circuit in Preferences to show its controls.")
             }
-            4 if !layout.full() => Some("Switch out of Browse to show Recording controls."),
-            0 | 2 | 3 | 5 if !crate::ui_perf_layouts::panel_enabled(app, kind as usize) => {
+            Recorder if !layout.full() => Some("Switch out of Browse to show Recording controls."),
+            Effects | Sampler | Mixer | Groove
+                if !crate::ui_perf_layouts::panel_enabled(app, kind as usize) =>
+            {
                 Some("Choose a Performance deck layout with pads and platters visible.")
             }
             _ => None,
         };
         let enabled = unavailable.is_none();
         let resp = ui.interact(
-            tr,
-            ui.id().with(("panel", kind)),
+            tr.expand(3.0),
+            ui.id().with(("panel", kind as u8)),
             if enabled {
                 Sense::click()
             } else {
                 Sense::hover()
             },
         );
-        if kind == 1 {
+        if kind == Transitions {
             // (Where the scripted Mix Point Link run finds the panel button.)
             let rects = &mut app.mixx.mpl.ui.rects;
             if let Some((_, rect)) = rects.iter_mut().find(|(name, _)| name == "panel") {
@@ -190,52 +280,48 @@ fn performance_header(app: &mut App, ui: &mut Ui, r: Rect) {
         }
         if resp.clicked() {
             match kind {
-                0 => {
+                Effects => {
                     app.prefs.perf_fx = !app.prefs.perf_fx;
                     app.save_prefs();
                 }
-                1 => crate::app_hooks::toggle_mpl(app),
-                2 => {
+                Transitions => crate::app_hooks::toggle_mpl(app),
+                Sampler => {
                     app.prefs.perf_sampler = !app.prefs.perf_sampler;
                     app.save_prefs();
                 }
-                3 => crate::ui_perf_layouts::toggle_mixer(app),
-                4 => app.rec_toggle_panel(),
-                _ => crate::ui_groove::toggle_panel(app),
+                Mixer => crate::ui_perf_layouts::toggle_mixer(app),
+                Recorder => app.rec_toggle_panel(),
+                Groove => crate::ui_groove::toggle_panel(app),
             }
         }
         let lit = enabled
             && match kind {
-                0 => app.prefs.perf_fx,
-                1 => crate::app_hooks::mpl_shown(app),
-                2 => app.prefs.perf_sampler,
-                3 => crate::ui_perf_layouts::mixer_shown(app),
-                4 => app.prefs.rec.panel,
-                _ => app.groove_visible(),
+                Effects => app.prefs.perf_fx,
+                Transitions => crate::app_hooks::mpl_shown(app),
+                Sampler => app.prefs.perf_sampler,
+                Mixer => crate::ui_perf_layouts::mixer_shown(app),
+                Recorder => app.rec_panel_shown(),
+                Groove => app.groove_visible(),
             };
-        resp.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, lit, name)
-        });
-        p.rect_filled(tr, 2.0, if lit { BLUE } else { BTN });
-        if kind == 5 {
-            crate::ui_groove::header_icon(app, ui, tr, lit);
-        } else {
-            crate::ui_perf_layouts::panel_tile(app, ui, kind as usize, tr, lit);
-        }
-        if enabled && (resp.hovered() || resp.has_focus()) {
-            p.rect_stroke(
-                tr.expand(1.0),
-                2.0,
-                Stroke::new(1.0_f32, WHITE),
-                egui::StrokeKind::Inside,
-            );
-        }
-        if app.prefs.tooltips {
-            let _ = resp.on_hover_text(unavailable.unwrap_or(if lit { hide } else { show }));
-        }
+        paint_panel(
+            app,
+            ui,
+            kind,
+            tr,
+            resp,
+            PanelState {
+                name,
+                action: if lit { hide } else { show },
+                unavailable,
+                shown: lit,
+            },
+        );
     }
-    crate::ui_perf_layouts::link_button(ui, r, last_right, app.prefs.tooltips);
-    crate::ui_perf_layouts::performance_tools(app, ui, r);
+    let tools_left = (r.right() - 497.0).max(last_right + 10.0);
+    if last_right + 84.0 < tools_left {
+        crate::ui_perf_layouts::link_button(ui, r, last_right, app.prefs.tooltips);
+    }
+    crate::ui_perf_layouts::performance_tools(app, ui, r, tools_left);
 }
 
 fn master_volume_control(
@@ -522,40 +608,55 @@ pub fn header_bar(app: &mut App, ui: &mut Ui) -> (bool, Option<f32>) {
     }
     // The recording tile opens the controls without starting a recording.
     let rec_r = Rect::from_min_size(pos2(r.min.x + 310.0, r.min.y + 4.0), vec2(20.0, 20.0));
-    let rec = ui.interact(rec_r, ui.id().with("autoan"), Sense::click());
+    let rec = ui.interact(rec_r.expand(3.0), ui.id().with("autoan"), Sense::click());
     if rec.clicked() {
         app.rec_toggle_panel();
     }
-    let rec_shown = app.prefs.rec.panel_export;
-    rec.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::Checkbox,
-            true,
-            rec_shown,
-            "Recording panel",
-        )
-    });
-    p.rect_filled(rec_r, 2.0, crate::ui_feel::hl(&rec, BTN.c(), gy(0x323232)));
-    if rec_shown {
-        p.rect_filled(rec_r, 2.0, BLUE);
-    }
-    crate::icons_player::record(&p, rec_r.center(), WHITE.c());
-    if rec.has_focus() {
-        p.rect_stroke(
-            rec_r.expand(1.0),
-            2.0,
-            Stroke::new(1.0_f32, WHITE),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let _ = tipf(
+    let shown = app.rec_panel_shown();
+    paint_panel(
+        app,
+        ui,
+        Panel::Recorder,
+        rec_r,
         rec,
-        if rec_shown {
-            "Hide Recording controls"
-        } else {
-            "Show Recording controls"
+        PanelState {
+            name: "Recording panel",
+            action: if shown {
+                "Hide Recording controls"
+            } else {
+                "Show Recording controls"
+            },
+            unavailable: None,
+            shown,
         },
     );
+    let export = Rect::from_min_size(r.min + vec2(346.0, 3.0), vec2(107.0, 22.0));
+    if export.right() + 6.0 < r.right() - 272.0 {
+        let label = "USB export…";
+        let response = ui.put(
+            export,
+            egui::Button::new(egui::RichText::new(format!("      {label}")).size(11.0))
+                .selected(app.dialogs.export_open),
+        );
+        let ink = if app.dialogs.export_open {
+            ON_ACCENT.c()
+        } else {
+            WHITE.c()
+        };
+        crate::icons::usb(
+            &p,
+            Rect::from_center_size(export.left_center() + vec2(15.0, 0.0), vec2(20.0, 20.0)),
+            ink,
+        );
+        if tipf(
+            response,
+            "Review selected tracks or playlists for export to a USB drive, SD card or folder.",
+        )
+        .clicked()
+        {
+            open_usb_export(app);
+        }
+    }
     (toggle_library, meter_redraw)
 }
 
@@ -573,15 +674,13 @@ mod lan_mix_menu_tests {
         }
     }
 
-    #[test]
-    fn lan_mix_opens_from_the_header_without_a_native_menu() -> anyhow::Result<()> {
-        const TEST: &str =
-            "ui_browser::lan_mix_menu_tests::lan_mix_opens_from_the_header_without_a_native_menu";
+    /// Run the header fixture in a disposable profile and process.
+    fn run_in_profile(test: &str) -> anyhow::Result<bool> {
         const PROFILE: &str = "RECORDBOX_LAN_MIX_MENU_TEST";
         if std::env::var_os(PROFILE).is_none() {
             let dir = tempfile::tempdir()?;
             let child = std::process::Command::new(std::env::current_exe()?)
-                .args(["--exact", TEST, "--nocapture"])
+                .args(["--exact", test, "--nocapture"])
                 .env(PROFILE, dir.path())
                 .env("PREPDECK_DATA", dir.path())
                 .env("PREPDECK_MIDI", "off")
@@ -592,9 +691,109 @@ mod lan_mix_menu_tests {
                 "{stdout}\n{}",
                 String::from_utf8_lossy(&child.stderr)
             );
-            return Ok(());
+            return Ok(true);
         }
         assert_eq!(std::env::var_os(PROFILE), std::env::var_os("PREPDECK_DATA"));
+        Ok(false)
+    }
+
+    #[test]
+    fn usb_selection_matches_the_visible_list_and_includes_each_track_once() {
+        assert_eq!(
+            selected_for_usb(&[8, 7, 8, 3, 6], |id| [3, 8, 99].contains(&id)),
+            [8, 3]
+        );
+        assert!(selected_for_usb(&[8, 7], |_| false).is_empty());
+    }
+
+    #[test]
+    fn recorder_click_tracks_layout_and_never_starts_or_stops_audio() -> anyhow::Result<()> {
+        const TEST: &str =
+            "ui_browser::lan_mix_menu_tests::recorder_click_tracks_layout_and_never_starts_or_stops_audio";
+        if run_in_profile(TEST)? {
+            return Ok(());
+        }
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut app = App::open_library(
+            &ctx,
+            None,
+            crate::DeckOptions {
+                disable_load: true,
+                disable_play: true,
+            },
+        );
+        let click = |app: &mut App, x, width| {
+            let pos = pos2(x, 14.0);
+            for pressed in [None, Some(true), Some(false)] {
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0))),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                };
+                if let Some(pressed) = pressed {
+                    raw.events.push(egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: Default::default(),
+                    });
+                }
+                let _ = ctx.run(raw, |ctx| {
+                    egui::TopBottomPanel::top("header")
+                        .exact_height(28.0)
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui| {
+                            header_bar(app, ui);
+                        });
+                });
+            }
+        };
+        app.prefs.app_mode = 1;
+        app.prefs.rec.panel = false;
+        app.prefs.rec.panel_export = false;
+        app.prefs.perf_lay = Default::default();
+        for (groove, x, width) in [(false, 353.0, 1280.0), (true, 390.0, 853.0)] {
+            app.prefs.groove.enable = groove;
+            app.prefs.perf_lay.vertical = groove;
+            crate::app_hooks::toggle_pad_platter(&mut app);
+            assert_eq!(app.prefs.perf_lay.hide_platter, !groove);
+            app.prefs.perf_lay.hide_platter = false;
+            click(&mut app, x, width);
+            assert!(app.rec_panel_shown() && !app.rec.armed && !app.rec.recording());
+            assert!(!app.pads.editor_open && !app.midi.win.open);
+            app.rec.armed = true;
+            click(&mut app, x, width);
+            assert!(!app.rec_panel_shown() && app.rec.armed && !app.rec.recording());
+            app.rec.armed = false;
+            app.prefs.perf_lay.browse = true;
+            click(&mut app, x, width);
+            crate::app_hooks::toggle_pad_platter(&mut app);
+            assert!(!app.prefs.rec.panel && !app.prefs.perf_lay.hide_platter);
+            app.prefs.perf_lay.browse = false;
+        }
+        app.prefs.app_mode = 0;
+        click(&mut app, 320.0, 1280.0);
+        assert!(app.rec_panel_shown() && !app.prefs.rec.panel);
+        click(&mut app, 320.0, 1280.0);
+        assert!(!app.rec_panel_shown() && !app.rec.recording());
+        // Repeated visits must preserve an in-progress review.
+        app.dialogs.export_open = true;
+        app.dialogs.export_tracks = vec![9, 2];
+        click(&mut app, 385.0, 1280.0);
+        crate::menus::handle(&mut app, "export_device");
+        assert!(app.dialogs.export_open && app.export_job.is_none());
+        assert_eq!(app.dialogs.export_tracks, [9, 2]);
+        Ok(())
+    }
+
+    #[test]
+    fn lan_mix_opens_from_the_header_without_a_native_menu() -> anyhow::Result<()> {
+        const TEST: &str =
+            "ui_browser::lan_mix_menu_tests::lan_mix_opens_from_the_header_without_a_native_menu";
+        if run_in_profile(TEST)? {
+            return Ok(());
+        }
         for mode in [0, 1] {
             let ctx = egui::Context::default();
             let mut app = App::open_library(
@@ -758,7 +957,7 @@ fn menus(app: &mut App, ui: &mut Ui) {
         ui.separator();
         if ui.button("Export to USB device…").clicked() {
             ui.close_menu();
-            open_export(app, vec![], vec![]);
+            open_usb_export(app);
         }
     });
     ui.menu_button(small("Help"), |ui| {
@@ -791,6 +990,58 @@ fn menus(app: &mut App, ui: &mut Ui) {
 
 pub fn import_m3u(app: &mut App, f: &std::path::Path) {
     app.import_playlist_file(f, 0);
+}
+
+/// Start the same review from the toolbar, menu or shortcut. A second
+/// invocation must leave a pending checklist or running export alone.
+pub(crate) fn open_usb_export(app: &mut App) {
+    if app.dialogs.export_open || app.export_job.is_some() {
+        app.dialogs.export_open = true;
+        return;
+    }
+    let tracks = if app.selected.is_empty() {
+        vec![]
+    } else {
+        match app.view {
+            // Rows from outside the collection can reuse a collection ID.
+            View::Device { .. }
+            | View::DeviceHistory { .. }
+            | View::Source { .. }
+            | View::Explorer(_)
+            | View::Sampler(_) => vec![],
+            _ => selected_for_usb(&app.list, |id| {
+                app.selected.contains(&id) && app.track(id).is_some()
+            }),
+        }
+    };
+    open_export(app, vec![], tracks);
+}
+
+fn selected_for_usb(list: &[i64], selected: impl Fn(i64) -> bool) -> Vec<i64> {
+    let mut seen = std::collections::HashSet::new();
+    list.iter()
+        .copied()
+        .filter(|&id| selected(id) && seen.insert(id))
+        .collect()
+}
+
+pub(crate) fn choose_export_folder(app: &mut App) -> Option<String> {
+    let path = rfd::FileDialog::new()
+        .set_title("Choose a drive root or folder for a classic USB export")
+        .pick_folder()?;
+    let Some(root) = path.to_str().map(str::to_owned) else {
+        app.toast_err("This folder name cannot be saved. Choose a path with a Unicode name.");
+        return None;
+    };
+    // A drive already discovered by the system is not a second folder device.
+    if !app.devices.iter().any(|device| device.root == root)
+        && !app.prefs.devices_extra.contains(&root)
+    {
+        app.prefs.devices_extra.push(root.clone());
+        app.save_prefs();
+    }
+    app.scan_devices();
+    Some(root)
 }
 
 pub fn open_export(app: &mut App, playlists: Vec<i64>, tracks: Vec<i64>) {
@@ -2388,18 +2639,11 @@ fn devices_tree(app: &mut App, ui: &mut Ui) {
             .clicked()
         {
             ui.close_menu();
-            if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                let s = d.to_string_lossy().to_string();
-                if !app.prefs.devices_extra.contains(&s) {
-                    app.prefs.devices_extra.push(s);
-                    app.save_prefs();
-                }
-                app.scan_devices();
-            }
+            let _ = choose_export_folder(app);
         }
         if ui.button("Export to device…").clicked() {
             ui.close_menu();
-            open_export(app, vec![], vec![]);
+            open_usb_export(app);
         }
     });
     let roots: Vec<_> = app.devices.iter().map(|d| d.root.clone()).collect();

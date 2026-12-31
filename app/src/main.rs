@@ -941,24 +941,24 @@ impl Gui {
             ctx.all_styles_mut(|s| s.interaction.tooltip_delay = tip_delay);
         }
 
-        let recording_strip = !app.performance() && app.prefs.rec.panel_export;
-        let deck_height = if ui_edit::is_edit(app) {
-            293.0
-        } else {
-            app.player_height()
-        };
-        let deck_height = deck_height
-            + if recording_strip {
-                ui_rec::EXPORT_H
-            } else {
-                0.0
-            };
         let (toggle_library, meter_redraw) = egui::TopBottomPanel::top("header")
             .exact_height(28.0)
             .show_separator_line(false)
             .frame(egui::Frame::default().fill(theme::HEADER.c()))
             .show(ctx, |ui| ui_browser::header_bar(app, ui))
             .inner;
+        // The header can change mode, layout, mixer or REC on this very click.
+        // Size the detached player and paint its controls from the same state.
+        let recording_strip = app.rec_panel_position(ctx) == ui_rec::PanelPosition::Strip;
+        let deck_height = if ui_edit::is_edit(app) {
+            293.0
+        } else {
+            app.player_height()
+        } + if recording_strip {
+            ui_rec::STRIP_H
+        } else {
+            0.0
+        };
         let menu_toggle = std::mem::take(&mut app.toggle_library_window);
         if toggle_library || menu_toggle {
             if let Some(window) = app.library_window.take() {
@@ -976,13 +976,13 @@ impl Gui {
             .show(ctx, |ui| {
                 ui_browser::footer(app, ui);
             });
-        // EXPORT mode's recording panel, a strip under the top bar.
+        // EXPORT and Performance layouts without room on the mixer row.
         if recording_strip {
             egui::TopBottomPanel::top("recstrip")
-                .exact_height(ui_rec::EXPORT_H)
+                .exact_height(ui_rec::STRIP_H)
                 .show_separator_line(false)
                 .frame(egui::Frame::default().fill(theme::BG2.c()))
-                .show(ctx, |ui| ui_rec::export_strip(app, ui));
+                .show(ctx, |ui| ui_rec::strip(app, ui));
         }
         let decks_visible = !ui_edit::is_edit(app) && (!app.full_browser() || app.performance());
         if ui_edit::is_edit(app) {
