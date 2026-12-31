@@ -694,6 +694,8 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     app.midi.hub = Some(hub.clone());
     app.midi.rx = Some(rx);
     app.midi.started = true;
+    // The page audit below includes the MIDI clock output section (#318), switched off.
+    app.midi.clock.attach(&hub, &app.prefs.midi.clock);
     draw(&ctx, &mut app, vec![]);
     click(&ctx, &mut app, "MIDI");
     let frame = draw(&ctx, &mut app, vec![]);

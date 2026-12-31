@@ -117,6 +117,79 @@ fn direct_input_switch_honours_session_flags_without_overwriting_preferences() {
     assert!(!click(false));
 }
 
+/// MIDI clock output (#318). True when a setting to save changed; the clock follows every
+/// change at once.
+fn clock_section(
+    ui: &mut egui::Ui,
+    prefs: &mut midi::clock_out::ClockPrefs,
+    clock: &mut midi::clock_out::Service,
+) -> bool {
+    use midi::clock_out::{OFFSET_MAX_MS, OFFSET_MIN_MS};
+    ui.strong("MIDI clock output");
+    ui.label("Send 24 MIDI clocks per beat at the master deck’s tempo to one output, for an effects unit’s tempo-synced effects.");
+    clock.want_outputs();
+    let Some(view) = clock.view() else {
+        ui.label("MIDI is inactive.");
+        return false;
+    };
+    let mut save = ui.checkbox(&mut prefs.enabled, "Send MIDI clock").changed();
+    ui.label("Output");
+    for output in &view.outputs {
+        let label = match &output.feedback_of {
+            Some(controller) => format!("{} · feedback of {controller}", output.name),
+            None => output.name.clone(),
+        };
+        if ui.radio(prefs.port == output.name, label).clicked() && prefs.port != output.name {
+            prefs.port = output.name.clone();
+            save = true;
+        }
+    }
+    if view.outputs.is_empty() {
+        ui.label("No MIDI outputs found.");
+    }
+    if !prefs.port.is_empty() && !view.outputs.iter().any(|o| o.name == prefs.port) {
+        let _ = ui.radio(true, format!("{} · not connected", prefs.port));
+    }
+    if let Some(controller) = view
+        .outputs
+        .iter()
+        .find(|o| o.name == prefs.port)
+        .and_then(|o| o.feedback_of.as_deref())
+    {
+        ui.small(if cfg!(windows) {
+            format!("Windows lets one connection use an output: {controller}’s lamps stay off while the clock uses it.")
+        } else {
+            format!("{controller}’s lamps keep working alongside the clock.")
+        });
+    }
+    save |= ui
+        .checkbox(
+            &mut prefs.transport,
+            "Send Start and Stop with the master deck",
+        )
+        .changed();
+    let mut live = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Clock delay");
+        let delay = ui.add(
+            egui::DragValue::new(&mut prefs.offset_ms)
+                .range(OFFSET_MIN_MS..=OFFSET_MAX_MS)
+                .speed(0.5)
+                .suffix(" ms"),
+        );
+        live = delay.changed();
+        save |= delay.drag_stopped() || (delay.changed() && !delay.dragged());
+    });
+    ui.label(view.line());
+    if prefs.enabled {
+        ui.ctx().request_repaint_after(Duration::from_millis(500));
+    }
+    if save || live {
+        clock.configure(prefs);
+    }
+    save
+}
+
 fn show_check(ui: &mut egui::Ui, dev: &midi::Device) {
     let report = dev.input_check_report();
     let remaining = report.remaining(Instant::now());
@@ -319,6 +392,8 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
                     ui.small("The original X1 requires WinUSB. Check its driver in Device Manager.");
                 }
             }
+            ui.separator();
+            changed |= clock_section(ui, &mut prefs.clock, &mut app.midi.clock);
         });
     state.open = open;
     if !open {
