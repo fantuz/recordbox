@@ -12,6 +12,11 @@ on:
       - '.github/workflows/homebrew.yml'
       - '.github/workflows/homebrew-pin.yml'
   workflow_dispatch:
+    inputs:
+      verify_upgrade:
+        description: Also verify the 0.11.13 to 0.11.14 cask and source upgrades with disposable libraries
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       revision:
@@ -41,7 +46,7 @@ jobs:
     # Even attempts use 15 so consecutive retries try both queues. Tap promotion keeps its
     # original Apple Silicon 26 and Intel 15 requirements.
     runs-on: ${{ (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) && !inputs.revision && matrix.retry_runner || matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ inputs.verify_upgrade && 125 || 60 }}
     env:
       TAP_REVISION: ${{ inputs.revision || github.sha }}
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -53,6 +58,17 @@ jobs:
           ref: ${{ inputs.revision || github.sha }}
       - name: Show the macOS version this install is tested on
         run: sw_vers
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_upgrade
+        with:
+          python-version: '3.13'
+      - name: Upgrade the notarized cask with existing Recordbox libraries
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_upgrade
+        env:
+          BREW_TEST_RUNNER: ${{ runner.environment }}
+        run: |
+          git fetch --no-tags --depth=1 origin 3aeced844a46bb6d6f47d373bd5a8d232822472f dd0955cee0b2af989953f50df4cc53bf06278a75
+          python3 -u -B packaging/check_homebrew_upgrade.py cask
       - name: Install the build interpreter alongside the runner's Python
         if: runner.arch == 'X64'
         # The Intel image provides Python.org symlinks. The formula uses Homebrew's private opt path.
@@ -77,6 +93,7 @@ jobs:
           # libraries above, before the long source build starts.
           "$(brew --prefix python@3.13)/bin/python3.13" -c 'import lzma, sqlite3, ssl; print(ssl.OPENSSL_VERSION)'
       - name: Install the checked-out formula from its pinned release source
+        if: github.event_name != 'workflow_dispatch' || !inputs.verify_upgrade
         run: |
           set -euo pipefail
           # The tap contains the proposed recipe, even before it reaches the default branch.
@@ -84,6 +101,11 @@ jobs:
           tap_dir="$(brew --repository fantuz/recordbox)"
           test "$(git -C "$tap_dir" rev-parse HEAD)" = "$TAP_REVISION"
           brew install --verbose --build-from-source fantuz/recordbox/recordbox
+      - name: Upgrade the source formula with existing Recordbox libraries
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_upgrade
+        env:
+          BREW_TEST_RUNNER: ${{ runner.environment }}
+        run: python3 -u -B packaging/check_homebrew_upgrade.py formula
       - name: Test the installed app on this architecture
         run: |
           set -euo pipefail
