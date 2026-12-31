@@ -79,6 +79,8 @@ Things to confirm on a real unit, since the layout comes from public sources and
 
 Open **PERFORMANCE → MIDI → Controller setup → Direct controller input → X1 MK1 · Wheels and SHIFT assignments**. You can prepare a layout with the X1 disconnected. Changes apply immediately, save with controller preferences and leave the USB switch as it was.
 
+Use the green button in the MIDI or Controller setup title bar to maximize the window. Double-clicking the title bar also switches between the two sizes. In the MIDI mapping table, Up and Down select rows, Left and Right change tabs, and Home and End go to the first and last rows. Escape closes the current menu, prompt or editor first.
+
 ### BROWSE wheels
 
 **Turning either wheel now changes the selected deck's channel volume by default. Hold SHIFT to browse.** This changes the previous direct USB behavior, including for existing profiles without a saved wheel choice. Set the layout before performing.
@@ -91,7 +93,7 @@ Open **PERFORMANCE → MIDI → Controller setup → Direct controller input →
 | A/B volume under “Turn to browse” | Browse | Left controls A, right controls B |
 | Beat FX | Browse | Beat for FX1 or FX2 |
 
-Clockwise steps raise the channel fader two percentage points each. Counterclockwise steps lower it by the same amount. The fader stops at each end and follows the selected channel curve. The master stays unchanged. External mixer mode disables software channel volume control. Press to load or SHIFT + press for back or forward in every layout.
+Clockwise steps raise the channel fader two percentage points each. Counterclockwise steps lower it by the same amount. The fader stops at each end and follows the selected channel curve. The master stays unchanged. Both LOOP encoders keep their normal loop size and SHIFT loop move actions in all five layouts. External mixer mode disables software channel volume control. Press to load or SHIFT + press for back or forward in every layout.
 
 To restore the original direct USB controls, select **Beat FX** for the wheels and **Reset to FX** for the buttons. Changing one group leaves the other as you set it.
 

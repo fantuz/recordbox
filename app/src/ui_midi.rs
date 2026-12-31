@@ -124,6 +124,8 @@ pub struct Win {
     /// Top-left of the content on screen.
     pub pos: Option<Pos2>,
     size: Option<Vec2>,
+    /// Maximizing never overwrites the last normal position or size.
+    maximized: bool,
     /// The selected device ("" = Please Select).
     pub device: String,
     pub tab: usize,
@@ -161,6 +163,111 @@ impl Win {
         }
         Some((self.tab, self.sel.get(self.tab).copied().flatten()?))
     }
+
+    /// Only selection changes here. Direct and trial controllers allow the
+    /// same inspection as editable MIDI maps, without enabling their editors.
+    fn navigate(&mut self, key: egui::Key) -> bool {
+        use egui::Key::*;
+        if matches!(key, ArrowLeft | ArrowRight) {
+            let tabs = shown_tabs();
+            if let Some(index) = tabs.iter().position(|t| *t == self.tab) {
+                self.tab = tabs[if key == ArrowLeft {
+                    index.saturating_sub(1)
+                } else {
+                    (index + 1).min(tabs.len() - 1)
+                }];
+            }
+            return true;
+        }
+        if !matches!(key, ArrowUp | ArrowDown | Home | End) {
+            return false;
+        }
+        let Some(selected) = self.sel.get_mut(self.tab) else {
+            return true;
+        };
+        let Some(last) = self
+            .rows
+            .get(self.tab)
+            .and_then(|rows| rows.len().checked_sub(1))
+        else {
+            *selected = None;
+            return true;
+        };
+        *selected = Some(match key {
+            Home => 0,
+            End => last,
+            ArrowUp => selected.map_or(last, |r| r.saturating_sub(1).min(last)),
+            _ => selected.map_or(0, |r| r.saturating_add(1).min(last)),
+        });
+        true
+    }
+}
+
+/// The root draws MIDI after the browser and shortcut handlers. They must
+/// reserve keyboard presses for the open window even before a row has focus.
+pub(crate) fn owns_keyboard(app: &App, ctx: &egui::Context) -> bool {
+    ctx.viewport_id() == egui::ViewportId::ROOT && (app.midi.win.open || app.midi.win.setup.open)
+}
+
+/// Handle keys before painting any layer, so dismissing one cannot send the
+/// same key to its parent. Leave the popup's own Escape handling intact.
+fn keyboard(midi: &mut MidiState, ctx: &egui::Context) -> bool {
+    if !ctx.input(|i| i.focused)
+        || ctx.memory(|m| m.any_popup_open() || m.top_modal_layer().is_some())
+    {
+        return false;
+    }
+    let w = &mut midi.win;
+    let table = w.open
+        && !w.setup.open
+        && w.alert.is_none()
+        && w.ask.is_none()
+        && w.edit.is_none()
+        && !ctx.wants_keyboard_input();
+    let mut reveal = false;
+    let mut escape = false;
+    ctx.input_mut(|i| {
+        i.events.retain(|event| {
+            let egui::Event::Key {
+                key,
+                modifiers,
+                pressed: true,
+                repeat,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            if !modifiers.is_none() {
+                return true;
+            }
+            if *key == egui::Key::Escape {
+                escape |= !*repeat;
+                return false;
+            }
+            if table && !escape && w.navigate(*key) {
+                reveal = true;
+                return false;
+            }
+            true
+        })
+    });
+    if escape {
+        if w.setup.open {
+            w.setup.open = false;
+        } else if w.alert.is_some() {
+            w.alert = None;
+        } else if w.ask.is_some() {
+            w.ask = None;
+        } else if w.edit.is_some() {
+            w.edit = None;
+        } else if w.learn {
+            set_learn(midi, false);
+        } else {
+            close(midi);
+        }
+    }
+    reveal
 }
 
 fn tab_of(i: usize) -> Tab {
@@ -219,6 +326,11 @@ pub fn header_button(app: &mut App, ui: &mut Ui, r: Rect) {
         ));
     }
     if resp.on_hover_text(tip).clicked() {
+        // Only transfer focus on an explicit open. Never take it back from
+        // a cell, setup control or another text field on later frames.
+        if !enabled || !app.midi.win.open {
+            ui.memory_mut(|m| m.stop_text_input());
+        }
         if !enabled {
             open_setup(&mut app.midi);
         } else if app.midi.win.open {
@@ -1086,6 +1198,11 @@ fn menu_item(ui: &mut Ui, label: &str, sub: bool) -> egui::Response {
 
 /// The window, when it is open.
 pub fn window(app: &mut App, ctx: &egui::Context) {
+    if app.midi.win.open && app.midi.win.rows.len() != TABS.len() {
+        rebuild_rows(&mut app.midi);
+    }
+    let previous_target = app.midi.win.learn_target();
+    let reveal = owns_keyboard(app, ctx) && keyboard(&mut app.midi, ctx);
     setup::window(app, ctx);
     if !app.midi.win.open {
         return;
@@ -1093,17 +1210,8 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     // rekordbox's MIDI LEARN window has a LookAndFeel of its own (`MidiLearnLookAndFeel`, JUCE
     // V3 colours; of the theme table it sets only 0x01002800), so it is drawn as in Dark.
     let _midi_dark = crate::theme::dark_scope(true);
-    if app.midi.win.rows.len() != TABS.len() {
-        rebuild_rows(&mut app.midi);
-    }
-    let previous_target = app.midi.win.learn_target();
-    let requested = app.midi.win.pos.unwrap_or(pos2(100.0, 128.0));
     let bounds = ctx.screen_rect().shrink(6.0);
-    let outer = midi_panel_rect(
-        bounds,
-        requested,
-        app.midi.win.size.unwrap_or(vec2(W, H + 16.0)),
-    );
+    let outer = window_rect(&app.midi.win, bounds);
     let origin = outer.min + vec2(0.0, TITLE_H);
     let modal =
         app.midi.win.alert.is_some() || app.midi.win.ask.is_some() || app.midi.win.setup.open;
@@ -1129,17 +1237,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 },
                 gy(0x2A2A2C),
             );
-            p.text(
-                title.center(),
-                Align2::CENTER_CENTER,
-                "MIDI setting",
-                bold(13.0),
-                gy(0xD0D0D0),
-            );
-            let drag = ui.interact(title, ui.id().with("title"), Sense::drag());
-            if drag.dragged() && !modal {
-                app.midi.win.pos = Some(origin + drag.drag_delta());
-            }
+            title_controls(ui, &mut app.midi.win, title, modal);
             let cb = Rect::from_center_size(
                 pos2(title.min.x + 14.0, title.center().y),
                 vec2(12.0, 12.0),
@@ -1162,31 +1260,29 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
             if cresp.clicked() && !modal {
                 close_now = true;
             }
-            // Keep the resize grip outside the table and its scrollbars.
-            let grip = Rect::from_min_max(outer.max - vec2(15.0, 15.0), outer.max);
-            let resize = ui.interact(
-                grip,
-                ui.id().with("resize"),
-                if modal { Sense::hover() } else { Sense::drag() },
-            );
-            let resize = resize.on_hover_cursor(egui::CursorIcon::ResizeNwSe);
-            if resize.dragged() {
-                let fitted = midi_panel_rect(
-                    bounds,
-                    origin,
-                    outer.size() - vec2(0.0, TITLE_H) + resize.drag_delta(),
-                );
-                app.midi.win.size = Some(fitted.size() - vec2(0.0, TITLE_H));
-                app.midi.win.pos = Some(fitted.min + vec2(0.0, TITLE_H));
-            }
-
             let body = Rect::from_min_max(origin, (outer.max - vec2(0.0, 16.0)).max(origin));
             p.rect_filled(body, 0.0, gy(0x000000));
-            for offset in [4.0, 8.0, 12.0] {
-                p.line_segment(
-                    [outer.max - vec2(2.0, offset), outer.max - vec2(offset, 2.0)],
-                    Stroke::new(1.0_f32, gy(0x888888)),
-                );
+            // Keep the resize grip outside the table and its scrollbars.
+            if !app.midi.win.maximized && !modal {
+                let grip = Rect::from_min_max(outer.max - vec2(15.0, 15.0), outer.max);
+                let resize = ui
+                    .interact(grip, ui.id().with("resize"), Sense::drag())
+                    .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+                if resize.dragged() {
+                    let fitted = midi_panel_rect(
+                        bounds,
+                        origin,
+                        outer.size() - vec2(0.0, TITLE_H) + resize.drag_delta(),
+                    );
+                    app.midi.win.size = Some(fitted.size() - vec2(0.0, TITLE_H));
+                    app.midi.win.pos = Some(fitted.min + vec2(0.0, TITLE_H));
+                }
+                for offset in [4.0, 8.0, 12.0] {
+                    p.line_segment(
+                        [outer.max - vec2(2.0, offset), outer.max - vec2(offset, 2.0)],
+                        Stroke::new(1.0_f32, gy(0x888888)),
+                    );
+                }
             }
             let mut child =
                 ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("midi_body"));
@@ -1200,7 +1296,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 for edge in ["midi_viewport:min", "midi_viewport:max"] {
                     app.midi.win.at.remove(edge);
                 }
-                content(app, &mut child, origin, canvas, !modal);
+                content(app, &mut child, origin, canvas, !modal, reveal);
             } else {
                 // On smaller windows pan the fixed-width button and tab layout
                 // rather than allowing buttons or table columns to overlap.
@@ -1222,7 +1318,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         let mut content_ui = ui.new_child(
                             egui::UiBuilder::new().max_rect(rect).id_salt("midi_canvas"),
                         );
-                        content(app, &mut content_ui, rect.min, canvas, !modal);
+                        content(app, &mut content_ui, rect.min, canvas, !modal, reveal);
                     });
             }
         });
@@ -1238,6 +1334,57 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+fn window_rect(w: &Win, bounds: Rect) -> Rect {
+    if w.maximized {
+        return bounds;
+    }
+    midi_panel_rect(
+        bounds,
+        w.pos.unwrap_or(pos2(100.0, 128.0)),
+        w.size.unwrap_or(vec2(W, H + 16.0)),
+    )
+}
+
+fn title_controls(ui: &mut Ui, w: &mut Win, title: Rect, modal: bool) {
+    let p = ui.painter();
+    if title.width() >= 192.0 {
+        p.text(
+            title.center(),
+            Align2::CENTER_CENTER,
+            "MIDI setting",
+            bold(13.0),
+            gy(0xD0D0D0),
+        );
+    }
+    // Keep the close and maximize hit targets completely outside the drag area.
+    let center = pos2(title.left() + 35.0, title.center().y);
+    let button = Rect::from_center_size(center, Vec2::splat(18.0));
+    let drag_area = Rect::from_min_max(pos2(button.right() + 2.0, title.top()), title.max);
+    let sense = if modal {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
+    let zoom = crate::ui_kit::expand_button(ui, center, w.maximized, !modal);
+    let drag = ui.interact(
+        drag_area,
+        ui.id().with("title"),
+        if !modal && !w.maximized {
+            Sense::click_and_drag()
+        } else {
+            sense
+        },
+    );
+    w.at.insert("maximize".into(), center);
+    w.at.insert("title".into(), drag_area.center());
+    if !modal && (zoom || drag.double_clicked()) {
+        w.maximized = !w.maximized;
+        ui.ctx().request_repaint();
+    } else if drag.dragged() && !modal && !w.maximized {
+        w.pos = Some(title.left_bottom() + drag.drag_delta());
+    }
+}
+
 fn midi_panel_rect(bounds: Rect, requested_origin: Pos2, requested_size: Vec2) -> Rect {
     let max = bounds.size().max(Vec2::splat(1.0));
     let size = (requested_size + vec2(0.0, TITLE_H)).clamp(vec2(420.0, 220.0).min(max), max);
@@ -1246,7 +1393,7 @@ fn midi_panel_rect(bounds: Rect, requested_origin: Pos2, requested_size: Vec2) -
     Rect::from_min_size(top, size)
 }
 
-fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
+fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool, reveal: bool) {
     let (w, h) = (size.x, size.y);
     let p = ui.painter().clone();
     let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(o + vec2(x, y), vec2(w, h));
@@ -1547,7 +1694,7 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
         .iter()
         .sum();
     if columns + 16.0 <= tr.width() {
-        table(app, ui, tr, live && can_edit);
+        table(app, ui, tr, live && can_edit, reveal);
     } else {
         let mut table_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -1563,7 +1710,7 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
                     vec2(width, (tr.height() - 14.0).max(1.0)),
                     Sense::hover(),
                 );
-                table(app, ui, rect, live && can_edit);
+                table(app, ui, rect, live && can_edit, reveal);
             });
     }
 
@@ -1725,7 +1872,7 @@ fn add_menu(app: &mut App, ui: &mut Ui, resp: &egui::Response) {
     }
 }
 
-fn table(app: &mut App, ui: &mut Ui, tr: Rect, live: bool) {
+fn table(app: &mut App, ui: &mut Ui, tr: Rect, live: bool, reveal: bool) {
     let p = ui.painter().clone();
     // The header: #242428, 1 pt separators over its lower 18 pt, text #C0C0C0 at 13.
     let head = Rect::from_min_size(tr.min, vec2(tr.width(), HEAD));
@@ -1814,6 +1961,8 @@ fn table(app: &mut App, ui: &mut Ui, tr: Rect, live: bool) {
     child.set_clip_rect(body);
     {
         let s = child.style_mut();
+        // show_rows computes its visible range before entering the closure.
+        s.spacing.item_spacing.y = 0.0;
         s.spacing.scroll.bar_width = 8.0;
         s.spacing.scroll.floating = false;
         s.visuals.extreme_bg_color = gy(0x1B1B1B);
@@ -1822,14 +1971,32 @@ fn table(app: &mut App, ui: &mut Ui, tr: Rect, live: bool) {
         s.visuals.widgets.active.bg_fill = gy(0x878787);
     }
     let mut actions: Vec<(usize, RowAct)> = vec![];
-    egui::ScrollArea::vertical()
+    let salt = "mapping_rows";
+    let mut scroll = egui::ScrollArea::vertical().id_salt(salt);
+    if reveal {
+        if let Some(row) = app.midi.win.sel[tab] {
+            let current = egui::scroll_area::State::load(
+                ui.ctx(),
+                child.make_persistent_id(egui::Id::new(salt)),
+            )
+            .map_or(0.0, |state| state.offset.y);
+            let top = row as f32 * ROW;
+            let offset = current.min(top).max(top + ROW - body.height());
+            scroll = scroll.vertical_scroll_offset(offset);
+        }
+    }
+    scroll
         .auto_shrink([false, false])
         .show_rows(&mut child, ROW, n, |ui, range| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             for r in range {
                 let (rr, resp) = ui.allocate_exact_size(
                     vec2(body.width() - 10.0, ROW),
-                    if live { Sense::click() } else { Sense::hover() },
+                    if ui.is_enabled() {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
                 );
                 let row = app.midi.win.rows[tab][r].clone();
                 if let Some(Act::Rx3(action)) = registry().by_name(&row.name).map(|f| f.act) {
@@ -2092,7 +2259,7 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
         .anchor(center, vec2(0.0, 0.0))
         .show(ctx, |ui| {
             kit::apply_style(ui);
-            ui.set_width(380.0);
+            ui.set_width(ui.available_width());
             kit::message(ui, &msg);
             let b = kit::dialog_buttons(ui, &["OK"]);
             app.midi.win.at.insert(
@@ -2123,7 +2290,7 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
         .anchor(center, vec2(0.0, 0.0))
         .show(ctx, |ui| {
             kit::apply_style(ui);
-            ui.set_width(420.0);
+            ui.set_width(ui.available_width());
             kit::message(ui, msg);
             answer = kit::dialog_buttons(ui, buttons);
             // (Where the buttons are, for the scripted check: 96 pt wide, 8 pt apart, centred.)
@@ -2559,6 +2726,127 @@ impl App {
 mod tests {
     use super::*;
     use crate::midi_csv::{Entry, Kind, Opts};
+
+    #[test]
+    fn midi_arrows_move_selection_and_escape_dismisses_only_one_layer() {
+        use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Escape, Home};
+        let ctx = egui::Context::default();
+        let mut midi = MidiState::default();
+        let map = crate::midi_map::MidiMap::load("Test", None, Some(b"@file,1,Test\r\nPlayPause,PlayPause,Button,,900B,,,,,,,,,,\r\nCue,Cue,Button,,900C,,,,,,,,,,\r\n")).unwrap();
+        midi.win.open = true;
+        midi.win.rows = rows_of(&map);
+        midi.win.sel = vec![None; TABS.len()];
+        let press = |midi: &mut MidiState, key| {
+            let mut input = egui::RawInput::default();
+            for pressed in [true, false] {
+                input.events.push(egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Default::default(),
+                });
+            }
+            let mut moved = false;
+            let _ = ctx.run(input, |ctx| {
+                moved |= keyboard(midi, ctx);
+                assert!(ctx.input(|i| i.key_released(key)));
+            });
+            moved
+        };
+        assert!(press(&mut midi, ArrowDown));
+        assert_eq!(midi.win.sel[0], Some(0));
+        assert!(press(&mut midi, End));
+        assert!(press(&mut midi, ArrowDown));
+        assert_eq!(midi.win.sel[0], Some(1));
+        assert!(press(&mut midi, ArrowRight));
+        assert!(press(&mut midi, ArrowUp));
+        assert_eq!(midi.win.sel[1], None);
+        assert!(press(&mut midi, ArrowLeft));
+        assert_eq!(midi.win.sel[0], Some(1));
+        midi.win.tab = tab_index(Tab::Other).unwrap();
+        assert!(press(&mut midi, ArrowRight));
+        assert_eq!(tab_of(midi.win.tab), Tab::Lighting);
+        midi.win.tab = 0;
+        ctx.memory_mut(|m| m.open_popup(egui::Id::new("device_menu")));
+        assert!(!press(&mut midi, Home));
+        assert!(!press(&mut midi, Escape));
+        assert!(midi.win.open);
+        ctx.memory_mut(|m| m.close_popup());
+        midi.win.edit = Some((1, 5, "comment".into()));
+        assert!(!press(&mut midi, ArrowUp));
+        assert!(!press(&mut midi, Escape));
+        assert!(midi.win.edit.is_none());
+        assert_eq!(midi.win.sel[0], Some(1));
+        midi.win.setup.open = true;
+        assert!(!press(&mut midi, Home));
+        assert!(!press(&mut midi, Escape));
+        assert!(!midi.win.setup.open && midi.win.open);
+        midi.win.ask = Some(Ask::Delete);
+        midi.win.alert = Some(("Conflict".into(), String::new()));
+        assert!(!press(&mut midi, Escape));
+        assert!(midi.win.alert.is_none() && midi.win.ask.is_some());
+        assert!(!press(&mut midi, Escape));
+        assert!(midi.win.ask.is_none() && midi.win.open);
+        midi.win.learn = true;
+        assert!(press(&mut midi, Home));
+        assert_eq!(midi.win.learn_target(), Some((0, 0)));
+        assert!(!press(&mut midi, Escape));
+        assert!(!midi.win.learn && midi.win.open);
+        assert!(!press(&mut midi, Escape));
+        assert!(!midi.win.open);
+    }
+
+    #[test]
+    fn midi_title_button_and_double_click_preserve_normal_bounds() {
+        let bounds = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0));
+        let small = Rect::from_min_size(pos2(6.0, 6.0), vec2(360.0, 280.0));
+        let mut w = Win {
+            pos: Some(pos2(136.0, 180.0)),
+            size: Some(vec2(720.0, 440.0)),
+            ..Default::default()
+        };
+        let normal = window_rect(&w, bounds);
+        let click = |w: &mut Win, target: &str, count: usize, modal| {
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx);
+            let draw = |w: &mut Win, input| {
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let rect = window_rect(w, bounds);
+                        let title = Rect::from_min_size(rect.min, vec2(rect.width(), TITLE_H));
+                        title_controls(ui, w, title, modal);
+                    });
+                });
+            };
+            draw(w, egui::RawInput::default());
+            let pos = w.at[target];
+            for _ in 0..count {
+                for pressed in [true, false] {
+                    let mut input = egui::RawInput::default();
+                    input.events.push(egui::Event::PointerMoved(pos));
+                    input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    });
+                    draw(w, input);
+                }
+            }
+        };
+        click(&mut w, "maximize", 1, true);
+        assert_eq!(window_rect(&w, bounds), normal);
+        click(&mut w, "maximize", 1, false);
+        assert_eq!(window_rect(&w, bounds), bounds);
+        assert_eq!(window_rect(&w, small), small);
+        click(&mut w, "title", 2, false);
+        assert_eq!(window_rect(&w, bounds), normal);
+        click(&mut w, "title", 2, false);
+        assert!(w.maximized);
+        click(&mut w, "maximize", 1, false);
+        assert_eq!(window_rect(&w, bounds), normal);
+    }
 
     #[cfg(feature = "x1-usb")]
     #[test]

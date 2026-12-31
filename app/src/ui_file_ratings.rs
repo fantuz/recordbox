@@ -1,4 +1,5 @@
 //! Explicit review; file reads and freshness checks do not run on the UI thread.
+use crate::ui_kit::WorkspaceWindow as _;
 use crate::{
     app::App,
     file_ratings::{self as ratings, Proposal, Target, Validated},
@@ -144,8 +145,8 @@ pub(crate) fn show(app: &mut App, ctx: &Context) {
     let mut open = true;
     let (mut dismiss, mut apply) = (false, None);
     egui::Window::new("Review file ratings")
-        .open(&mut open).default_width(630.0).resizable(true)
-        .show(ctx, |ui| {
+        .open(&mut open).default_size([630.0, 580.0]).resizable(true).scroll([true, true])
+        .show_workspace(ctx, "review_ratings", |ui| {
             ui.label("Selected ratings update only this Recordbox collection. Audio files and AlphaTheta Rekordbox stay unchanged.");
             if protected { ui.label("Library Protection is enabled. Preview only."); }
             match &mut review.phase {
@@ -162,7 +163,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context) {
                         }
                         if ui.add(btn("Clear selection")).clicked() { selected.clear(); }
                     });
-                    egui::ScrollArea::vertical().max_height(390.0).show(ui, |ui| {
+                    crate::ui_dialogs::dialog_list(ui, 2).show(ui, |ui| {
                         for (i, row) in rows.iter().enumerate() {
                             match row {
                                 Ok(p) => {

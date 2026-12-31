@@ -6,6 +6,7 @@ use crate::rbimport::discovery::{self, Candidate, Discovery};
 use crate::rbimport::media::MediaMapping;
 use crate::rbimport::writeback::{self, Plan, Receipt, RecoveryFiles};
 use crate::theme::hex;
+use crate::ui_kit::WorkspaceWindow as _;
 use crate::ui_kit::{self as kit, btn};
 use crossbeam_channel::Receiver;
 use eframe::egui::{self, Context, RichText, Ui};
@@ -505,7 +506,7 @@ fn review_window(
     if !working {
         window = window.open(&mut open);
     }
-    window.show(ctx, |ui| {
+    window.show_workspace(ctx, "sync_review", |ui| {
         review_style(ui);
         if write_back {
             let height = ui.available_height();

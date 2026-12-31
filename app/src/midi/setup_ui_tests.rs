@@ -655,6 +655,69 @@ fn click_at(ctx: &egui::Context, app: &mut App, button: &str, size: egui::Vec2, 
 }
 
 #[test]
+fn keyboard_navigation_stays_in_midi_then_returns_to_the_library() {
+    use egui::Key;
+    const TEST: &str =
+        "midi::setup_ui_tests::keyboard_navigation_stays_in_midi_then_returns_to_the_library";
+    let Some((mut app, hub)) = super::tests::isolated_performance(TEST) else {
+        return;
+    };
+    let ctx = egui::Context::default();
+    crate::theme::apply(&ctx);
+    let name = "Keyboard fixture";
+    let csv = b"@file,1,Keyboard fixture\r\nPlayPause,,Button,,9000,,,,,,,,,,\r\nCue,,Button,,9001,,,,,,,,,,\r\n";
+    let map = MidiMap::load(name, Some(csv), None).unwrap();
+    hub.devices
+        .lock()
+        .push(Device::mapped(name, "keys".into(), map, true, None));
+    app.midi.devices = vec![name.into()];
+    crate::ui_midi::select_device(&mut app.midi, name);
+    app.midi.win.open = true;
+    app.dialogs.ext.focus_tree = false;
+    app.list = vec![101, 102, 103];
+    app.list_dirty = false;
+    app.set_anchor(1);
+    app.selected = [102].into();
+    let tap = |app: &mut App, key| {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+            events: [true, false]
+                .into_iter()
+                .map(|pressed| Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers: Default::default(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |ctx| {
+            crate::window_input(app, ctx);
+            crate::ui_midi::window(app, ctx);
+        });
+    };
+    draw(&ctx, &mut app, vec![]);
+    for (key, expected) in [(Key::ArrowDown, 0), (Key::ArrowDown, 1), (Key::ArrowUp, 0)] {
+        tap(&mut app, key);
+        assert_eq!(app.midi.win.sel[0], Some(expected));
+        assert_eq!(app.anchor_id, Some(102));
+        assert!(app.selected.len() == 1 && app.selected.contains(&102));
+    }
+    app.midi.win.alert = Some(("Check".into(), "Keep the current row".into()));
+    tap(&mut app, Key::ArrowDown);
+    assert_eq!(app.midi.win.sel[0], Some(0));
+    tap(&mut app, Key::Escape);
+    assert!(app.midi.win.open && app.midi.win.alert.is_none());
+    tap(&mut app, Key::Escape);
+    assert!(!app.midi.win.open);
+    assert_eq!(app.anchor_id, Some(102));
+    tap(&mut app, Key::ArrowDown);
+    assert_eq!(app.anchor_id, Some(103));
+}
+
+#[test]
 fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port() {
     const CHILD: &str = "RECORDBOX_SETUP_UI_FIXTURE";
     const NAME: &str = "Setup test controller";

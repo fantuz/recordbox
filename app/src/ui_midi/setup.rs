@@ -1,3 +1,4 @@
+use crate::ui_kit::WorkspaceWindow as _;
 use crate::{app::App, midi, midi_csv::TrialProfile};
 use eframe::egui;
 use std::{
@@ -288,7 +289,7 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
     let mut open = true;
     egui::Window::new("Controller setup").id(egui::Id::new("recordbox_controller_setup"))
         .open(&mut open).default_width(550.0).resizable(true).vscroll(true).order(egui::Order::Tooltip)
-        .show(ctx, |ui| {
+        .show_workspace(ctx, "controller", |ui| {
             ui.label("recordbox matches the primary MIDI input when a controller connects. Reconnect to change MIDI mappings. Your saved MIDI Learn assignments take priority.");
             ui.separator();
             ui.strong("Mapping folder");

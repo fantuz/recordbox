@@ -475,6 +475,28 @@ fn main_fullscreen(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.viewport().fullscreen == Some(true))
 }
 
+/// Custom foreground panels are drawn after the library processes input. A panel
+/// can own the keyboard even when no text edit has egui focus. Leave the events
+/// available for the top panel, and keep the detached library independent.
+fn popup_owns_keyboard(app: &App, ctx: &egui::Context) -> bool {
+    if ctx.memory(|m| m.top_modal_layer().is_some() || m.any_popup_open()) {
+        return true;
+    }
+    if ctx.viewport_id() != egui::ViewportId::ROOT {
+        return false;
+    }
+    let d = &app.dialogs;
+    ui_midi::owns_keyboard(app, ctx)
+        || ui_kit::workspace_owns_keyboard(ctx)
+        || (d.prefs_open && ctx.embed_viewports())
+        || d.confirm_remove.is_some()
+        || d.confirm_delete_node.is_some()
+        || d.confirm_clear_stems
+        || d.ext.restore_ask.is_some()
+        || d.ext.backup_ask
+        || d.ext.reset_ask.is_some()
+}
+
 fn window_input(app: &mut App, ctx: &egui::Context) {
     menus::apply_edit_commands(app, ctx);
     window_fullscreen(&app.prefs, ctx, app.library_window.as_mut());
@@ -1553,8 +1575,9 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
     if app.ext.cleanup.is_some() {
         return;
     }
+    let popup = popup_owns_keyboard(app, ctx);
     if ui_edit::is_edit(app) {
-        if app.edit.modal.is_none() && !ctx.wants_keyboard_input() {
+        if !popup && app.edit.modal.is_none() && !ctx.wants_keyboard_input() {
             if ctx.viewport_id() == DetachedLibrary::id() {
                 let (up, down, load) = ctx.input_mut(|i| {
                     (
@@ -1581,7 +1604,7 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
         return;
     }
     // Library edit Undo/Redo (text fields keep their own undo while they are being edited).
-    if !ctx.wants_keyboard_input() {
+    if !popup && !ctx.wants_keyboard_input() {
         let (z, shift) = ctx.input(|i| {
             (
                 i.modifiers.command && i.key_pressed(egui::Key::Z),
@@ -1598,7 +1621,7 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
     }
     // Key releases end cue/hot-cue previews even while a text field has focus, so a preview
     // can never be left playing.
-    if ctx.wants_keyboard_input() {
+    if ctx.wants_keyboard_input() && !popup {
         let rel = |p: &app::Prefs, a: &str| was_released(p.shortcut_for(a));
         let cue_rel = rel(&app.prefs, "cue");
         let hot_rel = (1..=8).any(|n| rel(&app.prefs, &format!("hot{n}")));
@@ -1630,6 +1653,11 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
         vec![]
     };
     let hit = |a: &str, repeats: bool| {
+        // Suppress new background actions, including repeats. Keep the release
+        // paths below for CUE, hot cues, search and gated sampler pads.
+        if popup {
+            return false;
+        }
         let Some(sc) = shortcuts.get(a) else {
             return false;
         };
@@ -1647,7 +1675,7 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
     let released = |a: &str| was_released(shortcuts.get(a).copied());
     let first = |a: &str| hit(a, false);
     let shift = ctx.input(|i| i.modifiers.shift);
-    let cmd_a = ctx.input(|i| i.modifiers.command && i.key_pressed(Key::A));
+    let cmd_a = !popup && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::A));
     let (up, down, enter, left, right) = (
         pressed("list_up"),
         pressed("list_down"),
@@ -1657,7 +1685,8 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
     );
     // Delete also answers to Backspace when it is on its default key.
     let del = pressed("remove")
-        || (shortcuts.get("remove").map(|s| s.name()) == Some("Delete".into())
+        || (!popup
+            && shortcuts.get("remove").map(|s| s.name()) == Some("Delete".into())
             && ctx.input(|i| i.key_pressed(Key::Backspace) && i.modifiers.is_none()));
     if first("play") {
         app.play_pause();

@@ -7,6 +7,7 @@ use crate::app::lookup_query::{
 use crate::app::*;
 use crate::model::*;
 use crate::onetagger::{InstalledServices, Provider};
+use crate::ui_kit::WorkspaceWindow as _;
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -159,6 +160,18 @@ impl LookupServices {
             _ => Duration::ZERO,
         }
     }
+}
+
+/// Let the list grow with the window while reserving space for the controls
+/// below it. Keep two rows usable even if the surrounding window must scroll
+/// because its explanatory text has wrapped onto additional lines.
+pub(crate) fn dialog_list(ui: &Ui, footer_rows: u8) -> egui::ScrollArea {
+    let row = ui.spacing().interact_size.y.max(24.0) + ui.spacing().item_spacing.y;
+    let footer = f32::from(footer_rows) * row + 8.0;
+    egui::ScrollArea::vertical()
+        .auto_shrink(false)
+        .min_scrolled_height(2.0 * row)
+        .max_height((ui.available_height() - footer).max(2.0 * row))
 }
 
 fn show_lookup_window(
@@ -786,6 +799,40 @@ mod match_lookup_dialog_tests {
     use super::*;
 
     #[test]
+    fn resizing_a_long_list_leaves_its_actions_visible() {
+        let ctx = Context::default();
+        crate::theme::apply(&ctx);
+        let mut heights = Vec::new();
+        for size in [vec2(340.0, 220.0), vec2(960.0, 850.0), vec2(420.0, 320.0)] {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut height = 0.0;
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                        ui.label("Review file ratings");
+                        let rows = dialog_list(ui, 2)
+                            .show(ui, |ui| ui.allocate_space(vec2(100.0, 2000.0)));
+                        height = rows.inner_rect.height();
+                        assert!(rows.content_size.y > height);
+                        let apply = ui.add(btn("Apply")).rect;
+                        let close = ui.add(btn("Close")).rect;
+                        assert!(apply.top() >= rows.inner_rect.bottom());
+                        let clip = ui.clip_rect().intersect(screen);
+                        assert!(clip.contains_rect(apply) && clip.contains_rect(close));
+                    });
+                });
+            });
+            heights.push(height);
+        }
+        assert!(heights[0] < heights[2] && heights[2] < heights[1]);
+        assert!(heights[1] > 520.0);
+    }
+
+    #[test]
     fn availability_distinguishes_missing_credentials_from_an_older_cli() {
         let services = LookupServices::Ready(InstalledServices {
             providers: vec![(Provider::MusicBrainz, true), (Provider::Discogs, false)],
@@ -947,7 +994,10 @@ fn info_window(app: &mut App, ctx: &Context) {
     kit::dialog(ctx, "Property")
         .open(&mut open)
         .default_width(460.0)
-        .show(ctx, |ui| {
+        .default_height(580.0)
+        .resizable(true)
+        .scroll([true, true])
+        .show_workspace(ctx, "property", |ui| {
             kit::apply_style(ui);
             egui::Grid::new("prop")
                 .num_columns(2)
@@ -1103,7 +1153,9 @@ fn smart_window(app: &mut App, ctx: &Context) {
     kit::dialog(ctx, title)
         .open(&mut open)
         .default_width(640.0)
-        .show(ctx, |ui| {
+        .resizable(true)
+        .scroll([true, true])
+        .show_workspace(ctx, "playlist_editor", |ui| {
             kit::apply_style(ui);
             ui.horizontal(|ui| {
                 ui.label("List Name");
@@ -1319,7 +1371,7 @@ fn export_window(app: &mut App, ctx: &Context) {
         return;
     }
     let mut open = true;
-    kit::dialog(ctx, "Export to device").open(&mut open).default_width(560.0).show(ctx, |ui| {
+    kit::dialog(ctx, "Export to device").open(&mut open).default_size([560.0, 540.0]).resizable(true).scroll([true, true]).show_workspace(ctx, "export_device", |ui| {
         kit::apply_style(ui);
         if let Some(job) = &app.export_job {
             let (d, t, txt) = job.last.clone();
@@ -1342,7 +1394,9 @@ fn export_window(app: &mut App, ctx: &Context) {
             }
             if !rep.skipped.is_empty() {
                 ui.label(RichText::new(format!("{} track(s) were not exported:", rep.skipped.len())).color(CAUTION_TX));
-                egui::ScrollArea::vertical().id_salt("export_skipped").max_height(140.0).show(ui, |ui| {
+                // Leave room for the device and playlist controls below this report.
+                let report_height = (ui.available_height() / 3.0).max(2.0 * ui.spacing().interact_size.y);
+                egui::ScrollArea::vertical().id_salt("export_skipped").max_height(report_height).show(ui, |ui| {
                     for s in &rep.skipped {
                         ui.label(RichText::new(s).size(11.0));
                     }
@@ -1405,7 +1459,7 @@ fn export_window(app: &mut App, ctx: &Context) {
             }
         });
         ui.label(RichText::new("Playlists to export").font(kit::inter_bold(13.0)).color(WHITE));
-        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+        dialog_list(ui, 4).hscroll(true).show(ui, |ui| {
             fn rows(app: &mut App, ui: &mut Ui, parent: i64, depth: usize) {
                 let kids: Vec<PlaylistNode> = app.nodes.iter().filter(|n| n.parent == parent).cloned().collect();
                 for n in kids {
@@ -1539,11 +1593,11 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
     if let Some((root, name, files)) = app.dialogs.device_cleanup.clone() {
         let mut close = false;
         let total: u64 = files.iter().map(|f| f.1).sum();
-        kit::dialog(ctx, "Clean Up Unused Files").resizable(true).default_width(560.0).show(ctx, |ui| {
+        kit::dialog(ctx, "Clean Up Unused Files").resizable(true).default_width(560.0).scroll([true, true]).show_workspace(ctx, "unused_files", |ui| {
             kit::apply_style(ui);
             ui.label(format!("{} file(s) on {name} ({:.1} MB) are not used by any track in its library.", files.len(), total as f64 / 1e6));
             ui.label(RichText::new("They were left by deleted playlists, other programs or copies made by hand. Deleting them cannot be undone.").size(11.0).color(DIM));
-            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+            dialog_list(ui, 1).show(ui, |ui| {
                 for (p, sz) in files.iter().take(500) {
                     let rel = p.strip_prefix(&root).map(|r| r.to_string_lossy().to_string()).unwrap_or_default();
                     ui.label(RichText::new(format!("{rel}  ({:.1} MB)", *sz as f64 / 1e6)).size(11.0));
@@ -1585,7 +1639,7 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
         let mut act: Option<bool> = None;
         let armed = &mut app.dialogs.forget_armed;
         let picked = app.dialogs.trash.as_mut().unwrap();
-        kit::dialog(ctx, "Restore Removed Tracks").open(&mut open).resizable(true).default_width(520.0).show(ctx, |ui| {
+        kit::dialog(ctx, "Restore Removed Tracks").open(&mut open).resizable(true).default_width(520.0).scroll([true, true]).show_workspace(ctx, "removed_tracks", |ui| {
             kit::apply_style(ui);
             if list.is_empty() {
                 ui.label("No removed tracks. Tracks removed from the collection stay here for 30 days.");
@@ -1602,7 +1656,7 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
                     picked.clear();
                 }
             });
-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            dialog_list(ui, 1).hscroll(true).show(ui, |ui| {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
                 for (id, title, artist, path, at) in list.iter() {
                     ui.horizontal(|ui| {
@@ -1658,12 +1712,12 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
     if app.dialogs.player_edits.is_some() {
         let mut close = None;
         let pe = app.dialogs.player_edits.as_mut().unwrap();
-        kit::dialog(ctx, "Cue changes made on players").resizable(true).scroll([true, true]).show(ctx, |ui| {
+        kit::dialog(ctx, "Cue changes made on players").resizable(true).scroll([true, true]).show_workspace(ctx, "cue_changes", |ui| {
             kit::apply_style(ui);
             ui.label(format!("{} track(s) on {} have cues that were changed after the last export from recordbox.", pe.items.len(), pe.device));
             ui.label(RichText::new("Importing replaces hot cues A–H and memory cues. Hot cues I–P stay in recordbox unless the device supplies a replacement for that slot.").size(11.0).color(DIM));
             ui.add_space(4.0);
-            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+            dialog_list(ui, 1).hscroll(true).show(ui, |ui| {
                 for it in pe.items.iter_mut() {
                     ui.horizontal(|ui| {
                         ui.add(kit::Check(&mut it.pick));

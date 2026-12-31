@@ -8,6 +8,7 @@
 //! 0x1004973cc, `drawLinearSlider` 0x10049701c, `PreferenceToggleAndColorBoxLookAndFeel::
 //! drawToggleButton` 0x10049b314) and its face and sizes (`prefs_font.rs`).
 
+mod workspace;
 pub use crate::prefs_font::{pref, pref_bold, Just};
 use crate::theme::*;
 use eframe::egui;
@@ -15,6 +16,7 @@ use egui::{
     pos2, vec2, Align2, Color32, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui,
     Vec2,
 };
+pub(crate) use workspace::{expand_button, workspace_owns_keyboard, WorkspaceWindow};
 
 /// Height of a switch, radio button or check box row in rekordbox's layouts, and the size of
 /// the control and of its caption's font in it (0.85 of the row).
@@ -1164,6 +1166,7 @@ pub fn dialog<'a>(ctx: &egui::Context, title: impl Into<String>) -> egui::Window
             .color(Tc(hex(0xB3B3B4), hex(0x000000))),
     )
     .collapsible(false)
+    .resizable(true)
     .frame(dialog_frame(ctx))
 }
 
