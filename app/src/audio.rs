@@ -1299,6 +1299,12 @@ pub struct Player {
     parked: bool,
     pub device_rate: u32,
     pub error: Option<String>,
+    /// What `deck_display` last showed of each deck (`DeckDisplay::bits`).
+    shown_decks: [AtomicU8; 4],
+    /// Tests: behave as if a stream renders, so the interface reads what a test's own
+    /// render publishes (`render_cue` with this player's activity).
+    #[cfg(test)]
+    renders_for_test: bool,
 }
 
 #[derive(Default)]
@@ -1391,6 +1397,9 @@ impl FeedbackCell {
     const SEARCH_FORWARD: u16 = 128;
     const FIRST_STEM: u16 = 256;
     const PAD_DETAIL: u16 = 4096;
+    /// A pad held with SLIP on, and STEMS loaded: for painting (`Player::deck_display`).
+    const SLIP_HOLD: u16 = 8192;
+    const STEMS_READY: u16 = 16384;
 
     #[allow(clippy::declare_interior_mutable_const)]
     const EMPTY: Self = Self {
@@ -1425,6 +1434,8 @@ impl FeedbackCell {
                 s.dk.arm_loop.is_some() || s.held_slip_loop.is_some(),
                 Self::PAD_DETAIL,
             ),
+            (s.slip_hold, Self::SLIP_HOLD),
+            (s.stems.is_some(), Self::STEMS_READY),
         ]
         .into_iter()
         .fold(0, |bits, (on, bit)| if on { bits | bit } else { bits });
@@ -1481,6 +1492,11 @@ impl FeedbackCell {
     /// The last sample, if a callback published it within `within` and no publish overlapped
     /// this read.
     pub fn read(&self, within: std::time::Duration) -> Option<FeedbackSample> {
+        self.read_flags(within).map(|(sample, _)| sample)
+    }
+
+    /// `read`, with the raw flags beside the sample.
+    fn read_flags(&self, within: std::time::Duration) -> Option<(FeedbackSample, u16)> {
         use std::sync::atomic::{
             fence,
             Ordering::{Acquire, Relaxed},
@@ -1511,7 +1527,73 @@ impl FeedbackCell {
             pad_detail: flags & (Self::LOOPING | Self::PAD_DETAIL) != 0,
         };
         fence(Acquire);
-        (self.version.load(Relaxed) == before).then_some(sample)
+        (self.version.load(Relaxed) == before).then_some((sample, flags))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Deck locks `Player::deck_display` took on this thread (#60).
+    static DISPLAY_DECK_LOCKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// What the interface paints of one deck (#60): `Player::deck_display`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct DeckDisplay {
+    pub playing: bool,
+    pub stem_on: [bool; 4],
+    pub stems_ready: bool,
+    pub slip_enabled: bool,
+    pub slip_hold: bool,
+}
+
+impl DeckDisplay {
+    fn published((sample, flags): (FeedbackSample, u16)) -> DeckDisplay {
+        DeckDisplay {
+            playing: sample.playing,
+            stem_on: sample.stem_on,
+            stems_ready: flags & FeedbackCell::STEMS_READY != 0,
+            slip_enabled: sample.slip_enabled,
+            slip_hold: flags & FeedbackCell::SLIP_HOLD != 0,
+        }
+    }
+
+    fn of(s: &PlayState) -> DeckDisplay {
+        DeckDisplay {
+            playing: s.playing,
+            stem_on: s.stem_on,
+            stems_ready: s.stems.is_some(),
+            slip_enabled: s.slip,
+            slip_hold: s.slip_hold,
+        }
+    }
+
+    fn bits(self) -> u8 {
+        let flags = [
+            self.playing,
+            self.stem_on[0],
+            self.stem_on[1],
+            self.stem_on[2],
+            self.stem_on[3],
+            self.stems_ready,
+            self.slip_enabled,
+            self.slip_hold,
+        ];
+        flags
+            .into_iter()
+            .enumerate()
+            .fold(0, |bits, (i, on)| bits | (u8::from(on) << i))
+    }
+
+    fn from_bits(bits: u8) -> DeckDisplay {
+        let on = |i: u8| bits & (1 << i) != 0;
+        DeckDisplay {
+            playing: on(0),
+            stem_on: [on(1), on(2), on(3), on(4)],
+            stems_ready: on(5),
+            slip_enabled: on(6),
+            slip_hold: on(7),
+        }
     }
 }
 
@@ -2086,6 +2168,9 @@ impl Player {
             parked: false,
             device_rate: 44100,
             error: None,
+            shown_decks: Default::default(),
+            #[cfg(test)]
+            renders_for_test: false,
         };
         if !deferred {
             if let Err(e) = player.switch_device(device) {
@@ -2372,6 +2457,56 @@ impl Player {
             s.bend = 0.0;
         }
         playing
+    }
+
+    /// A stream renders the decks and publishes what it rendered (`DeckActivity`,
+    /// `DECK_FEEDBACK`).
+    fn renders(&self) -> bool {
+        #[cfg(test)]
+        if self.renders_for_test {
+            return true;
+        }
+        self.stream.is_some()
+    }
+
+    /// What the interface paints of deck `deck` (play state, STEMS parts, SLIP hold), without
+    /// waiting and, while a stream renders, without the deck lock (#60): from the output
+    /// callback's last publication (at most one period old while it renders the deck), else
+    /// from the deck if it is free, else from the last publication however old. For painting
+    /// only: a change made earlier in the same frame can show one period later.
+    pub(crate) fn deck_display(&self, deck: usize) -> DeckDisplay {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (Some(state), Some(last)) = (self.decks.get(deck), self.shown_decks.get(deck)) else {
+            return DeckDisplay::default();
+        };
+        #[cfg(test)]
+        let counted = || DISPLAY_DECK_LOCKS.with(|n| n.set(n.get() + 1));
+        let shown = 'read: {
+            if !self.renders() {
+                // Nothing renders these decks, so no callback can find this lock held.
+                #[cfg(test)]
+                counted();
+                break 'read DeckDisplay::of(&state.lock());
+            }
+            let cell = &DECK_FEEDBACK[deck];
+            // A read that overlapped a publication (a few stores) is tried again, as a
+            // seqlock reader does; a stale one fails each time, at a cost of about a microsecond.
+            for _ in 0..64 {
+                if let Some(shown) = cell.read_flags(std::time::Duration::from_millis(100)) {
+                    break 'read DeckDisplay::published(shown);
+                }
+                std::hint::spin_loop();
+            }
+            #[cfg(test)]
+            counted();
+            match state.try_lock() {
+                Some(s) => DeckDisplay::of(&s),
+                // Busy, and nothing recent published: what this deck showed last.
+                None => return DeckDisplay::from_bits(last.load(Relaxed)),
+            }
+        };
+        last.store(shown.bits(), Relaxed);
+        shown
     }
 
     /// A deck's position (seconds) and whether it could take over as the automatic master,
@@ -9288,3 +9423,7 @@ mod output_error_tests {
 #[cfg(all(test, target_os = "linux"))]
 #[path = "audio/prefault_tests.rs"]
 mod prefault_tests;
+
+#[cfg(test)]
+#[path = "audio/display_lock_tests.rs"]
+mod display_lock_tests;

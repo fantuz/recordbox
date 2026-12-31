@@ -833,7 +833,7 @@ fn hot_cue_view(app: &mut App, ui: &mut Ui, g: Geom, n: u8, pad_layout: bool, pi
         }
     }
     // A pad held while paused plays until it is let go (and SLIP comes back).
-    let held = app.deck.hot_preview.is_some() || app.player.state.lock().slip_hold;
+    let held = app.pad_hold_active();
     if held
         && !ui.input(|i| i.pointer.any_down())
         && !app.midi.pad_held(n)
@@ -1209,7 +1209,7 @@ fn key_view(app: &mut App, ui: &mut Ui, g: Geom, n: u8, pad_layout: bool, keyboa
         }
     }
     if keyboard {
-        let held = app.deck.hot_preview.is_some() || app.player.state.lock().slip_hold;
+        let held = app.pad_hold_active();
         if held
             && !ui.input(|i| i.pointer.any_down())
             && !app.midi.pad_held(n)

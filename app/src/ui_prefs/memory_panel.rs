@@ -151,7 +151,7 @@ pub(super) fn card_ui(app: &mut App, ui: &mut Ui) {
             if cfg!(target_os = "macos") {
                 "macOS keeps decoded audio in memory without locking it; the setting is kept for other computers."
             } else {
-                "Locks each loaded deck's audio in RAM so the system cannot page it out during a set, up to a quarter of memory. Off unless you turn it on. If the system refuses, the track still loads and plays; the app log says why, once."
+                "Locks each loaded deck's and sampler pad's audio in RAM so the system cannot page it out during a set, up to a quarter of memory. Off unless you turn it on. If the system refuses, the track still loads and plays; the app log says why, once."
             },
         );
         separator(ui);

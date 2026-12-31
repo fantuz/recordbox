@@ -1037,7 +1037,7 @@ pub(crate) fn cue_play(
 ) {
     let p = ui.painter().clone();
     let loaded = app.deck.track.is_some();
-    let playing = app.playing();
+    let playing = app.shown_playing();
     let size = vec2(rad * 2.0 + 5.0, rad * 2.0 + 5.0);
     let cr = ui.interact(
         Rect::from_center_size(cue_c, size),
@@ -1272,7 +1272,7 @@ fn row_button(
 /// One separation worker serves both decks, while each deck owns its request and part controls.
 fn deck_stems(app: &mut App, ui: &mut Ui, rect: Rect) {
     let loaded = app.deck.track.is_some();
-    let ready = app.player.state.lock().stems.is_some();
+    let ready = app.shown_deck().stems_ready;
     let active = app.separating_stems();
     let queued = app.queued_stems();
     let stopping = active && app.stem.cancel.load(std::sync::atomic::Ordering::Relaxed);
