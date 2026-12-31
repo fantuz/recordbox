@@ -1672,7 +1672,7 @@ pub(crate) fn grid_panel(app: &mut App, ui: &mut Ui, area: Rect, n: u8, right: b
         grey,
     );
     let pr = at(62.0, 335.0, 26.0, 26.0);
-    let playing = app.playing();
+    let playing = app.shown_playing();
     let presp = ui.interact(pr, ui.id().with(("gridplay", n)), Sense::click());
     // (Light: `PlayCuePanel::replaceColorTheme` 0x10000d404 swaps #282828 -> 0x03000090 and
     // white -> 0x0300008E on the lit images, #1E1E1E -> 0x03000091 and #323232 -> 0x0300008F

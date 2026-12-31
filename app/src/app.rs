@@ -6652,6 +6652,24 @@ impl App {
     pub fn playing(&self) -> bool {
         self.player.state.lock().playing
     }
+    /// The active deck as painting shows it: from what the output callback published, without
+    /// the deck lock while a stream renders (#60). Decisions read the deck (`playing()`).
+    pub(crate) fn shown_deck(&self) -> crate::audio::DeckDisplay {
+        self.player.deck_display((self.px.active as usize).min(3))
+    }
+    /// Whether the active deck plays, for painting (#60).
+    pub(crate) fn shown_playing(&self) -> bool {
+        self.shown_deck().playing
+    }
+    /// A pad held for Gate Cue or a SLIP hold still waits for its release. A SLIP hold needs
+    /// SLIP on, so with SLIP off this check takes no deck lock each frame (#60).
+    pub(crate) fn pad_hold_active(&self) -> bool {
+        if self.deck.hot_preview.is_some() {
+            return true;
+        }
+        let shown = self.shown_deck();
+        (shown.slip_enabled || shown.slip_hold) && self.player.state.lock().slip_hold
+    }
     pub fn seek(&mut self, t: f64) {
         let t = t.clamp(0.0, self.deck.duration.max(0.0));
         let mut s = self.player.state.lock();

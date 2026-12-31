@@ -572,7 +572,7 @@ impl App {
             }
             // The sequencer starts and stops with the sync master (rekordbox's
             // `syncStartStopStatus`).
-            let playing = self.player.decks[m as usize].lock().playing;
+            let playing = self.player.deck_display(m as usize).playing;
             if playing != self.px.sampler.master_was_playing {
                 if let Some(e) = sampler::SAMPLER.lock().as_mut() {
                     if playing {

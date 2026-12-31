@@ -2668,7 +2668,7 @@ fn control_strip(app: &mut App, ui: &mut Ui, s: Rect, main: Rect) {
 
 pub(crate) fn stem_part_buttons(app: &mut App, ui: &mut Ui, rect_for: impl Fn(usize) -> Rect) {
     let loaded = app.deck.track.is_some();
-    let on = app.player.state.lock().stem_on;
+    let on = app.shown_deck().stem_on;
     let p = ui.painter().clone();
     // (label, source indices, colour). Three parts put bass with the instruments. Colours as
     // measured from rekordbox 7.2.19 (reference set, stems/13).
@@ -2723,12 +2723,13 @@ fn stems_strip(app: &mut App, ui: &mut Ui, s: Rect, main: Rect) {
     let p = ui.painter().clone();
     let y = s.min.y + 24.0;
     let at = |x: f32, w: f32| Rect::from_center_size(pos2(sx(main, x), y), vec2(w, 26.0));
-    let (have, preview_frames) = {
+    // The live preview's progress is read from the deck only while it separates (#60).
+    let have = app.shown_deck().stems_ready;
+    let preview_frames = if have || !app.separating_stems() {
+        0
+    } else {
         let player = app.player.state.lock();
-        (
-            player.stems.is_some(),
-            player.stem_preview.as_ref().map_or(0, |p| p.ready_frames()),
-        )
+        player.stem_preview.as_ref().map_or(0, |p| p.ready_frames())
     };
     let loaded = app.deck.track.is_some();
     // As rekordbox's deck strip (reference set, stems/14 and 30): the mode ("MUTE" or "SOLO")

@@ -416,6 +416,15 @@ A per-frame hand-off to the engine compares first and locks only for a change
 (`publish_deck_controls`, [#60](https://github.com/fantuz/recordbox/issues/60)); anything
 it only refreshes, it refreshes with a lock attempt that cannot wait.
 
+What painting shows of a deck every frame (whether it plays, its STEMS parts and whether
+STEMS are loaded, SLIP and a held pad) comes from the output callback's last publication
+through `Player::deck_display`, so while the stream renders, painting four playing decks
+takes no deck lock. With no stream it reads the deck, which nothing else renders then. The
+check that ends a held pad reads the deck only while SLIP is on. Decisions still read the
+deck itself (`App::playing`). `audio::display_lock_tests` renders four decks on a callback
+thread while the interface reads them as fast as it can, and requires that the callback never
+found a deck held and that four decks held elsewhere never make painting wait.
+
 Diagnostics never hold an audio lock while they print. The benchmark's closing report held
 the active deck's lock inside `eprintln!`, so the callback could miss that deck while stderr
 was written (milliseconds on a Windows console or a redirected file). That matches the one deck
