@@ -1,5 +1,7 @@
 # Native builds and application archives
 
+For published downloads, see [security checks and release verification](RELEASE-VERIFICATION.md).
+
 Recordbox currently starts as a desktop app. The packaging helpers use Python 3.11+
 and its standard library to package an **already-built release executable**. They do
 not change Rust code, install dependencies, import a library, or download models.

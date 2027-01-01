@@ -52,7 +52,7 @@ signal relay and Windows installs its close hook on the new window.
 | Windows window failure | The replacement path also handles a qualifying panic after startup. The software tests inject failures and check that the same session continues. |
 | Real GPU reset or driver hang | NOT RUN. A simulated out-of-memory error or window failure does not qualify a physical device reset. |
 
-The hidden-window MIDI worker preserves queue order. UI-only actions still need a successful frame to run. See the [controller routing notes](ENGINEERING.md#controller-presses-without-a-frame-117).
+If a MIDI poll panics, it restores the timestamp of the last successful poll. The hidden-window worker can then resume in queue order after the normal idle interval. UI-only actions still need a successful frame to run. See the [controller routing notes](ENGINEERING.md#controller-presses-without-a-frame-117).
 
 ## Interface errors (#130)
 
