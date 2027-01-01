@@ -104,6 +104,10 @@ resident pages (NUMA balancing, huge-page collapsing). A control deck whose page
 discarded must fault, which shows the count works. The
 allocation tests in `audio::realtime_tests` still require zero heap calls on the same path.
 
+The sampler writes its mix scratch before the engine is installed, outside the
+audio callback and its lock. A Linux test checks those scratch pages before the
+first render. They follow the system's usual memory reclamation rules.
+
 The growth warning runs on Windows, Linux and macOS (macOS since 0.11.11, from the physical
 footprint).
 

@@ -510,9 +510,7 @@ impl App {
             if self.prefs.sampler.slots.len() != 64 {
                 self.prefs.sampler.slots.resize(64, None);
             }
-            sampler::SAMPLER
-                .lock()
-                .get_or_insert_with(|| Box::new(sampler::Engine::new()));
+            sampler::ensure_live_engine();
             // The saved patterns and the pattern that was chosen.
             let sq = &mut self.prefs.sampler.seq;
             sq.patterns.resize(PATTERNS, None);
