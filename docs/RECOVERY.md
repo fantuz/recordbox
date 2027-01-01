@@ -43,6 +43,17 @@ flight may still wake the old one, so the replacement checks for updates
 at least every 250 ms while the event loop can draw. Linux reuses the same
 signal relay and Windows installs its close hook on the new window.
 
+## Window recovery limits (#338)
+
+| Situation | Current behavior and test status |
+| --- | --- |
+| macOS window or renderer failure | The session has no replacement-window path. Restart the app and reopen your work after an error. |
+| Linux window error | Recordbox can replace the window when the window runner returns an error. A renderer panic outside the application callbacks can still end the session. |
+| Windows window failure | The replacement path also handles a qualifying panic after startup. The software tests inject failures and check that the same session continues. |
+| Real GPU reset or driver hang | NOT RUN. A simulated out-of-memory error or window failure does not qualify a physical device reset. |
+
+The hidden-window MIDI worker preserves queue order. UI-only actions still need a successful frame to run. See the [controller routing notes](ENGINEERING.md#controller-presses-without-a-frame-117).
+
 ## Interface errors (#130)
 
 A panic in interface code skips that frame. Playback, the controllers, the recorder and the
