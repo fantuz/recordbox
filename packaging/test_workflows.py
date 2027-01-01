@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -682,7 +683,7 @@ class DraftPullRequestTests(unittest.TestCase):
         self.assertEqual([t["platform"] for t in json.loads(draft["package_targets"])], ["windows", "linux"])
         self.assertEqual([t["label"] for t in json.loads(draft["windows_targets"])], ["arm64"])
         self.assertEqual([t["platform"] for t in json.loads(draft["db_helper_targets"])], ["linux", "windows"])
-        script = subprocess.run(["python3", "-I", str(ROOT / "packaging/ci_targets.py"), "--draft", "true"],
+        script = subprocess.run([sys.executable, "-I", str(ROOT / "packaging/ci_targets.py"), "--draft", "true"],
                                 capture_output=True, text=True, check=True).stdout
         self.assertEqual(script.splitlines()[0], "draft=true")
         self.assertIn(f"package_targets={draft['package_targets']}", script.splitlines())
@@ -719,6 +720,27 @@ class DraftPullRequestTests(unittest.TestCase):
             with self.subTest(workflow=name):
                 results = simulate(self.texts[name], github, outputs=outputs)
                 self.assertEqual(runners(name, self.texts[name], results, github, outputs), labels)
+
+    def test_only_full_validation_sets_the_required_status_name(self):
+        config = json.loads((ROOT / ".github/rulesets/rust-main.json").read_text(encoding="utf-8"))
+        checks = next(rule["parameters"]["required_status_checks"] for rule in config["rules"]
+                      if rule["type"] == "required_status_checks")
+        full = "Build and security checks"
+        self.assertIn({"context": full, "integration_id": 15368}, checks)
+        label = re.search(r"(?m)^    name: (.+)$", job(self.build, "required")).group(1)
+
+        # A rerun still has the original event, even when the same head is already ready.
+        draft = pull_request("synchronize", True)
+        rerun = {**draft, "run_attempt": "2"}
+        ready = pull_request("ready_for_review", False)
+        self.assertEqual(rerun["event"]["pull_request"]["head"], ready["event"]["pull_request"]["head"])
+        for github, expected in ((draft, f"{full} (draft)"), (rerun, f"{full} (draft)"), (ready, full),
+                                 (pull_request("synchronize", False), full), (PUSH_MAIN, full),
+                                 (PUSH_TAG, full), (DISPATCH, full)):
+            with self.subTest(event=github):
+                actual = (evaluate_expression(label[3:-2].strip(), {"github": github}, FUNCTIONS)
+                          if label.startswith("${{") else label)
+                self.assertEqual(actual, expected)
 
     def gate(self, results: dict, *, github: dict, reuse: str = "", draft: str = "false") -> int:
         required = job(self.build, "required")

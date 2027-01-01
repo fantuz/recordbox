@@ -29,7 +29,7 @@ import urllib.request
 
 NOT_ACQUIRED = "was not acquired by Runner"
 # Jobs that only summarize others, and fail when an unacquired job is missing.
-GATES = frozenset({"Build and security checks"})
+GATES = frozenset({"Build and security checks", "Build and security checks (draft)"})
 FAILED = frozenset({"failure", "cancelled", "timed_out", "startup_failure"})
 # Each unacquired attempt waited about 15-18 minutes for a runner in December 2026, so the cap of 15
 # covers about four hours.

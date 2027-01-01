@@ -171,7 +171,23 @@ The one-song comparison runs on a physical GPU. [CUDA setup and test](CUDA12.md)
 
 Apple Silicon packaging requests the native macOS 26 image on odd attempts and macOS 15 on even attempts. Each attempt uses the matching build cache. Both images build the ARM64 archive and launch the extracted app.
 
-Draft pull requests run every job except the Apple ones and request no macOS runner (31 Dec 2026: Windows on Arm joined the draft set; before that drafts also skipped ARM). A job-level `if:` cannot read `matrix`, so the native matrices come from `packaging/ci_targets.py`: the version job (and `db-helper.yml`'s `targets` job) print each `include:` list, without the macOS entries for a draft. **Build and package** then runs the Linux tests and audit and the Windows x64, Windows on Arm and Linux x64 packages; Developer ID signing, the Intel Tahoe check and **Verify release assets** skip, and **Build and security checks** passes when the jobs that ran passed (Windows on Arm included). The database helper runs on Linux and Windows, the grid comparison and engineering guidance (Linux only) run as usual, and the Homebrew source install (macOS only) skips. Mark the pull request **Ready for review** to run everything: the `ready_for_review` event starts the full run for the current head, as `opened`, `synchronize` and `reopened` do for a ready pull request. Pushes to `main`, tags, manual runs and the Homebrew pin's `workflow_call` are unchanged. A rerun keeps the event it reruns, so rerunning a run from the draft period repeats the draft subset. `packaging/test_workflows.py` evaluates each job's condition and expands each matrix for drafts, ready pull requests, pushes, tags and manual runs, and lists the runners a draft would request.
+Draft pull requests run Linux and Windows checks and request no macOS runner.
+The **Build and package** workflow runs the application tests and audit and
+packages Windows x64, Windows on Arm and Linux x64. The database helper runs on
+Linux and Windows, and the grid comparison and engineering guidance run on
+Linux. The Mac packages, Developer ID signing, Intel Tahoe check, release
+verification and Homebrew source install are skipped. **Build and security
+checks (draft)** summarizes the draft results under its own check name.
+
+Finish the batch and check the draft results before marking it **Ready for
+review**. The `ready_for_review` event starts the full validation on the current
+head. Opening, updating or reopening a ready pull request also starts full
+validation. It reports **Build and security checks**, the branch ruleset's
+required status in the checked-in configuration. Pushes to `main`, tags,
+manual runs and the Homebrew pin's
+`workflow_call` follow their existing conditions. `packaging/ci_targets.py`
+sets each native matrix and `packaging/test_workflows.py` checks the runner
+labels, conditions and status names for these events.
 
 A new push cancels the older run of the same branch or pull request. A rerun (attempt 2 or later) queues in a concurrency group of its own, keyed by the head SHA it builds, so rerunning an obsolete run cannot cancel the current head's run, and a full rerun of a pull request run whose head has moved on stops in its first step. Reruns keep `cancel-in-progress` on within their own group: with it off, GitHub cancelled a rerun's own macOS job as superseded by "a higher priority waiting request" (#299, 27 Dec). Use **Re-run** on the current head's run.
 
@@ -249,11 +265,13 @@ of `macos_sign` asks the reviewer to approve again. The 0.11.13 release build (r
 
 A rerun keeps the event of its first attempt. Rerunning a run that started while
 the pull request was a draft repeats the draft subset (everything but macOS),
-even after the pull request is marked ready, and that attempt's first step warns
-about it. For the Mac jobs, rerun the run that marking the pull request
-ready started (event `pull_request`, activity `ready_for_review`, same head), or
-push. The automatic rerun never meets this case, because a draft run requests no
-Mac runner.
+even after the pull request is marked ready. The attempt warns and reports the
+draft status on that head. Before merging, open the current head's **Build and
+package** run and verify it reports **Build and security checks** and includes
+both native Mac package jobs and release asset verification. If the version
+changes, also check the Intel Tahoe smoke test. To retry an unassigned Mac job, use
+**Re-run failed jobs** on that full run after it finishes. Draft reruns cannot
+fill in a missing Mac result or replace the required check.
 
 Runner capacity alone does not hold a pull request. When the only missing results
 are Mac jobs that got no hosted runner, and the pull request's Apple Silicon package
