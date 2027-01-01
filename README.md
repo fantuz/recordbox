@@ -95,6 +95,10 @@ This is the **fantuz/recordbox** fork of Adam Sardo’s original macOS app. It b
 | Check rekordbox's own `master.db` | `rekordbox-db-helper-<version>-<platform>.zip`, also inside the standard archives. [rekordbox-db-helper](docs/REKORDBOX-DB-HELPER.md) |
 | Build it from source | `git clone https://github.com/fantuz/recordbox.git`, then `cargo run --release --locked` in `recordbox/app`. [Build from source](docs/INSTALL.md#build-from-source) |
 
+### Security and release integrity
+
+Use the [official release downloads](https://github.com/fantuz/recordbox/releases/latest). The [release verification guide](docs/RELEASE-VERIFICATION.md) shows how to check hashes and signatures and links to the package and security checks. Report suspected vulnerabilities through the [private reporting policy](SECURITY.md).
+
 All files are under **Assets** of the [latest release](https://github.com/fantuz/recordbox/releases/latest); check each against `SHA256SUMS`. Windows downloads, including Setup, are unsigned, so SmartScreen may warn. Mac downloads up to 0.11.12 carry an ad-hoc seal; from 0.11.13 a release can be [Developer ID signed and notarized](docs/APPLE-SIGNING.md), and its notes say which. Your library, settings and analysis stay in your user data folder across upgrades. [Install and first launch](docs/INSTALL.md) · [App log](docs/INSTALL.md#app-log)
 
 ## When something else fits better

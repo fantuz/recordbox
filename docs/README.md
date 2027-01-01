@@ -5,6 +5,7 @@ Every guide in this folder, one line each. New to recordbox? Start with [Install
 ## Start here
 
 - [Install and first launch](INSTALL.md): which download to choose, Linux first launch, the app log, Homebrew and building from source.
+- [Security checks and release verification](RELEASE-VERIFICATION.md) shows how to verify a download and [report a vulnerability privately](../SECURITY.md).
 - [Prepare and play](USER-GUIDE.md): the user guide, from building a collection to PERFORMANCE, STEMS, LAN Mix and USB export.
 - [Installers](INSTALLERS.md): the Windows Setup and macOS disk images, upgrades, downgrades and what each installer leaves alone.
 - [Open recordbox on macOS](MACOS-FIRST-LAUNCH.md): verifying a download and getting past Gatekeeper for ad-hoc builds.
