@@ -46,6 +46,21 @@ Start with one stereo feedback echo, not a replacement for the full rack. Use a 
 
 A standalone integer-tap prototype verified exact four-second repeats and stereo gain through three turns at 44.1, 48, 96 and 192 kHz. A second test verified that invalid history in one channel does not spoil the other channel and a fresh impulse can produce clean repeats. This is feasibility evidence only: the prototype does not implement fractional taps, tempo changes or the FX rack, and is not shipped.
 
+## Archived fractional-delay experiment (#329)
+
+The [standalone prototype](../experiments/delay-safety/README.md) is preserved
+from [8bf4e0ee](https://github.com/fantuz/recordbox/tree/8bf4e0eef636c45933805f8b654f9069b303418f/experiments/delay-safety).
+It adds fractional stereo taps and a five-millisecond crossfade. During a
+transition the engine keeps the latest pending delay time. It bounds feedback
+and stored history and clears invalid samples per channel.
+
+Rust 1.100.0 on Windows x64 MSVC passed seven optimized tests with warnings
+denied. They cover repeat timing, fractional taps, retargeting, invalid
+samples and recovery, and ring reset at multiple rates. The optional
+microbenchmark was skipped in this run. The prototype is outside the Cargo
+workspace and the live mixer. Callback deadlines, physical playback and
+the behavior alongside other FX remain unevaluated.
+
 ## Licensed options examined
 
 - [FunDSP at 5595840](https://github.com/SamiPerttu/fundsp/tree/559584043aa3369e92d5aad12a5e3b003cfacfd5) is Rust and dual-licensed MIT or Apache-2.0. Its [tap implementations](https://github.com/SamiPerttu/fundsp/blob/559584043aa3369e92d5aad12a5e3b003cfacfd5/src/delay.rs) provide interpolated reads. Their sample-rate setup resizes/clears the ring, and their sample loop writes inputs directly. A Recordbox adapter would need to configure and allocate off-thread and validate both audio and delay modulation before calling into it.
