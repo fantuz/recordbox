@@ -29,7 +29,9 @@ and zbus license files for the applicable notices.
   zbus 5 and zvariant 5 versions listed by
   [RUSTSEC-2026-0740](https://github.com/RustSec/advisory-db/blob/main/crates/zbus/RUSTSEC-2026-0740.md)
   and [RUSTSEC-2026-0741](https://github.com/RustSec/advisory-db/blob/main/crates/zvariant/RUSTSEC-2026-0741.md).
-  Recordbox itself uses the patched zbus 6 series.
+  [RUSTSEC-2026-0752](https://github.com/RustSec/advisory-db/blob/main/crates/zbus/RUSTSEC-2026-0752.md)
+  requires zbus 5.19.3 for this adapter and zbus 6.12.0 for Recordbox's own
+  Linux D-Bus code. Both series remain enabled.
 - Rewire the runtime features of `accesskit_unix`. Upstream's `async-io`
   feature switches `zbus/async-io`, `atspi/async-std` and
   `accesskit_atspi_common` together, and its `tokio` feature switches all three

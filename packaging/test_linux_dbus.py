@@ -41,7 +41,8 @@ class LinuxDbusTests(unittest.TestCase):
         linux = self.manifest["target"]['cfg(target_os = "linux")']["dependencies"]
         self.assertFalse(linux["zbus"].get("optional", False))
         self.assertLessEqual({"default-rt", "proxy", "service"}, set(linux["zbus"]["features"]))
-        floors = {"zbus": {5: (5, 19, 2), 6: (6, 10, 0)},
+        # RUSTSEC-2026-0752 requires patched releases of both zbus series.
+        floors = {"zbus": {5: (5, 19, 3), 6: (6, 12, 0)},
                   "zvariant": {5: (5, 15, 2)}, "zbus_xml": {5: (5, 2, 1)}}
         for name, minimums in floors.items():
             self.assertNotIn(name, self.manifest["patch"]["crates-io"])
