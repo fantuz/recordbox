@@ -254,6 +254,15 @@ pub fn replace_live_clip(pad: usize, bank: usize, clip: Option<Clip>) -> Option<
     }
 }
 
+/// Return displaced waveform storage after releasing the callback's mutex.
+pub fn replace_live_click(click: Arc<Decoded>) -> Arc<Decoded> {
+    let mut engine = SAMPLER.lock();
+    match engine.as_mut() {
+        Some(e) => e.replace_click(click),
+        None => click,
+    }
+}
+
 /// What the Performance pads and SEQ. CALL show of the live engine, published by the audio
 /// callback after each period (#60), so the interface reads it without the engine's lock.
 pub struct Display {
@@ -407,12 +416,13 @@ impl Engine {
         }
     }
 
-    /// The metronome's sound (stereo).
-    pub fn set_click(&mut self, click: Arc<Decoded>) {
-        if click.frames() >= 2 {
-            self.click = click;
-            self.click_pos = None;
+    /// Replace the metronome sound and return the retired waveform.
+    fn replace_click(&mut self, click: Arc<Decoded>) -> Arc<Decoded> {
+        if click.frames() < 2 {
+            return click;
         }
+        self.click_pos = None;
+        std::mem::replace(&mut self.click, click)
     }
 
     /// Sequencer PLAY: the pattern starts from its beginning, and the sampler's beat clock
@@ -1417,13 +1427,13 @@ mod tests {
         e.gain = 0.0;
         e.volume = 0.0;
         // A click that is easy to find: 100 frames of 1.0.
-        e.set_click(Arc::new(Decoded {
+        drop(e.replace_click(Arc::new(Decoded {
             sr: 44100,
             samples: vec![1.0; 200],
             raw_frames: 100,
             damaged: 0,
             truncated: false,
-        }));
+        })));
         e.click_gain = METRONOME_GAINS[2];
         e.seq.metronome = true;
         let out = run_blocks(&mut e, 44100, 512);
