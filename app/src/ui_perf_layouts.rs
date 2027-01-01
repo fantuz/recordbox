@@ -3771,7 +3771,7 @@ fn layout_steps(app: &App) -> Vec<(String, Pos2, Pos2)> {
     let area = Rect::from_min_size(pos2(0.0, 28.0 + fx), vec2(1512.0, player_height(app) + 4.0));
     let fr = frame(app, area);
     let mut v: Vec<(String, Pos2, Pos2)> = vec![];
-    let mut click = |v: &mut Vec<(String, Pos2, Pos2)>, n: String, p: Pos2| v.push((n, p, p));
+    let click = |v: &mut Vec<(String, Pos2, Pos2)>, n: String, p: Pos2| v.push((n, p, p));
     let g = deck_geo(fr.dk);
     let extra = deck_extra(app);
     for n in 0..fr.count as usize {

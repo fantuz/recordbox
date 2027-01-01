@@ -2660,8 +2660,8 @@ pub fn source_list(app: &mut App, ui: &mut Ui, kind: u8, node: &str) {
                 if resp.clicked() || (resp.secondary_clicked() && !sel) {
                     let (cmd, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
                     let s = &mut app.ext.sources[k];
-                    if shift && s.anchor.is_some() {
-                        let a = s.anchor.unwrap().min(rows.len() - 1);
+                    if let Some(anchor) = s.anchor.filter(|_| shift) {
+                        let a = anchor.min(rows.len() - 1);
                         s.sel = rows[a.min(ri)..=a.max(ri)].iter().copied().collect();
                     } else if cmd {
                         if !s.sel.insert(ti) {
@@ -2954,11 +2954,6 @@ pub fn info_panel(app: &mut App, ui: &mut Ui, r: Rect) {
     if rresp.clicked() && !ids.is_empty() {
         app.reload_tags_from_files(&ids);
     }
-    let first = ids
-        .first()
-        .and_then(|id| app.track(*id))
-        .cloned()
-        .unwrap_or_default();
     let multi = ids.len() > 1;
     let art = common_of(app, &ids, |t| t.artwork.clone()).unwrap_or_default();
     let body = Rect::from_min_max(pos2(l + 3.0, t + 34.0), pos2(right, r.max.y - 3.0));
