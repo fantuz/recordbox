@@ -157,3 +157,60 @@ fn the_hidden_drain_keeps_the_queue_order_when_a_press_arrives_during_it() {
         order.len()
     );
 }
+
+#[test]
+fn a_failed_midi_frame_restores_the_heartbeat_and_preserves_the_queue() {
+    const TEST: &str =
+        "midi::hidden_order_tests::a_failed_midi_frame_restores_the_heartbeat_and_preserves_the_queue";
+    let Some((mut app, hub)) = super::tests::isolated_performance(TEST) else {
+        return;
+    };
+    hub.devices.lock().push(review_controller());
+    let queue = app.midi.rx.as_ref().unwrap().clone();
+    poll_connected(&mut app, &hub, |_, _| {});
+    let previous = hub.ui_seen_ms.load(Relaxed);
+    std::thread::sleep(Duration::from_millis(HIDDEN_DRAIN_MS + 2));
+    assert!(hub.ui_absent());
+
+    // Fail after the interface stamped the frame again under the queue lock. The
+    // hidden drain can discard an expired press and retain an unrelated pending event.
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        poll_connected(&mut app, &hub, |_, hub| {
+            assert!(hub.ui_seen_ms.load(Relaxed) > previous);
+            hub.tx
+                .send(UiEvent::Control {
+                    device: "Review".into(),
+                    tag: registry().tag("SemitoneUp"),
+                    deck: 1,
+                    val: Val::On(true, 127),
+                    fast_done: false,
+                    seq: 1,
+                    rx3: None,
+                    expires: Some(Instant::now()),
+                    transport_origin: None,
+                    capture_at: None,
+                })
+                .unwrap();
+            hub.tx
+                .send(UiEvent::Ports {
+                    removed: Vec::new(),
+                    paused: vec!["Synthetic pause".into()],
+                })
+                .unwrap();
+            panic!("injected MIDI feedback failure");
+        });
+    }))
+    .expect_err("the renderer must receive the panic");
+    assert_eq!(
+        failure.downcast_ref::<&str>(),
+        Some(&"injected MIDI feedback failure")
+    );
+    assert_eq!(hub.ui_seen_ms.load(Relaxed), previous);
+    assert_eq!(queue.len(), 2);
+    assert_eq!(hub.drain_hidden(&queue), 1, "stale control cleared");
+    assert_eq!(queue.len(), 1, "ports change is still queued");
+    poll_connected(&mut app, &hub, |_, _| {});
+    assert!(hub.ui_seen_ms.load(Relaxed) > previous);
+    assert!(queue.is_empty());
+    assert_eq!(app.midi.paused_inputs, ["Synthetic pause"]);
+}
