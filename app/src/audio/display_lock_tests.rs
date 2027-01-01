@@ -112,6 +112,38 @@ fn hold_deck(deck: Arc<Mutex<PlayState>>, hold: Duration) -> std::thread::JoinHa
 }
 
 #[test]
+fn waveform_paint_uses_the_same_decks_last_position_while_its_lock_is_busy() {
+    let player = Player::with_device(None, false);
+    let audio = tone(1.0, RATE);
+    for (deck, seconds) in [(0, 0.25), (1, 0.5)] {
+        let mut state = player.decks[deck].lock();
+        state.audio = Some(audio.clone());
+        state.pos = seconds * f64::from(RATE);
+    }
+    assert_eq!(player.waveform_position(0), (0.25, false));
+    assert_eq!(player.waveform_position(1), (0.5, false));
+
+    let deck = player.decks[0].clone();
+    let (locked, ready) = std::sync::mpsc::channel();
+    let (unlock, release) = std::sync::mpsc::channel::<()>();
+    let hold = std::thread::spawn(move || {
+        let mut state = deck.lock();
+        state.pos = f64::from(RATE) * 0.75;
+        locked.send(()).unwrap();
+        // Bound the old blocking path as well so it fails the assertion instead of hanging.
+        let _ = release.recv_timeout(Duration::from_secs(2));
+    });
+    ready.recv_timeout(Duration::from_secs(2)).unwrap();
+    let painted = player.waveform_position(0);
+    drop(unlock);
+    hold.join().unwrap();
+
+    assert_eq!(painted, (0.25, false));
+    assert_eq!(player.waveform_position(0), (0.75, false));
+    assert_eq!(player.waveform_position(1), (0.5, false));
+}
+
+#[test]
 fn painting_playing_decks_takes_no_lock_the_callback_finds_held() {
     const TEST: &str =
         "audio::display_lock_tests::painting_playing_decks_takes_no_lock_the_callback_finds_held";
