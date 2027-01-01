@@ -244,6 +244,19 @@ fn default_click() -> Decoded {
 
 pub static SAMPLER: Mutex<Option<Box<Engine>>> = Mutex::new(None);
 
+/// Prepare the engine before exposing it to the callback. Allocation and the
+/// first writes happen outside the callback's mutex.
+pub fn ensure_live_engine() {
+    if SAMPLER.lock().is_some() {
+        return;
+    }
+    let prepared = Box::new(Engine::new());
+    let mut engine = SAMPLER.lock();
+    if engine.is_none() {
+        *engine = Some(prepared);
+    }
+}
+
 /// Pass ownership of a displaced clip back to the caller after releasing the
 /// callback's mutex. In an absent engine the input clip is returned instead.
 pub fn replace_live_clip(pad: usize, bank: usize, clip: Option<Clip>) -> Option<Clip> {
@@ -251,6 +264,15 @@ pub fn replace_live_clip(pad: usize, bank: usize, clip: Option<Clip>) -> Option<
     match engine.as_mut() {
         Some(e) => e.replace_clip(pad, bank, clip),
         None => clip,
+    }
+}
+
+/// Return displaced waveform storage after releasing the callback's mutex.
+pub fn replace_live_click(click: Arc<Decoded>) -> Arc<Decoded> {
+    let mut engine = SAMPLER.lock();
+    match engine.as_mut() {
+        Some(e) => e.replace_click(click),
+        None => click,
     }
 }
 
@@ -381,6 +403,10 @@ pub fn phase_diff(own: f64, master: f64) -> f64 {
 
 impl Engine {
     pub fn new() -> Engine {
+        let mut buf = vec![0.0; crate::fx::SCRATCH_SAMPLES];
+        // A zeroed allocation can map pages lazily. Write every page here
+        // before the sampler's first audio callback (#110).
+        buf.fill(std::hint::black_box(0.0));
         Engine {
             voices: (0..PADS).map(|_| Voice::new()).collect(),
             gain: 1.0,
@@ -391,7 +417,7 @@ impl Engine {
             quantize: false,
             q_beats: 1.0,
             clock: 0.0,
-            buf: vec![0.0; crate::fx::SCRATCH_SAMPLES],
+            buf,
             peak: [0.0; 2],
             seq: Sequencer::new(),
             click: Arc::new(default_click()),
@@ -407,12 +433,13 @@ impl Engine {
         }
     }
 
-    /// The metronome's sound (stereo).
-    pub fn set_click(&mut self, click: Arc<Decoded>) {
-        if click.frames() >= 2 {
-            self.click = click;
-            self.click_pos = None;
+    /// Replace the metronome sound and return the retired waveform.
+    fn replace_click(&mut self, click: Arc<Decoded>) -> Arc<Decoded> {
+        if click.frames() < 2 {
+            return click;
         }
+        self.click_pos = None;
+        std::mem::replace(&mut self.click, click)
     }
 
     /// Sequencer PLAY: the pattern starts from its beginning, and the sampler's beat clock
@@ -922,6 +949,26 @@ mod wrap_tests;
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sampler_scratch_is_resident_before_the_first_render() {
+        let engine = Engine::new();
+        // SAFETY: this sysconf query takes no pointer or mutable state.
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        assert!(page_size > 0);
+        let page_size = page_size as usize;
+        let address = engine.buf.as_ptr().addr();
+        let first_page = address / page_size * page_size;
+        let len = address - first_page + std::mem::size_of_val(&engine.buf[..]);
+        let mut pages = vec![0u8; len.div_ceil(page_size)];
+        // SAFETY: each queried page intersects the live buffer. mincore consults the
+        // page mappings without reading the buffer and writes one byte per page.
+        let result =
+            unsafe { libc::mincore(first_page as *mut libc::c_void, len, pages.as_mut_ptr()) };
+        assert_eq!(result, 0, "{}", std::io::Error::last_os_error());
+        assert!(pages.iter().all(|p| p & 1 != 0), "{pages:?}");
+    }
+
     fn clip(frames: usize, mode: u8) -> Clip {
         let samples = (0..frames * 2).map(|_| 0.5f32).collect();
         Clip {
@@ -1417,13 +1464,13 @@ mod tests {
         e.gain = 0.0;
         e.volume = 0.0;
         // A click that is easy to find: 100 frames of 1.0.
-        e.set_click(Arc::new(Decoded {
+        drop(e.replace_click(Arc::new(Decoded {
             sr: 44100,
             samples: vec![1.0; 200],
             raw_frames: 100,
             damaged: 0,
             truncated: false,
-        }));
+        })));
         e.click_gain = METRONOME_GAINS[2];
         e.seq.metronome = true;
         let out = run_blocks(&mut e, 44100, 512);

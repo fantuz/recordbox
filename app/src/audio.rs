@@ -1301,6 +1301,8 @@ pub struct Player {
     pub error: Option<String>,
     /// What `deck_display` last showed of each deck (`DeckDisplay::bits`).
     shown_decks: [AtomicU8; 4],
+    /// Last position painted on each deck, for one frame of lock contention.
+    shown_waveform_positions: [AtomicU64; 4],
     /// Tests: behave as if a stream renders, so the interface reads what a test's own
     /// render publishes (`render_cue` with this player's activity).
     #[cfg(test)]
@@ -2169,6 +2171,7 @@ impl Player {
             device_rate: 44100,
             error: None,
             shown_decks: Default::default(),
+            shown_waveform_positions: Default::default(),
             #[cfg(test)]
             renders_for_test: false,
         };
@@ -2520,9 +2523,11 @@ impl Player {
             .map(|pos| (pos.seconds, pos.can_take_over))
     }
 
-    /// For paint only: use the last audio block while playing normally. Paused,
-    /// jogged and searching decks keep the live read so UI edits/snaps show immediately.
+    /// For paint only: use the last audio block while playing normally. With a
+    /// busy deck, keep its previous position and pause interpolation for this frame.
     pub(crate) fn waveform_position(&self, deck: usize) -> (f64, bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let last = &self.shown_waveform_positions[deck];
         if self.stream.is_some() {
             if let Some(pos) = self
                 .buffer_load
@@ -2532,15 +2537,20 @@ impl Player {
             {
                 // Use the rendered transport position rather than extrapolating
                 // the old speed across a live jog nudge.
+                last.store(pos.seconds.to_bits(), Relaxed);
                 return (pos.seconds, !pos.midi_nudge);
             }
         }
-        let state = self.decks[deck].lock();
+        let Some(state) = self.decks[deck].try_lock() else {
+            return (f64::from_bits(last.load(Relaxed)), false);
+        };
+        let seconds = state
+            .audio
+            .as_ref()
+            .map_or(0.0, |audio| state.pos / f64::from(audio.sr.max(1)));
+        last.store(seconds.to_bits(), Relaxed);
         (
-            state
-                .audio
-                .as_ref()
-                .map_or(0.0, |audio| state.pos / f64::from(audio.sr.max(1))),
+            seconds,
             state.playing
                 && state.dk.jog == crate::deck::Jog::None
                 && state.search == 0.0

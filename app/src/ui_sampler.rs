@@ -17,7 +17,7 @@ use crate::ui_player::{lighten, tip};
 use eframe::egui;
 use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 
 pub const SAMPLER_H: f32 = 118.0;
 const SLOT_H: f32 = 44.0;
@@ -236,11 +236,13 @@ struct LoadedSlot {
 }
 
 type Loaded = Result<LoadedSlot, String>;
+type LoadedClick = Option<Arc<crate::audio::Decoded>>;
 
 /// What the panel keeps while the app runs.
 pub struct SamplerUi {
     restored: bool,
-    loading: Vec<(usize, std::sync::mpsc::Receiver<Loaded>)>,
+    loading: Vec<(usize, mpsc::Receiver<Loaded>)>,
+    click_loading: Option<mpsc::Receiver<LoadedClick>>,
     /// Mini waveform of each loaded slot: peak per column (150 columns).
     wave: Vec<Option<Vec<u8>>>,
     /// The slot whose EDIT panel is open.
@@ -312,6 +314,7 @@ impl SamplerUi {
         SamplerUi {
             restored: false,
             loading: Vec::new(),
+            click_loading: None,
             wave: vec![None; 64],
             edit: None,
             mute: vec![false; 64],
@@ -330,6 +333,24 @@ impl SamplerUi {
             deck_rects: [Rect::NOTHING; 4],
             autoplay: None,
         }
+    }
+
+    fn decode_click_in_background(
+        &mut self,
+        ctx: egui::Context,
+        decode: impl FnOnce() -> LoadedClick + Send + 'static,
+    ) {
+        self.click_loading = Some(spawn_sampler_decode(ctx, decode));
+    }
+
+    fn take_decoded_click(&mut self) -> LoadedClick {
+        let ready = match self.click_loading.as_ref()?.try_recv() {
+            Ok(ready) => ready,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => None,
+        };
+        self.click_loading = None;
+        ready
     }
 }
 
@@ -374,16 +395,31 @@ fn load_slot(path: &str) -> Loaded {
         .map_err(|e| e.to_string())
 }
 
-fn decode_in_background(ui: &mut SamplerUi, idx: usize, path: String, ctx: egui::Context) {
-    let (tx, rx) = std::sync::mpsc::channel();
+fn spawn_sampler_decode<T: Send + 'static>(
+    ctx: egui::Context,
+    decode: impl FnOnce() -> T + Send + 'static,
+) -> mpsc::Receiver<T> {
+    let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        let _ = tx.send(load_slot(&path));
         // Loading has no animated UI. Wake once when there is a result instead of making the
-        // PERFORMANCE window poll the receiver at the monitor's refresh rate.
-        ctx.request_repaint_of(egui::ViewportId::ROOT);
+        // PERFORMANCE window poll the receiver at the monitor's refresh rate. A retired
+        // receiver no longer needs a result or a wake.
+        if tx.try_send(decode()).is_ok() {
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
     });
+    rx
+}
+
+fn decode_in_background(ui: &mut SamplerUi, idx: usize, path: String, ctx: egui::Context) {
+    let rx = spawn_sampler_decode(ctx, move || load_slot(&path));
     ui.loading.retain(|(i, _)| *i != idx);
     ui.loading.push((idx, rx));
+}
+
+fn load_click(path: &str) -> LoadedClick {
+    let click = crate::audio::decode_file(path).ok()?;
+    (click.frames() >= 2).then(|| Arc::new(click))
 }
 
 impl App {
@@ -474,21 +510,14 @@ impl App {
             if self.prefs.sampler.slots.len() != 64 {
                 self.prefs.sampler.slots.resize(64, None);
             }
-            sampler::SAMPLER
-                .lock()
-                .get_or_insert_with(|| Box::new(sampler::Engine::new()));
-            // The saved patterns, the pattern that was chosen, and the metronome's sound.
+            sampler::ensure_live_engine();
+            // The saved patterns and the pattern that was chosen.
             let sq = &mut self.prefs.sampler.seq;
             sq.patterns.resize(PATTERNS, None);
             sq.current = sq.current.min(PATTERNS as u8 - 1);
             sq.metronome_vol = sq.metronome_vol.min(2);
             sq.quantize = sq.quantize.clamp(1, 6);
             sq.names.resize(PATTERNS, String::new());
-            let click = if std::path::Path::new(CLICK_FILE).exists() {
-                crate::audio::decode_file(CLICK_FILE).ok().map(Arc::new)
-            } else {
-                None
-            };
             if let Some(e) = sampler::SAMPLER.lock().as_mut() {
                 for (i, p) in sq.patterns.iter().enumerate() {
                     if let Some(p) = p {
@@ -496,10 +525,12 @@ impl App {
                     }
                 }
                 e.seq.select(sq.current as usize, 0.0);
-                if let Some(c) = click {
-                    e.set_click(c);
-                }
             }
+            // The built-in click can play immediately. Check and decode the optional file on
+            // the sampler worker, even when the file is missing.
+            self.px
+                .sampler
+                .decode_click_in_background(self.ctx.clone(), || load_click(CLICK_FILE));
             let saved: Vec<(usize, String)> = self
                 .prefs
                 .sampler
@@ -518,6 +549,9 @@ impl App {
                 }
             }
         }
+        if let Some(click) = self.px.sampler.take_decoded_click() {
+            drop(sampler::replace_live_click(click));
+        }
         self.sampler_autoplay_poll();
         let mut done = Vec::new();
         self.px
@@ -528,7 +562,7 @@ impl App {
                     done.push((*i, r));
                     false
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => true,
+                Err(mpsc::TryRecvError::Empty) => true,
                 Err(_) => false,
             });
         for (i, r) in done {
@@ -2252,17 +2286,64 @@ mod tests {
             .is_err());
     }
 
-    /// (Where rekordbox is not installed there is nothing to check: the engine's own click
-    /// is used.)
     #[test]
-    fn the_metronome_reads_rekordboxs_click_when_it_is_installed() {
-        if !std::path::Path::new(CLICK_FILE).exists() {
-            return;
-        }
-        let d = crate::audio::decode_file(CLICK_FILE).expect("the click file decodes");
-        assert_eq!(d.sr, 44100);
-        assert!(d.frames() > 1000 && d.frames() < 44100, "{}", d.frames());
-        assert!(d.samples.iter().any(|v| v.abs() > 0.1));
+    fn a_held_metronome_decode_does_not_block_the_ui() {
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("click.wav");
+        crate::demo::write_wav(&path, 48_000, &[0.25; 200]).unwrap();
+        let (started, worker) = mpsc::channel();
+        let (release, hold) = mpsc::channel();
+        let (wake, wakes) = mpsc::channel();
+        let ctx = egui::Context::default();
+        let ui_thread = std::thread::current().id();
+        ctx.set_request_repaint_callback(move |info| {
+            if std::thread::current().id() != ui_thread && info.delay.is_zero() {
+                let _ = wake.send(info.viewport_id);
+            }
+        });
+
+        let mut sampler = SamplerUi::new();
+        let (retired, previous) = mpsc::sync_channel(1);
+        sampler.click_loading = Some(previous);
+        sampler.decode_click_in_background(ctx, move || {
+            started.send(std::thread::current().id()).unwrap();
+            hold.recv_timeout(Duration::from_secs(5)).unwrap();
+            load_click(path.to_str().unwrap())
+        });
+        assert_ne!(
+            worker.recv_timeout(Duration::from_secs(5)).unwrap(),
+            ui_thread
+        );
+        assert!(matches!(
+            retired.try_send(None),
+            Err(mpsc::TrySendError::Disconnected(_))
+        ));
+        assert!(sampler.take_decoded_click().is_none());
+        assert!(sampler.click_loading.is_some());
+        release.send(()).unwrap();
+
+        assert_eq!(
+            wakes.recv_timeout(Duration::from_secs(5)).unwrap(),
+            egui::ViewportId::ROOT
+        );
+        let click = sampler.take_decoded_click().expect("decoded fixture");
+        assert_eq!(click.sr, 48_000);
+        assert_eq!(click.frames(), 100);
+        assert!(sampler.click_loading.is_none());
+    }
+
+    #[test]
+    fn missing_and_unusable_click_files_produce_no_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("click.wav");
+        let click_path = path.to_str().unwrap();
+        assert!(load_click(click_path).is_none());
+        std::fs::write(&path, b"invalid WAV").unwrap();
+        assert!(load_click(click_path).is_none());
+        crate::demo::write_wav(&path, 48_000, &[0.25; 2]).unwrap();
+        assert!(load_click(click_path).is_none());
     }
 
     #[test]

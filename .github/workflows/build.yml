@@ -128,7 +128,7 @@ jobs:
 
       - name: Choose the native targets (a draft pull request runs no macOS job)
         # A job-level if cannot read matrix, so the matrices come from here and a draft never
-        # requests a Mac or ARM runner. Ready pull requests, pushes, tags and manual runs get all.
+        # requests a Mac runner. Windows on Arm runs on drafts too.
         id: targets
         env:
           DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
@@ -1977,7 +1977,9 @@ jobs:
           retention-days: 14
 
   required:
-    name: Build and security checks
+    # GitHub reruns keep the original event. A draft result on the same head must not
+    # supply the required status for a ready pull request's full matrix.
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'Build and security checks (draft)' || 'Build and security checks' }}
     if: always()
     needs: [version, tests, audit, packages, windows_targets, macos_sign, release_assets]
     runs-on: ubuntu-22.04

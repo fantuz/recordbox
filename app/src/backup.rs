@@ -1269,7 +1269,7 @@ mod tests {
         let song = d.join("keep.mp3");
         std::fs::write(&song, b"original").unwrap();
         let db_path = d.join("library.db");
-        let mut db = crate::db::Db::open(&db_path).unwrap();
+        let db = crate::db::Db::open(&db_path).unwrap();
         let mut t = crate::importer::read_track(&song);
         t.title = "Keep".into();
         db.insert_track(&t).unwrap();

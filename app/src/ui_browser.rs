@@ -3653,8 +3653,12 @@ fn device_list(app: &mut App, ui: &mut Ui, root: &str, node: Option<u32>, histor
                 if row.clicked() || (row.secondary_clicked() && !app.device_ui.sel.contains(&t.id))
                 {
                     let m = ui.input(|i| i.modifiers);
-                    if m.shift && app.device_ui.anchor.is_some() && !row.secondary_clicked() {
-                        let a = app.device_ui.anchor.unwrap().min(tracks.len() - 1);
+                    if let Some(anchor) = app
+                        .device_ui
+                        .anchor
+                        .filter(|_| m.shift && !row.secondary_clicked())
+                    {
+                        let a = anchor.min(tracks.len() - 1);
                         app.device_ui.sel = tracks[a.min(i)..=a.max(i)]
                             .iter()
                             .map(|&(_, id)| id)
@@ -4016,7 +4020,6 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
             crate::ui_browser_ext::path_menu(app, ui)
         });
     }
-    let two = app.two_players();
     if !in_sub {
         // Traffic Light (traffic.rs): a 16 pt high #282828 box 80 pt wide. Its first 63.5 pt
         // switch the feature on and off and name the target; the last 16 pt are a separate
@@ -4989,7 +4992,7 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
             app.select_all();
         }
         let (esc, del, copy, cut, paste) = ui.input(|i| {
-            let ev = |f: &dyn Fn(&egui::Event) -> bool| i.events.iter().any(|e| f(e));
+            let ev = |f: &dyn Fn(&egui::Event) -> bool| i.events.iter().any(f);
             (
                 i.key_pressed(egui::Key::Escape),
                 (i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))

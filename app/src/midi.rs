@@ -3982,9 +3982,9 @@ pub struct Hub {
     /// When set, only these ports are opened (tests and the hardware scripted run: a real
     /// controller on the machine is then neither opened nor sent anything).
     pub only: Mutex<Option<Vec<String>>>,
-    /// When the interface last ran `poll` (ms since the hub was made): while it is not
-    /// called (the window is hidden or minimised, so no frames are drawn), the hub's own
-    /// thread keeps the lights that follow the engine going.
+    /// Last interface MIDI poll in milliseconds since the hub was made. While a poll is
+    /// running its timestamp keeps the hidden drain away. A failed poll restores the last
+    /// successful timestamp so the hub can resume hidden work during recovery.
     pub ui_seen_ms: AtomicU64,
     pub born: Instant,
     /// Interface state that loop, jump and sync presses changed on the worker (#117).
@@ -7257,6 +7257,29 @@ pub(crate) static CONTROLLER_PANICS: AtomicU64 = AtomicU64::new(0);
 static FEEDBACK_STOPPED: AtomicBool = AtomicBool::new(false);
 static CONTROLLER_PANICS_SHOWN: AtomicU64 = AtomicU64::new(0);
 
+/// Keep the active-frame timestamp during the poll, including while waiting for the queue.
+/// If that frame panics, hidden work can act on the age of the last completed poll (#338).
+struct UiPollHeartbeat<'a> {
+    stamp: &'a AtomicU64,
+    previous: u64,
+}
+
+impl<'a> UiPollHeartbeat<'a> {
+    fn start(hub: &'a Hub) -> Self {
+        let stamp = &hub.ui_seen_ms;
+        let previous = stamp.swap(hub.born.elapsed().as_millis() as u64, Relaxed);
+        Self { stamp, previous }
+    }
+}
+
+impl Drop for UiPollHeartbeat<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.stamp.store(self.previous, Relaxed);
+        }
+    }
+}
+
 pub fn poll(app: &mut App) {
     let panics = CONTROLLER_PANICS.load(Relaxed);
     let changed = CONTROLLER_PANICS_SHOWN.swap(panics, Relaxed) != panics;
@@ -7318,9 +7341,12 @@ pub fn poll(app: &mut App) {
     let Some(hub) = app.midi.hub.clone() else {
         return;
     };
-    flx_controls::sync_layouts(&app.prefs.pads, &hub);
-    hub.ui_seen_ms
-        .store(hub.born.elapsed().as_millis() as u64, Relaxed);
+    poll_connected(app, &hub, leds);
+}
+
+fn poll_connected(app: &mut App, hub: &Arc<Hub>, refresh_lamps: impl FnOnce(&mut App, &Arc<Hub>)) {
+    flx_controls::sync_layouts(&app.prefs.pads, hub);
+    let _heartbeat = UiPollHeartbeat::start(hub);
     let have = !hub.devices.lock().is_empty();
     let pending = app.midi.rx.as_ref().map(|r| !r.is_empty()).unwrap_or(false);
     if !have && !pending {
@@ -7329,13 +7355,13 @@ pub fn poll(app: &mut App) {
         }
         return;
     }
-    absorb_worker_state(app, &hub);
+    absorb_worker_state(app, hub);
     let next = snapshot(app);
     let previous = std::mem::replace(&mut *hub.snap.lock(), next);
     if next.count < previous.count {
         hub.release_hidden_decks(next.count);
     }
-    refresh_tempo_pickups(app, &hub);
+    refresh_tempo_pickups(app, hub);
     // The EQ knobs wait for a pick-up when they switch between EQ and STEM ISO.
     for n in 0..app.deck_count().min(4) as usize {
         let iso = app.px.mix[n].stem_iso_on;
@@ -7344,8 +7370,8 @@ pub fn poll(app: &mut App) {
         }
         app.midi.last_iso[n] = iso;
     }
-    apply_pending(app, &hub);
-    grid_jog::apply(app, &hub);
+    apply_pending(app, hub);
+    grid_jog::apply(app, hub);
     flx_controls::finish_scratch(app);
     for n in 0..app.deck_count().min(4) as usize {
         if hub.takeover.lock()[n].take_notice() {
@@ -7361,7 +7387,7 @@ pub fn poll(app: &mut App) {
     }
     if have {
         *hub.snap.lock() = snapshot(app);
-        leds(app, &hub);
+        refresh_lamps(app, hub);
     }
 }
 

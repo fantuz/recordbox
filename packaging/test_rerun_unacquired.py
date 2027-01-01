@@ -40,6 +40,13 @@ class DecisionTests(unittest.TestCase):
         wanted, _ = rerun.decide([job(5, "Build and security checks", "failure", 9)], self.annotations({}), attempt=1)
         self.assertFalse(wanted)
 
+    def test_the_draft_gate_allows_retrying_an_unacquired_windows_runner(self):
+        jobs = [job(1, "Package (windows-arm64)", "cancelled"),
+                job(2, "Build and security checks (draft)", "failure", 9)]
+        wanted, reason = rerun.decide(jobs, self.annotations({1: [NOT_ACQUIRED]}), attempt=1)
+        self.assertTrue(wanted, reason)
+        self.assertIn("Package (windows-arm64)", reason)
+
     def test_cancelled_runs_are_not_mistaken_for_a_shortage(self):
         cancelled = {"message": "The operation was canceled.", "annotation_level": "failure"}
         for case, jobs, table in (

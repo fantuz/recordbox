@@ -1749,7 +1749,6 @@ pub(crate) fn draw_detail_at(
     app.deck.detail_map = Some((r, pos, px_per_s));
     let x_of = |t: f64| cx + ((t - pos) * px_per_s) as f32;
     let mid = r.center().y + 0.5;
-    let half = r.height() / 2.0 - 9.0;
     let dur = app.deck.duration;
     // loops
     if app.loop_active().is_none() {
@@ -2569,7 +2568,7 @@ fn control_strip(app: &mut App, ui: &mut Ui, s: Rect, main: Rect) {
             }
         } else {
             // Manual loop: IN 951..985, OUT 988..1022, RELOOP/EXIT 1025..1095.
-            crate::ui_player2::manual_loop_buttons(app, ui, |x, w| at(x, w));
+            crate::ui_player2::manual_loop_buttons(app, ui, at);
         }
         // Q 1206..1239, menu: a 21 pt tile at 1249
         let q = app.prefs.quantize;

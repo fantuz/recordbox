@@ -183,7 +183,7 @@ fn export_matches_collection_xml() {
     }
 
     let mut checks: Vec<(&str, usize, usize)> = vec![];
-    let mut bump = |name: &'static str, ok: bool, checks: &mut Vec<(&str, usize, usize)>| {
+    let bump = |name: &'static str, ok: bool, checks: &mut Vec<(&str, usize, usize)>| {
         if let Some(c) = checks.iter_mut().find(|c| c.0 == name) {
             c.1 += ok as usize;
             c.2 += 1;

@@ -173,8 +173,8 @@ pub struct Facts {
     pub cuda_runtime_checked: bool,
     /// The Windows build number, for example 26100 for Windows 11 24H2.
     pub windows_build: Option<u32>,
-    /// This download includes Windows ML, whose NVIDIA provider (TensorRT for RTX) serves
-    /// Ampere and newer GPUs on Windows 11 24H2 and later.
+    /// This download includes the Windows ML runtime. The advice does not query its
+    /// provider catalog or check which provider is installed or selected.
     pub windows_ml: bool,
     /// Only the result of the path check belongs in diagnostics, never the personal path.
     pub translocated: bool,
@@ -288,6 +288,7 @@ fn capable(nvidia: &Nvidia) -> Option<&CudaDevice> {
 }
 
 const SPEED_EXAMPLE: &str = "For comparison, an RTX A2000 Laptop GPU separated a 47 s track in 6.8 s with CUDA, against 93 s on the CPU.";
+const WINDOWS_STEMS_STATUS: &str = "Check provider and device status in Preferences → Extensions → STEMS or run --stems-device. The package check only reports hardware and software requirements.";
 
 /// Decide from the facts. Pure, so every case can be tested on any platform.
 pub fn advise(current: Package, facts: &Facts) -> Advice {
@@ -357,6 +358,10 @@ pub fn advise(current: Package, facts: &Facts) -> Advice {
         findings,
         urgent: false,
     };
+    let windows_stems_advice = |headline, findings| Advice {
+        reasons: vec![WINDOWS_STEMS_STATUS.into()],
+        ..keep(headline, findings)
+    };
     let nvidia = facts.nvidia.as_ref();
     let best = nvidia.and_then(capable);
     let driver_ok = nvidia.is_some_and(|n| n.driver_cuda >= CUDA_DRIVER_MIN);
@@ -383,17 +388,18 @@ pub fn advise(current: Package, facts: &Facts) -> Advice {
             urgent: false,
         },
         Package::WindowsX64 => match (best, driver_ok) {
-            (Some(gpu), _) if facts.windows_ml && gpu.sm >= TENSORRT_RTX_SM_MIN && facts.windows_build.is_some_and(|b| b >= WINDOWS_ML_BUILD) => keep(format!(
-                "{} ({}) separates stems through Windows ML with NVIDIA's TensorRT for RTX provider in this download. The CUDA 12 download is an alternative that needs the CUDA Toolkit 12.9 runtime.", gpu.name, sm(gpu)), findings),
+            (Some(gpu), _) if facts.windows_ml && gpu.sm >= TENSORRT_RTX_SM_MIN && facts.windows_build.is_some_and(|b| b >= WINDOWS_ML_BUILD) => windows_stems_advice(format!(
+                "{} ({}) meets the GPU generation and Windows version requirements to try NVIDIA's TensorRT for RTX provider. The CUDA 12 download is an alternative that needs the CUDA Toolkit 12.9 runtime.", gpu.name, sm(gpu)), findings),
             (Some(gpu), true) => {
                 let mut reasons = vec![
                     format!("{} ({}) can separate stems with NVIDIA CUDA in the CUDA 12 download. {}", gpu.name, sm(gpu), if !facts.windows_ml {
-                        "This download separates stems on the CPU for NVIDIA graphics.".to_owned()
+                        "This download does not include Windows ML.".to_owned()
                     } else if gpu.sm < TENSORRT_RTX_SM_MIN {
-                        format!("Windows ML's NVIDIA provider in this download needs SM {}.{} or newer, so this GPU separates stems on the CPU here.", TENSORRT_RTX_SM_MIN.0, TENSORRT_RTX_SM_MIN.1)
+                        format!("NVIDIA's TensorRT for RTX provider needs SM {}.{} or newer.", TENSORRT_RTX_SM_MIN.0, TENSORRT_RTX_SM_MIN.1)
                     } else {
-                        "Windows ML's NVIDIA provider in this download needs Windows 11 24H2 or later, so this PC separates stems on the CPU here.".to_owned()
+                        "The Windows ML provider catalog needs Windows 11 24H2 or later.".to_owned()
                     }),
+                    WINDOWS_STEMS_STATUS.into(),
                     SPEED_EXAMPLE.to_owned(),
                     "Both downloads have the same library, playback, ASIO and controller features.".into(),
                 ];
@@ -411,16 +417,16 @@ pub fn advise(current: Package, facts: &Facts) -> Advice {
                 keep(format!("{} is {}; the CUDA 12 download needs SM {}.{} or newer, so this download is the right one.", gpu.name, sm(gpu), CUDA_SM_MIN.0, CUDA_SM_MIN.1), findings)
             }
             _ if facts.adapters.iter().any(|a| a.vendor == Vendor::Amd) =>
-                keep("This download separates stems on AMD Radeon graphics through Windows ML or DirectML.".into(), findings),
+                windows_stems_advice("AMD Radeon graphics detected. A compatible Radeon and driver can use DirectML in the standard Windows download.".into(), findings),
             _ if facts.windows_ml && facts.adapters.iter().any(|a| a.vendor == Vendor::Intel) && facts.windows_build.is_some_and(|b| b >= WINDOWS_ML_BUILD) =>
-                keep("This download separates stems on Intel graphics through Windows ML (OpenVINO).".into(), findings),
+                windows_stems_advice("Intel graphics detected. A compatible adapter may use OpenVINO through Windows ML.".into(), findings),
             _ => keep("This download is the right one for this PC.".into(), findings),
         },
         Package::WindowsX64Cuda12 => {
             let other = Some(Package::WindowsX64);
             let names = facts.adapters.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
             let seen = if names.is_empty() { String::new() } else { format!(" This PC reports: {names}.") };
-            let same = "The Windows x64 download has the same library, playback, ASIO and controller features. It separates stems through Windows ML on Intel, AMD and recent NVIDIA graphics (Windows 11 24H2 and later), with DirectML on AMD Radeon, and on the CPU otherwise.";
+            let same = "The Windows x64 download has the same library, playback, ASIO and controller features. It supports Windows ML on compatible hardware with Windows 11 24H2 or later, DirectML on compatible AMD Radeon graphics and CPU separation.";
             match (nvidia, best) {
                 (None, _) => Advice {
                     current, action: Action::Switch(Package::WindowsX64), alternative: None,
@@ -465,7 +471,7 @@ pub fn advise(current: Package, facts: &Facts) -> Advice {
                     ],
                     findings, urgent: true,
                 },
-                (Some(_), Some(gpu)) => keep(format!("{} ({}) separates stems with CUDA in this download.", gpu.name, sm(gpu)), findings),
+                (Some(_), Some(gpu)) => windows_stems_advice(format!("{} ({}) meets the GPU generation and driver requirements for the CUDA 12 download.", gpu.name, sm(gpu)), findings),
             }
         }
         Package::LinuxX64 => match (best, driver_ok) {
@@ -1055,6 +1061,49 @@ mod tests {
         assert!(advise(Package::WindowsX64, &intel)
             .headline
             .contains("OpenVINO"));
+    }
+
+    #[test]
+    fn windows_ml_package_advice_reports_eligibility_without_selecting_a_provider() {
+        let rtx = Facts {
+            windows_ml: true,
+            windows_build: Some(WINDOWS_ML_BUILD),
+            nvidia: nvidia(12090, vec![gpu("NVIDIA RTX A2000 Laptop GPU", (8, 6))]),
+            ..Default::default()
+        };
+        let radeon = Facts {
+            nvidia: None,
+            adapters: vec![adapter(Vendor::Amd, "AMD Radeon RX 7800 XT")],
+            ..rtx.clone()
+        };
+        let arc = Facts {
+            nvidia: None,
+            adapters: vec![adapter(Vendor::Intel, "Intel Arc")],
+            ..rtx.clone()
+        };
+        for (facts, eligibility) in [
+            (&rtx, "to try NVIDIA's TensorRT for RTX provider"),
+            (&radeon, "compatible Radeon and driver can use DirectML"),
+            (&arc, "compatible adapter may use OpenVINO"),
+        ] {
+            let advice = advise(Package::WindowsX64, facts);
+            assert_eq!(advice.action, Action::Keep);
+            assert!(advice.headline.contains(eligibility), "{advice:?}");
+            let report = advice.report();
+            assert!(report.contains("Preferences → Extensions → STEMS"));
+            assert!(report.contains("--stems-device"));
+        }
+
+        let old_nvidia_with_radeon = Facts {
+            nvidia: nvidia(12090, vec![gpu("NVIDIA GeForce RTX 2070", (7, 5))]),
+            ..radeon
+        };
+        let advice = advise(Package::WindowsX64, &old_nvidia_with_radeon);
+        assert_eq!(advice.action, Action::Switch(Package::WindowsX64Cuda12));
+        assert!(advice.report().contains("SM 8.0"));
+        assert!(!advice
+            .report()
+            .contains("this PC separates stems on the CPU"));
     }
 
     #[test]
