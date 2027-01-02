@@ -132,7 +132,7 @@ pub(super) struct ImportTrack {
 }
 
 pub(super) fn empty_cue_identity() -> String {
-    format!("{:x}", Sha256::digest([]))
+    crate::digest_hex::hex_lower(&Sha256::digest([]))
 }
 
 fn grid_proof(path: &str, hash: &[u8; 32]) -> String {

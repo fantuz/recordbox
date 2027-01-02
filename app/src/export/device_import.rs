@@ -132,7 +132,7 @@ fn cache_device_analysis(data_dir: &Path, files: &[(&str, Vec<u8>)]) -> Result<P
         key.update(Sha256::digest(bytes));
     }
     let cache = data_dir.join("device-anlz");
-    let dir = cache.join(format!("{:x}", key.finalize()));
+    let dir = cache.join(crate::digest_hex::hex_lower(&key.finalize()));
     if !dir.is_dir() {
         std::fs::create_dir_all(&cache)?;
         let staged = tempfile::tempdir_in(&cache)?;
@@ -556,7 +556,11 @@ mod tests {
                 .chain_update(&raw)
                 .chain_update(&mirror)
                 .finalize();
-            assert_eq!(format!("{hash:x}"), digest, "{name} source grid");
+            assert_eq!(
+                crate::digest_hex::hex_lower(&hash),
+                digest,
+                "{name} source grid"
+            );
             std::fs::create_dir_all(dat.parent().unwrap())?;
             std::fs::write(device.join("song.mp3"), b"fixture")?;
             std::fs::write(&dat, &source.dat)?;

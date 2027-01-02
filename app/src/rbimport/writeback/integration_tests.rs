@@ -525,7 +525,7 @@ fn registered_grid_nudge_rechecks_ownership_and_backs_up_both_tables() -> Result
             params![
                 ext,
                 format!("/PIONEER/USBANLZ/P001/ANLZ0000.{ext}"),
-                format!("{:x}", Md5::digest(bytes)),
+                crate::digest_hex::hex_lower(&Md5::digest(bytes)),
                 i64::try_from(bytes.len())?
             ],
         )?;
@@ -636,12 +636,15 @@ fn registered_grid_nudge_rechecks_ownership_and_backs_up_both_tables() -> Result
         };
         assert_eq!(
             registered(&current)?,
-            (format!("{:x}", Md5::digest(&actual)), actual.len() as i64)
+            (
+                crate::digest_hex::hex_lower(&Md5::digest(&actual)),
+                actual.len() as i64
+            )
         );
         assert_eq!(
             registered(&old)?,
             (
-                format!("{:x}", Md5::digest(original)),
+                crate::digest_hex::hex_lower(&Md5::digest(original)),
                 original.len() as i64
             )
         );
@@ -697,7 +700,10 @@ fn published_v6_catalog_keeps_native_anlz_registrations_in_sync() -> Result<()> 
         let entry = entry?;
         if entry.file_type().is_file() {
             let bytes = std::fs::read(entry.path())?;
-            by_md5.insert(format!("{:x}", Md5::digest(&bytes)), entry.into_path());
+            by_md5.insert(
+                crate::digest_hex::hex_lower(&Md5::digest(&bytes)),
+                entry.into_path(),
+            );
         }
     }
     let records: Vec<(String,String,String,String)> = db.prepare(
@@ -817,7 +823,7 @@ fn published_v6_catalog_keeps_native_anlz_registrations_in_sync() -> Result<()> 
                 Ok((r.get(0)?, r.get(1)?))
             })?;
         let bytes = std::fs::read(source.join("share").join(path.trim_start_matches('/')))?;
-        assert_eq!(hash, format!("{:x}", Md5::digest(&bytes)));
+        assert_eq!(hash, crate::digest_hex::hex_lower(&Md5::digest(&bytes)));
         assert_eq!(size, i64::try_from(bytes.len())?);
         changed += usize::from(hash != *old_hash);
     }

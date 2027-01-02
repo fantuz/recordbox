@@ -679,7 +679,7 @@ pub fn mapping_name(device: &str) -> String {
 
 fn hashed_file(dir: &Path, stem: &str, identity: &str) -> PathBuf {
     use sha2::{Digest, Sha256};
-    let hash = format!("{:x}", Sha256::digest(identity.as_bytes()));
+    let hash = crate::digest_hex::hex_lower(&Sha256::digest(identity.as_bytes()));
     dir.join("recordbox-overrides")
         .join(format!("{stem}-{}.midi.csv", &hash[..24]))
 }

@@ -670,7 +670,7 @@ fn sha_hex(path: &Path) -> Result<String> {
         }
         h.update(&buf[..n]);
     }
-    Ok(format!("{:x}", h.finalize()))
+    Ok(crate::digest_hex::hex_lower(&h.finalize()))
 }
 
 /// Model downloads use direct HTTPS, including redirects. A slow transfer can
@@ -1443,7 +1443,7 @@ fn cache_file_name(track_path: &str, model: &str, timeline: crate::audio::Mp3Tim
     if timeline == crate::audio::Mp3Timeline::Rekordbox && crate::audio::is_mp3(track_path) {
         h.update(b"\0mp3-rekordbox-timeline-v1");
     }
-    let key = format!("{:x}", h.finalize());
+    let key = crate::digest_hex::hex_lower(&h.finalize());
     format!("{}-{model}.stems", &key[..24])
 }
 
@@ -1459,7 +1459,7 @@ fn mp3_timeline_only_changes_opt_in_mp3_cache_names() {
     let mut original = Sha256::new();
     original.update(mp3.as_bytes());
     original.update(0u64.to_le_bytes()); // missing file, as in the historical cache key
-    let digest = format!("{:x}", original.finalize());
+    let digest = crate::digest_hex::hex_lower(&original.finalize());
     assert_eq!(
         cache_file_name(mp3, "model", Legacy),
         format!("{}-model.stems", &digest[..24])
