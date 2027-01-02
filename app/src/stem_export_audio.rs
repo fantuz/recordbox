@@ -245,8 +245,8 @@ fn measure_lead(
 }
 
 /// Validate recordbox's fixed-layout uncompressed AIFF output independently of the
-/// demuxer's duration estimate. Symphonia 0.5.5 includes both 32-bit SSND control
-/// fields in that estimate even after consuming them.
+/// demuxer's duration estimate. Symphonia 0.5.5 included both 32-bit SSND control
+/// fields in that estimate even after consuming them (0.6 no longer does).
 pub(super) fn written_aiff_frames(path: &Path) -> Result<u64, String> {
     let mut f = File::open(path).map_err(|e| e.to_string())?;
     let mut header = [0u8; 54];

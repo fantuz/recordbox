@@ -21,7 +21,7 @@ pub fn lead_frames(path: &str) -> usize {
     read_lead(f).unwrap_or(0)
 }
 
-fn id3_span(header: &[u8]) -> Option<usize> {
+pub(crate) fn id3_span(header: &[u8]) -> Option<usize> {
     if header.len() < 10 || &header[..3] != b"ID3" || header[4] == 0xff {
         return None;
     }
