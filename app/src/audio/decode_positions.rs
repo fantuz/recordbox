@@ -15,7 +15,13 @@ pub(super) fn signal(rate: u32, ch: u16, frames: usize) -> Vec<i16> {
     let rate = rate as usize;
     let onset = rate / 4;
     let last = frames - rate / 20;
-    let square = |k: usize| if (k / 50) % 2 == 0 { 29_000 } else { -29_000 };
+    let square = |k: usize| {
+        if (k / 50).is_multiple_of(2) {
+            29_000
+        } else {
+            -29_000
+        }
+    };
     let mut out = Vec::with_capacity(frames * ch as usize);
     for i in 0..frames {
         let mut v = 0i32;
