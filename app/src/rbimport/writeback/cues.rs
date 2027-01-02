@@ -234,7 +234,7 @@ pub(crate) fn identities(c: &Connection) -> Result<HashMap<String, String>> {
     }
     Ok(hashes
         .into_iter()
-        .map(|(id, hash)| (id, format!("{:x}", hash.finalize())))
+        .map(|(id, hash)| (id, crate::digest_hex::hex_lower(&hash.finalize())))
         .collect())
 }
 
@@ -318,7 +318,7 @@ pub(crate) fn read(c: &Connection, id: &str) -> Result<NativeCues> {
         hash_row(&mut stamp, row)?;
         let cache = Mirror {
             id: row.get("ID")?,
-            stamp: format!("{:x}", stamp.finalize()),
+            stamp: crate::digest_hex::hex_lower(&stamp.finalize()),
             entries,
         };
         ensure!(!cache.id.is_empty(), "Missing native cue mirror identity");
@@ -502,7 +502,7 @@ pub(crate) fn read(c: &Connection, id: &str) -> Result<NativeCues> {
             .collect(),
     )?;
     Ok(NativeCues {
-        identity: format!("{:x}", digest.finalize()),
+        identity: crate::digest_hex::hex_lower(&digest.finalize()),
         cues,
         mirror,
         view,

@@ -13,6 +13,7 @@ mod app;
 mod app_hooks;
 mod applog;
 mod audio;
+mod digest_hex;
 mod instance;
 mod live_env;
 mod package_advice;

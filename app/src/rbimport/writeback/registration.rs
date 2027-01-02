@@ -181,7 +181,7 @@ pub(super) fn check_inventory(
         );
         ensure!(
             i64::try_from(bytes.len())? == size
-                && hash.eq_ignore_ascii_case(&format!("{:x}", Md5::digest(&bytes))),
+                && hash.eq_ignore_ascii_case(&crate::digest_hex::hex_lower(&Md5::digest(&bytes))),
             "Native registration size or checksum is stale for {recorded}"
         );
         if ext.eq_ignore_ascii_case("3EX")
@@ -270,10 +270,10 @@ fn registrations(
         ensure!(
             before_sha == file.expected_sha256
                 && i64::try_from(old.len())? == size
-                && hash.eq_ignore_ascii_case(&format!("{:x}", Md5::digest(&old))),
+                && hash.eq_ignore_ascii_case(&crate::digest_hex::hex_lower(&Md5::digest(&old))),
             "Native registration size or checksum is stale for {path}"
         );
-        let new_hash = format!("{:x}", Md5::digest(&file.contents));
+        let new_hash = crate::digest_hex::hex_lower(&Md5::digest(&file.contents));
         result.push(Registration {
             id,
             hash: if hash.bytes().any(|b| b.is_ascii_uppercase()) {
@@ -346,7 +346,7 @@ mod tests {
             "INSERT INTO contentFile(ID,ContentID,Path,Hash,Size,rb_local_deleted,rb_local_synced)
                     VALUES('f','1','/PIONEER/USBANLZ/P001/ANLZ0000.DAT',?1,?2,0,0)",
             params![
-                format!("{:x}", Md5::digest(original)),
+                crate::digest_hex::hex_lower(&Md5::digest(original)),
                 original.len() as i64
             ],
         )?;
@@ -376,7 +376,7 @@ mod tests {
                     VALUES('embedding','1',?1,?2,?3,0,0)",
             params![
                 recorded,
-                format!("{:x}", Md5::digest(&embedding)),
+                crate::digest_hex::hex_lower(&Md5::digest(&embedding)),
                 i64::try_from(embedding.len())?
             ],
         )?;
@@ -452,7 +452,7 @@ mod tests {
                 params![
                     ext,
                     source.replace(".DAT", &format!(".{ext}")),
-                    format!("{:x}", Md5::digest(&bytes)),
+                    crate::digest_hex::hex_lower(&Md5::digest(&bytes)),
                     i64::try_from(bytes.len())?
                 ],
             )?;
