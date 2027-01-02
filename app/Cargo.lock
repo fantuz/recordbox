@@ -4283,7 +4283,7 @@ dependencies = [
  "onnx-rs",
  "ort",
  "parking_lot 0.13.0",
- "pollster 0.4.0",
+ "pollster 1.0.3",
  "quick-xml",
  "rand 0.8.8",
  "rayon",
