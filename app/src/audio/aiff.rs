@@ -1,5 +1,7 @@
-//! Frame bounds for the fixed-width AIFF/AIFC formats supported by Symphonia 0.5.
-//! Its AIFF reader counts the eight SSND control bytes as audio after consuming them.
+//! Frame bounds for the fixed-width AIFF/AIFC formats Symphonia reads.
+//! Symphonia 0.5's AIFF reader counted the eight SSND control bytes as audio after consuming
+//! them (0.6 no longer does). Decoding stops at these bounds, so AIFF decodes to the same
+//! length with either.
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 

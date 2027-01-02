@@ -3,7 +3,7 @@
 //! Beatgrids, cues, loops and analysis caches are sample positions in the decoded audio. These
 //! tests pin how many frames each decode path yields and where the audio starts for MP3 (both
 //! clocks, gapless trimming, untagged files, CRC-protected frames and damaged frames) and how PCM
-//! is scaled and downmixed, at the values symphonia 0.5.5 produced. A decoder upgrade that moves
+//! is scaled and downmixed, and where Ogg Vorbis starts, at the values symphonia 0.5.5 produced. A decoder upgrade that moves
 //! any of them fails here instead of shifting users' grids.
 
 use super::{decode_with_budget, DecodeLimit, Mp3Timeline};
@@ -429,4 +429,23 @@ fn pcm_scaling_and_downmix_stay_as_in_symphonia_0_5_5() {
     );
     let be: Vec<u8> = three.iter().flat_map(|v| v.to_be_bytes()).collect();
     assert_eq!(decode("three.aiff", aiff(3, 16, &be)), vec![l, r]);
+}
+
+#[test]
+fn vorbis_starts_where_symphonia_0_5_5_started_it() {
+    // A 441 Hz square wave at half scale from 0.1 s (frame 4,410) to 0.5 s, mono 44.1 kHz,
+    // encoded by FFmpeg 6.1 with libvorbis at quality 0.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("square.ogg");
+    std::fs::write(&path, include_bytes!("testdata/square-441hz-mono.ogg")).unwrap();
+    let path = path.to_str().unwrap();
+    for timeline in [Mp3Timeline::Legacy, Mp3Timeline::Rekordbox] {
+        let got = run(path, timeline, DecodeLimit::Whole);
+        assert_eq!((got.frames, got.raw, got.damaged), (22_144, 22_144, 0));
+        assert!(got.onset.abs_diff(4409) <= 4, "onset {}", got.onset);
+    }
+    assert_eq!(
+        run(path, Mp3Timeline::Legacy, DecodeLimit::Prefix(1)).frames,
+        22_144
+    );
 }

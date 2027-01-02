@@ -17,6 +17,7 @@ pub(crate) mod linux_reopen;
 pub(crate) mod linux_reserve;
 pub(crate) mod live_fx_controls;
 pub(crate) mod mixer_route;
+mod mp3_crc_tag;
 pub(crate) mod shared_period;
 mod stem_fx;
 #[cfg(test)]
@@ -27,12 +28,18 @@ use anyhow::{anyhow, Result};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8};
 use std::sync::{Arc, OnceLock};
-use symphonia::core::audio::{AudioBufferRef, SampleBuffer};
-use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::audio::{ChannelLabel, Channels, GenericAudioBufferRef, Position};
+use symphonia::core::codecs::audio::well_known::{
+    CODEC_ID_FLAC, CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3, CODEC_ID_VORBIS,
+};
+use symphonia::core::codecs::audio::{AudioCodecId, AudioDecoderOptions};
+use symphonia::core::errors::Error as DecodeFailure;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, Track, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
+use symphonia::core::packet::Packet;
+use symphonia::core::units::{Duration, TimeBase, Timestamp};
 
 /// Decoded audio, interleaved stereo f32.
 pub struct Decoded {
@@ -244,22 +251,16 @@ pub(crate) fn decode_reference(
                 MediaSourceStream::new(Box::new(std::fs::File::open(path)?), Default::default());
             let mut hint = Hint::new();
             hint.with_extension("mp3");
-            let options = FormatOptions {
-                enable_gapless: true,
-                ..Default::default()
-            };
-            let probe = symphonia::default::get_probe().format(
+            let probe = symphonia::default::get_probe().probe(
                 &hint,
                 stream,
-                &options,
-                &MetadataOptions::default(),
+                FormatOptions::default(),
+                MetadataOptions::default(),
             )?;
-            let params = &probe
-                .format
-                .default_track()
-                .ok_or_else(|| anyhow!("missing MP3 track"))?
-                .codec_params;
-            (params.delay.unwrap_or(0) as usize, 0)
+            let track = probe
+                .default_track(TrackType::Audio)
+                .ok_or_else(|| anyhow!("missing MP3 track"))?;
+            (track.delay.unwrap_or(0) as usize, 0)
         }
         Mp3Timeline::Legacy => (removed, 0),
     };
@@ -418,7 +419,7 @@ fn a_track_over_the_deck_limit_names_its_size_and_the_setting() {
     );
     // The declared length only words the message: 10 minutes at 48 kHz, and a damaged header
     // declaring u64::MAX frames saturates instead of overflowing on the load worker.
-    let tb = Some(symphonia::core::units::TimeBase::new(1, 48_000));
+    let tb = TimeBase::try_new(1, 48_000);
     assert_eq!(
         declared_deck_bytes(600 * 48_000, tb, 48_000),
         600 * 48_000 * 8
@@ -461,16 +462,84 @@ fn deck_limit_error(reserved: usize, needed: Option<u64>) -> anyhow::Error {
 
 /// The decoded size a container's declared length implies, for a refusal's message only. A
 /// damaged header can declare any length: the size saturates rather than overflow.
-fn declared_deck_bytes(
-    frames: u64,
-    time_base: Option<symphonia::core::units::TimeBase>,
-    sr: u32,
-) -> u64 {
-    let seconds = time_base.map_or(frames as f64 / f64::from(sr.max(1)), |tb| {
-        let t = tb.calc_time(frames);
-        t.seconds as f64 + t.frac
-    });
+fn declared_deck_bytes(frames: u64, time_base: Option<TimeBase>, sr: u32) -> u64 {
+    let seconds = declared_seconds(frames, time_base, sr);
     ((seconds * f64::from(sr)) as u64).saturating_mul(2 * std::mem::size_of::<f32>() as u64)
+}
+
+/// A declared length in seconds: in the track's time base, else in sample frames. Computed as
+/// symphonia 0.5's `TimeBase::calc_time` did (0.6 rounds to whole nanoseconds).
+fn declared_seconds(length: u64, time_base: Option<TimeBase>, sr: u32) -> f64 {
+    let Some(tb) = time_base else {
+        return length as f64 / f64::from(sr.max(1));
+    };
+    let (numer, denom) = (u128::from(tb.numer.get()), u128::from(tb.denom.get()));
+    let dividend = u128::from(length) * numer;
+    if dividend < (1 << 52) {
+        dividend as f64 / denom as f64
+    } else {
+        let quotient = dividend / denom;
+        (quotient as f64) + (dividend - quotient * denom) as f64 / denom as f64
+    }
+}
+
+/// The length a track declares, as symphonia 0.5 reported it (`CodecParameters::n_frames`): in
+/// the track's time base, and for MPEG audio including the encoder delay and padding unless the
+/// decoder trims them (symphonia 0.6 always leaves them out).
+pub(crate) fn declared_length(track: &Track, trimmed: bool) -> Option<u64> {
+    let length = track.duration.map(|d| d.get()).or(track.num_frames)?;
+    let mpeg = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .is_some_and(|p| matches!(p.codec, CODEC_ID_MP1 | CODEC_ID_MP2 | CODEC_ID_MP3));
+    Some(if mpeg && !trimmed {
+        length
+            .saturating_add(u64::from(track.delay.unwrap_or(0)))
+            .saturating_add(u64::from(track.padding.unwrap_or(0)))
+    } else {
+        length
+    })
+}
+
+/// How many frames a packet that fails to decode stands for: the silence that keeps everything
+/// after it in place. symphonia 0.5 gave this as the packet's duration: after the MP3 reader's
+/// gapless trim when that was on, and otherwise untrimmed except for the start of an Ogg stream
+/// (no output until the decoder has a previous block). 0.6 gives the valid duration and the
+/// frames to trim separately, except that its MPEG audio reader leaves the trimmed frames in the
+/// duration too, so an MPEG frame's length comes from its header.
+fn damaged_packet_frames(packet: &Packet, codec: AudioCodecId, trimmed: bool) -> u64 {
+    let (start, end) = (packet.trim_start.get(), packet.trim_end.get());
+    match codec {
+        CODEC_ID_MP1 | CODEC_ID_MP2 | CODEC_ID_MP3 => {
+            let block = mpeg_frame_samples(&packet.data).unwrap_or(packet.dur.get());
+            if trimmed {
+                block.saturating_sub(start).saturating_sub(end)
+            } else {
+                block
+            }
+        }
+        _ if trimmed => packet.dur.get(),
+        _ => packet.dur.get().saturating_add(end),
+    }
+}
+
+/// Samples per channel in the MPEG audio frame whose header starts `frame`.
+fn mpeg_frame_samples(frame: &[u8]) -> Option<u64> {
+    let &[0xFF, b1, ..] = frame else {
+        return None;
+    };
+    if b1 & 0xE0 != 0xE0 {
+        return None;
+    }
+    // Layer (3 = I, 2 = II, 1 = III) and version (3 = MPEG-1, 2 = MPEG-2, 0 = MPEG-2.5).
+    match ((b1 >> 1) & 3, (b1 >> 3) & 3) {
+        (3, 0 | 2 | 3) => Some(384),
+        (2, 0 | 2 | 3) => Some(1152),
+        (1, 3) => Some(1152),
+        (1, 0 | 2) => Some(576),
+        _ => None,
+    }
 }
 
 /// A deck load longer than "Longest track a deck may load" allows, with the track's size:
@@ -604,24 +673,42 @@ fn decode_with_budget(
             ),
         }
     };
-    let probed = symphonia::default::get_probe().format(
+    let mut format = symphonia::default::get_probe().probe(
         &hint,
         mss,
-        &FormatOptions {
-            enable_gapless: gapless,
-            ..Default::default()
-        },
-        &MetadataOptions::default(),
+        FormatOptions::default(),
+        MetadataOptions::default(),
     )?;
-    let mut format = probed.format;
     let track = format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .first_track_known_codec(TrackType::Audio)
+        .ok_or_else(|| anyhow!("no audio track"))?
+        .clone();
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
         .ok_or_else(|| anyhow!("no audio track"))?
         .clone();
     let track_id = track.id;
-    let mut sr = track.codec_params.sample_rate.unwrap_or(44100);
+    let mut sr = params.sample_rate.unwrap_or(44100);
+    // A CRC-protected tag frame that symphonia 0.5 decoded as audio (`mp3_crc_tag`) is decoded
+    // again, before the first packet, so everything after it keeps its position. 0.5 then knew
+    // no encoder delay or padding, so gapless decoding had nothing to trim.
+    let mut first = Some(format.next_packet());
+    let tag_frame = match &first {
+        Some(Ok(Some(packet)))
+            if packet.track_id == track_id
+                && matches!(params.codec, CODEC_ID_MP1 | CODEC_ID_MP2 | CODEC_ID_MP3) =>
+        {
+            mp3_crc_tag::read_as_audio(path, &packet.data)
+        }
+        _ => None,
+    };
+    let gapless = gapless && tag_frame.is_none();
+    let mut pending = tag_frame.map(|frame| {
+        let frames = mpeg_frame_samples(&frame).unwrap_or(1152);
+        Packet::new(track_id, Timestamp::ZERO, Duration::from(frames), frame)
+    });
     if let DecodeLimit::Deck { room, ceiling, .. } = limit {
         if lead > limit.frames(sr, 0) {
             return Err(if room >= ceiling {
@@ -634,8 +721,8 @@ fn decode_with_budget(
     let mut out = vec![0.0; lead * 2];
     let declared_frames = aiff
         .map(|b| b.frames as u64)
-        .or(track.codec_params.n_frames);
-    let time_base = track.codec_params.time_base;
+        .or(declared_length(&track, gapless));
+    let time_base = track.time_base;
     // A deck refusal at the limit names the size the declared length implies.
     let limit = match limit {
         DecodeLimit::Deck { room, ceiling, .. } => DecodeLimit::Deck {
@@ -650,19 +737,23 @@ fn decode_with_budget(
         anyhow::ensure!(seconds > 0, "zero audio decode limit");
         if matches!(limit, DecodeLimit::Optional(_)) {
             if let (Some(n), Some(tb)) = (declared_frames, time_base) {
-                let t = tb.calc_time(n);
                 let max_secs = limit.frames(sr, trim) as f64 / sr.max(1) as f64;
                 anyhow::ensure!(
-                    t.seconds as f64 + t.frac <= max_secs + 1.0,
+                    declared_seconds(n, Some(tb), sr) <= max_secs + 1.0,
                     "audio exceeds the optional decode limit"
                 );
             }
         }
     }
-    let mut decoder =
-        symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
-    let mut sbuf: Option<SampleBuffer<f32>> = None;
+    // symphonia 0.6 trims encoder delay and padding in the decoder, by default; 0.5's reader did
+    // it only for the gapless MP3 clock above.
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(&params, &AudioDecoderOptions::default().gapless(gapless))?;
+    let mut sbuf: Vec<f32> = Vec::new();
     let mut damaged = 0usize;
+    // symphonia 0.5's Vorbis decoder returned no audio for the first packet, which only primes
+    // the overlap; 0.6 returns half a block of it, which only its gapless trim drops.
+    let mut priming = params.codec == CODEC_ID_VORBIS && !gapless;
     loop {
         if cancelled() {
             anyhow::bail!("stopped");
@@ -674,35 +765,42 @@ fn decode_with_budget(
         if audio_remaining == 0 {
             break;
         }
-        let packet = match format.next_packet() {
-            Ok(p) => p,
-            Err(symphonia::core::errors::Error::IoError(_)) => break,
-            Err(symphonia::core::errors::Error::ResetRequired) => break,
+        // The end of the stream, or an I/O error there (symphonia 0.6 reports a FLAC stream that
+        // ends short of its declared length that way; the tail recovery below handles it).
+        let next = match pending.take() {
+            Some(packet) => Ok(Some(packet)),
+            None => first.take().unwrap_or_else(|| format.next_packet()),
+        };
+        let packet = match next {
+            Ok(Some(p)) => p,
+            Ok(None) | Err(DecodeFailure::IoError(_)) | Err(DecodeFailure::ResetRequired) => break,
             Err(e) => return Err(e.into()),
         };
-        if packet.track_id() != track_id {
+        if packet.track_id != track_id {
             continue;
         }
         let decoded = match decoder.decode(&packet) {
             Ok(d) => d,
-            Err(symphonia::core::errors::Error::DecodeError(_)) => {
+            Err(DecodeFailure::DecodeError(_)) => {
                 // Silence for the packet's length, so everything after stays where it belongs.
                 damaged += 1;
-                let n = (packet.dur as usize).min(1 << 20).min(audio_remaining);
+                let n = damaged_packet_frames(&packet, params.codec, gapless);
+                let n = (n.min(1 << 20) as usize).min(audio_remaining);
                 let n = limit.packet(&mut out, sr, trim, n)?;
                 out.resize(out.len() + n * 2, 0.0);
                 continue;
             }
             Err(e) => return Err(e.into()),
         };
-        sr = decoded.spec().rate;
+        sr = decoded.spec().rate();
+        if std::mem::take(&mut priming) {
+            continue;
+        }
         append_decoded(&mut out, &mut sbuf, decoded, audio_remaining, limit, trim)?;
     }
     // Symphonia can miss a short FLAC frame when trailing metadata follows it.
-    if track.codec_params.codec == symphonia::core::codecs::CODEC_TYPE_FLAC
-        && !matches!(limit, DecodeLimit::Prefix(_))
-    {
-        if let Some(total) = decoder.codec_params().n_frames {
+    if params.codec == CODEC_ID_FLAC && !matches!(limit, DecodeLimit::Prefix(_)) {
+        if let Some(total) = track.num_frames {
             let have = (out.len() / 2 - lead) as u64;
             let checkpoint = out.len();
             let recovered = flac_tail::decode_tail(
@@ -722,13 +820,7 @@ fn decode_with_budget(
     let decoded_frames = out.len() / 2 - lead;
     // Compared in seconds: some containers (MP4) count the declared length in their own time
     // units rather than sample frames.
-    let declared_secs = declared_frames.map(|n| match time_base {
-        Some(tb) => {
-            let t = tb.calc_time(n);
-            t.seconds as f64 + t.frac
-        }
-        None => n as f64 / sr.max(1) as f64,
-    });
+    let declared_secs = declared_frames.map(|n| declared_seconds(n, time_base, sr));
     let truncated = declared_secs
         .map(|d| decoded_frames as f64 / sr.max(1) as f64 + 1.0 < d)
         .unwrap_or(false);
@@ -739,8 +831,7 @@ fn decode_with_budget(
     }
     let mut raw_frames = decoded_frames + lead;
     if gapless {
-        raw_frames += track.codec_params.delay.unwrap_or(0) as usize
-            + track.codec_params.padding.unwrap_or(0) as usize;
+        raw_frames += track.delay.unwrap_or(0) as usize + track.padding.unwrap_or(0) as usize;
     }
     if trim_untagged {
         let drop = (MP3_UNTAGGED_SKIP * 2).min(out.len());
@@ -800,29 +891,24 @@ fn decoded_sample(sample: f32) -> f32 {
 
 fn append_decoded(
     out: &mut Vec<f32>,
-    sbuf: &mut Option<SampleBuffer<f32>>,
-    decoded: AudioBufferRef<'_>,
+    sbuf: &mut Vec<f32>,
+    decoded: GenericAudioBufferRef<'_>,
     audio_remaining: usize,
     limit: DecodeLimit,
     trim: usize,
 ) -> Result<()> {
-    let spec = *decoded.spec();
-    let ch = spec.channels.count();
+    let rate = decoded.spec().rate();
+    let ch = decoded.spec().channels().count();
     anyhow::ensure!(
-        ch != 0 && decoded.capacity().saturating_mul(ch) <= 8 * 1024 * 1024,
+        ch != 0
+            && ch == decoded.num_planes()
+            && decoded.capacity().saturating_mul(ch) <= 8 * 1024 * 1024,
         "audio packet exceeds the decode limit"
     );
-    let frames = limit.packet(out, spec.rate, trim, decoded.frames().min(audio_remaining))?;
-    if sbuf
-        .as_ref()
-        .map(|b| b.capacity() < decoded.capacity() * ch)
-        .unwrap_or(true)
-    {
-        *sbuf = Some(SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
-    }
-    let b = sbuf.as_mut().unwrap();
-    b.copy_interleaved_ref(decoded);
-    let s = &b.samples()[..frames * ch];
+    let frames = limit.packet(out, rate, trim, decoded.frames().min(audio_remaining))?;
+    // Reused between packets; grows only for a larger packet.
+    decoded.copy_to_vec_interleaved::<f32>(sbuf);
+    let s = &sbuf[..frames * ch];
     if ch == 1 {
         for &v in s {
             let v = decoded_sample(v);
@@ -834,37 +920,7 @@ fn append_decoded(
     } else {
         // More than two channels: a standard stereo downmix by channel position (centre and
         // surrounds at -3 dB, LFE left out) instead of keeping only the first two.
-        use symphonia::core::audio::Channels;
-        let g = std::f32::consts::FRAC_1_SQRT_2;
-        let w: Vec<(f32, f32)> = spec
-            .channels
-            .iter()
-            .map(|c| {
-                if c == Channels::FRONT_LEFT {
-                    (1.0, 0.0)
-                } else if c == Channels::FRONT_RIGHT {
-                    (0.0, 1.0)
-                } else if c == Channels::FRONT_CENTRE {
-                    (g, g)
-                } else if c == Channels::LFE1 || c == Channels::LFE2 {
-                    (0.0, 0.0)
-                } else if c == Channels::REAR_LEFT
-                    || c == Channels::SIDE_LEFT
-                    || c == Channels::FRONT_LEFT_CENTRE
-                    || c == Channels::REAR_LEFT_CENTRE
-                {
-                    (g, 0.0)
-                } else if c == Channels::REAR_RIGHT
-                    || c == Channels::SIDE_RIGHT
-                    || c == Channels::FRONT_RIGHT_CENTRE
-                    || c == Channels::REAR_RIGHT_CENTRE
-                {
-                    (0.0, g)
-                } else {
-                    (0.5 * g, 0.5 * g)
-                }
-            })
-            .collect();
+        let w = downmix_weights(decoded.spec().channels());
         for f in s.chunks_exact(ch) {
             let (mut l, mut r) = (0f32, 0f32);
             for (&v, (wl, wr)) in f.iter().zip(&w) {
@@ -877,6 +933,52 @@ fn append_decoded(
         }
     }
     Ok(())
+}
+
+/// Left and right weights for each channel, in the order the channels are interleaved.
+fn downmix_weights(channels: &Channels) -> Vec<(f32, f32)> {
+    let g = std::f32::consts::FRAC_1_SQRT_2;
+    let other = (0.5 * g, 0.5 * g);
+    let weight = |c: Position| {
+        if c == Position::FRONT_LEFT {
+            (1.0, 0.0)
+        } else if c == Position::FRONT_RIGHT {
+            (0.0, 1.0)
+        } else if c == Position::FRONT_CENTER {
+            (g, g)
+        } else if c == Position::LFE1 || c == Position::LFE2 {
+            (0.0, 0.0)
+        } else if c == Position::REAR_LEFT
+            || c == Position::SIDE_LEFT
+            || c == Position::FRONT_LEFT_CENTER
+        {
+            (g, 0.0)
+        } else if c == Position::REAR_RIGHT
+            || c == Position::SIDE_RIGHT
+            || c == Position::FRONT_RIGHT_CENTER
+        {
+            (0.0, g)
+        } else {
+            other
+        }
+    };
+    match channels {
+        Channels::Positioned(positions) => positions.iter().map(weight).collect(),
+        // symphonia 0.5 read a bare channel count as the first standard positions (FL FR FC LFE
+        // RL RR ...); 0.6 calls AIFF files with more than three channels discrete.
+        Channels::Discrete(n) => match Position::from_count(u32::from(*n)) {
+            Some(positions) => positions.iter().map(weight).collect(),
+            None => vec![other; usize::from(*n)],
+        },
+        Channels::Custom(labels) => labels
+            .iter()
+            .map(|label| match label {
+                ChannelLabel::Positioned(p) => weight(*p),
+                _ => other,
+            })
+            .collect(),
+        _ => vec![other; channels.count()],
+    }
 }
 
 #[cfg(test)]
@@ -6822,7 +6924,8 @@ mod gapless_probe {
     #[test]
     #[ignore]
     fn trim_amounts() {
-        use symphonia::core::formats::FormatOptions;
+        use symphonia::core::codecs::audio::AudioDecoderOptions;
+        use symphonia::core::formats::{FormatOptions, TrackType};
         for p in std::env::var("PREPDECK_AUDIO")
             .unwrap_or_default()
             .split('|')
@@ -6833,31 +6936,20 @@ mod gapless_probe {
                 let file = std::fs::File::open(p).unwrap();
                 let mss =
                     symphonia::core::io::MediaSourceStream::new(Box::new(file), Default::default());
-                let mut hint = symphonia::core::probe::Hint::new();
+                let mut hint = symphonia::core::formats::probe::Hint::new();
                 hint.with_extension("mp3");
-                let probed = symphonia::default::get_probe()
-                    .format(
-                        &hint,
-                        mss,
-                        &FormatOptions {
-                            enable_gapless: *g,
-                            ..Default::default()
-                        },
-                        &Default::default(),
-                    )
+                let mut f = symphonia::default::get_probe()
+                    .probe(&hint, mss, FormatOptions::default(), Default::default())
                     .unwrap();
-                let mut f = probed.format;
-                let tr = f.default_track().unwrap().clone();
+                let tr = f.default_track(TrackType::Audio).unwrap().clone();
                 if k == 1 {
-                    eprintln!(
-                        "delay {:?} padding {:?}",
-                        tr.codec_params.delay, tr.codec_params.padding
-                    );
+                    eprintln!("delay {:?} padding {:?}", tr.delay, tr.padding);
                 }
+                let params = tr.codec_params.as_ref().and_then(|p| p.audio()).unwrap();
                 let mut dec = symphonia::default::get_codecs()
-                    .make(&tr.codec_params, &Default::default())
+                    .make_audio_decoder(params, &AudioDecoderOptions::default().gapless(*g))
                     .unwrap();
-                while let Ok(pk) = f.next_packet() {
+                while let Ok(Some(pk)) = f.next_packet() {
                     if let Ok(b) = dec.decode(&pk) {
                         n[k] += b.frames();
                     }

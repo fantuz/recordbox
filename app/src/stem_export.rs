@@ -289,11 +289,14 @@ pub fn plan(setting: u8, s: &SourceInfo) -> Plan {
 
 /// Read what the original is from its container and codec (no decoding).
 pub fn probe_source(path: &str, kbps: u32) -> Option<SourceInfo> {
-    use symphonia::core::codecs::*;
-    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::codecs::audio::well_known::{
+        CODEC_ID_AAC, CODEC_ID_ALAC, CODEC_ID_FLAC, CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3,
+        CODEC_ID_OPUS, CODEC_ID_VORBIS,
+    };
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::formats::{FormatOptions, TrackType};
     use symphonia::core::io::MediaSourceStream;
     use symphonia::core::meta::MetadataOptions;
-    use symphonia::core::probe::Hint;
     let mut file = std::fs::File::open(path).ok()?;
     let aiff = crate::audio::aiff::frame_bounds(&mut file).ok()?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -304,34 +307,26 @@ pub fn probe_source(path: &str, kbps: u32) -> Option<SourceInfo> {
         .unwrap_or("")
         .to_ascii_lowercase();
     hint.with_extension(&ext);
-    let probed = symphonia::default::get_probe()
-        .format(
+    let format = symphonia::default::get_probe()
+        .probe(
             &hint,
             mss,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
         .ok()?;
-    let t = probed
-        .format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)?
-        .clone();
-    let c = t.codec_params.codec;
-    let kind = if c == CODEC_TYPE_MP3 {
+    let t = format.first_track_known_codec(TrackType::Audio)?.clone();
+    let params = t.codec_params.as_ref()?.audio()?;
+    let c = params.codec;
+    let kind = if c == CODEC_ID_MP3 {
         Kind::Mp3
-    } else if c == CODEC_TYPE_AAC {
+    } else if c == CODEC_ID_AAC {
         Kind::Aac
-    } else if c == CODEC_TYPE_ALAC {
+    } else if c == CODEC_ID_ALAC {
         Kind::Alac
-    } else if c == CODEC_TYPE_FLAC {
+    } else if c == CODEC_ID_FLAC {
         Kind::Flac
-    } else if c == CODEC_TYPE_VORBIS
-        || c == CODEC_TYPE_OPUS
-        || c == CODEC_TYPE_MP1
-        || c == CODEC_TYPE_MP2
-    {
+    } else if c == CODEC_ID_VORBIS || c == CODEC_ID_OPUS || c == CODEC_ID_MP1 || c == CODEC_ID_MP2 {
         Kind::OtherLossy
     } else if matches!(ext.as_str(), "wav" | "wave") {
         Kind::Wav
@@ -340,16 +335,15 @@ pub fn probe_source(path: &str, kbps: u32) -> Option<SourceInfo> {
     } else {
         Kind::OtherLossless
     };
-    let rate = t.codec_params.sample_rate.unwrap_or(44100);
-    let ch = t
-        .codec_params
+    let rate = params.sample_rate.unwrap_or(44100);
+    let ch = params
         .channels
+        .as_ref()
         .map(|c| c.count() as u16)
         .unwrap_or(2);
-    let bits = t
-        .codec_params
+    let bits = params
         .bits_per_sample
-        .or(t.codec_params.bits_per_coded_sample)
+        .or(params.bits_per_coded_sample)
         .unwrap_or(0) as u16;
     let (mut kbps, mut vbr) = (kbps, false);
     if kind == Kind::Mp3 {
@@ -362,7 +356,9 @@ pub fn probe_source(path: &str, kbps: u32) -> Option<SourceInfo> {
     }
     Some(SourceInfo {
         kind,
-        frames: aiff.map(|b| b.frames as u64).or(t.codec_params.n_frames),
+        frames: aiff
+            .map(|b| b.frames as u64)
+            .or(crate::audio::declared_length(&t, false)),
         legacy_aiff_tail: aiff.map_or(0, |b| b.legacy_tail),
         rate,
         ch,

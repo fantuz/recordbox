@@ -202,6 +202,20 @@ counts a leading MP3 info frame when its header matches the following audio
 frames. Other formats decode as usual. Both collections live under your
 recordbox data folder, or under `PREPDECK_DATA` if you set it.
 
+Both clocks keep the sample positions that grids, cues and analyses were
+made on when the decoder library changes. Symphonia 0.6.1 decodes MP3, FLAC,
+WAV, AIFF and ALAC to the same samples as 0.5.5, and AAC and Ogg Vorbis
+within float rounding. Recordbox restores 0.5.5's positions where 0.6
+differs. It decodes the CRC-protected Info frame that LAME writes with `-p`
+as audio, as 0.5.5 did. It drops the half block that 0.6 returns for the
+first Vorbis packet. A damaged MP3 frame still becomes silence of its frame
+length. 0.6 decodes silent MP3 granules that 0.5.5 counted as damaged
+packets. It also reads the length of CRC-protected VBR files from their Info
+tag, where 0.5.5 estimated it and reported them as cut short. The
+`audio::decode_positions` tests pin these positions. The ignored
+`audio::decode_snapshot` probe compares every decode path between two
+builds.
+
 ## Performance mode and sleep
 
 Recordbox requests protection from idle sleep during Performance mode. Windows

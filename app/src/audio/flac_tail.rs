@@ -1,7 +1,9 @@
 //! FLAC frames symphonia's demuxer does not deliver.
 //!
-//! symphonia 0.5.5 can drop a FLAC file's last frame when it is shorter than the others: its
-//! packet parser does not close the final fragment when bytes follow the last frame. libFLAC,
+//! symphonia can drop a FLAC file's last frame when it is shorter than the others: its packet
+//! parser does not close the final fragment when bytes follow the last frame. 0.5.5 did, and
+//! 0.6.1 still does, then reports an I/O error for a stream that ends short of STREAMINFO's
+//! total, which the decode loop takes as the end of the stream. libFLAC,
 //! and therefore rekordbox, decodes every frame up to STREAMINFO's total sample count. When the
 //! decoder ends short of that total, `decode_tail` finds the frame that starts at the first
 //! missing sample near the end of the file and decodes the rest with the track's own decoder.
@@ -11,11 +13,12 @@
 //! frames through the caller's normal PCM conversion and budget.
 
 use std::io::{Read, Seek, SeekFrom};
-use symphonia::core::audio::AudioBufferRef;
+use symphonia::core::audio::GenericAudioBufferRef;
 use symphonia::core::checksum::Crc16Ansi;
-use symphonia::core::codecs::Decoder;
-use symphonia::core::formats::Packet;
+use symphonia::core::codecs::audio::AudioDecoder;
 use symphonia::core::io::Monitor;
+use symphonia::core::packet::PacketRef;
+use symphonia::core::units::{Duration, Timestamp};
 
 /// How much of the end of the file to search. A frame is at most a few hundred kilobytes even
 /// for 32-bit, 8-channel audio with the largest block size.
@@ -214,12 +217,12 @@ fn last_frame_size(bytes: &[u8], min_size: usize, max_size: usize) -> Option<usi
 /// The caller rolls back any appended samples if recovery returns false.
 pub(super) fn decode_tail(
     source: impl Read + Seek,
-    decoder: &mut dyn Decoder,
+    decoder: &mut dyn AudioDecoder,
     track_id: u32,
     have: u64,
     total: u64,
     cancelled: impl Fn() -> bool,
-    mut append: impl FnMut(AudioBufferRef<'_>) -> anyhow::Result<()>,
+    mut append: impl FnMut(GenericAudioBufferRef<'_>) -> anyhow::Result<()>,
 ) -> anyhow::Result<bool> {
     if have >= total || total - have > MAX_MISSING_FRAMES {
         return Ok(false);
@@ -234,7 +237,7 @@ pub(super) fn decode_tail(
     let Some(max_block) = fixed_block(info).filter(|&block| block >= 16) else {
         return Ok(false);
     };
-    let Some(channels) = params.channels.map(|ch| ch.count()) else {
+    let Some(channels) = params.channels.as_ref().map(|ch| ch.count()) else {
         return Ok(false);
     };
     // A zero size means STREAMINFO does not supply that frame size bound.
@@ -273,8 +276,11 @@ pub(super) fn decode_tail(
         } else if data.len() < min_size || data.len() > max_size || !frame_crc_matches(data) {
             return Ok(false);
         }
-        let packet = Packet::new_from_slice(track_id, sample, u64::from(block), data);
-        match decoder.decode(&packet) {
+        let Ok(pts) = Timestamp::try_from(sample) else {
+            return Ok(false);
+        };
+        let packet = PacketRef::new(track_id, pts, Duration::from(block), data);
+        match decoder.decode_ref(&packet) {
             Ok(decoded) if decoded.frames() == block as usize => {
                 append(decoded)?;
                 recovered = next;

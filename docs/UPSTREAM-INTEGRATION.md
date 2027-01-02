@@ -65,7 +65,7 @@ On a Linux machine with an ALSA sequencer, developers can run the native round-t
 
 ## FLAC tail recovery from fcffc8d
 
-Symphonia 0.5.5 can miss a short final FLAC frame when trailing bytes follow it. A full decode that falls short of the STREAMINFO sample count checks the last 4 MiB for the missing frames, validates them, and passes them through the original decoder and its sample budget. [Upstream reader](https://github.com/adamsardo/recordbox/blob/fcffc8d3733f7eba0f1545344d36b99572e2800d/app/src/analysis/rb_reader.rs) · [#70](https://github.com/fantuz/recordbox/issues/70)
+Symphonia can miss a short final FLAC frame when trailing bytes follow it (0.5.5, and 0.6.1 still: it then reports that the stream ended early). A full decode that falls short of the STREAMINFO sample count checks the last 4 MiB for the missing frames, validates them, and passes them through the original decoder and its sample budget. Tests check that the recovered frame is decoded exactly once. [Upstream reader](https://github.com/adamsardo/recordbox/blob/fcffc8d3733f7eba0f1545344d36b99572e2800d/app/src/analysis/rb_reader.rs) · [#70](https://github.com/fantuz/recordbox/issues/70)
 
 ## Waveform scratching from fcffc8d
 
