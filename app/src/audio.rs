@@ -4,6 +4,10 @@ pub(crate) mod aiff;
 pub(crate) mod buffer_check;
 mod control_lock;
 pub(crate) use control_lock::lock_for_control;
+#[cfg(test)]
+mod decode_positions;
+#[cfg(test)]
+mod decode_snapshot;
 #[cfg(any(windows, test))]
 pub(crate) mod exclusive;
 mod flac_tail;
